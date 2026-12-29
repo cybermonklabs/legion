@@ -12,7 +12,7 @@ const issueRoleHoldersText = "holders, Legion's six roles in workflow order and 
 	"role the issue's plan defines, by name, [] when no session holds a role"
 
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHoldersInput](r)
@@ -20,7 +20,7 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHolderSetInput](r)

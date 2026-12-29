@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// StoreSource serves one issue for one reader and a single database snapshot.
 type StoreSource struct {
 	q          store.Queryer
 	issue      string
@@ -30,6 +32,24 @@ func NewStoreSource(q store.Queryer, issue string, who model.Actor, viewer model
 	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), viewer: access.VisibilityArgument(viewer)}
 }
 
+// Visibility or retirement may change after a page, but its checkpoint must keep its place.
+func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID string) (string, bool, error) {
+	id, err := uuid.Parse(artifactID)
+	if err != nil {
+		return "", false, nil
+	}
+	var order string
+	err = s.q.QueryRow(ctx, `select '3' || a.created_at::text || '/' || a.ref_key
+		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'`, id.String(), s.issue).Scan(&order)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the document checkpoint: %w", err)
+	}
+	return order, true, nil
+}
+
 func visible(kind, id string) string { return refs.VisibleKind(kind, id, "$4") }
 
 func visibleDocumentWith(a, actor, viewer string) string {
@@ -40,11 +60,14 @@ func visibleDocumentWith(a, actor, viewer string) string {
 
 func (s *StoreSource) Before(at time.Time, id string) { s.beforeTime = &at; s.beforeID = id }
 
+// CommentPosition orders root comments with equal timestamps by their IDs.
 type CommentPosition struct {
 	MadeAt time.Time
 	ID     string
 }
 
+// CommentWindow bounds the root comments of one issue page. A root cursor
+// carries these endpoints so a new comment cannot shift an in-progress page.
 type CommentWindow struct {
 	Oldest   *CommentPosition
 	Newest   *CommentPosition
@@ -233,7 +256,7 @@ var candidates = `
 	union all
 	select ` + graphstore.AddressKindSQL("n.kind", "n.id") + `,n.id,'4' || n.made_at::text || '/' || n.kind || '/' || n.id
 	from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
-	`t.to_kind=p.kind and t.to_id=p.id and t.kind='part_of'`) + `) edge
+	`t.to_kind=p.kind and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
 	where not ($7::timestamptz is not null and p.kind='issue')
 	  and edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')
@@ -260,7 +283,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
 	left join artifacts da on da.id=d.artifact_id
-	left join lateral (select t.text from document_block_texts t where t.artifact_id=d.artifact_id and t.block_id=d.block_id order by t.version desc limit 1) bt on true
+	left join lateral (select t.text from document_block_history t where t.artifact_id=d.artifact_id and t.block_id=d.block_id order by t.version desc limit 1) bt on true
 	order by p.position,k.order_key collate "C"`
 
 func (s *StoreSource) arguments(positions []Position) []any {

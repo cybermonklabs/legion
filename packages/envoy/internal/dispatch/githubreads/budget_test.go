@@ -7,6 +7,9 @@ import (
 	"testing"
 )
 
+// A budget of n lets n requests go and refuses every one after, whatever goroutine sends it; a
+// context with no budget is never refused. Mutant: Spend with no count (the 4th request goes;
+// fails).
 func TestABudgetLetsItsRequestsGoAndRefusesTheRest(t *testing.T) {
 	t.Parallel()
 	if err := Spend(context.Background()); err != nil {

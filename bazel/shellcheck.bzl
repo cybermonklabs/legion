@@ -1,6 +1,6 @@
 """shellcheck_results: ShellCheck at error severity over each file of srcs, one action a file, and
 the paths of the tree those files came from, for the test that reads the results
-(.github/scripts/shellcheck-tree.sh, //.github/scripts:shellcheck_tree).
+as data.
 
 Each file is an action of its own, whose key is that file, the declared ShellCheck
 (//bazel/tools:shellcheck, the release .github/ci-tools.yaml pins) and the command below. An edit

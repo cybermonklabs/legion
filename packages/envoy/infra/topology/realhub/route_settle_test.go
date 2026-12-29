@@ -13,6 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The hub's settle check reads each member's /routez as nats-server serves it, and counts a peer
+// as routed only over a pool connection: the system account's pinned connection ("account":
+// "$SYS") stays up while every pool connection between two members is down, and the pool's next
+// registration, the first again, clears each one's record of the other. Each row serves three
+// members' /routez from stand-in monitors through the hub's own reader, each monitor stamping its
+// connections when it serves them: pool connections of three per peer stand a few seconds unless a
+// row says otherwise.
 func TestTheHubsSettleCheckCountsOnlyAPoolConnectionAsARouteToAPeer(t *testing.T) {
 	t.Parallel()
 	route := func(rid int, peer, account string, started time.Time) map[string]any {

@@ -44,9 +44,10 @@ func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) ref
 
 type refusalReads struct {
 	nats.JetStreamContext
-	owner     *Client
-	conn      *nats.Conn
-	unwatched bool
+	owner          *Client
+	conn           *nats.Conn
+	unwatched      bool
+	createsMissing bool
 }
 
 func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error)) (T, error) {
@@ -62,11 +63,20 @@ func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
+	info, err := refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
 		return refusedVia(r, []string{jsAPI("STREAM.INFO", stream)}, func() (*nats.StreamInfo, error) {
 			return r.JetStreamContext.StreamInfo(stream, opts...)
 		})
 	})
+	return info, r.missing(stream, err)
+}
+
+func (r refusalReads) missing(stream string, err error) error {
+	own, operatorMade := operatorMadeOn(r.conn)
+	if !operatorMade || !BucketMissing(err) || errors.Is(err, ErrStreamNotMade) || errors.Is(err, ErrBucketMissing) {
+		return err
+	}
+	return MissingStore(stream, true, r.createsMissing || own.holds(stream), err)
 }
 
 func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -237,11 +247,12 @@ func consumerActionAnswer(data []byte) (*nats.ConsumerInfo, error) {
 }
 
 func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
-	return refusalCall(r, context.Background(), func(r refusalReads) (nats.KeyValue, error) {
+	kv, err := refusalCall(r, context.Background(), func(r refusalReads) (nats.KeyValue, error) {
 		return refusedVia(r, []string{bucketOpenSubject(bucket)}, func() (nats.KeyValue, error) {
 			return r.JetStreamContext.KeyValue(bucket)
 		})
 	})
+	return kv, r.missing("KV_"+bucket, err)
 }
 
 func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
@@ -252,6 +263,26 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 	})
 }
 
+// UpdateExistingConsumer sends config to stream as the update of the consumer config names, and
+// returns the consumer as the server answers it. The request is {"stream_name": stream, "config":
+// config, "action": "update"}, sent on the consumer's create subject as the version of the
+// connection's server picks it (consumerCreateSubject). On a server that reads the action, the
+// update never creates a consumer: a consumer the stream does not hold is the server's refusal
+// ("consumer does not exist"), where nats.go's legacy UpdateConsumer, which sends no action,
+// creates it. Dispatch's take-over sends with it the update that moves a durable it keeps
+// (internal/dispatch/delivery, keepDurable).
+//
+// It goes through requestConfirmed, so a request the connection's grant refuses ends at once with
+// ErrPublishDenied rather than at the end of ctx, and one whose connection is lost before the
+// answer comes ends as requestConfirmed's request does; its errors come back wrapped, and errors.Is
+// finds them. An API error the server answers, that refusal among them, comes back wrapped as the
+// *nats.APIError it is. A config that names no consumer is nats.ErrConsumerNameRequired, and
+// nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
+//
+// The server's version is read once the client has a connection that can take the request
+// (connForRequest). A connection nats.go is reconnecting reports none, which reads as a
+// server older than 2.9.0, so a version read then would send the update, once the connection is
+// back, to an older server's create subject, which Dispatch's grant does not admit.
 func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	name := cmp.Or(config.Name, config.Durable)
 	if name == "" {

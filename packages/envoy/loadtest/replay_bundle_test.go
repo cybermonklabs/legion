@@ -125,6 +125,8 @@ func TestReadBundleRoundTripAndRefusal(t *testing.T) {
 	}
 }
 
+// TestReplayDecodePayloadNamesTheEvent: a payload its handler cannot read is refused by event id
+// and type.
 func TestReplayDecodePayloadNamesTheEvent(t *testing.T) {
 	if _, err := decodePayload[struct {
 		N int `json:"n"`

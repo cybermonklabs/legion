@@ -85,6 +85,9 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if err := plan.send(ctx, tx); err != nil {
 		return 0, 0, err
 	}
+	if plan.announces {
+		noteDocumentChanges(ctx, tx, 1)
+	}
 	if pending != nil {
 		pending.head = int64(plan.last)
 		pending.appended += int64(len(updates))
@@ -128,6 +131,7 @@ const appendUpdatesJoinedStatement = `
 type appendPlan struct {
 	statements []writeStatement
 	last       persistence.Version
+	announces  bool
 }
 
 func (p *appendPlan) queue(what, sql string, args ...any) {
@@ -184,12 +188,14 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		args: []any{room, room, last, versions, contents, classes, folds, p.processID},
 		what: "append document update",
 	}
+	announces := true
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.tx != nil {
+		announces = false
 		insert.sql = appendUpdatesJoinedStatement
 		insert.args = []any{room, versions, contents, classes, folds}
 		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
-	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}
+	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last), announces: announces}
 	var landed []guardedRange
 	for index, update := range updates {
 		if len(update.guarded) > 0 {
@@ -209,11 +215,9 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	if !owes {
 		return plan, nil
 	}
-	owedStatement, err := updateOwedStatement(room, owed)
-	if err != nil {
+	if err := queueOwedUpdates(ctx, tx, &plan, room, owed); err != nil {
 		return appendPlan{}, err
 	}
-	plan.add(owedStatement)
 	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 		return appendPlan{}, err
 	}

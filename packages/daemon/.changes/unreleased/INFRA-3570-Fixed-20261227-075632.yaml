@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+    A task's passed head is no longer recorded as an unmerged reason while the issue's own pull
+    request still holds that head open. Before, a close read that ran while the pull request waited
+    in the merge queue recorded the head as one no merge holds, and nothing re-tested the record
+    after the merge, so the stale reason opened a next change with nothing to build. Such a head is
+    now in flight: it holds the close until a read classifies it, starts no change, and is shown
+    under "Heads still in flight" in close-wait.md, as closeWait.inFlight in /state, in the
+    architect's daily notice of a standing close, and in the list a person's close names. A pull
+    request that then ends without a merge is unchanged: the next read names the head again and the
+    change opens.
+    The same read now also ends a reason whose head a merge of the issue holds, whether a change
+    carries the reason or not. Before, only a carried reason with a merge time was compared, so a
+    reason recorded outside a change was never re-tested at all. The reason ends on the read's own
+    comparison, with no further merge and no person's status write; a head no merge of the issue
+    holds, and a read that does not count, leave it standing. As before, a merge counts whatever
+    branch it went into: a child's merge into its parent's branch is its own merge, so it holds the
+    child's head and ends its reason. The read asks GitHub for at most one comparison per candidate
+    head per merged head, inside the read it already makes.
+    The next change takes no reason whose head the counted read no longer reports unmerged, which is
+    what a failed check reason already did.

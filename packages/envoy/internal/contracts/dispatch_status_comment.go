@@ -6,8 +6,10 @@ import (
 	"strings"
 )
 
+// DispatchStatusCommentActor is the system author of generated parent and child status comments.
 const DispatchStatusCommentActor = "parent-status-rule"
 
+// The SQL search and the Go readers use the same grammar for older generated comments.
 const (
 	DispatchStatusCommentIntroPrefix     = "Dispatch "
 	DispatchStatusCommentIntroDelimiters = " ,."
@@ -30,6 +32,9 @@ func IsDispatchStatusCommentActor(kind, id string) bool {
 	return kind == "system" && id == DispatchStatusCommentActor
 }
 
+// RedactDispatchStatusComment leaves the visible steps of a generated status comment intact.
+// Callers must verify its system author first: a person's text can contain the same words.
+// The text can also be one block of the comment, without the introductory paragraph.
 func RedactDispatchStatusComment(body string, sees func(project string) bool) (string, bool) {
 	hidden := func(key string) bool {
 		project, ok := IssueProject(key)
@@ -94,6 +99,9 @@ func RedactDispatchStatusComment(body string, sees func(project string) bool) (s
 	return result.String(), true
 }
 
+// DispatchStatusCommentProjects is the set a reader must see to read an extract from body,
+// which is known to be a generated status comment. A quote can omit the issue key, so the
+// event uses the source's projects rather than guessing them from the quote itself.
 func DispatchStatusCommentProjects(body string) []string {
 	var projects []string
 	RedactDispatchStatusComment(body, func(project string) bool {
@@ -106,7 +114,7 @@ func DispatchStatusCommentProjects(body string) []string {
 	return projects
 }
 
-func projectDispatchCommentEvent(payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
+func projectDispatchCommentEvent(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
 	var author struct{ Kind, ID string }
 	changed := false
 	if json.Unmarshal(payload["author"], &author) == nil && IsDispatchStatusCommentActor(author.Kind, author.ID) {
@@ -119,7 +127,7 @@ func projectDispatchCommentEvent(payload map[string]json.RawMessage, sees func(p
 	if !changed && !replyChanged {
 		return nil, nil
 	}
-	return json.Marshal(payload)
+	return EncodeInStoredOrder(stored, payload)
 }
 
 func redactDispatchStatusCommentPayload(payload map[string]json.RawMessage, sees func(project string) bool) bool {
@@ -134,6 +142,8 @@ func redactDispatchStatusCommentPayload(payload map[string]json.RawMessage, sees
 	return changed
 }
 
+// ReplyBlockProjectsField lists the source projects on new events. A present empty list
+// identifies a source that needs no extra project. An older event has no list.
 const ReplyBlockProjectsField = "reply_block_projects"
 
 func redactDispatchReplyBlock(payload map[string]json.RawMessage, sees func(string) bool, seesUnknownSource func() bool) (bool, error) {
@@ -162,7 +172,7 @@ func redactDispatchReplyBlock(payload map[string]json.RawMessage, sees func(stri
 	block["text"] = json.RawMessage(`""`)
 	delete(block, "quote")
 	delete(block, "occurrence")
-	projected, err := json.Marshal(block)
+	projected, err := EncodeInStoredOrder(raw, block)
 	if err != nil {
 		return false, err
 	}

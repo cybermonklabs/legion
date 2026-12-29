@@ -65,7 +65,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, rig.database), url, counter)
 
-	row.gate.arm(0)
+	row.gate.arm()
 	routed := routedEvents(t, rig.database, row.held.broker, "T-2", keepHandoverRole, model.Actor{Kind: "user", ID: "alice"}, kept)
 	for _, event := range routed {
 		row.held.broker.Publish(event)

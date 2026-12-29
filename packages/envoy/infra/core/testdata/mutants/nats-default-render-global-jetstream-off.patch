@@ -1,0 +1,18 @@
+# nats-default-render-global-jetstream-off: the default render declares an account of its own, so nats-server enables JetStream on its configured accounts alone and answers each JetStream request of $G, where the callout places every user, with its error 10039.
+# package: ./infra/core/
+# must fail: TestTheDefaultPlacesEveryUserAsOnMain/listener
+# must fail: TestTheDefaultPlacesEveryUserAsOnMain/measure
+# must fail: TestTheDefaultPlacesEveryUserAsOnMain/jsread
+# must fail: TestTheDefaultPlacesEveryUserAsOnMain/operator-released
+# must fail: TestTheDefaultPlacesEveryUserAsOnMain/operator-prepare
+# must fail: TestTheDefaultPlacesEveryUserAsOnMain/operator-held
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -396,6 +396,7 @@
+ func (a Authorization) render(header []string) string {
+ 	var b strings.Builder
+ 	b.WriteString(a.headerText(header))
++	b.WriteString("accounts {\n  AUTH {\n  }\n}\n")
+ 	b.WriteString("authorization {\n  users: [\n")
+ 	a.writeUsers(&b, "    ")
+ 	block, tail, timeout := a.calloutParts()

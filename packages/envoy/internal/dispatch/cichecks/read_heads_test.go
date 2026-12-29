@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
+// storetest.Main.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
@@ -32,9 +34,12 @@ func seedVersions(t *testing.T, database *store.Store) {
 			('acme/widgets', '2222222222222222222222222222222222222222', 'blob-widgets-two', 4242, '{"CodeQL":57789}',
 				'{"test / test":["go / unit","go / race"]}', '{"go / race":".github/workflows/run-required-jobs.yaml"}', 'Widgets-CI', 7001),
 			('acme/gadgets', '3333333333333333333333333333333333333333', '', null, '{}', '{}', '{}', null, null),
-			('acme/sprockets', '4444444444444444444444444444444444444444', 'blob-sprockets', 99, '{}', '{}', '{}', null, null);
+			('acme/sprockets', '4444444444444444444444444444444444444444', 'blob-sprockets', 99, '{}', '{}', '{}', null, null),
+			('acme/window-app', '5555555555555555555555555555555555555555', 'blob-self', 15368, '{"merge-window":15368}', '{}', '{}', null, null),
+			('acme/bot-rename', '6666666666666666666666666666666666666666', 'blob-self', 15368, '{}', '{"test / test":["merge-bot"]}', '{}', null, null),
+			('acme/bot-workflow', '7777777777777777777777777777777777777777', 'blob-self', 15368, '{}', '{}', '{"merge-bot":".github/workflows/merge.yaml"}', null, null);
 		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
-			select repo, id, commit_sha, nextval('ci_check_map_read_seq') from ci_check_maps where blob_sha in ('blob-widgets-two', '');
+			select repo, id, commit_sha, nextval('ci_check_map_read_seq') from ci_check_maps where blob_sha in ('blob-widgets-two', '', 'blob-self');
 		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
 			values ('acme/sprockets-retired', null, null, nextval('ci_check_map_read_seq'));
 	`); err != nil {
@@ -42,6 +47,13 @@ func seedVersions(t *testing.T, database *store.Store) {
 	}
 }
 
+// Each repository asked for that has a head row reads the version its head row names, keyed by its
+// lower-cased owner/name whatever case the caller wrote, with the Apps, the rename entries in the
+// file's order, the workflows and the status creator the row holds; a repository with versions and
+// no head row, one whose head row names no version, and one with neither, are absent. So is each
+// repository whose version names the window's or the bot's own check, in apps, in a rename or in
+// workflows, which Parse refuses and an importer that did not refuse it stored. A transaction reads
+// the same.
 func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,7 +71,7 @@ func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 		},
 		"acme/gadgets": {Apps: map[string]int64{}, Checks: map[string][]string{}, Workflows: map[string]string{}},
 	}
-	repos := []string{"Acme/Widgets", "acme/gadgets", "acme/sprockets", "acme/sprockets-retired", "acme/absent"}
+	repos := []string{"Acme/Widgets", "acme/gadgets", "acme/sprockets", "acme/sprockets-retired", "acme/absent", "acme/window-app", "acme/bot-rename", "acme/bot-workflow"}
 
 	got, err := ReadHeads(ctx, database.Pool, repos)
 	if err != nil {
@@ -117,6 +129,8 @@ func (q scriptedQuerier) Query(context.Context, string, ...any) (pgx.Rows, error
 	return q.rows, nil
 }
 
+// A read whose statement, scan, decode of a stored map or rows fail answers that failure and no
+// map, and a row that holds only one of a status creator's login and id names no status creator.
 func TestReadHeadsAnswersEachFailureOfItsRead(t *testing.T) {
 	t.Parallel()
 	failed := errors.New("the database failed")
@@ -147,6 +161,8 @@ func TestReadHeadsAnswersEachFailureOfItsRead(t *testing.T) {
 	}
 }
 
+// Stored columns that are empty decode as the empty map, and a column whose JSON is no object of
+// its kind is an error naming the column.
 func TestDecodeReadsEmptyColumnsAsEmptyAndRefusesOnesThatDoNotDecode(t *testing.T) {
 	t.Parallel()
 	got, err := Decode(nil, nil, nil, nil)
@@ -174,6 +190,7 @@ func (q refusingQuerier) Query(context.Context, string, ...any) (pgx.Rows, error
 	return nil, errors.New("refused")
 }
 
+// A read of no repository answers an empty map and sends the database no statement.
 func TestReadHeadsOfNoRepositorySendsNoStatement(t *testing.T) {
 	t.Parallel()
 	got, err := ReadHeads(context.Background(), refusingQuerier{t: t}, nil)

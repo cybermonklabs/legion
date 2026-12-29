@@ -23,6 +23,13 @@ import (
 
 const (
 	Interval = 2 * time.Minute
+	// Lookback is the age past which the index's marker sends a sweep back to read every record
+	// of its hook (indexFresh, backfillIndex), and the age past which a running sweep's cursor
+	// less cursorOverlap makes it warn that it is resuming after a gap (Sweep). It does not bound
+	// the listing: a running sweep lists back to its cursor less cursorOverlap.
+	//
+	// Its value, the longest backoff and three sweep intervals, holds the whole-bucket read to one
+	// sweep in a little over an hour for as long as the back-fills land (indexKey).
 	Lookback = maxBackoff + 3*Interval
 
 	retention       = 72 * time.Hour
@@ -41,6 +48,9 @@ type GitHub interface {
 	Redeliver(ctx context.Context, deliveryID int64) error
 }
 
+// OpenState opens the sweep's KV bucket on conn, through js, creating it on first use with
+// replicas copies, the deployment's ENVOY_NATS_REPLICAS, and raising a bucket found with fewer
+// (bus.EnsureKeyValue), for as long as ctx, the sweep's, lasts.
 func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, replicas int) (bus.KeyValue, error) {
 	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.WebhookRedeliveryBucket, TTL: retention, Storage: nats.FileStorage, Replicas: replicas})
 	if err != nil {
@@ -52,17 +62,32 @@ func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, r
 type Outcome string
 
 const (
-	Redelivered      Outcome = "redelivered"
-	WouldRedeliver   Outcome = "would-redeliver"
-	RequestRefused   Outcome = "request-refused"
-	Waiting          Outcome = "waiting"
-	Expired          Outcome = "expired"
-	Closed           Outcome = "closed"
+	Redelivered Outcome = "redelivered"
+	// WouldRedeliver: a dry run would have requested a redelivery.
+	WouldRedeliver Outcome = "would-redeliver"
+	// RequestRefused: GitHub refused the redelivery request; it is asked again after the backoff.
+	RequestRefused Outcome = "request-refused"
+	// Waiting: the delivery has had a request and its next one is not due yet.
+	Waiting Outcome = "waiting"
+	// Expired: GitHub no longer has the delivery (72 hours since its first failed attempt, or a
+	// 404 to the request); it is never asked for again.
+	Expired Outcome = "expired"
+	// Closed: an earlier sweep settled the delivery (GitHub recorded it OK, or it expired). Its
+	// failed attempt is still listed, and counted, until it is older than the window.
+	Closed Outcome = "closed"
+	// ClaimedElsewhere: another sweeper claimed the delivery first, or holds a claim younger than
+	// claimDeadline: its request to GitHub may still be in flight, and it records GitHub's answer
+	// when it has one.
 	ClaimedElsewhere Outcome = "claimed-elsewhere"
-	Delivered        Outcome = "delivered"
-	RateLimited      Outcome = "rate-limited"
+	// Delivered: GitHub recorded an OK attempt under the delivery's GUID, so it is done whatever
+	// its failures, and its record is closed.
+	Delivered Outcome = "delivered"
+	// RateLimited: GitHub answered the redelivery request over a rate limit. Nothing is counted
+	// against the delivery; it is asked again once the limit has passed.
+	RateLimited Outcome = "rate-limited"
 )
 
+// Outcomes is every outcome, in the order a sweep's summary counts them.
 var Outcomes = []Outcome{
 	Redelivered, WouldRedeliver, RequestRefused, RateLimited, Waiting, Delivered, Expired, Closed,
 	ClaimedElsewhere,
@@ -82,6 +107,7 @@ type Decision struct {
 	Outcome      Outcome
 }
 
+// Report describes one pass over the listing and queue.
 type Report struct {
 	Since              time.Time
 	Listed             int
@@ -198,6 +224,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	s.Logger.Info("webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
 }
 
+// Sweep discovers failures before spending its redelivery budget.
 func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err

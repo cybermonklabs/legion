@@ -159,7 +159,7 @@ func controllerRuleRoutes(routes []apiRoute) []string {
 	var named []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.OAuthAlternative == controllerRule {
+		if route.Caller.alternative() == controllerRule {
 			named = append(named, name)
 		}
 		for _, rule := range route.Authorities {
@@ -281,7 +281,7 @@ func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 	if faults := uncoveredControllerRoutes(routes, writes); len(faults) > 0 {
 		t.Fatalf("the cases do not match the routes that name the controller rule:\n%s", strings.Join(faults, "\n"))
 	}
-	invented := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/projects/{key}/invented", OAuthAlternative: controllerRule}}
+	invented := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/projects/{key}/invented", Caller: callerRule{Kind: callerSettingsOrController}}}
 	stray := controllerSettingsWrite{settingsWrite: settingsWrite{name: "a stray case"}, route: "PUT /api/v2/projects/{key}/stray"}
 	if faults, want := uncoveredControllerRoutes(append(slices.Clone(routes), invented), append(slices.Clone(writes), stray)), []string{
 		"PUT /api/v2/projects/{key}/invented: names the controller rule and has no case",

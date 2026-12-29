@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -31,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -60,6 +63,7 @@ type retroLive struct {
 	liveProof
 	rt               *fake.Runtime
 	built            *built
+	supervisor       *supervisor
 	github           *stepRecordsGitHub
 	links            *linkedDispatch
 	listener         *idleRigListener
@@ -150,8 +154,14 @@ func newRetroLive(t *testing.T) *retroLive {
 	r.seedRoot(r.r4, "D")
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.outboxSweep = time.Second
 	o.githubAPI = r.github.url
+	ready := make(chan *supervisor, 1)
+	o.supervising = func(s *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		ready <- s
+	}
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
+	r.supervisor = testwait.ReceiveWithin(t, retroWait, "the supervisor to be installed", "the proof waits for the real machine's in-flight sends", ready)
 	r.root = r.register(r.tree, r.tree, claim.RoleArchitect)
 	r.note("booted the daemon over the proof's nats-server and its own PostgreSQL, with the Envoy listener beside the stand-ins; registered and readied %s's architect as session %s", r.tree, r.root.session)
 	return r
@@ -306,17 +316,15 @@ func (r *retroLive) backlogThenClosed() {
 	implementer := r.registerTask(c, r.tree, claim.RoleImplementer)
 	implementer.endTurn()
 	file := r.d.claim(implementer.token).SessionFile
+	mark := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "backlog", r.tree, false)
 	r.waitStatus(c, "backlog")
 	r.until("the implementer of "+c+" suspended with its session kept by the park", retroWait, func() bool {
-		held := r.d.claim(implementer.token)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return claimHeldIn(r.d.claim(implementer.token), supervise.StateQueued, nil)
 	})
 	implementer.end()
-	mark := r.markOf(c, claim.RoleImplementer)
-	time.Sleep(liveSettle)
 	r.requireNoRetro(c, mark, "the move to backlog")
-	r.note("read back: %s moved to backlog, its implementer suspended with session %s kept, and no retro task or row over %s", c, implementer.session, liveSettle)
+	r.note("read back: %s moved to backlog, its implementer suspended with session %s kept, and no retro task or row", c, implementer.session)
 	r.person(c, "done", r.tree, false)
 	r.note("a person closed %s: an issue.updated envelope, status done", c)
 	agent, _ := r.retroTask(c, r.tree, mark)
@@ -340,12 +348,11 @@ func (r *retroLive) retroHad() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.mergeOf(c)
 	r.waitPhase(c, phase.Done)
-	time.Sleep(liveSettle)
 	r.requireNoRetro(c, mark, "its merge")
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its merge, want the %d its own retro wrote", c, got, rows)
 	}
-	r.note("read back: %s's retro passed, it closed on its checks after its merge, and over %s no task, row or launch followed", c, liveSettle)
+	r.note("read back: %s's retro passed, it closed on its checks after its merge, and no task, row or launch followed", c)
 }
 
 func (r *retroLive) neverStarted() {
@@ -353,9 +360,8 @@ func (r *retroLive) neverStarted() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
-	time.Sleep(liveSettle)
 	r.requireNoRetro(c, mark, "its close")
-	r.note("read back: %s closed before its first phase, and over %s no retro task, row or launch of its implementer", c, liveSettle)
+	r.note("read back: %s closed before its first phase, and there was no retro task, row or launch of its implementer", c)
 }
 
 func (r *retroLive) parentClosed() {
@@ -398,7 +404,7 @@ func (r *retroLive) closedInRetro() {
 	}
 	for _, call := range r.rt.Calls()[calls:answered] {
 		switch call.Method {
-		case "Suspend", "Release":
+		case "Stop", "Release":
 			if call.Locator.Claim == implementer.token || call.Released.Claim == implementer.token {
 				r.fail("the close stopped the retro's turn: the runtime was asked for a %s of %s before the report", call.Method, implementer.token)
 			}
@@ -414,7 +420,8 @@ func (r *retroLive) closedInRetro() {
 	implementer.endTurn()
 	r.note("read back: the completion was answered 200, and from the close to that answer the runtime was asked for no suspend, release, resume or spawn of %s", implementer.token)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
-	time.Sleep(liveSettle)
+	r.awaitRetroEffects(c)
+	implementer.flushTurnEffects()
 	if got := r.retroTasksSince(c, claim.RoleImplementer, taskMark{}, false); got != 1 {
 		r.fail("%s's implementer was given %d retro tasks, want the one it was working when the close came", c, got)
 	}
@@ -441,13 +448,12 @@ func (r *retroLive) mergedEarly() {
 		r.fail("the retro task of the open issue %s says %q: %s", c, retroClosedClause, firstLine(retro.Message))
 	}
 	r.note("read back: %s's open retro task names report_defect and omits the root architect's role topic", c)
+	mark := r.markOf(c, claim.RoleImplementer)
 	implementer.completeRetroInPhase(4)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
 	r.waitPhase(c, phase.Done)
-	mark := r.markOf(c, claim.RoleImplementer)
-	time.Sleep(liveSettle)
 	r.requireNoRetro(c, mark, "its merge")
-	r.note("read back: the retro passed, %s closed on its checks after its merge, and over %s no retro task followed the close", c, liveSettle)
+	r.note("read back: the retro passed, %s closed on its checks after its merge, and no retro task followed the close", c)
 }
 
 func (r *retroLive) sentBackThenClosed() {
@@ -467,12 +473,11 @@ func (r *retroLive) sentBackThenClosed() {
 	mark := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
-	time.Sleep(liveSettle)
 	r.requireNoRetro(c, mark, "its close")
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its close, want the %d of its own retro", c, got, rows)
 	}
-	r.note("read back: a person closed %s, and over %s no retro task, row or launch followed: a retro row of its run began before the close", c, liveSettle)
+	r.note("read back: a person closed %s, and no retro task, row or launch followed: a retro row of its run began before the close", c)
 }
 
 func (r *retroLive) todoEndsRetro() {
@@ -494,12 +499,11 @@ func (r *retroLive) todoEndsRetro() {
 	marked := r.markOf(c, claim.RoleImplementer)
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
-	time.Sleep(liveSettle)
 	r.requireNoRetro(c, marked, "its second close")
 	if got := len(r.retroRows(c)); got != rows {
 		r.fail("%s has %d retro rows after its second close, want the %d of its first run", c, got, rows)
 	}
-	r.note("read back: closed again before its second run's first phase, %s got no retro task, row or launch over %s", c, liveSettle)
+	r.note("read back: closed again before its second run's first phase, %s got no retro task, row or launch", c)
 }
 
 func (r *retroLive) retroTaskHeldAtClose() {
@@ -532,12 +536,13 @@ func (r *retroLive) retroTaskHeldAtClose() {
 	}
 	implementer.endTurn()
 	r.awaitRetroRow(c, max(before-1, 0), retroRowWant{result: "passed", rating: 4})
-	time.Sleep(liveSettle)
+	r.awaitRetroEffects(c)
+	implementer.flushTurnEffects()
 	if got := r.retroTasksSince(c, claim.RoleImplementer, mark, false); got != 1 {
 		r.fail("%s's implementer was given %d retro tasks after the close, want the one it held", c, got)
 	}
 	r.requireStatusStays(c, "done", mark)
-	r.note("read back: the completion was answered 200, Dispatch's retro row of %s ended passed, rated 4, and no other retro task came over %s", c, liveSettle)
+	r.note("read back: the completion was answered 200, Dispatch's retro row of %s ended passed, rated 4, and no other retro task came", c)
 }
 
 func (r *retroLive) todoDropsHeldTask() {
@@ -575,9 +580,13 @@ func (r *retroLive) todoDropsHeldTask() {
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
 	r.note("a person set %s to backlog and then back to todo under %s, blocked_by %s; read back: its retro row ended stopped; the claim's pending task now %s", c, r.tree, blocker, pending())
 	implementer.endOwnTurn()
-	time.Sleep(liveSettle)
+	r.awaitRetroEffects(c)
+	implementer.flushTurnEffects()
+	if held := r.d.claim(implementer.token).Pending; held != nil && retroTaskText(held.Task, true) {
+		r.fail("%s still holds the ended retro's task %s after the todo", implementer.token, held.ID)
+	}
 	got := r.retroTasksSince(c, claim.RoleImplementer, mark, false)
-	r.note("read back: after its own turn ended, %s's implementer was given %d retro tasks over %s; its pending task %s", c, got, liveSettle, pending())
+	r.note("read back: after its own turn ended, %s's implementer was given %d retro tasks; its pending task %s", c, got, pending())
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
 	if got != 0 {
@@ -611,8 +620,7 @@ func (r *retroLive) rootClosed() {
 	agent, task := r.retroTask(t, t, mark)
 	r.requireR2(t, t, task.Message)
 	r.until("T's architect suspended by the close", retroWait, func() bool {
-		held := r.d.claim(token)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return claimHeldIn(r.d.claim(token), supervise.StateQueued, nil)
 	})
 	r.root.end()
 	r.note("read back: one retro task went to %s; %s's architect is suspended by the close with session file %s kept", agent.token, t, file)
@@ -663,10 +671,11 @@ func (r *retroLive) memberOpenAtRootClose() {
 	if c == "" || agent == nil {
 		r.fail("step 3 left no retro to complete: it got no retro task after the close")
 	}
-	if held := r.d.claim(agent.token); held.State == string(supervise.StateRetired) || held.State == string(supervise.StateSuspended) {
+	held := r.d.claim(agent.token)
+	if claimHeldIn(held, supervise.StateQueued, nil) {
 		r.fail("the root's close stopped the retro's agent of %s: its claim is %s, want it kept while its retro is open", c, held.State)
 	}
-	r.note("read back: %s's retro agent %s stands %s after the root's close", c, agent.token, r.d.claim(agent.token).State)
+	r.note("read back: %s's retro agent %s stands %s after the root's close", c, agent.token, held.State)
 	r.completesRetro(c, agent, taskMark{}, 4)
 }
 
@@ -682,21 +691,31 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 		r.fail("%s holds %d open retros after a close before the todo, want 1", c, open)
 	}
 	before := r.retrosEndedRows(r.tree)
-	time.Sleep(liveSettle)
-	if held := r.d.claim(token); held.State != string(supervise.StateIdle) {
-		r.fail("T's architect %s stands %s before the todo, want idle", token, held.State)
+	r.awaitRetroEffects(r.tree)
+	r.root.flushTurnEffects()
+	r.until("due architect session ends and linger close effects of "+r.tree+" to finish", retroWait, func() bool {
+		var due bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from outbox
+			where issue = $1 and next_at <= now() and (kind = 'linger_close' or
+			(kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'architect')))`, r.tree).Scan(&due); err != nil {
+			r.fail("read due architect session ends and linger close effects of %s: %v", r.tree, err)
+		}
+		return !due
+	})
+	if held, stored := r.d.claim(token), storedClaimState(r.t, r.st.Pool(), token); !claimHeldIn(held, supervise.StateIdle, func() supervise.ClaimState { return stored }) {
+		r.fail("T's architect %s stands %s (inTurn %t), %s in the store, before the todo, want idle", token, held.State, held.InTurn, stored)
 	}
 	r.note("T's architect %s ended its turn and stands idle; read back: %s's retro after its close is the tree's last open one; %d linger_close row(s) with retrosEnded of %s",
 		token, c, before, r.tree)
 	r.backlogThenTodo(c, r.tree, r.links.of(c), true)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
 	r.note("a person labelled %s, set it to backlog and then back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
-	stopped := testwait.Holds(retroWait*3, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateSuspended) })
+	stopped := testwait.Holds(retroWait*3, retroPoll, func() bool { return claimHeldIn(r.d.claim(token), supervise.StateQueued, nil) })
 	held := r.d.claim(token)
 	after := r.retrosEndedRows(r.tree)
-	r.note("read back: after the todo, T's architect stands %s (suspended by %q); %d linger_close row(s) with retrosEnded of %s", held.State, held.SuspendedBy, after, r.tree)
+	r.note("read back: after the todo, T's architect stands %s (suspended); %d linger_close row(s) with retrosEnded of %s", held.State, after, r.tree)
 	if !stopped {
-		r.fail("T's architect %s stands %s after the todo ended its tree's last open retro, want it suspended by the daemon", token, held.State)
+		r.fail("T's architect %s stands %s after the todo ended its tree's last open retro, want it queued", token, held.State)
 	}
 	if after <= before {
 		r.fail("no linger_close row with retrosEnded of %s was queued by the todo (%d before, %d after)", r.tree, before, after)
@@ -740,12 +759,11 @@ func (r *retroLive) wokenRootStops() {
 	r.note("%s's architect %s ended its turn on the finding; read back: %d linger_close row(s) with retrosEnded queued, the first due %s (%s from now), %s after the end it names (%s)",
 		r.r2, token, rows, due.UTC().Format(time.RFC3339), time.Until(due).Round(time.Second), due.Sub(ended).Round(time.Millisecond), endedText)
 	r.passHourAfterRetros(r.r2)
-	r.until(string(token)+" suspended once the hour after its tree's last retro came due", retroWait*3, func() bool {
-		return r.d.claim(token).State == string(supervise.StateSuspended)
+	r.until(string(token)+" queued once the hour after its tree's last retro came due", retroWait*3, func() bool {
+		return claimHeldIn(r.d.claim(token), supervise.StateQueued, nil)
 	})
-	held := r.d.claim(token)
 	woken.end()
-	r.note("read back: the daemon suspended %s (suspended by %s) once that row came due; %s stands %s", token, held.SuspendedBy, r.r2, r.d.state().Issues[r.r2].Phase)
+	r.note("read back: the daemon ended the session of %s (queued) once that row came due; %s stands %s", token, r.r2, r.d.state().Issues[r.r2].Phase)
 }
 
 func (r *retroLive) expiredRootClosed() {
@@ -763,18 +781,28 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	r.note("a person closed %s after its first phase: an issue.updated envelope, status done", root)
 	agent, _ := r.retroTask(root, root, mark)
 	r.until("the architect of "+root+" suspended by the close", retroWait, func() bool {
-		held := r.d.claim(architect.token)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return claimHeldIn(r.d.claim(architect.token), supervise.StateQueued, nil)
 	})
 	architect.end()
 	r.completesRetro(root, agent, mark, 4)
 	token := architect.token
 	endLinger(r.t, r.st.Pool(), root, func(what string, cond func() bool) { r.until(what, retroWait, cond) })
-	r.until(root+"'s architect retired by its linger's end", retroWait*3, func() bool {
-		return r.d.claim(token).State == string(supervise.StateRetired)
+	r.lingerEndRan(root)
+	r.until(root+"'s architect queued by its linger's end", retroWait*3, func() bool {
+		return claimHeldIn(r.d.claim(token), supervise.StateQueued, nil)
 	})
-	time.Sleep(liveSettle)
+	r.until("the due linger close of "+root+" to finish", retroWait, func() bool {
+		var due bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from outbox
+			where issue = $1 and kind = 'linger_close' and next_at <= now())`, root).Scan(&due); err != nil {
+			r.fail("read the due linger close of %s: %v", root, err)
+		}
+		return !due
+	})
 	started, epoch := r.treeCleanup(root)
+	if started {
+		r.fail("%s reserved cleanup with a retro still open", root)
+	}
 	if _, open := r.retrosAfterClose(c); open != 1 {
 		r.fail("%s holds %d open retros after a close after %s's linger end, want 1", c, open, root)
 	}
@@ -812,19 +840,18 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	r.walkTo(root, phase.Implementing)
 	implementer := r.registerTask(root, root, claim.RoleImplementer)
 	implementer.endTurn()
+	mark := r.markOf(root, claim.RoleImplementer)
 	file := r.d.claim(implementer.token).SessionFile
 	r.person(root, status, "", true)
 	r.waitStatus(root, status)
 	r.until("the implementer of "+root+" suspended with its session kept by the park", retroWait, func() bool {
-		held := r.d.claim(implementer.token)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return claimHeldIn(r.d.claim(implementer.token), supervise.StateQueued, nil)
 	})
 	implementer.end()
 	var architectFile string
 	if architect != nil {
 		r.until("the architect of "+root+" suspended with its session kept by the park", retroWait, func() bool {
-			held := r.d.claim(architect.token)
-			return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
+			return claimHeldIn(r.d.claim(architect.token), supervise.StateQueued, nil)
 		})
 		architectFile = r.d.claim(architect.token).SessionFile
 		architect.end()
@@ -832,13 +859,12 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 	epoch := r.lifecycleEpoch(root)
 	if expired {
 		endLinger(r.t, r.st.Pool(), root, func(what string, cond func() bool) { r.until(what, retroWait, cond) })
-		r.until("every claim of "+root+" retired by its linger's end", retroWait*3, func() bool {
-			return r.d.claim(implementer.token).State == string(supervise.StateRetired)
+		r.lingerEndRan(root)
+		r.until("every claim of "+root+" queued by its linger's end", retroWait*3, func() bool {
+			return claimHeldIn(r.d.claim(implementer.token), supervise.StateQueued, nil)
 		})
 		r.note("read back: %s's linger ended early (its linger_close row brought due), and its implementer's claim is retired with its session kept", root)
 	}
-	mark := r.markOf(root, claim.RoleImplementer)
-	time.Sleep(liveSettle)
 	r.requireNoRetro(root, mark, "the move to "+status)
 	r.person(root, "done", "", true)
 	r.note("a person moved %s to %s, then closed it: issue.updated envelopes", root, status)
@@ -877,6 +903,9 @@ type retroAgent struct {
 	boot       string
 	secret     string
 	sh         *shim
+	conn       runtime.Conn
+	machine    *supervise.Machine
+	readerDone chan struct{}
 	n          int
 	writing    sync.Mutex
 	mu         sync.Mutex
@@ -923,11 +952,19 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 	n := r.registrations
 	r.mu.Unlock()
 	a := &retroAgent{r: r, token: token, issue: issue, tree: tree, role: role, session: session, file: "/sessions/" + session + ".jsonl",
-		boot: spec.BootToken, n: n}
+		boot: spec.BootToken, n: n, readerDone: make(chan struct{})}
 	a.sh = dialShim(t, address, spec.BootToken)
 	r.until(string(token)+" with its shim connected", retroWait, func() bool {
-		return r.d.claim(token).State == string(supervise.StateShimConnected)
+		return claimHeldIn(r.d.claim(token), supervise.StateShimConnected, func() supervise.ClaimState {
+			return storedClaimState(r.t, r.st.Pool(), token)
+		})
 	})
+	machine, supervised := r.supervisor.supervisedMachine(token)
+	conn, connected := r.built.conns.Conn(token)
+	if !supervised || !connected {
+		r.fail("the connected shim of %s has no machine or worker connection", token)
+	}
+	a.machine, a.conn = machine, conn
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: spec.BootToken, SessionID: session, OmpSessionFile: a.file, AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
@@ -952,6 +989,7 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 }
 
 func (a *retroAgent) serve() {
+	defer close(a.readerDone)
 	reader := a.sh.lines
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -1184,7 +1222,20 @@ func (a *retroAgent) endOwnTurn() {
 
 func (r *retroLive) waitState(token claim.Token, state supervise.ClaimState) {
 	r.t.Helper()
-	r.until(string(token)+" in state "+string(state), retroWait, func() bool { return r.d.claim(token).State == string(state) })
+	r.until(string(token)+" in state "+string(state), retroWait, func() bool {
+		return claimHeldIn(r.d.claim(token), state, func() supervise.ClaimState { return storedClaimState(r.t, r.st.Pool(), token) })
+	})
+}
+
+func (r *retroLive) lingerEndRan(root string) {
+	r.t.Helper()
+	r.until("the linger_close row of "+root+" run", retroWait*3, func() bool {
+		var left int
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'linger_close'`, root).Scan(&left); err != nil {
+			r.fail("read the linger_close rows of %s: %v", root, err)
+		}
+		return left == 0
+	})
 }
 
 type retroEnvoy struct {
@@ -1317,9 +1368,9 @@ func (r *retroLive) person(key, status, parent string, handed bool) {
 func (r *retroLive) backlogThenTodo(key, parent string, blockers []string, handed bool) {
 	r.t.Helper()
 	r.waitProcessedAny(r.publishIssue(userActor, key, "backlog", parent, blockers, handed))
-	time.Sleep(liveSettle)
+	r.awaitRetroEffects(key)
 	if rows := r.retroRows(key); len(rows) == 0 || rows[len(rows)-1]["started_at"] == nil || rows[len(rows)-1]["ended_at"] != nil {
-		r.fail("%s's retro after its close is not open %s after a person's backlog is taken, want it open until the todo; the rows: %v", key, liveSettle, rows)
+		r.fail("%s's retro after its close is not open after a person's backlog is taken, want it open until the todo; the rows: %v", key, rows)
 	}
 	r.waitProcessedAny(r.publishIssue(userActor, key, "todo", parent, blockers, handed))
 }
@@ -1647,9 +1698,54 @@ func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, s
 	return found, task
 }
 
+func (r *retroLive) awaitRetroEffects(issue string) {
+	r.t.Helper()
+	r.until("the retro's effects for "+issue+" to leave the outbox", retroWait, func() bool {
+		var queued bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select 1 from outbox where issue = $1 and
+			(kind in ('step_record', 'dispatch_status', 'issue_suspend') or
+			(kind = 'supervise' and ((payload->>'op' = 'start' and (payload->>'phase' = 'retro' or payload->>'retroRun' is not null))
+				or (payload->>'op' = 'end_session' and payload->>'role' = 'implementer')
+				or payload->>'op' in ('issue_close', 'tree_close')))))`, issue).Scan(&queued); err != nil {
+			r.fail("read the queued retro effects of %s: %v", issue, err)
+		}
+		return !queued
+	})
+}
+
+func (a *retroAgent) flushTurnEffects() {
+	r := a.r
+	r.t.Helper()
+	listener := r.built.conns.(*stream.Listener)
+	bound := testwait.Bounded(r.t, retroWait, time.Second)
+	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
+	defer cancel()
+	probe := func() bool {
+		if _, err := a.conn.GetState(ctx); err != nil {
+			if !errors.Is(err, stream.ErrClosed) {
+				r.fail("read %s's state to flush its prompts: %v", a.token, err)
+			}
+			testwait.ReceiveWithin(r.t, bound, "the closing shim to finish reading prompts", "a retired claim's connection must close", a.readerDone)
+			return false
+		}
+		return true
+	}
+	if probe() {
+		testwait.ReceiveWithin(r.t, bound, "the shim's queued stream decisions to finish", "the daemon must apply the turn before the second probe", listener.Drain(a.token))
+		done := make(chan struct{})
+		go func() {
+			a.machine.Wait()
+			close(done)
+		}()
+		testwait.ReceiveWithin(r.t, bound, "the machine's sends to finish", "ending a turn can send a pending prompt asynchronously", done)
+		probe()
+	}
+}
+
 func (r *retroLive) requireTaskOnce(issue string, mark taskMark) {
 	r.t.Helper()
-	time.Sleep(liveSettle)
+	r.awaitRetroEffects(issue)
+	r.agents[r.token(issue, claim.RoleImplementer)].flushTurnEffects()
 	r.requireOneRetroTask(issue, mark)
 }
 
@@ -1662,7 +1758,11 @@ func (r *retroLive) requireOneRetroTask(issue string, mark taskMark) {
 
 func (r *retroLive) requireNoRetro(issue string, mark taskMark, cause string) {
 	r.t.Helper()
+	r.awaitRetroEffects(issue)
 	token := r.token(issue, claim.RoleImplementer)
+	if mark.agent != nil {
+		mark.agent.flushTurnEffects()
+	}
 	if got := r.retroTasksSince(issue, claim.RoleImplementer, mark, true); got != 0 {
 		r.fail("the implementer of %s was given %d retro tasks after %s, want none", issue, got, cause)
 	}

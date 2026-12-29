@@ -33,12 +33,7 @@ func eventsRow(t *testing.T) topology.Store {
 
 func rowNamed(t *testing.T, name string) topology.Store {
 	t.Helper()
-	return storeIn(t, topology.Declared(), name)
-}
-
-func storeIn(t *testing.T, stores []topology.Store, name string) topology.Store {
-	t.Helper()
-	for _, store := range stores {
+	for _, store := range topology.Declared() {
 		if store.Name() == name {
 			return store
 		}
@@ -52,6 +47,7 @@ type hub struct {
 	js      nats.JetStreamContext
 	api     reconcile.Requester
 	admin   nats.JetStreamContext
+	modern  jetstream.JetStream
 }
 
 func startHub(t *testing.T) *hub {
@@ -63,7 +59,9 @@ func startHub(t *testing.T) *hub {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return &hub{cluster: cluster, js: js, api: conn, admin: jetStreamOn(t, cluster.URL())}
+	h := &hub{cluster: cluster, js: js, api: conn, admin: jetStreamOn(t, cluster.URL())}
+	h.modern = h.modernAdmin(t)
+	return h
 }
 
 type hubRow struct {
@@ -91,10 +89,9 @@ func onHubs(t *testing.T, lanes int, rows []hubRow) {
 }
 
 type declaredRow struct {
-	name   string
-	store  string
-	stores func(t *testing.T) []topology.Store
-	run    func(t *testing.T, h *hub, stores []topology.Store)
+	name  string
+	store string
+	run   func(t *testing.T, h *hub)
 }
 
 func onDeclaredHubs(t *testing.T, lanes int, rows []declaredRow) {
@@ -118,21 +115,17 @@ func onDeclaredHubs(t *testing.T, lanes int, rows []declaredRow) {
 						unclean = fmt.Sprintf("before the row %q it held %v", row.name, differences)
 						t.Fatalf("before the row the hub holds %v, want the declared topology", differences)
 					}
-					stores := topology.Declared()
-					if row.stores != nil {
-						stores = row.stores(t)
-					}
-					if row.store != "" {
-						unclean = fmt.Sprintf("the row %q did not put %s back as declared", row.name, row.store)
-						t.Cleanup(func() {
+					unclean = fmt.Sprintf("the row %q did not leave the hub as declared", row.name)
+					t.Cleanup(func() {
+						if row.store != "" {
 							h.put(t, rowNamed(t, row.store))
-							unclean = ""
-						})
-						if row.stores != nil {
-							h.put(t, storeIn(t, stores, row.store))
 						}
-					}
-					row.run(t, &h, stores)
+						if differences := h.check(t, topology.Declared()); len(differences) > 0 {
+							t.Fatalf("after the row the hub holds %v, want the declared topology", differences)
+						}
+						unclean = ""
+					})
+					row.run(t, &h)
 				})
 			}
 		})
@@ -158,11 +151,9 @@ func shuffled[R any](t *testing.T, rows []R) []R {
 func (h *hub) clear(t *testing.T) {
 	t.Helper()
 	h.cluster.AwaitMetaApplied(t)
-	names := h.streamNames(t)
-	for _, name := range names {
+	for _, name := range h.streamNames(t) {
 		h.deleteStream(t, name)
 	}
-	h.cluster.AwaitMetaApplied(t)
 	if left := h.streamNames(t); len(left) > 0 {
 		t.Fatalf("after the clear the hub holds the streams %v, want none", left)
 	}
@@ -170,18 +161,12 @@ func (h *hub) clear(t *testing.T) {
 
 func (h *hub) deleteStream(t *testing.T, name string) {
 	t.Helper()
-	sends := 0
-	err := testnats.AwaitReply(t, "delete stream "+name, func(wait time.Duration) error {
-		sends++
-		return h.admin.DeleteStream(name, nats.MaxWait(wait))
-	})
-	if sends > 1 && errors.Is(err, nats.ErrStreamNotFound) {
-		testwait.Until(t, "stream "+name+" to be removed after an unanswered delete", func() ([]string, bool) {
-			left := h.streamNames(t)
-			return left, !slices.Contains(left, name)
-		})
-	} else if err != nil {
+	if err := h.admin.DeleteStream(name, nats.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("delete stream %s: %v", name, err)
+	}
+	h.cluster.AwaitMetaApplied(t)
+	if slices.Contains(h.streamNames(t), name) {
+		t.Fatalf("after its delete was answered and applied on every member the hub still lists stream %s", name)
 	}
 }
 
@@ -193,7 +178,6 @@ func (h *hub) put(t *testing.T, store topology.Store) {
 			t.Fatalf("apply %s: %v", store.Name(), err)
 		}
 		h.deleteStream(t, store.Name())
-		h.cluster.AwaitMetaApplied(t)
 		if _, err := h.apply(t, stores); err != nil {
 			t.Fatalf("make %s again: %v", store.Name(), err)
 		}
@@ -221,7 +205,7 @@ func refusedAlone(err error) bool {
 
 func (h *hub) streamNames(t *testing.T) []string {
 	t.Helper()
-	lister := h.modernAdmin(t).StreamNames(testwait.Context(t))
+	lister := h.modern.StreamNames(testwait.Context(t))
 	var names []string
 	for name := range lister.Name() {
 		names = append(names, name)
@@ -425,6 +409,8 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 	}
 }
 
+// A second apply on a hub the first made sends no create, update or delete, and returns no change:
+// every declared zero and the server's default for it compare equal.
 func TestASecondApplySendsNoRequest(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -673,6 +659,21 @@ const (
 	forgedMetadataField = `metadata."envoy.test\nforged"`
 )
 
+// Each field Check compares, changed alone after an apply, is the one difference Check returns,
+// naming its store and field, and Check sends no write. A change of the server's own metadata is
+// none; a deleted store is named missing; a store just made differs in nothing. ClickHouse's
+// durable declares no replica count and follows its stream's three copies, so the durable at one
+// copy differs in its replicas alone.
+// No row of the table declares a stream's or a consumer's metadata, so the rows of a declared
+// metadata key, held at another value or lacked, apply and check the table with the CI events
+// stream declaring one (withStreamMetadata) or ClickHouse's durable declaring one
+// (withDurableMetadata).
+// A metadata key no row declares whose name holds a newline is one difference too, and the line
+// that names it shows the name escaped, on one line.
+// A consumer of another kind than the declared pull durable also holds a key the declared durable
+// holds at its default, which Check names beside the field: a consumer that is not durable carries
+// an inactive threshold, past which the server deletes it, and a push consumer no waiting-request
+// limit, which the server gives a pull consumer alone.
 func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	t.Parallel()
 	const (
@@ -705,7 +706,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"max deliver", durableUpdated(func(c *nats.ConsumerConfig) { c.MaxDeliver = 5 }), events, durable, "max_deliver", true},
 		{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), events, durable, "num_replicas", true},
 		{"consumer storage", durableRemade(func(c *nats.ConsumerConfig) { c.MemoryStorage = true }), events, durable, "mem_storage", true},
-		{"the server's own metadata", updated(events, func(c *nats.StreamConfig) { c.Metadata["_nats.envoy.test"] = "set" }), events, "", "", false},
+		{"the server's own metadata", updated(events, func(c *nats.StreamConfig) { c.Metadata["_nats.envoy.test"] = "set" }), "", "", "", false},
 		{"a deleted store", func(t *testing.T, h *hub) {
 			if err := h.admin.DeleteStream(tasks); err != nil {
 				t.Fatalf("delete stream %s: %v", tasks, err)
@@ -716,10 +717,10 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	}
 	var cases []declaredRow
 	for _, row := range rows {
-		cases = append(cases, declaredRow{name: row.name, store: row.stream, run: func(t *testing.T, h *hub, stores []topology.Store) { checkChanged(t, h, row, stores) }})
+		cases = append(cases, declaredRow{name: row.name, store: row.stream, run: func(t *testing.T, h *hub) { checkChanged(t, h, row, topology.Declared()) }})
 	}
-	cases = append(cases, declaredRow{name: "an undeclared metadata key whose name holds a newline", store: events, run: func(t *testing.T, h *hub, stores []topology.Store) {
-		got := checkChanged(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(events, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), events, "", "metadata." + forgedMetadataKey, true}, stores)
+	cases = append(cases, declaredRow{name: "an undeclared metadata key whose name holds a newline", store: events, run: func(t *testing.T, h *hub) {
+		got := checkChanged(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(events, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), events, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
 		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
 			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
 		}
@@ -733,9 +734,10 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{checkRow{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
 		{checkRow{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
 	} {
-		cases = append(cases, declaredRow{name: row.name, store: events, stores: func(t *testing.T) []topology.Store {
-			return declaredWith(t, events, row.declare)
-		}, run: func(t *testing.T, h *hub, stores []topology.Store) { checkChanged(t, h, row.checkRow, stores) }})
+		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub) {
+			h.put(t, row.declare(eventsRow(t)))
+			checkChanged(t, h, row.checkRow, declaredWith(t, events, row.declare))
+		}})
 	}
 	for _, row := range []struct {
 		name   string
@@ -749,10 +751,10 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 			c.DeliverSubject, c.MaxWaiting, c.MaxRequestBatch, c.MaxRequestExpires = "envoy-test.deliver", 0, 0, 0
 		}, []string{"deliver_subject", "max_waiting"}},
 	} {
-		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub, stores []topology.Store) {
+		cases = append(cases, declaredRow{name: row.name, store: events, run: func(t *testing.T, h *hub) {
 			durableRemade(row.change)(t, h)
 			watch := h.watchWrites(t)
-			differences := h.check(t, stores)
+			differences := h.check(t, topology.Declared())
 			watch.requireNone(t, "Check")
 			want := make([]changeKey, len(row.fields))
 			for i, field := range row.fields {
@@ -766,6 +768,13 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	onDeclaredHubs(t, 4, cases)
 }
 
+// A drift of a field the table leaves at its default, through which a CI event can be lost or
+// reach ClickHouse without its body, is a difference Check names, alone and with no write:
+// per-message TTLs on the CI events stream, which let a publisher's Nats-TTL header expire an
+// event before ClickHouse has read it; no publish acknowledgement, so a publisher sees neither the
+// stored sequence nor a full stream's refusal; an inactive threshold on ClickHouse's durable, past
+// which nats-server deletes the durable and ClickHouse reads nothing more from it; and headers only
+// on the durable, which delivers each event without its body.
 func TestCheckNamesADriftThroughWhichACIEventIsLostOrReadWithoutItsBody(t *testing.T) {
 	t.Parallel()
 	const (
@@ -780,15 +789,13 @@ func TestCheckNamesADriftThroughWhichACIEventIsLostOrReadWithoutItsBody(t *testi
 	}
 	var cases []hubRow
 	for _, row := range rows {
-		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) { runCheckRow(t, h, row, []topology.Store{eventsRow(t)}) }})
+		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
+			stores := []topology.Store{eventsRow(t)}
+			h.applied(t, stores)
+			checkChanged(t, h, row, stores)
+		}})
 	}
 	onHubs(t, 1, cases)
-}
-
-func runCheckRow(t *testing.T, h *hub, row checkRow, stores []topology.Store) reconcile.Difference {
-	t.Helper()
-	h.applied(t, stores)
-	return checkChanged(t, h, row, stores)
 }
 
 func checkChanged(t *testing.T, h *hub, row checkRow, stores []topology.Store) reconcile.Difference {
@@ -854,7 +861,7 @@ func (h *hub) measureMirror(t *testing.T, messages int) {
 func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 	t.Parallel()
 	measure := topology.MeasureStream
-	var cases []hubRow
+	var cases []declaredRow
 	for _, row := range []struct {
 		name, field string
 		plant       func(t *testing.T, h *hub)
@@ -862,7 +869,10 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 		{"a source", "sources", updated(measure, func(c *nats.StreamConfig) {
 			c.Sources = []*nats.StreamSource{{Name: "KV_legion_tasks"}}
 		})},
-		{"a mirror", "mirror", func(t *testing.T, h *hub) { h.measureMirror(t, 3) }},
+		{"a mirror", "mirror", func(t *testing.T, h *hub) {
+			h.measureMirror(t, 3)
+			t.Cleanup(func() { h.deleteStream(t, measureOrigin.Name) })
+		}},
 		{"a republish", "republish", updated(measure, func(c *nats.StreamConfig) {
 			c.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
 		})},
@@ -870,8 +880,7 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 			c.SubjectTransform = &nats.SubjectTransformConfig{Source: "envoy-measure.>", Destination: "envoy-measure.moved.>"}
 		})},
 	} {
-		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
-			h.applied(t, topology.Declared())
+		cases = append(cases, declaredRow{name: row.name, store: measure, run: func(t *testing.T, h *hub) {
 			row.plant(t, h)
 			watch := h.watchWrites(t)
 			differences := h.check(t, topology.Declared())
@@ -883,7 +892,7 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 			}
 		}})
 	}
-	onHubs(t, 2, cases)
+	onDeclaredHubs(t, 2, cases)
 }
 
 func withStream(row topology.Store, change func(*nats.StreamConfig)) topology.Store {
@@ -1048,6 +1057,11 @@ func differenceKeys(differences []reconcile.Difference) []changeKey {
 	return keys
 }
 
+// Apply moves each state the admin makes toward the row's declared values: it makes a missing
+// durable alone, updates an existing durable in place, keeping its creation time, sets a durable's
+// declared metadata key that the hub holds at another value, raises a byte limit, removes a planted
+// source, republish or mirror, the last in place with every message the mirror copied, and restores
+// the declared subjects, returning one change for each field it set; Check then returns nothing.
 func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1192,6 +1206,16 @@ func appliedThen(change func(*testing.T, *hub)) func(*testing.T, *hub, []topolog
 	}
 }
 
+// Each key no row declares that the hub holds at another value than nats-server gives a create
+// that omits it is a difference Check names, and Apply moves each such key back to that default,
+// one change for each, after which Check names nothing: a stream's atomic and batched publish and a
+// durable's pinned-client priority policy with its groups and pinned TTL, which nats.go's legacy
+// configuration types have no field for; no publish acknowledgement on the CI events stream;
+// ClickHouse's durable's inactive threshold and headers only; and a metadata key of the CI events
+// stream whose name holds a newline, which the line of Apply's change shows escaped, on one line.
+// nats-server v2.15.1 turns a stream's per-message TTLs on in place but never off
+// (configUpdateCheckLocked, server/stream.go:2607-2609), so Apply refuses that key with the
+// server's reason, sends nothing, and Check still names it.
 func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1334,6 +1358,11 @@ func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 	h.settle(t, []topology.Store{row})
 }
 
+// Check compares every key of an existing durable, ClickHouse's, with its row. Apply reconciles a
+// differing ack wait, a lower limit of deliveries not yet acknowledged than the row's, which it
+// raises, and each setting no row declares in place, moving each back to the row's value or the
+// server's default and keeping the consumer's creation time and every other setting, and Check
+// then reports no difference.
 func TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1436,6 +1465,9 @@ func (u *deleteBeforeUpdate) RequestWithContext(ctx context.Context, subject str
 
 const consumerDoesNotExist = 10149
 
+// A consumer update never recreates a durable that vanishes at the read/update boundary: Apply
+// returns the vanished-consumer error and no change, the stream holds no consumer, and Check then
+// names the durable missing.
 func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1469,6 +1501,9 @@ func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	}
 }
 
+// Topology must leave an existing ENVOY_CI_REVISIONS stream alone. Apply makes the declared
+// stores beside it. Check reports no difference, and a second apply sends no writes. The old
+// stream keeps its configuration, messages and durable.
 func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	t.Parallel()
 	const stored = 3

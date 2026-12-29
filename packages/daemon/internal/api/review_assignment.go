@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -44,9 +44,9 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	case req.PullRequest < 1:
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PULL_REQUEST", "pullRequest must be the number of the pull request the reviewer reviews")
 		return
-	case !reviewround.IsHead(req.Head):
+	case !commitid.Valid(req.Head):
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_HEAD", fmt.Sprintf(
-			"head %q is no full commit ID: name the pull request's head as GitHub spells it, 40 lower-case hexadecimal characters; nothing was recorded", req.Head))
+			"head %q is no full commit ID: name the pull request's head as GitHub spells it, %s; nothing was recorded", req.Head, commitid.Words))
 		return
 	}
 	grant, issue, treeRun, ok := s.assigningArchitect(w, r, req.GrantID, req.Issue)
@@ -143,7 +143,7 @@ func (s *server) retryFailedReviewer(r *http.Request, issue string, architect cl
 		return ""
 	}
 	ctx, decided := s.decision(r, token)
-	err = m.ForgetLaunchFailures(ctx, string(architect))
+	_, err = m.PrepareAskedRetry(ctx, supervise.Asker(architect), false)
 	decided()
 	if err != nil {
 		s.logRequestFailure(r, err, "api: empty the failed launches of the reviewer an assignment retries", "claim", token)

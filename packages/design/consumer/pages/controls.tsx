@@ -14,6 +14,7 @@ import {
   RadioGroup,
   Switch,
   Textarea,
+  TextButton,
   Tooltip,
   TooltipsOff,
 } from "@legion/design/ui";
@@ -25,6 +26,9 @@ const ICON_ROWS = [
   ["icons", ICON_NAMES.slice(0, 4)],
   ["icons-more", ICON_NAMES.slice(4)],
 ] as const;
+
+const LONG_CHOICE =
+  "release:read_every_build_of_the_shared_pipeline_and_each_of_its_records:with_the_artifacts_and_the_reports_each_of_them_kept";
 
 function Section({ heading, children }: { heading: string; children: ReactNode }) {
   const id = useId();
@@ -67,6 +71,20 @@ export function Page() {
           </Button>
         </div>
       </Section>
+      <Section heading="Text buttons">
+        <div className="flex w-64 flex-col gap-4">
+          <div className={CONTROL_ROW}>
+            <TextButton onClick={press}>
+              Nightly release pipeline on the shared build cluster
+            </TextButton>
+            <Button onClick={press}>Revoke</Button>
+          </div>
+          <div className={CONTROL_ROW}>
+            <TextButton onClick={press}>Laptop</TextButton>
+            <Button onClick={press}>Rename</Button>
+          </div>
+        </div>
+      </Section>
       <Section heading="Icons">
         <div className="flex flex-col gap-4">
           {ICON_ROWS.map(([row, names]) => (
@@ -102,6 +120,15 @@ export function Page() {
           <Radio label="Low" value="low" />
           <Radio label="High" value="high" />
         </RadioGroup>
+      </Section>
+      <Section heading="Long choices">
+        <div className="flex flex-col items-start gap-2">
+          <Checkbox label={LONG_CHOICE} />
+          <Switch label={LONG_CHOICE} />
+          <RadioGroup label="Scope">
+            <Radio label={LONG_CHOICE} value="records" />
+          </RadioGroup>
+        </div>
       </Section>
       <Section heading="Disclosure">
         <div className={CONTROL_ROW} data-row="disclosure">

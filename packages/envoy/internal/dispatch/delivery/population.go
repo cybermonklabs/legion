@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -28,6 +29,11 @@ var fixTitle = regexp.MustCompile(`(?i)^(fix|revert|hotfix)\b`)
 
 var revertTitle = regexp.MustCompile(`(?i)^revert\b`)
 
+// IsPopulationPR reports whether pr belongs to LEGION-294's population: pr.Repo is not one of
+// settings.ExcludedRepos, pr.Author is one of settings.PopulationAuthors (exact string match --
+// the caller is responsible for passing author strings in GitHub's own form, [bot] suffix
+// included where GitHub adds one, matching settings.PopulationAuthors entries exactly), and pr is
+// not a task PR per IsTaskPR for the configured deploy repo.
 func IsPopulationPR(pr RawPullRequest, settings DeliverySettings) (bool, error) {
 	for _, excluded := range settings.ExcludedRepos {
 		if pr.Repo == excluded {
@@ -53,6 +59,8 @@ func IsPopulationPR(pr RawPullRequest, settings DeliverySettings) (bool, error) 
 	return !isTask, nil
 }
 
+var errUnclassifiedPullRequest = errors.New("has neither task nor non-task label")
+
 func IsTaskPR(repo string, number int, labels []string, settings DeliverySettings) (bool, error) {
 	if !strings.EqualFold(repo, settings.DeployRepo) {
 		return false, nil
@@ -76,7 +84,7 @@ func IsTaskPR(repo string, number int, labels []string, settings DeliverySetting
 		return false, nil
 	}
 
-	return false, fmt.Errorf("delivery: unclassified pull request %s#%d has neither task nor non-task label", repo, number)
+	return false, fmt.Errorf("delivery: unclassified pull request %s#%d %w", repo, number, errUnclassifiedPullRequest)
 }
 
 func IsRework(title string) bool {

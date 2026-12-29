@@ -561,7 +561,7 @@ bun -e '
   const [, apiPath, rolesPath, ...words] = process.argv;
   const [api, roles] = await Promise.all([import(apiPath), import(rolesPath)]);
   const register = api.LegionGateRegisterRequest.shape.step;
-  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps, watchedWorkflows: [] }).success;
+  const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps }).success;
   console.log(`DESIGN_GATE_STEPS=${roles.DESIGN_GATE_STEPS.join(",")}`);
   for (const word of words) {
     console.log(`register_${word}=${register.safeParse(word).success}`);

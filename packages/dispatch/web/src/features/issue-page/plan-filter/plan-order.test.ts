@@ -14,6 +14,7 @@ const NOW = Date.parse("2026-11-24T19:00:00Z");
 const HOUR = 3_600_000;
 const OPTIONS = { now: NOW, ticks: 12, timeZone: "America/Los_Angeles" };
 
+/** Task nodes go through the same adapter as the view. Chart cases give each block 60 minutes. */
 function taskOrder(tasks: readonly TreeNode[], estimated = false): readonly GanttEntry[] {
   const plan = artifact("artifact-plan", PLAN);
   const blocks: ArtifactBlock[] = estimated

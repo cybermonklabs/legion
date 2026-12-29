@@ -11,14 +11,19 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// DispatchCIDurable is the provisioned durable on the dedicated copy stream. The combined
+// notification-stream fixture uses the same broker durable name on its own stream.
 const DispatchCIDurable = "dispatch-ci"
 
+// DispatchCICopiesPosition is the dedicated copy intake's database position key and hold suffix.
+// It differs from the combined intake's key so both versions can run during a rollout.
 const DispatchCICopiesPosition = "dispatch-ci-copies"
 
-const DispatchCINotificationsDurable = "dispatch-ci-notifications"
+const DispatchCINotificationsDurable = cievidence.NotificationsDurable
 
 func DispatchCIDurableConfig() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
@@ -75,6 +80,7 @@ func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) 
 	return fmt.Errorf("bus: create %s's %s: %w", Stream, want.Durable, response.Error)
 }
 
+// UpdateCIDurable updates an existing notification consumer without recreating it.
 func (c *Client) UpdateCIDurable(ctx context.Context, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	return c.JS().UpdateConsumer(Stream, &config, nats.Context(ctx))
 }

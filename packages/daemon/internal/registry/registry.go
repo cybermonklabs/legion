@@ -46,6 +46,7 @@ func Path(env func(string) string, home string) string {
 	return filepath.Join(stateHome, "legion", FileName)
 }
 
+// UserPath is the current user's registry path.
 func UserPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -127,6 +128,7 @@ func Claim(path string, entry Entry) (Entry, bool, error) {
 	return held, mine, nil
 }
 
+// RemoveIf removes only the process incarnation in want, preserving any replacement.
 func RemoveIf(path string, want Entry) error {
 	return withLock(path, func() error {
 		entries, err := Read(path)
@@ -143,6 +145,7 @@ func RemoveIf(path string, want Entry) error {
 	})
 }
 
+// ProcessStart identifies a process by its kernel-recorded start.
 func ProcessStart(pid int) (string, error) {
 	start, _, err := readProcessStart(pid)
 	return start, err
@@ -160,6 +163,7 @@ func readProcessStart(pid int) (string, bool, error) {
 	return readKernelProcessStart(pid)
 }
 
+// Alive reports whether the process still matches the identity in the entry.
 func Alive(entry Entry) bool {
 	pid := entry.PID
 	if pid <= 0 {

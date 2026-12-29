@@ -13,11 +13,17 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
 
 const ciPurgeWait = 10 * time.Second
 
+// CIPurgeOperator is the connection `envoy-dispatch ci-purge` makes as the deployment's operator,
+// the BROKER_NATS_SERVICES entry of kind operator, under a writer hold: the held operator's grant
+// (natsgrant.Operator of held) can read the CI copy stream's info, dispatch-ci's info, and the
+// stream's stored messages, and can purge the copy stream. Outside a hold the operator can read
+// only the two info endpoints. Dispatch's own user cannot purge the stream.
 type CIPurgeOperator struct {
 	conn    *nats.Conn
 	js      nats.JetStreamContext
@@ -30,7 +36,7 @@ func ConnectCIPurgeOperator(urls []string, token, inboxPrefix string) (*CIPurgeO
 		return nil, errors.New("NATS URLs, the operator's token and the operator's inbox prefix are required")
 	}
 	refused, refuse := context.WithCancelCause(context.Background())
-	conn, err := nats.Connect(strings.Join(urls, ","),
+	conn, err := natsconn.Connect(strings.Join(urls, ","),
 		nats.UserInfo(natscred.ServiceUser, token), nats.CustomInboxPrefix(inboxPrefix),
 		nats.Name("envoy-dispatch-ci-purge"), nats.NoReconnect(), nats.Timeout(5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
@@ -87,6 +93,11 @@ type CIPurgePlan struct {
 	Gap             *CIPurgeGap
 }
 
+// InspectCIPurge reads the CI copy stream and dispatch-ci, and plans one gap from the first stored
+// copy above the consumer's acknowledgement floor to the purge's last sequence. Every such copy
+// counts as possibly unread because NATS reports no IDs of messages acknowledged out of order.
+// It sends one stored-message get regardless of backlog. A cutoff of zero asks for every copy
+// present at the stream's read.
 func (o *CIPurgeOperator) InspectCIPurge(ctx context.Context, cutoff uint64) (CIPurgePlan, error) {
 	stream, err := o.streamInfo(ctx)
 	if err != nil {
@@ -202,6 +213,7 @@ func (o *CIPurgeOperator) nextCIPurgeMessage(ctx context.Context, seq uint64) (c
 	return *response.Message, true, nil
 }
 
+// PurgeCIThrough deletes only CI copies below the inspected exclusive cutoff.
 func (o *CIPurgeOperator) PurgeCIThrough(ctx context.Context, cutoff uint64) error {
 	purgeCtx, cancel := o.request(ctx)
 	defer cancel()

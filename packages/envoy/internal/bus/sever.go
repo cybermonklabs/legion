@@ -129,6 +129,8 @@ type severableConn struct {
 	net.Conn
 	socket net.Conn
 
+	// first is read only by Read, which nats.go calls from one goroutine at a time; info is
+	// written once, from first, and read by a HubGate.
 	first firstLine
 	info  atomic.Pointer[serverINFO]
 

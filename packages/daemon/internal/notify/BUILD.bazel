@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "notify",
-    srcs = ["notify.go"],
+    srcs = [
+        "notify.go",
+        "role_answer.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/notify",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -24,6 +27,7 @@ go_test(
         "notify_test.go",
         "publish_answers_test.go",
         "publish_request_test.go",
+        "role_answer_test.go",
         "role_holder_test.go",
         "session_test.go",
         "transport_test.go",
@@ -37,6 +41,19 @@ go_test(
         "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/publish/200-holder.json",
+        "testdata/publish/403-reserved-key.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
     ],
 )
 

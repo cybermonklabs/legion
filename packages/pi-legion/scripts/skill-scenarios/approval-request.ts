@@ -7,6 +7,7 @@ import type { HeldDocument, RunMemory } from "./replay-memory";
 import { goQuote, isJson, type Json, text } from "./replay-values";
 import { Answer, actorOf, refusal, refuseClosed } from "./write-route";
 
+/** Older Dispatch captures omit the review kind because they only record person reviews. */
 function isPersonReview(approval: Json | undefined): approval is Json {
   return approval !== undefined && (approval.kind === "person" || approval.kind === undefined);
 }

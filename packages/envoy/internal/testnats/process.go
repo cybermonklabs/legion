@@ -100,7 +100,7 @@ func helperTimeoutArg(t testing.TB) string {
 }
 
 func cleanupBound(t testing.TB) waitEnd {
-	share := testwait.CleanupShare
+	share := testwait.CleanupShare()
 	if timed, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
 		if deadline, bounded := timed.Deadline(); bounded {
 			remaining := time.Until(deadline)
@@ -362,7 +362,7 @@ func ServeHub() error {
 	if err != nil {
 		return fmt.Errorf("the hub's address %q: %w", address, err)
 	}
-	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host, nil)
+	opts, err := serverOptions(filepath.Join(dir, "nats.conf"), []string{"-js"}, filepath.Join(dir, "store"), host)
 	if err != nil {
 		return fmt.Errorf("read the hub's configuration: %w", err)
 	}

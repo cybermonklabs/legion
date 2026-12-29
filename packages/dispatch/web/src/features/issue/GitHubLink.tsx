@@ -41,6 +41,10 @@ interface WorkflowRun {
 
 const pageSize = 100;
 
+// The GitHub proxy answers a head's lists from Dispatch's stored CI record or from GitHub, and says
+// which in this header. A read whose answers came from both is read again with every request
+// pinned to GitHub by the same header, since the two sources may list the head at different
+// moments.
 const SOURCE_HEADER = "X-Dispatch-Source";
 const GITHUB_SOURCE = "github";
 

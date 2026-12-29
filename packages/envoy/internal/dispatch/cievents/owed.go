@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// MarkOwed marks owed, in tx, the check states of every issue that holds an open pull request at a
+// head of applied whose served facts changed (check_states_owe_commit), each head once and all in
+// one statement, so the settler reads the record again once tx commits, and reads it committed. A
+// head whose facts did not change marks nothing. Where applied changed the CI lane itself (Lane),
+// which decides whether any head reads whole, it marks every issue that holds an open pull request
+// (MarkOpenHeadsOwed) as well.
 func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 	type head struct{ repo, sha string }
 	seen := make(map[head]bool, len(applied))
@@ -60,22 +66,30 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
+// MarkOpenHeadsOwed marks owed the check states of every issue that holds an open pull request,
+// attributed (its head row's issue) or linked (a link of the issue names it, in any case of its
+// repository's name, matched by refs.PullRequestURLPattern), once each, in one statement. The
+// pattern costs far more than the comparison of a link with a head's own URL, so it judges only the
+// links that comparison leaves: in a plain condition Postgres may judge every link. It runs where
+// the record's answer at every head may change with no fact of a head. A bind is such a place: the
+// holder before may have acknowledged a settlement with no mark, as a build before these marks
+// does. Its cost is one settle of each such issue; a settle that finds a state unchanged publishes
+// nothing.
 func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 	if _, err := q.Exec(ctx, `
+		with named as materialized (
+		  select l.issue_key, l.url
+		  from pull_request_heads h
+		  cross join lateral unnest(check_states_repo_spellings(h.repo)) spelling(repo)
+		  join issue_external_links l on lower(l.url) = 'https://github.com/' || spelling.repo || '/pull/' || h.number
+		  where h.state = 'open' and split_part(spelling.repo, '/', 2) not in ('.', '..')
+		)
 		select check_states_owe(owed.issue_key)
 		from (
 		  select h.issue_key from pull_request_heads h
 		  where h.state = 'open' and h.issue_key is not null
 		  union
-		  select l.issue_key
-		  from (
-		    select issue_key, regexp_match(url, '`+refs.PullRequestURLPattern+`') as part
-		    from issue_external_links
-		  ) l
-		  join pull_request_heads h
-		    on lower(h.repo) = any(check_states_repo_spellings(lower(l.part[1] || '/' || l.part[2])))
-		   and h.number = l.part[3]::integer and h.state = 'open'
-		  where l.part is not null and l.part[2] not in ('.', '..')
+		  select n.issue_key from named n where n.url ~ '`+refs.PullRequestURLPattern+`'
 		) owed
 		order by owed.issue_key`); err != nil {
 		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)

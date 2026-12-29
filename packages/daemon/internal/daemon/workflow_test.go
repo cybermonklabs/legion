@@ -69,17 +69,15 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 				for each, composer := range composers {
 					texts[each] = composedText(t, composer, role)
 				}
-				if texts[prompts.ReviewApprove] == texts[prompts.ReviewComment] {
-					t.Fatalf("the %s's compositions for approve and comment are the same, so this test cannot tell which one boot composed", role)
+				if role == claim.RoleReviewer && texts[prompts.ReviewApprove] != texts[prompts.ReviewComment] {
+					t.Fatal("the reviewer’s startup prompt contains mode-specific guidance")
 				}
-				booted, matched := composedText(t, p.prompts, role), "neither review"
-				for each, text := range texts {
-					if booted == text {
-						matched = string(each)
-					}
+				want := texts[review]
+				if want == "" {
+					t.Fatalf("the %s's composition for %q is empty", role, review)
 				}
-				if matched != string(review) {
-					t.Errorf("the %s's prompt boot composed is the composition for %s, want %q", role, matched, review)
+				if got := composedText(t, p.prompts, role); got != want {
+					t.Errorf("the %s's prompt at boot does not match its composition for %q", role, review)
 				}
 			}
 		})
@@ -171,7 +169,7 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 		Projects:   map[string]config.Project{"demo": {}},
 		GitHubApps: apps,
 	}
-	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
+	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil, func() {})
 	return err
 }
 

@@ -33,17 +33,32 @@ import {
   planOrder,
 } from "./plan-order";
 
+/**
+ * The Gantt chart's rows and layout (check v-gantt): rows made by the two
+ * adapters (`planTaskRows`, `issueRows`) and laid out by `planOrder` and `planChart`, with a fixed
+ * clock and the reader's zone America/Los_Angeles, and 12 ticks allowed unless a case says
+ * otherwise.
+ *
+ * A case written once for both adapters (`Sketch`) is drawn from issue rows, whose start and
+ * estimate the caller gives by key and whose end is the issue's close, and from plan tasks, whose
+ * start and end come from Legion's step records: a running record for a start with no end, and a
+ * passed merge record for an end. Both must draw the same shapes for the same times.
+ */
+
 const ZONE = "America/Los_Angeles";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+/** The clock of the cases on 2026-11-24: 19:00 UTC, 11:00 in Los Angeles. */
 const NOW = Date.parse("2026-11-24T19:00:00Z");
 
+/** `hhmm` on 2026-11-24 UTC as the server writes an instant. */
 function clock(hhmm: string): string {
   return `2026-11-24T${hhmm}:00Z`;
 }
 
+/** `hhmm` on 2026-11-24 UTC as the chart's times read here (`iso`). */
 function t(hhmm: string): string {
   return `2026-11-24T${hhmm}:00.000Z`;
 }
@@ -56,6 +71,8 @@ const PLAN_SLUG = "plan-md";
 const SPEC_DOCUMENT = artifact("artifact-spec", "spec", true);
 const PLAN_DOCUMENT = artifact("artifact-plan", PLAN_SLUG);
 
+/** The issue's read: its spec and its plan, the plan named as its plan document, open unless
+ *  `closedAt` is given. */
 function theIssue(closedAt: string | null = null): IssueDetails {
   return {
     ...issueDetails(),
@@ -65,6 +82,7 @@ function theIssue(closedAt: string | null = null): IssueDetails {
   };
 }
 
+/** One task as the Plan view builds it: its block node id, words and needs chips. */
 function task(blockId: string, extra: Partial<TreeNode> = {}): TreeNode {
   return node({
     id: blockNodeId(PLAN_SLUG, blockId),
@@ -74,6 +92,7 @@ function task(blockId: string, extra: Partial<TreeNode> = {}): TreeNode {
   });
 }
 
+/** The node id of the plan's task `blockId`, as a task's `needs` names it. */
 function taskId(blockId: string): string {
   return blockNodeId(PLAN_SLUG, blockId);
 }
@@ -88,6 +107,8 @@ function needs(...ids: string[]): NodeChip[] {
   }));
 }
 
+/** A plan blocks read with the sizes written on the blocks, not on tree nodes, each `size` item
+ *  of kind `minutes` as the server answers it: a JSON number of minutes. */
 function blocks(
   sizes: Readonly<Record<string, BlockAttributeValue["value"]>> = {}
 ): ArtifactBlock[] {
@@ -102,6 +123,8 @@ function blocks(
   }));
 }
 
+/** One step record of Legion's task `task`, as the steps read answers it, with the fixture's
+ *  fields where the chart reads none (`stepRecord`). */
 function record(
   task: string,
   kind: StepRecord["kind"],
@@ -122,28 +145,43 @@ function record(
   });
 }
 
+/** The issue's steps read, holding `tasks` in their order. */
 function steps(...tasks: StepTask[]): IssueSteps {
   return { issue: "CORE-1", tasks };
 }
 
+/**
+ * A steps read captured from production into `steps-fixtures/<key>.json` on 2026-11-30 with
+ * `dispatch api --path /api/v1/issues/<key>/steps`: INFRA-3863 (a step, a retro and a passed merge
+ * record, on an issue closed at 2026-11-30T10:35:09.317635Z, read with `dispatch api --path
+ * /api/v1/issues/INFRA-3863`), INFRA-5519 (a task `chart` still running, and a `default` that
+ * stopped), INFRA-4116 (one task, running) and INFRA-6646 (no task).
+ */
 function capturedSteps(key: string): IssueSteps {
   return JSON.parse(readFileSync(join(import.meta.dir, "steps-fixtures", `${key}.json`), "utf8"));
 }
 
+/** The Legion task `id` of a captured steps read. */
 function capturedTask(read: IssueSteps, id: string): StepTask {
   const found = read.tasks?.find((one) => one.task === id);
   if (found === undefined) throw new Error(`the read of ${read.issue} holds no task ${id}`);
   return found;
 }
 
+/** INFRA-3863's close, as `dispatch api --path /api/v1/issues/INFRA-3863` read it on 2026-11-30. */
 const INFRA_3863_CLOSED = "2026-11-30T10:35:09.317635Z";
 
+/** The clock of the cases over the reads captured on 2026-11-30: after each of them. */
 const CAPTURED_NOW = Date.parse("2026-11-30T14:00:00Z");
 
+/** One issue as an issue listing row gives it to `issueRows`: open and blocked by nothing, unless
+ *  `extra` says otherwise. */
 function issue(key: string, extra: Partial<GanttIssue> = {}): GanttIssue {
   return { blocked_by: [], closed_at: null, key, title: `Issue ${key}`, ...extra };
 }
 
+/** The chart over `rows` in `planOrder`'s order, at `NOW` in Los Angeles with 12 ticks allowed and
+ *  no due date, unless `options` says otherwise. */
 function chartOf(rows: readonly GanttRow[], options: Partial<GanttOptions> = {}): GanttLayout {
   return planChart(planOrder(rows), {
     due: undefined,
@@ -156,6 +194,8 @@ function chartOf(rows: readonly GanttRow[], options: Partial<GanttOptions> = {})
 
 type Times = readonly [string, string];
 
+/** What the chart draws of one row: each shape from and to, its known end and why it draws no
+ *  planned bar. */
 interface Drawn {
   readonly actual?: Times;
   readonly end?: string;
@@ -168,6 +208,7 @@ function times(span: GanttSpan | undefined): Times | undefined {
   return span === undefined ? undefined : [iso(span.from), iso(span.to)];
 }
 
+/** Each row's label by its key, cycles' rows among them. */
 function labelsOf(layout: GanttLayout): ReadonlyMap<string, string> {
   return new Map(
     layout.rows.flatMap((line) =>
@@ -179,11 +220,13 @@ function labelsOf(layout: GanttLayout): ReadonlyMap<string, string> {
   );
 }
 
+/** A reason by the label of the row waited on, else by its kind. */
 function reasonWords(reason: GanttReason, labels: ReadonlyMap<string, string>): string {
   if (reason.kind === "waits") return `waits on ${labels.get(reason.key) ?? reason.key}`;
   return reason.kind;
 }
 
+/** What the chart draws of each row that is no cycle, by the row's label. */
 function drawing(layout: GanttLayout): Record<string, Drawn> {
   const labels = labelsOf(layout);
   const drawn: Record<string, Drawn> = {};
@@ -200,6 +243,7 @@ function drawing(layout: GanttLayout): Record<string, Drawn> {
   return drawn;
 }
 
+/** Each arrow the chart draws, by the labels of its two rows. */
 function links(layout: GanttLayout) {
   const labels = labelsOf(layout);
   return layout.arrows.map((arrow) => ({
@@ -209,12 +253,15 @@ function links(layout: GanttLayout) {
   }));
 }
 
+/** What the chart lists, in order: each row by its label, each cycle by its rows' labels. */
 function order(layout: GanttLayout): string[] {
   return layout.rows.map((line) =>
     line.kind === "row" ? line.row.label : `cycle ${line.rows.map((row) => row.label).join(" ")}`
   );
 }
 
+/** One row of a case written once for both adapters: its label, its estimate in minutes, its
+ *  actual start and end as `hhmm` on 2026-11-24 UTC, and the labels of the rows it is blocked by. */
 interface Sketch {
   readonly blockedBy?: readonly string[];
   readonly end?: string;
@@ -226,6 +273,8 @@ interface Sketch {
 const issueKey = (label: string): string => `CORE-${label}`;
 const blockOf = (label: string): string => label.toLowerCase();
 
+/** The sketch's rows as `issueRows` makes them: each an issue titled by its label, its close its
+ *  end, and its start and estimate given by key. */
 function asIssues(sketches: readonly Sketch[]): readonly GanttRow[] {
   return issueRows(
     sketches.map((one) => ({
@@ -246,6 +295,10 @@ function asIssues(sketches: readonly Sketch[]): readonly GanttRow[] {
   );
 }
 
+/** The sketch's rows as `planTaskRows` makes them: each a task of the open issue's plan whose
+ *  words are its label and whose size is its estimate, each with a Legion task of its own block id
+ *  where it has times: a running step record from its start, or a passed merge record that ends
+ *  at its end. */
 function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
   return planTaskRows({
     blocks: blocks(
@@ -291,6 +344,7 @@ function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
   });
 }
 
+/** The chart of a case written once, drawn from each adapter's rows. */
 function bothCharts(sketches: readonly Sketch[]): readonly GanttLayout[] {
   return [chartOf(asIssues(sketches)), chartOf(asTasks(sketches))];
 }
@@ -723,10 +777,12 @@ test("X handed over before the Y it is blocked by", () => {
   expect(drawing(handed).X).toEqual({ end: t("20:30"), planned: [t("20:00"), t("20:30")] });
 });
 
+/** Each tick as its instant and whether it starts a day. */
 function ticksOf(layout: GanttLayout): string[] {
   return layout.axis.ticks.map((tick) => `${iso(tick.at)}${tick.day ? " day" : ""}`);
 }
 
+/** The hour and minute `at` reads as in Los Angeles. */
 function laWallTime(at: number): string {
   return new Intl.DateTimeFormat("en-US", {
     hour: "2-digit",
@@ -736,6 +792,9 @@ function laWallTime(at: number): string {
   }).format(at);
 }
 
+/** The date `at` reads in `zone`, as whole days since 1970-01-01. Apart from the chart's code:
+ *  Intl reads the date, and `setUTCFullYear`, which takes every year as written, puts a date at
+ *  its UTC midnight. */
 function localDay(at: number, zone: string): number {
   const parts = new Intl.DateTimeFormat("en-US", {
     day: "numeric",
@@ -761,10 +820,16 @@ function atMidnight(at: number, zone: string): boolean {
   return at % 1000 === 0 && wall === "00:00:00";
 }
 
+/** The date of the first midnight on `axis` in `zone`: the date of its start where the start is
+ *  that midnight, else the date after. */
 function firstDay(axis: GanttAxis, zone: string): number {
   return localDay(axis.from, zone) + (atMidnight(axis.from, zone) ? 0 : 1);
 }
 
+/** An oracle for R4's day ticks, apart from the chart's code: how many ticks `days` calendar
+ *  days apart, from the first midnight on `axis`, stand on it in `zone`, counted one by one. In
+ *  UTC and in Los Angeles each date has its midnight, so a date's midnight is on the axis from
+ *  `firstDay` to the date `axis.to` reads. */
 function oracleTicks(axis: GanttAxis, days: number, zone: string): number {
   const last = localDay(axis.to, zone);
   let count = 0;
@@ -772,6 +837,13 @@ function oracleTicks(axis: GanttAxis, days: number, zone: string): number {
   return count;
 }
 
+/**
+ * R4 where no fixed step fits: the ticks stand the smallest whole multiple of 28 days apart that
+ * puts at most `most` on the axis, at local midnights from the first midnight on it. By
+ * `oracleTicks`, 7 days lays more than `most`, and so does each finer step, whose ticks hold
+ * each tick of 7 days; the chart's multiple lays as many ticks as the chart drew, at most
+ * `most`; and the multiple of 28 days before it lays more than `most`.
+ */
 function expectSmallestFourWeeks(layout: GanttLayout, most: number, zone: string): void {
   const { axis } = layout;
   const days = axis.step / DAY;
@@ -867,6 +939,8 @@ test("a span of six weeks has ticks 7 days apart, at the local midnights", () =>
   ]);
 });
 
+/** One row from 2025-01-01T12:00Z, 04:00 in Los Angeles, to its close at 18:00 on 2026-11-24:
+ *  with now, a span of two years over four clock changes. */
 function twoYears(): readonly GanttRow[] {
   return asIssues([{ end: "18:00", label: "A" }]).map((row) => ({
     ...row,
@@ -1295,6 +1369,9 @@ test("one with no record", () => {
   expect(drawing(empty).T1?.actual, "a Legion task with no record").toBeUndefined();
 });
 
+/** The root's check k5 fixture (dispatch://INFRA-2395/artifact/plan-chart-fixture-json version
+ *  2): INFRA-4063's 13 plan tasks and its steps read, and INFRA-1253's 65 plan tasks with their
+ *  sizes in days, read at `read_at`. */
 interface ChartFixture {
   readonly "INFRA-1253": {
     readonly plan_tasks: readonly {
@@ -1746,6 +1823,8 @@ test("plan-chart-fixture.json's INFRA-1253: 65 tasks whose latest planned end is
   expect((latest - readAt) / MINUTE).toBe(1453);
 });
 
+/** The chart of a plan of task `s`, of an hour, and task `u`, of 30 minutes, that needs `s`, with
+ *  `records` of `s` and none of `u`, on an issue closed at `closedAt` where one is given. */
 function sThenU(records: StepRecord[], closedAt: string | null = null): GanttLayout {
   return chartOf(
     planTaskRows({

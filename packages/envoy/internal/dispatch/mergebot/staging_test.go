@@ -88,6 +88,8 @@ func (g *stagingReads) jobsOf(run int64) []mergebot.RunJob {
 	return jobs
 }
 
+// runState is how GitHub ends run from its jobs: in progress while any job is, failed when any
+// failed, cancelled when any was cancelled and none failed, else successful.
 func (g *stagingReads) runState(run int64) (bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -108,6 +110,10 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 	return true, conclusion
 }
 
+// EventRuns is GitHub's listing of ci.yaml's push runs at the staged commit: the nth push the
+// worker sent started run n*100 on its branch (stagingPushRuns). A test that scripts runs sets
+// which exist and whether each ended; a run it marks completed without a conclusion ends as
+// GitHub ends it from its jobs.
 func (g *stagingReads) EventRuns(_ context.Context, _, sha, event string) ([]mergebot.StagingRun, error) {
 	if event == "workflow_dispatch" {
 		g.mu.Lock()
@@ -216,14 +222,14 @@ func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest
+	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool
-	runs          *stagingPushRuns
+	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
+	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -330,6 +336,8 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 		if slices.ContainsFunc(r.readiness.Snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == m.Number }) {
 			continue
 		}
+		// A newly declared ready group needs its full window facts too. Existing
+		// facts remain caller-controlled for lapse and unreadable-fact cases.
 		pr := readyPull(m.Number, 1)
 		pr.Head, pr.FactsHead, pr.ChecksHead = m.Head, m.Head, m.Head
 		pr.Approvals[0].Commit = m.Head
@@ -360,6 +368,8 @@ func (r *stagingRig) recordWindowDecision(t *testing.T, repo, input string, now 
 }
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
+	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land
+	// start a staging only from a group of their own mode.
 	if mode := r.b.Modes.Of(stagingRepo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
 		r.group.Mode = mode
 		r.recordGroup(t)
@@ -578,6 +588,9 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 	}
 }
 
+// refusingStagingChanges answers each read of a member's changed files made before the staging's
+// push, the reads that decide the access its writes take, and refuses every read after it, which
+// only the run's cause-finding makes.
 type refusingStagingChanges struct {
 	*stagingReads
 	builder *stagingBuilder
@@ -598,15 +611,27 @@ func (g *refusingStagingChanges) Changes(ctx context.Context, repo string, n int
 func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T) {
 	t.Parallel()
 	const label = "//tools/tagged-tests:ci_acceptance_failure"
+	// The failed summary and finish are from https://github.com/cybermonklabs/legion/actions/runs/50950708441.
 	const bep = `{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
 {"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}
 {"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}
 {"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
 	const graph = `{"version":2,"complete":true,"packages":["","pkg"],"global_names":["MODULE.bazel"],"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/BUILD.bazel","pkg/x.go"]}]}`
+	// The vet's events are from https://github.com/cybermonklabs/legion/actions/runs/52397833301
+	// (job 162078520924), //packages/envoy:go_vet_linux at a9637819: #15522 (98a0d9ad) squashed onto
+	// main after #15521 (c215da0d) merged, where the API's untagged test build stops at
+	// `undefined: linkGitHub` (INFRA-7964). The fixture keeps four of the run's events, drops most of
+	// their fields, and cuts the failure message after its first line. Like the row with labels and
+	// counts, the row adds OOM counts, which the run's events do not carry.
+	const vetLabel = "//packages/envoy:go_vet_linux"
+	const vetBEP = `{"id":{"started":{}},"started":{"uuid":"ae816c6b-9f68-4e7e-ab14-d877d76d4c24","command":"test"}}
+{"id":{"targetCompleted":{"label":"//packages/envoy:go_vet_linux","configuration":{"id":"c2177752078c8d06f564c2e4bd5d6e9d06e8e29d13899dd364103f7228f51462"}}},"completed":{"failureDetail":{"message":"builder failed: error executing RunNogo command (from target //packages/envoy/internal/dispatch/api:api_test_vet) ","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}
+{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
 	for _, row := range []struct {
-		name, artifact, wantLabel string
-		oneJob, single, counted   bool
-		wantVerdict               mergebot.StagingVerdict
+		name, artifact, stream, wantLabel string
+		oneJob, single, counted           bool
+		wantVerdict                       mergebot.StagingVerdict
 	}{
 		{name: "missing artifact", wantVerdict: mergebot.StagingSplits},
 		{name: "malformed legacy JSON", artifact: "{", wantVerdict: mergebot.StagingSplits},
@@ -615,6 +640,7 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 		{name: "a singleton with no artifact", single: true, wantVerdict: mergebot.StagingUnknown},
 		{name: "a singleton with labels and counts", oneJob: true, single: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
 		{name: "a singleton without OOM counts", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingUnknown},
+		{name: "a singleton whose untagged vet fails to build", stream: vetBEP, oneJob: true, single: true, counted: true, wantLabel: vetLabel, wantVerdict: mergebot.StagingLeaves},
 		{name: "legacy graph needs member files", artifact: graph},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -626,7 +652,11 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 			}
 			if row.oneJob {
 				r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
-				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(bep))
+				stream := bep
+				if row.stream != "" {
+					stream = row.stream
+				}
+				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(stream))
 				if err != nil || file == nil {
 					t.Fatalf("failed Bazel summary = %v, %v", file, err)
 				}

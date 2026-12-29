@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,6 +30,10 @@ type listing struct {
 	} `json:"stores"`
 }
 
+// `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
+// with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
+// the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
+// durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -65,6 +70,23 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Positive(t, ci.MaxBytes)
 	require.NotEmpty(t, ci.Owner)
 	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
+	type row struct {
+		Name, Kind, Owner, MaxAge string
+		MaxBytes                  int64
+		Replicas                  int
+		Consumers                 []string
+	}
+	var after []row
+	for _, store := range listed.Stores {
+		if slices.Contains([]string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence"}, store.Name) {
+			after = append(after, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
+		}
+	}
+	require.Equal(t, []row{
+		{"KV_envoy_merge_state", "bucket", "dispatch://INFRA-8494", "0s", -1, 3, []string{}},
+		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
+		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
+	}, after)
 	copies := listed.Stores[len(listed.Stores)-2]
 	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
 	require.Equal(t, "stream", copies.Kind)

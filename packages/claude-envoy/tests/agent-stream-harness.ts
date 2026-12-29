@@ -41,6 +41,7 @@ interface LinkHarness {
   readonly setConnected: (next: boolean) => void
 }
 
+/** What the mod answers each of its calls with. */
 export type ModAnswers = { readonly [N in ModCallName]?: ModCallResults[N] }
 
 const ANSWERS: ModAnswers = {

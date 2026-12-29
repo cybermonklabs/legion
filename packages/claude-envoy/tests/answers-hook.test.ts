@@ -1,542 +1,55 @@
-import { afterAll, afterEach, beforeAll, test as bunTest, expect } from "bun:test"
-import { AsyncLocalStorage } from "node:async_hooks"
-import { existsSync, readFileSync } from "node:fs"
+import { expect } from "bun:test"
+import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
-import { loginLockHeldBy } from "@legion/cipher-client/device-login-file"
-import type { SessionAnswer } from "@legion/contracts"
+import { join } from "node:path"
+import { legacyAgentSubject, type SessionAnswer } from "@legion/contracts"
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
 import {
   renderSessionAnswers,
-  SESSION_ANSWERS_DEADLINE_MS,
   SESSION_ANSWERS_MARKER,
-  type SessionAnswersCache,
   sessionAnswersFailureLine,
 } from "@legion/envoy-client/session-answers"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { loopbackHost } from "@legion/test-fixtures/loopback-host"
-import { parseProcStat } from "@legion/test-fixtures/process-end"
-import { until } from "@legion/test-fixtures/wait"
-import type { Subprocess } from "bun"
-import { buildBundles } from "../scripts/build"
+import { createChannelDelivery } from "../src/envoy-channel-server"
+import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
-import { shellQuote } from "./channel-session-harness"
-import { KEPT_ON_SECOND_SEND, keptLogin, loginRefreshedOnSecondSend } from "./device-login-hooks"
-import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
+import {
+  allowedOutcome,
+  answer,
+  answersHookFixture,
+  answersRead,
+  BEFORE_TOKEN,
+  COMMAND_TOKEN,
+  cleanup,
+  contextOf,
+  DISPATCH_TOKEN,
+  expectReadBudget,
+  expectWithinDeadline,
+  fileWritten,
+  leftBehind,
+  leftBehindStarted,
+  notFinishedReason,
+  preloadAfterRefresher,
+  processEnded,
+  READ_MISSED,
+  READ_MISSED_LEAST_WAIT,
+  refresherFinished,
+  refresherHoldsLock,
+  refresherMissed,
+  refreshersEnded,
+  runHook,
+  SESSION,
+  scratch,
+  sessionStart,
+  standinDispatch,
+  test,
+} from "./answers-hook-fixture"
+import { openDelivery, shellQuote } from "./channel-session-harness"
+import { personPostFrame } from "./dispatch-frames"
 
-const packageRoot = resolve(import.meta.dir, "..")
-let bundle = ""
-let bundleDirectory = ""
-let timingDirectory = ""
-
-beforeAll(async () => {
-  timingDirectory = await mkdtemp(join(tmpdir(), "claude-envoy-answers-timing-"))
-  if (process.env["BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT"]) {
-    bundle = join(packageRoot, "dist", "session-hook.js")
-    return
-  }
-  bundleDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-bundle-"))
-  await buildBundles(bundleDirectory)
-  bundle = join(bundleDirectory, "session-hook.js")
-}, 60_000)
-
-afterAll(async () => {
-  if (bundleDirectory) await rm(bundleDirectory, { recursive: true, force: true })
-  await rm(timingDirectory, { recursive: true, force: true })
-}, 150_000)
-
-const SESSION = "11111111-2222-4333-8444-555555555555"
-const DISPATCH_TOKEN = fixtureSecret("dsp")
-const COMMAND_TOKEN = fixtureSecret("dsp")
-const BEFORE_TOKEN = fixtureSecret("dsp")
-
-interface Row {
-  ended: boolean
-  settled: Promise<void>
-  readonly hooks: { readonly process: Subprocess; readonly settled: Promise<void> }[]
-  readonly timings: string[]
-  readonly steps: (() => Promise<void>)[]
-}
-
-const rowContext = new AsyncLocalStorage<Row | undefined>()
-let lastRow: Row | undefined
-
-function currentRow(): Row {
-  const current = rowContext.getStore()
-  if (current === undefined) throw new Error("this step runs only in a row's body")
-  return current
-}
-
-const cleanup = {
-  push(step: () => Promise<void>): void {
-    currentRow().steps.push(step)
-  },
-}
-
-function test(name: string, body: () => Promise<void>, timeout?: number): void {
-  bunTest(
-    name,
-    () => {
-      const current: Row = {
-        ended: false,
-        settled: Promise.resolve(),
-        hooks: [],
-        timings: [],
-        steps: [],
-      }
-      lastRow = current
-      const run = rowContext.run(current, body).catch((error: unknown) => {
-        if (!current.ended) throw error
-      })
-      current.settled = run.catch(() => {})
-      return run
-    },
-    60_000,
-  )
-}
-
-function rowGoesOn(): void {
-  if (rowContext.getStore()?.ended === true) throw new Error("the row ended before this step")
-}
-
-afterEach(async () => {
-  const current = lastRow
-  lastRow = undefined
-  if (current === undefined) return
-  current.ended = true
-  for (const hook of current.hooks) hook.process.kill("SIGKILL")
-  await Promise.all(current.hooks.map((hook) => hook.settled))
-  await current.settled
-  let failure: { readonly error: unknown } | undefined
-  await rowContext.run(undefined, async () => {
-    for (const step of current.steps.splice(0).reverse()) {
-      try {
-        await step()
-      } catch (error) {
-        failure ??= { error }
-      }
-    }
-  })
-  if (failure !== undefined) throw failure.error
-}, 60_000)
-
-type Route =
-  | { readonly kind: "list"; readonly items: readonly SessionAnswer[] }
-  | { readonly kind: "hang" }
-  | { readonly kind: "missing" }
-  | { readonly kind: "not-a-list" }
-  | { readonly kind: "proxy-404" }
-
-function standinDispatch(): {
-  readonly base: string
-  readonly requests: string[]
-  route: Route
-} {
-  const state = {
-    base: "",
-    requests: [] as string[],
-    route: { kind: "list", items: [] } as Route,
-  }
-  const server = Bun.serve({
-    port: 0,
-    hostname: loopbackHost(),
-    fetch: (request) => {
-      const url = new URL(request.url)
-      state.requests.push(`${request.headers.get("authorization")} ${url.pathname}`)
-      if (url.pathname !== `/api/v1/agents/${SESSION}/answers`) {
-        return new Response("not found", { status: 404 })
-      }
-      const { route } = state
-      if (route.kind === "hang") return new Promise<Response>(() => {})
-      if (route.kind === "missing") {
-        return Response.json(
-          {
-            code: "NOT_FOUND",
-            error: `no route for GET ${url.pathname}`,
-            hint: "GET /api/v1 lists every route",
-          },
-          { status: 404 },
-        )
-      }
-      if (route.kind === "not-a-list") return Response.json({ session_id: SESSION, topics: [] })
-      if (route.kind === "proxy-404") {
-        return new Response("<html><body><h1>404 Not Found</h1><hr>nginx</body></html>", {
-          status: 404,
-          headers: { "Content-Type": "text/html" },
-        })
-      }
-      return Response.json({
-        session_id: SESSION,
-        since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-        total: route.items.length,
-        items: route.items,
-      })
-    },
-  })
-  cleanup.push(async () => {
-    await server.stop(true)
-  })
-  state.base = server.url.origin
-  return state
-}
-
-function answer(id: string, text: string, minutesAgo: number): SessionAnswer {
-  return {
-    kind: "answer",
-    relation: "answered_your_ask",
-    id,
-    at: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
-    author: { kind: "user", id: "alice@example.com" },
-    text,
-    selected: ["The second way"],
-    ask: { id, question: "Which way should the fix go?" },
-    owner: { issue: { key: "LEGION-1", title: "The work" } },
-    ref: `dispatch://LEGION-1/ask/${id}`,
-    href: `/issues/LEGION-1#ask-${id}`,
-  }
-}
-
-async function scratch(): Promise<{
-  readonly home: string
-  readonly state: string
-  readonly config: string
-  readonly tmp: string
-}> {
-  const root = await mkdtemp(join(tmpdir(), "claude-envoy-answers-"))
-  const owner = currentRow()
-  cleanup.push(async () => {
-    await refreshersEnded(owner)
-    await rm(root, { recursive: true, force: true })
-  })
-  const home = join(root, "home")
-  const state = join(root, "state")
-  const config = join(root, "claude")
-  const tmp = join(root, "tmp")
-  for (const directory of [home, state, config, tmp]) await mkdir(directory, { recursive: true })
-  return { home, state, config, tmp }
-}
-
-async function refresherFinished(state: string, since: number): Promise<void> {
-  const directory = join(state, "sessions", SESSION)
-  for (;;) {
-    rowGoesOn()
-    const outcome = await readFile(join(directory, "answers-refresh.json"), "utf8").then(
-      (text): { finished_at: number } => JSON.parse(text),
-      () => undefined,
-    )
-    if (
-      outcome !== undefined &&
-      outcome.finished_at >= since &&
-      !existsSync(join(directory, "answers-refresh.lock"))
-    ) {
-      return
-    }
-    await Bun.sleep(50)
-  }
-}
-
-async function fileWritten(file: string): Promise<void> {
-  while (!existsSync(file)) {
-    rowGoesOn()
-    await Bun.sleep(20)
-  }
-}
-
-async function textOf(file: string): Promise<string | undefined> {
-  return readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return undefined
-    throw error
-  })
-}
-
-interface StartedProcess {
-  readonly pid: number
-  readonly started: string | null
-}
-
-const PROC = existsSync("/proc/self/stat")
-
-function procState(pid: number): { readonly state: string; readonly start: string } | undefined {
-  let stat: string
-  try {
-    stat = readFileSync(`/proc/${pid}/stat`, "utf8")
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === "ENOENT" || code === "ESRCH") return undefined
-    throw error
-  }
-  return parseProcStat(stat)
-}
-
-function ended(known: StartedProcess): boolean {
-  if (!PROC) {
-    try {
-      process.kill(known.pid, 0)
-      return false
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return true
-      throw error
-    }
-  }
-  if (known.started === null) throw new Error(`no start was read for process ${known.pid}`)
-  const now = procState(known.pid)
-  return (
-    now === undefined ||
-    now.state.startsWith("Z") ||
-    now.state.startsWith("X") ||
-    now.start !== known.started
-  )
-}
-
-async function processEnded(known: StartedProcess): Promise<void> {
-  while (!ended(known)) {
-    rowGoesOn()
-    await Bun.sleep(20)
-  }
-}
-
-const startsRead = new Map<string, string | null>()
-
-async function namedRefreshers(owner: Row = currentRow()): Promise<StartedProcess[]> {
-  const named: StartedProcess[] = []
-  for (const file of owner.timings) {
-    const text = await textOf(file)
-    if (text === undefined) continue
-    const { refresher }: Pick<HookTiming, "refresher"> = JSON.parse(text)
-    if (refresher === null) continue
-    if (refresher.started !== null || !PROC) {
-      named.push(refresher)
-      continue
-    }
-    if (!startsRead.has(file)) startsRead.set(file, procState(refresher.pid)?.start ?? null)
-    const started = startsRead.get(file) ?? null
-    if (started !== null) named.push({ pid: refresher.pid, started })
-  }
-  return named
-}
-
-async function refreshersEnded(owner: Row = currentRow()): Promise<void> {
-  for (const refresher of await namedRefreshers(owner)) await processEnded(refresher)
-}
-
-async function refresherHoldsLock(state: string): Promise<void> {
-  const lock = join(state, "sessions", SESSION, "answers-refresh.lock")
-  for (;;) {
-    rowGoesOn()
-    const named = await namedRefreshers()
-    const pid = Number((await textOf(lock)) ?? "")
-    const holder = named.find((refresher) => refresher.pid === pid && !ended(refresher))
-    if (holder !== undefined && named.every((other) => other === holder || ended(other))) return
-    if (named.every(ended)) {
-      throw new Error("every refresher the hooks started ended, and none took the lock")
-    }
-    await Bun.sleep(20)
-  }
-}
-
-function leftBehind(file: string, home: string): string {
-  return `(while [ -d ${shellQuote(home)} ]; do sleep 0.02; done) >/dev/null 2>&1 & echo $! > ${shellQuote(`${file}.part`)} && mv ${shellQuote(`${file}.part`)} ${shellQuote(file)}; `
-}
-
-async function leftBehindStarted(file: string): Promise<StartedProcess> {
-  await fileWritten(file)
-  const pid = Number(await readFile(file, "utf8"))
-  return { pid, started: PROC ? (procState(pid)?.start ?? null) : null }
-}
-
-async function preloadAfterRefresher(state: string, signal: string): Promise<string> {
-  const directory = join(state, "sessions", SESSION)
-  const outcome = JSON.stringify(join(directory, "answers-refresh.json"))
-  const lock = JSON.stringify(join(directory, "answers-refresh.lock"))
-  const preloadDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-preload-"))
-  cleanup.push(() => rm(preloadDirectory, { recursive: true, force: true }))
-  const preload = join(preloadDirectory, "after-refresher.ts")
-  await writeFile(
-    preload,
-    [
-      `import { existsSync, readFileSync, writeFileSync } from "node:fs"`,
-      `const startedAt = Date.now() - performance.now()`,
-      `writeFileSync(${JSON.stringify(signal)}, "")`,
-      `for (;;) {`,
-      `  let finishedAt = 0`,
-      `  try {`,
-      `    finishedAt = JSON.parse(readFileSync(${outcome}, "utf8")).finished_at`,
-      `  } catch {}`,
-      `  if (finishedAt >= startedAt && !existsSync(${lock})) break`,
-      `  Bun.sleepSync(20)`,
-      `}`,
-      "",
-    ].join("\n"),
-  )
-  return preload
-}
-
-interface ArmedWait {
-  readonly kind: "refresher" | "read" | "settle"
-  readonly at: number
-  readonly ms: number
-  readonly limit: number
-}
-
-interface HookTiming {
-  readonly began: number
-  readonly printed: number | null
-  readonly ended: number
-  readonly deadline: number
-  readonly waits: readonly ArmedWait[]
-  readonly refresher: StartedProcess | null
-}
-
-interface HookRun {
-  readonly exitCode: number
-  readonly stdout: string
-  readonly stderr: string
-  readonly timing: HookTiming
-}
-
-let hookCount = 0
-
-const COMMAND_BOUND_MS = 60_000
-
-function runHook(
-  env: Record<string, string>,
-  input: Record<string, unknown>,
-  options: { readonly preload?: string; readonly host?: "claude" | "codex" } = {},
-): Promise<HookRun> {
-  rowGoesOn()
-  const owner = currentRow()
-  hookCount += 1
-  const timingFile = join(timingDirectory, `hook-${hookCount}.json`)
-  owner.timings.push(timingFile)
-  const preload = options.preload === undefined ? [] : ["--preload", options.preload]
-  const run = Bun.spawn(
-    [process.execPath, ...preload, bundle, "answers", "--host", options.host ?? "claude"],
-    {
-      env: {
-        PATH: process.env["PATH"] ?? "",
-        ...NO_TRANSPILER_CACHE,
-        CLAUDE_PLUGIN_ROOT: packageRoot,
-        ENVOY_ANSWERS_TIMING_FILE: timingFile,
-        ENVOY_COMMAND_TIMEOUT_MS: String(COMMAND_BOUND_MS),
-        ...env,
-      },
-      stdin: new TextEncoder().encode(JSON.stringify(input)),
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  )
-  const finished = (async (): Promise<HookRun> => {
-    const [exitCode, stdout, stderr] = await Promise.all([
-      run.exited,
-      new Response(run.stdout).text(),
-      new Response(run.stderr).text(),
-    ])
-    const timing: HookTiming = JSON.parse(await readFile(timingFile, "utf8"))
-    return { exitCode, stdout, stderr, timing }
-  })()
-  owner.hooks.push({
-    process: run,
-    settled: finished.then(
-      () => {},
-      () => {},
-    ),
-  })
-  return finished
-}
-
-function printDeadline(run: HookRun): number {
-  return Math.max(SESSION_ANSWERS_DEADLINE_MS, run.timing.began + 150)
-}
-
-function notFinishedReason(run: HookRun): string {
-  return `a "!" command in envoy.json had not finished ${Math.round(printDeadline(run))} ms after the hook started`
-}
-
-function expectWithinDeadline(run: HookRun): void {
-  const { deadline, printed, waits } = run.timing
-  expect(deadline).toBe(printDeadline(run))
-  expect(printed).not.toBeNull()
-  for (const wait of waits) {
-    const limit = wait.kind === "settle" ? deadline + 50 : deadline
-    const least = wait.kind === "read" ? 150 : 0
-    expect({ kind: wait.kind, limit: wait.limit }).toEqual({ kind: wait.kind, limit })
-    expect(wait.ms).toBeLessThanOrEqual(Math.max(least, Math.round(wait.limit - wait.at)))
-    if (wait.kind === "refresher") expect(wait.at).toBeLessThan(wait.limit)
-  }
-  expect(waits.filter((wait) => wait.kind === "settle")).toHaveLength(1)
-}
-
-function expectReadBudget(run: HookRun, waitedMs: number): void {
-  expect(waitedMs).toBeGreaterThanOrEqual(150)
-  expect(waitedMs).toBeLessThanOrEqual(
-    Math.max(150, Math.round(printDeadline(run) - run.timing.began)),
-  )
-}
-
-const READ_MISSED = /^Dispatch did not answer within \d+ ms$/
-
-const READ_MISSED_LEAST_WAIT = /^Dispatch did not answer within (1[5-9]\d|[2-9]\d\d|\d{4,}) ms$/
-
-function refresherMissed(run: HookRun): RegExp {
-  return new RegExp(`^${notFinishedReason(run).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`)
-}
-
-function allowedOutcome(
-  context: string,
-  items: readonly SessionAnswer[],
-  reason: RegExp,
-): "fresh" | "cached" | "failure" {
-  const fresh = renderSessionAnswers(items, { now: Date.now(), total: items.length }).text as string
-  if (context === fresh) return "fresh"
-  const lines = context.split("\n")
-  const header = /^As read at \S+; this read failed: (.*?)\.?$/.exec(lines[1] ?? "")
-  if (header !== null && [lines[0], ...lines.slice(2)].join("\n") === fresh) {
-    expect(header[1]).toMatch(reason)
-    return "cached"
-  }
-  const prefix = sessionAnswersFailureLine("\u0000").split("\u0000")
-  expect(context.startsWith(prefix[0] as string) && context.endsWith(prefix[1] as string)).toBe(
-    true,
-  )
-  expect(context.slice((prefix[0] as string).length, -(prefix[1] as string).length)).toMatch(reason)
-  return "failure"
-}
-
-function sessionStart(source: string, cwd: string): Record<string, unknown> {
-  return { session_id: SESSION, source, cwd, hook_event_name: "SessionStart" }
-}
-
-function contextOf(run: HookRun, event: string): string {
-  expect(run.exitCode).toBe(0)
-  expect({ stdout: run.stdout === "" ? "" : "printed", stderr: run.stderr }).toMatchObject({
-    stdout: "printed",
-  })
-  const output = JSON.parse(run.stdout)
-  expect(output.hookSpecificOutput.hookEventName).toBe(event)
-  const context: string = output.hookSpecificOutput.additionalContext
-  expect(context.length).toBeLessThan(10_000)
-  return context
-}
-
-async function answersRead(
-  state: string,
-  dispatchUrl: string,
-  items: readonly SessionAnswer[],
-  readAt?: string,
-): Promise<void> {
-  const directory = join(state, "sessions", SESSION)
-  await mkdir(directory, { recursive: true })
-  const cache: SessionAnswersCache = {
-    dispatch_url: dispatchUrl,
-    read_at: readAt ?? new Date().toISOString(),
-    total: items.length,
-    items,
-  }
-  await writeFile(join(directory, "answers.json"), JSON.stringify(cache))
-}
+answersHookFixture()
 
 test("puts the list into context at every SessionStart source and at SubagentStart, read for the session the input names", async () => {
   const dispatch = standinDispatch()
@@ -577,7 +90,7 @@ test("puts the list into context at every SessionStart source and at SubagentSta
     const file = join(state, "sessions", SESSION, "answers.json")
     expect(JSON.parse(await readFile(file, "utf8")).items).toEqual(items)
   }
-}, 60_000)
+})
 
 test("with Dispatch hanging, answers by the hook's deadline with the list a hook read before", async () => {
   const dispatch = standinDispatch()
@@ -612,7 +125,7 @@ test("with Dispatch hanging, answers by the hook's deadline with the list a hook
   expectWithinDeadline(run)
   expectReadBudget(run, Number(waited?.[1]))
   expect(dispatch.requests).toHaveLength(2)
-}, 60_000)
+})
 
 test("with Dispatch hanging after a read gave an empty list, the failure line names the wait rather than nothing", async () => {
   const dispatch = standinDispatch()
@@ -632,7 +145,7 @@ test("with Dispatch hanging after a read gave an empty list, the failure line na
       context,
     )
   expect(waited).not.toBeNull()
-}, 60_000)
+})
 
 test("with Dispatch hanging and no list ever read, the failure line names the wait", async () => {
   const dispatch = standinDispatch()
@@ -657,7 +170,7 @@ test("with Dispatch hanging and no list ever read, the failure line names the wa
   )
   expectWithinDeadline(run)
   expectReadBudget(run, Number(waited?.[1]))
-}, 60_000)
+})
 
 test("a list past the cap stays under 8,000 characters with the left-out line", async () => {
   const dispatch = standinDispatch()
@@ -686,7 +199,7 @@ test("a list past the cap stays under 8,000 characters with the left-out line", 
   expect(shown).toMatch(
     /\n\n\d+ older items left out to stay under 8,000 characters: run `dispatch answers` to read every one in full\.$/,
   )
-}, 60_000)
+})
 
 test("adds nothing when the list is empty or Dispatch is not configured", async () => {
   const dispatch = standinDispatch()
@@ -713,7 +226,7 @@ test("adds nothing when the list is empty or Dispatch is not configured", async 
   expect(off).toMatchObject({ exitCode: 0, stdout: "", stderr: "" })
   const expectedRequests = empty.stdout === "" ? [1] : [0, 1]
   expect(expectedRequests).toContain(dispatch.requests.length)
-}, 60_000)
+})
 
 function noRouteLine(base: string): string {
   return `envoy: Dispatch at ${base} has no answers route (its build is older than the route), so people's answers cannot be read from it\n`
@@ -741,7 +254,7 @@ test("a Dispatch with no answers route adds nothing to the context, and the hook
   }
   expect(run.stdout).not.toContain("answers route")
   expect(existsSync(join(state, "sessions", SESSION, "answers.json"))).toBe(false)
-}, 60_000)
+})
 
 test("a 200 that is no answers list, and a proxy's 404 page, carry the failure line naming them", async () => {
   for (const [kind, reason] of [
@@ -764,7 +277,7 @@ test("a 200 that is no answers list, and a proxy's 404 page, carry the failure l
     expect(allowedOutcome(contextOf(run, "SessionStart"), [], named)).toBe("failure")
     expect(run.stderr).toBe("")
   }
-}, 60_000)
+})
 
 test("a refresher that met a Dispatch with no answers route hands the hook its notice, and no line", async () => {
   const dispatch = standinDispatch()
@@ -787,7 +300,7 @@ test("a refresher that met a Dispatch with no answers route hands the hook its n
   expect(starting.exitCode).toBe(0)
   expect(starting.stdout).not.toContain("answers route")
   expect(dispatch.requests).toContain(`Bearer ${COMMAND_TOKEN} /api/v1/agents/${SESSION}/answers`)
-}, 60_000)
+})
 
 test("a quick `!` token command runs outside the hook and gives the bearer, and the next hook carries the list its refresher read", async () => {
   const dispatch = standinDispatch()
@@ -808,7 +321,7 @@ test("a quick `!` token command runs outside the hook and gives the bearer, and 
   expect(dispatch.requests).toEqual([`Bearer ${COMMAND_TOKEN} /api/v1/agents/${SESSION}/answers`])
   const next = await runHook(env, sessionStart("clear", home))
   expect(contextOf(next, "SessionStart")).toContain("Token from a command.")
-}, 60_000)
+})
 
 test("a slow `!` token command cannot hold the hook, and its refresher still reads with the token it printed and leaves nothing running", async () => {
   const dispatch = standinDispatch()
@@ -854,7 +367,7 @@ test("a slow `!` token command cannot hold the hook, and its refresher still rea
   expect(dispatch.requests).toEqual([`Bearer late /api/v1/agents/${SESSION}/answers`])
   await processEnded(behind)
   expect(await readdir(tmp)).toEqual([])
-}, 60_000)
+})
 
 test("a token command slower than the hook's deadline finishes and cleans up after the hook, and the next hook carries the list it read", async () => {
   const dispatch = standinDispatch()
@@ -894,95 +407,7 @@ test("a token command slower than the hook's deadline finishes and cleans up aft
   expect(context.split("\n")[1]).toEndWith(`; this read failed: ${notFinishedReason(second)}.`)
   expect(context).toContain("Read with a slow command's token.")
   expectWithinDeadline(second)
-}, 60_000)
-
-function deviceLoginNotFinished(run: HookRun): string {
-  return `the read with this machine's device login, which a process of its own makes, had not finished ${Math.round(printDeadline(run))} ms after the hook started`
-}
-
-test("a read with the device login is left to the refresher: the hook exits by its deadline while the refresher's trade holds the login's lock, and the refresher exits only after it kept the refreshed login", async () => {
-  const dispatch = standinDispatch()
-  dispatch.route = { kind: "list", items: [answer("ask-d", "Never read: the trade is held.", 1)] }
-  const { home, state, config, tmp } = await scratch()
-  const login = join(home, "legion", "device-login.json")
-  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 24_000)
-  cleanup.push(async () => broker.stop())
-  await writeFile(
-    join(config, "envoy.json"),
-    JSON.stringify({ dispatch: { serverUrl: dispatch.base } }),
-  )
-
-  const since = Date.now()
-  const run = await runHook(
-    { HOME: home, DISPATCH_STATE_DIR: state, CLAUDE_CONFIG_DIR: config, TMPDIR: tmp, ...env },
-    sessionStart("startup", home),
-  )
-  expect(contextOf(run, "SessionStart")).toBe(
-    sessionAnswersFailureLine(deviceLoginNotFinished(run)),
-  )
-  expectWithinDeadline(run)
-  const [refresher] = await namedRefreshers()
-  if (refresher === undefined) throw new Error("the hook started no refresher")
-
-  await until("the refresher's refresh of the login", () => {
-    rowGoesOn()
-    return broker.refreshes.length > 0
-  })
-  expect(loginLockHeldBy(login, refresher.pid)).toBe(true)
-  await refresherFinished(state, since)
-  const outcome = JSON.parse(
-    await readFile(join(state, "sessions", SESSION, "answers-refresh.json"), "utf8"),
-  ) as { readonly text: string }
-  expect(outcome.text).toStartWith(sessionAnswersFailureLine("\u0000").split("\u0000")[0] as string)
-  await processEnded(refresher)
-  expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
-  expect(dispatch.requests).toEqual([])
-}, 60_000)
-
-test("a reader whose outcome cannot be written still keeps the refreshed login and lets go of the lock before it exits", async () => {
-  const dispatch = standinDispatch()
-  const { home, state, config, tmp } = await scratch()
-  const login = join(home, "legion", "device-login.json")
-  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 24_000)
-  cleanup.push(async () => broker.stop())
-  await writeFile(
-    join(config, "envoy.json"),
-    JSON.stringify({ dispatch: { serverUrl: dispatch.base } }),
-  )
-  await mkdir(join(state, "sessions", SESSION, "answers-refresh.json", "in-the-way"), {
-    recursive: true,
-  })
-  rowGoesOn()
-  const reader = Bun.spawn(
-    [process.execPath, bundle, "answers-refresh", SESSION, home, "--host", "claude"],
-    {
-      env: {
-        PATH: process.env["PATH"] ?? "",
-        ...NO_TRANSPILER_CACHE,
-        HOME: home,
-        DISPATCH_STATE_DIR: state,
-        CLAUDE_CONFIG_DIR: config,
-        TMPDIR: tmp,
-        ...env,
-      },
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  )
-  const ran = Promise.all([
-    reader.exited,
-    new Response(reader.stdout).text(),
-    new Response(reader.stderr).text(),
-  ])
-  currentRow().hooks.push({ process: reader, settled: ran.then(() => {}) })
-  const [exitCode, , stderr] = await ran
-  expect({ exitCode, failed: stderr.startsWith("envoy: answers-refresh: ") }).toEqual({
-    exitCode: 0,
-    failed: true,
-  })
-  expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
-}, 60_000)
+})
 
 test("with a slow token command, a list read from another Dispatch than envoy.json names now never stands in", async () => {
   const before = standinDispatch()
@@ -1022,7 +447,7 @@ test("with a slow token command, a list read from another Dispatch than envoy.js
     sessionAnswersFailureLine(notFinishedReason(hanging)),
   )
   expectWithinDeadline(hanging)
-}, 60_000)
+})
 
 test("a refresher started for the Dispatch envoy.json named before never hands its list to a hook for the Dispatch it names now", async () => {
   const before = standinDispatch()
@@ -1079,7 +504,7 @@ test("a refresher started for the Dispatch envoy.json named before never hands i
   )
   expect(context).not.toContain(user)
   expect(context).not.toContain(secret)
-}, 60_000)
+})
 
 test("a refresher started after one read the Dispatch envoy.json named before reads the Dispatch it names now, with the token its own command printed", async () => {
   const before = standinDispatch()
@@ -1117,7 +542,7 @@ test("a refresher started after one read the Dispatch envoy.json named before re
   await refreshersEnded()
   expect(now.requests).toEqual([`Bearer now-token /api/v1/agents/${SESSION}/answers`])
   expect(before.requests).toEqual([])
-}, 60_000)
+})
 
 test("a token command that fails gives the hook its error, not a Dispatch envoy.json no longer names", async () => {
   const dispatch = standinDispatch()
@@ -1147,7 +572,7 @@ test("a token command that fails gives the hook its error, not a Dispatch envoy.
     contextOf(starting, "SessionStart"),
   )
   expect(dispatch.requests).toEqual([])
-}, 60_000)
+})
 
 test("a token command that fails reads no Dispatch and leaves nothing in TMPDIR", async () => {
   const dispatch = standinDispatch()
@@ -1169,7 +594,7 @@ test("a token command that fails reads no Dispatch and leaves nothing in TMPDIR"
   await refresherFinished(state, since)
   expect(dispatch.requests).toEqual([])
   expect(await readdir(tmp)).toEqual([])
-}, 60_000)
+})
 
 async function refresherOutcome(state: string, dispatchUrl: string | null, text: string) {
   const directory = join(state, "sessions", SESSION)
@@ -1233,7 +658,7 @@ test("with envoy.json unreadable, a list read from another Dispatch never stands
   expectWithinDeadline(run)
   expect(run.timing.refresher).toBeNull()
   expect(other.requests).toHaveLength(1)
-}, 60_000)
+})
 
 test("a list read for the Dispatch envoy.json names stands in even when a refresher read none", async () => {
   const dispatch = standinDispatch()
@@ -1272,7 +697,7 @@ test("a list read for the Dispatch envoy.json names stands in even when a refres
   expect(context).toContain("the refresher read no Dispatch, not the Dispatch envoy.json names now")
   expect(context).not.toContain("invalid JSON")
   expectWithinDeadline(run)
-}, 60_000)
+})
 
 test("hooks started together run a slow token command once", async () => {
   const dispatch = standinDispatch()
@@ -1316,7 +741,7 @@ test("hooks started together run a slow token command once", async () => {
   expect(await readFile(runs, "utf8")).toBe("run\n")
   expect(dispatch.requests).toHaveLength(1)
   expect(await readdir(tmp)).toEqual([])
-}, 60_000)
+})
 
 test("a hook input it cannot read adds nothing and still exits 0", async () => {
   const { home } = await scratch()
@@ -1329,7 +754,7 @@ test("a hook input it cannot read adds nothing and still exits 0", async () => {
   expect(run.exitCode).toBe(0)
   expect(run.stdout).toBe("")
   expect(run.stderr).toContain("envoy: people's answers were not added")
-}, 60_000)
+})
 
 // If this test fails because it is brittle, delete it.
 test("a hook whose start-up took past 800 ms still gives Dispatch its least wait, never none", async () => {
@@ -1355,7 +780,7 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   const read = `Bearer ${DISPATCH_TOKEN} /api/v1/agents/${SESSION}/answers`
   if (outcome === "fresh") expect(dispatch.requests).toEqual([read])
   else expect(dispatch.requests.filter((request) => request !== read)).toEqual([])
-}, 60_000)
+})
 
 function targetedMessage(
   id: string,
@@ -1543,6 +968,91 @@ for (const host of ["claude", "codex"] as const) {
     expectWithinDeadline(run)
   })
 }
+
+function issueMention(id: string): SessionAnswer {
+  return {
+    kind: "comment",
+    relation: "mentioned_you",
+    id,
+    at: new Date().toISOString(),
+    text: `MENTION-${id}`,
+    author: { kind: "user", id: "person@example.com" },
+    owner: { issue: { key: "CORE-7", title: "The work" } },
+    ref: `dispatch://CORE-7/comment/${id}`,
+    href: `/issues/CORE-7#comment-${id}`,
+    targeted: true,
+  }
+}
+
+function mentionCard(pluginData: string, postId: string): () => Promise<void> {
+  const taking = Promise.withResolvers<void>()
+  const writes: Promise<void>[] = []
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, "/tmp"),
+    notifier: {
+      notification: async () => {
+        await taking.promise
+        return "taken" as const
+      },
+    },
+    taken: (take) => {
+      writes.push(recordTakenMessage(pluginData, take))
+    },
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const shown = delivery.enqueue(
+    {
+      subject: legacyAgentSubject(SESSION),
+      raw: personPostFrame({
+        session: SESSION,
+        eventId: `evt-${postId}`,
+        postId,
+        body: `MENTION-${postId}`,
+        mode: "aside",
+        owner: { direct_session_id: null, issue_key: "CORE-7", artifact_id: null },
+      }),
+    },
+    openDelivery,
+  )
+  cleanup.push(async () => {
+    taking.resolve()
+    await shown.catch(() => undefined)
+  })
+  return async () => {
+    taking.resolve()
+    await shown
+    await Promise.all(writes)
+  }
+}
+
+// If this test fails because it is brittle, delete it.
+test("a card's take of an issue mention is recorded and read", async () => {
+  const dispatch = standinDispatch()
+  const { home, state } = await scratch()
+  const pluginData = join(home, "plugin-data")
+  const env = {
+    HOME: home,
+    DISPATCH_STATE_DIR: state,
+    DISPATCH_URL: dispatch.base,
+    DISPATCH_TOKEN,
+    CLAUDE_PLUGIN_DATA: pluginData,
+  }
+  const mention = issueMention("33333333-3333-4333-8333-333333333333")
+  const items = [mention, answer("ask-kept", "untouched answer", 1)]
+  dispatch.route = { kind: "list", items }
+  await answersRead(state, dispatch.base, items)
+  const take = mentionCard(pluginData, mention.id)
+  const before = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(before, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
+    "failure",
+  )
+  await take()
+  const after = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(after, "SessionStart"), items, READ_MISSED)).not.toBe("failure")
+  expect(after.stderr).not.toContain("could not read")
+  expectWithinDeadline(after)
+})
 
 test("the detached answers refresher retains the snapshot and the receiving hook gates it by current takes", async () => {
   const dispatch = standinDispatch()

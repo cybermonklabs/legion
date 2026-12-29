@@ -10,6 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// loader. The older plan: a implements, and its own tester attests it; b implements and needs a;
+// c uses an externally prepared pull request to test b. So b's read finds a and its step 2
+// attestation at a's head. The walk waits until b's read is answered and none is queued, so the
+// old read cannot write its answer again. It stops the daemon, rewrites b's stored read without
+// the compared inputs, reads that row back, then boots the daemon and walks to the end.
 func TestAnUpgradedDaemonJudgesAReadThatHoldsItsDigestAlone(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -118,10 +123,10 @@ func (r *tasksRig) readQueued(task string, generation uint64) bool {
 	r.t.Helper()
 	var queued bool
 	if err := r.st.Pool().QueryRow(context.Background(),
-		`select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
-			and payload->>'readAttestations' = 'true' and (payload->>'generation')::bigint = $2
-			and payload->>'task' = $3)`, r.key, int64(generation), task).Scan(&queued); err != nil {
-		r.t.Fatalf("read whether an ancestry read of task %s of %s is queued: %v", task, r.key, err)
+		`select exists (select 1 from outbox where issue = $1 and kind = $4
+			and (payload->>'generation')::bigint = $2
+			and payload->>'task' = $3)`, r.key, int64(generation), task, string(record.OutboxKindTaskAttestationRead)).Scan(&queued); err != nil {
+		r.t.Fatalf("read whether the attestation read of task %s of %s is queued: %v", task, r.key, err)
 	}
 	return queued
 }

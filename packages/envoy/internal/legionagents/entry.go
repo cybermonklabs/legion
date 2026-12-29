@@ -18,7 +18,7 @@ type Entry = listenerwire.LegionAgentEntry
 
 type Agent = listenerwire.LegionAgent
 
-var Harnesses = []string{"omp", "claude"}
+var Harnesses = []string{"omp", "claude", "codex"}
 
 const MaxBatch = 256
 
@@ -150,6 +150,8 @@ func Validate(entry Entry) error {
 	return validateDescription(entry)
 }
 
+// numberedAgentToken mirrors the daemon's claim.NumberedAgentName: <role>-<n>, n from 2, with the
+// role cut so the name keeps to 32 bytes.
 func numberedAgentToken(entry Entry) bool {
 	project, issue, agent, ok := legionclaim.CutClaimToken(entry.RoleToken)
 	if !ok || project != entry.LegionProject || issue != entry.Issue {

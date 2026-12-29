@@ -68,7 +68,7 @@ func TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted(t *tes
 
 	changedEdges := func(who model.Actor, query Query) []string {
 		t.Helper()
-		edges, err := Edges(ctx, database.Pool, who, query)
+		edges, err := Edges(ctx, database.Pool, recordedReader(t, database.Pool, who), query)
 		if err != nil {
 			t.Fatalf("read the %s edges of %s %s as %s: %v", query.Direction, query.Kind, query.ID, who.ID, err)
 		}
@@ -91,7 +91,7 @@ func TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted(t *tes
 	if err != nil {
 		t.Fatalf("count the run's backlinks as alice: %v", err)
 	}
-	edges, err := Edges(ctx, database.Pool, alice, Query{Direction: "in", Kind: graphstore.KindInteraction, ID: run})
+	edges, err := Edges(ctx, database.Pool, recordedReader(t, database.Pool, alice), Query{Direction: "in", Kind: graphstore.KindInteraction, ID: run})
 	if err != nil {
 		t.Fatalf("read alice's ?to= of her run: %v", err)
 	}

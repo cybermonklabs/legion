@@ -170,7 +170,7 @@ func helperTimeout(t *testing.T) string {
 	if !ok {
 		return ""
 	}
-	return " -test.timeout=" + max(time.Until(deadline)-waitMargin, time.Millisecond).String()
+	return " -test.timeout=" + max(time.Until(deadline)-waitMargin(), time.Millisecond).String()
 }
 
 func (s *promptShell) start(wrapper bool, background bool) bool {
@@ -532,15 +532,6 @@ func (s *promptShell) allInputRead() {
 			s.t.Fatalf("the prompt left %d bytes unread", queued)
 		}
 	}
-}
-
-func processState(t *testing.T, pid int) string {
-	t.Helper()
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+2:]))[0]
 }
 
 func catches(t *testing.T, pid int, sig syscall.Signal) bool {

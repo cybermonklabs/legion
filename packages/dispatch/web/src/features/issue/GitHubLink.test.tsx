@@ -72,6 +72,10 @@ test("a pull request whose checks could not be read says so beside its title and
   }
 });
 
+// The proxy answers a head's check runs from Dispatch's stored CI record or from GitHub and names
+// which in X-Dispatch-Source. A read whose lists came from both is read again with each request
+// pinned to GitHub. Here the proxy, left to choose, would always answer the check runs from the
+// record (a passing run alone) and the workflow runs from GitHub; GitHub lists a failing run too.
 test("a pull request's checks read from two sources are read again from GitHub alone", async () => {
   const sourced = (body: unknown, source: string) =>
     new Response(JSON.stringify(body), {

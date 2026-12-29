@@ -75,7 +75,7 @@ If no kill comes within 60 s it kills the child itself, records that, and exits 
 
 ## The shared shell
 
-`common.sh`'s `ps_setup` checks the tools and derives the base recipe in the scratch (`BASE_DIR`): the checkout's `.github/actions/install-strace/install.sh`, its `source.json` with the `patches` list emptied (`jq '.patches = []'`), and the `.github/scripts/ci-tools.sh` the installer sources.
+`common.sh`'s `ps_setup` checks the tools and derives the base recipe in the scratch (`BASE_DIR`): the checkout's `bazel/tools/prepush-strace/install.sh`, its `source.json` with the `patches` list emptied (`jq '.patches = []'`), and the `.github/scripts/ci-tools.sh` the installer sources.
 It refuses a checkout whose `source.json` lists no patch, writes the difference, the `source.json` lines and each listed patch, to `base-to-head.diff`, and so holds the two arms one change apart at any head.
 It builds the corrected recorder with the checkout's `install.sh` and the base recorder with `BASE_DIR`'s, each into the evidence, refuses two recorders with one binary or one identity, builds the corrected recipe again into another directory and refuses a second binary that differs from the first, compiles the helpers, writes the overlay, and fixes the environment every `go test` runs with (`env -i` and the variables `test-environment.env` lists).
 `ps_freeze` hashes every input the runs share before the first run, and each entry script checks the hashes again after the last.

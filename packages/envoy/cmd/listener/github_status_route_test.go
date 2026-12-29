@@ -9,6 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -18,11 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
+// The listener's GitHub route records a commit status only from the webhook of the App
+// ENVOY_MERGE_WINDOW_APP_ID names (webhook.GitHubWebhook.MergeWindowAppID): a `status` delivery of
+// that App's webhook goes onto pull request 7's record of its commit, delivered again until the
+// listener's copy holds that record, and then a newer status of another App's webhook goes onto no
+// record.
 func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	ctx := testwait.Context(t)
-	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1))
+	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}

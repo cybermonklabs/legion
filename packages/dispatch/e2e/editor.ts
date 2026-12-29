@@ -21,6 +21,7 @@ import {
   documentFrame,
   updateClocks,
 } from "./document-frames";
+import { untilRoutesSeeRequests } from "./held-press";
 import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
 
@@ -76,8 +77,8 @@ export function documentTexts(nodes: Locator): Promise<string[]> {
   );
 }
 
-export function authorship(block: Locator): Promise<[string, string | null][]> {
-  return block.evaluate((root) => {
+function authorshipIn(target: Element | Element[]): [string, string | null][][] {
+  return (Array.isArray(target) ? target : [target]).map((root) => {
     const runs: [string, string | null][] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -91,6 +92,15 @@ export function authorship(block: Locator): Promise<[string, string | null][]> {
     }
     return runs;
   });
+}
+
+export async function authorship(block: Locator): Promise<[string, string | null][]> {
+  const [runs] = await block.evaluate(authorshipIn);
+  return runs;
+}
+
+export function authorships(blocks: Locator): Promise<[string, string | null][][]> {
+  return blocks.evaluateAll(authorshipIn);
 }
 
 export function connectedDot(scope: Page | Locator): Locator {
@@ -169,7 +179,10 @@ export function markTexts(spans: Locator): Promise<Record<string, string>> {
     const texts: Record<string, string> = {};
     for (const element of elements) {
       const id = element.getAttribute("data-id") ?? "";
-      texts[id] = (texts[id] ?? "") + (element.textContent ?? "");
+      const copy = element.cloneNode(true) as Element;
+      // Another reader's caret in the marked text draws their name inside the mark.
+      for (const cursor of copy.querySelectorAll(".proof-collab-cursor")) cursor.remove();
+      texts[id] = (texts[id] ?? "") + (copy.textContent ?? "");
     }
     return texts;
   });
@@ -505,6 +518,8 @@ export interface DocumentTransport {
   ): { readonly update: number; readonly step2: number };
 }
 
+/**
+ */
 export async function documentTransport(
   page: Page,
   { holding = false }: { holding?: boolean } = {}
@@ -711,6 +726,9 @@ export async function holdFirstRequest(
     }
     await route.continue();
   });
+  // A loaded page can send its next request around a route that was just set. One that is not
+  // loaded yet takes its routes with its first document.
+  if (page.url() !== "about:blank") await untilRoutesSeeRequests(page);
   return { held: first.promise };
 }
 

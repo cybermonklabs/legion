@@ -54,7 +54,7 @@ func TestAnObsoletePreparationResultDoesNotRepeatACarriedStart(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"tester"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	attempt := joinWaits(t, pool, root.Key, root.Generation, "d")
 	settleOnce(t, pool, engine, root.Key)
@@ -64,9 +64,9 @@ func TestAnObsoletePreparationResultDoesNotRepeatACarriedStart(t *testing.T) {
 	if tasks["d"].JoinAttempt != attempt || len(joinRowsOf(t, pool, root.Key)) != 0 {
 		t.Fatalf("recovering the carried start changed its attempt or enqueued branch preparation: %+v", tasks["d"])
 	}
-	starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 	if len(starts) != 1 {
-		t.Fatalf("the tester's starts of %s = %+v, want d's one", root.Key, starts)
+		t.Fatalf("the implementer's starts of %s = %+v, want d's one", root.Key, starts)
 	}
 	assertStartOf(t, starts[0], "d")
 	counted := countedStarts(t, pool, root.Key, "d", stepPlace(1))
@@ -76,8 +76,8 @@ func TestAnObsoletePreparationResultDoesNotRepeatACarriedStart(t *testing.T) {
 
 	for _, id := range []string{"task-joined:1", "task-joined:2"} {
 		joinFactSpent(t, "an obsolete preparation result", apply(id, fact))
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 {
-			t.Fatalf("after the end of d's join applied again as %s the tester's starts = %+v, want d's one", id, starts)
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
+			t.Fatalf("after the end of d's join applied again as %s the implementer's starts = %+v, want d's one", id, starts)
 		}
 		if again := countedStarts(t, pool, root.Key, "d", stepPlace(1)); again != counted {
 			t.Fatalf("after the end of d's join applied again as %s d's step counts the starts %q, want %q", id, again, counted)
@@ -85,6 +85,7 @@ func TestAnObsoletePreparationResultDoesNotRepeatACarriedStart(t *testing.T) {
 	}
 }
 
+// Once a legacy wait is ready, its step still cannot take a busy agent.
 func TestACarriedStartWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -93,7 +94,7 @@ func TestACarriedStartWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
-		keyedTask{id: "d", steps: []string{"tester:k"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "d", steps: []string{"implementer:k"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"d", "m"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
@@ -103,13 +104,15 @@ func TestACarriedStartWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitAgent)
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
-		t.Fatalf("the tester's starts of %s = %+v, want none: k runs m's step", root.Key, starts)
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "d"); len(starts) != 0 {
+		t.Fatalf("the implementer's starts of d of %s = %+v, want none: k runs m's step", root.Key, starts)
 	}
 	assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
 }
 
-func TestALegacyAttesterWaitKeepsItsLaterStepAndSavedStart(t *testing.T) {
+// A legacy join wait at a later step, with no implementer before it, keeps its saved start when its
+// input completes: the upgrade preserves a begun task, so its own step runs with the brief it saved.
+func TestALegacyAttesterWaitWithNoImplementerKeepsItsStartAtItsLaterStep(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
@@ -138,18 +141,15 @@ func TestALegacyAttesterWaitKeepsItsLaterStepAndSavedStart(t *testing.T) {
 	assertNothingStarted(t, f.pool, key, "c", stepPlace(2))
 
 	mustTake(t, "A's completed implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
-	if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.Place != stepPlace(2) || c.StepWait != record.StepWaitNone ||
-		c.JoinAttempt != attempt || c.JoinedHead != "" || c.JoinedInputs["a"] != "head-a" {
-		t.Fatalf("after the input passed C = %+v; want step 2 on head-a at unchanged attempt %d", c, attempt)
+	assertTask(t, tasksOf(t, f.pool, f.engine, key), "c", record.TaskRunning, stepPlace(2))
+	if starts := taskStarts(t, f.pool, key, "c"); len(starts) != 1 {
+		t.Fatalf("C's starts = %+v; want the one its saved start resumes: the upgrade preserves a task that began", starts)
 	}
-	if starts := startsOfTask(t, f.pool, key, claim.RoleTester, "c"); len(starts) != 1 || !strings.Contains(starts[0].Task, brief) {
-		t.Fatalf("C's tester starts = %+v; want one with its saved work", starts)
-	}
-	if starts := startsOfTask(t, f.pool, key, claim.RolePlanner, "c"); len(starts) != 0 {
-		t.Fatalf("C repeated its planner instead of recovering the saved tester step: %+v", starts)
+	if stopped := noticesOf(t, f.pool, key, "task-stopped"); len(stopped) != 0 {
+		t.Fatalf("the task-stopped notices = %+v; want none: a begun task finishes under its original attempt", stopped)
 	}
 	if rows := joinRowsOf(t, f.pool, key); len(rows) != 0 {
-		t.Fatalf("recovering C's wait queued branch preparation: %v", rows)
+		t.Fatalf("starting C queued branch preparation: %v", rows)
 	}
 }
 
@@ -158,6 +158,7 @@ func TestAStoppedAttesterPinsUpdatedInputsAtANewAttempt(t *testing.T) {
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskWaiting})
+	ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "c", "test-c")
 	key, gen := f.issue.Key, f.issue.Generation
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), f.engine.store

@@ -19,11 +19,14 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -50,7 +53,29 @@ type Token struct {
 	CredentialExpiresAt time.Time
 	Scope               string
 	ApproveRequest      *ApproveRequest
+	authority           json.RawMessage
 	renewsAt            time.Time
+}
+
+// ErrNoAuthority is that the auth service answered a token without its authority, as one of a release
+// before the member does, so its session cannot compute the subject of a role send.
+var ErrNoAuthority = errors.New("the auth service named no authority for this token")
+
+// Authority is what the token may do, as the answer of its trade stated it. A renewed token brings its
+// own, so a caller takes the authority and whatever it computes from it from one Token. An answer with
+// no authority, or with one outside the form, still gives a token that serves everything else.
+//
+// It reads the members' values and not the one text of native.DecodeTokenAnswer, since a JSON writer
+// may escape a character such as & in an object that stands inside another.
+func (t *Token) Authority() (native.TokenAnswer, error) {
+	if t.authority == nil {
+		return native.TokenAnswer{}, ErrNoAuthority
+	}
+	var authority native.TokenAnswer
+	if err := json.Unmarshal(t.authority, &authority); err != nil {
+		return native.TokenAnswer{}, err
+	}
+	return authority, nil
 }
 
 type ApproveRequest struct {
@@ -173,11 +198,13 @@ type Client struct {
 	log                  *slog.Logger
 	now                  func() time.Time
 	after                func(time.Duration) <-chan time.Time
+	timeouts             clock.Timeouts
 	wake                 chan struct{}
 
-	mu   sync.Mutex
-	held atomic.Pointer[Token]
-	gate atomic.Pointer[outageGate]
+	mu      sync.Mutex
+	armedMu ctxlock.Mutex
+	held    atomic.Pointer[Token]
+	gate    atomic.Pointer[outageGate]
 }
 
 func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "/") }
@@ -187,6 +214,8 @@ func New(cfg Config) (*Client, error) {
 	switch {
 	case brokerURL.Empty():
 		return nil, errors.New("brokerclient: no broker URL")
+	case ProxiedLocalhost(brokerURL.Raw()):
+		return nil, fmt.Errorf("brokerclient: the broker URL %w", ErrProxiedLocalhost)
 	case cfg.Key == nil:
 		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
 	case cfg.Subject == nil:
@@ -225,6 +254,16 @@ func New(cfg Config) (*Client, error) {
 	return client, nil
 }
 
+// NewWithTimeouts keeps IO give-up separate from token and proof time.
+func NewWithTimeouts(cfg Config, timeouts clock.Timeouts) (*Client, error) {
+	client, err := New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	client.timeouts = timeouts
+	return client, nil
+}
+
 func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
 
 func (c *Client) Now() time.Time { return c.now() }
@@ -237,8 +276,10 @@ func (c *Client) Token(ctx context.Context) (*Token, error) {
 		return c.file.token(c.session, c.now)
 	}
 	return waitOut(ctx, c, func() (*Token, error) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
+		if err := c.lock(ctx); err != nil {
+			return nil, fmt.Errorf("wait for the secrets broker's token, which another call is trading: %w", err)
+		}
+		defer c.unlock()
 		return c.token(ctx)
 	})
 }
@@ -327,15 +368,40 @@ func (c *Client) live() *Token {
 	return nil
 }
 
-func (c *Client) Drop(token *Token) {
+func (c *Client) Drop(token *Token) { c.drop(context.Background(), token) }
+
+func (c *Client) drop(ctx context.Context, token *Token) {
 	if token == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if c.lock(ctx) != nil {
+		for {
+			held := c.held.Load()
+			if held == nil || held.AccessToken != token.AccessToken || c.held.CompareAndSwap(held, nil) {
+				return
+			}
+		}
+	}
+	defer c.unlock()
 	if held := c.held.Load(); held != nil && held.AccessToken == token.AccessToken {
 		c.held.Store(nil)
 	}
+}
+
+func (c *Client) lock(ctx context.Context) error {
+	if c.timeouts == nil {
+		c.mu.Lock()
+		return nil
+	}
+	return c.armedMu.LockContext(ctx)
+}
+
+func (c *Client) unlock() {
+	if c.timeouts == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.armedMu.Unlock()
 }
 
 func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
@@ -348,10 +414,12 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		if !c.waitOutage(ctx) {
 			return nil
 		}
-		c.mu.Lock()
+		if c.lock(ctx) != nil {
+			return nil
+		}
 		token, err := c.tradeHeld(ctx)
 		held := c.held.Load()
-		c.mu.Unlock()
+		c.unlock()
 		switch {
 		case err == nil:
 			if !since.IsZero() {
@@ -575,9 +643,10 @@ type tokenAnswer struct {
 		ExpiresAt       json.RawMessage `json:"expires_at"`
 		VerificationURI string          `json:"verification_uri"`
 	} `json:"approve_request"`
-	Error            string `json:"error"`
-	ErrorDescription string `json:"error_description"`
-	Code             string `json:"code"`
+	Authority        json.RawMessage `json:"authority"`
+	Error            string          `json:"error"`
+	ErrorDescription string          `json:"error_description"`
+	Code             string          `json:"code"`
 }
 
 func (c *Client) post(ctx context.Context, form url.Values) (*Token, error) {
@@ -598,7 +667,12 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	if _, outage := c.outageLeft(c.now()); outage != nil {
 		return nil, shown, outage
 	}
-	ctx, cancel := context.WithTimeout(ctx, tradeTimeout)
+	var cancel context.CancelFunc
+	if c.timeouts == nil {
+		ctx, cancel = context.WithTimeout(ctx, tradeTimeout)
+	} else {
+		ctx, cancel = c.timeouts.WithTimeout(ctx, tradeTimeout)
+	}
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -656,15 +730,24 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 	return outage
 }
 
+// quotingError is a failure of a trade whose text quotes the broker's answer as the address lets
+// it print (cipheraddr.Address.Words), and unquoted the same failure with no text the broker chose,
+// as AirlockPlaceholder answers it (unquotedAnswer).
 type quotingError struct{ text, unquoted string }
 
 func (e *quotingError) Error() string { return e.text }
 
+// notJSON is the failure of an answer the decoder could not read: err, the decoder's error, quotes
+// the value it could not read, which is the answer's own text.
 func (c *Client) notJSON(shown string, err error) *quotingError {
 	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
 	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
 }
 
+// withCode is sentence followed by code, the error member of the broker's answer, where it is a
+// registered one (redact.RegisteredCode), which is the specification's constant and no text the
+// broker chose; sentence saying the member is not printed where it is any other; and sentence
+// alone where the answer named none.
 func withCode(sentence, code string) string {
 	switch {
 	case code == "":
@@ -703,6 +786,11 @@ func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) 
 	})
 }
 
+// unquotedAnswer is err, a failure of AirlockPlaceholder's trade, with no text the broker chose in
+// its own: a refusal (RefusedError) names the identity, the status and a registered error code
+// (withCode), and it, an outage (UnavailableError) and every other failure that quotes the answer
+// (quotingError) say what they leave out. Any other failure quotes no answer, and is err itself.
+// It unwraps to err, so errors.As still reads a RefusedError or an UnavailableError beneath.
 func unquotedAnswer(err error) error {
 	var refused *RefusedError
 	var outage *UnavailableError
@@ -722,6 +810,7 @@ func unquotedAnswer(err error) error {
 	return err
 }
 
+// unquotedError is err printed as text, which quotes none of the broker's answer that err quotes.
 type unquotedError struct {
 	text string
 	err  error
@@ -798,6 +887,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		Expiry:       now.Add(time.Duration(seconds) * time.Second),
 		CredentialID: answer.CredentialID,
 		Scope:        answer.Scope,
+		authority:    answer.Authority,
 	}
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)

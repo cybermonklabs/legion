@@ -41,6 +41,7 @@ type scaleLogs struct {
 	reads    map[string][]int64
 	inFlight int
 	peak     int
+	served   int
 }
 
 func (d *scaleLogs) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
@@ -67,6 +68,9 @@ func (d *scaleLogs) EventsPage(ctx context.Context, key string, after int64) (di
 			page.Events, page.Last = append(page.Events, event.raw), event.seq
 		}
 	}
+	d.mu.Lock()
+	d.served += len(page.Events)
+	d.mu.Unlock()
 	return page, nil
 }
 
@@ -74,6 +78,12 @@ func (d *scaleLogs) readsAndPeak() (map[string][]int64, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return maps.Clone(d.reads), d.peak
+}
+
+func (d *scaleLogs) servedEvents() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.served
 }
 
 //nolint:paralleltest // it holds the catch-up to a quarter of scaleSerialFloor's wall-clock time, which the parallel tests' load could make it miss.
@@ -108,7 +118,7 @@ func TestTheCheckStatesCatchUpAtTheLargestProjectsScale(t *testing.T) {
 				return err
 			}
 			cursor := int64(100 + index)
-			if err := records.SetCheckStatesSeq(ctx, tx, key, cursor); err != nil {
+			if err := records.SetCheckStatesSeq(ctx, tx, key, cursor, 0); err != nil {
 				return err
 			}
 			cursors[key] = cursor
@@ -127,7 +137,7 @@ func TestTheCheckStatesCatchUpAtTheLargestProjectsScale(t *testing.T) {
 				}
 				for offset, check := range issue.checks {
 					seq := cursor + int64(offset) + 1
-					client.logs[key] = append(client.logs[key], scaleEvent{seq: seq, raw: passedAt(t, key, seq, issue.head, check, issue.checks...)})
+					client.logs[key] = append(client.logs[key], scaleEvent{seq: seq, raw: passedAt(t, key, seq, int64(offset)+1, issue.head, check, issue.checks...)})
 				}
 			} else {
 				seq := cursor + 1
@@ -204,5 +214,76 @@ func TestTheCheckStatesCatchUpAtTheLargestProjectsScale(t *testing.T) {
 	}
 	if took > scaleSerialFloor/4 {
 		t.Errorf("the catch-up took %s, want at most %s, a quarter of the %s the serial catch-up takes at least", took, scaleSerialFloor/4, scaleSerialFloor)
+	}
+}
+
+const (
+	supersededIssues = 48
+	supersededEvents = 200
+	supersededChecks = 5
+	supersededNewer  = 2
+)
+
+func TestTheCheckStatesCatchUpPassesTheStateEventsTheHeldStatesCarryAtScale(t *testing.T) {
+	t.Parallel()
+	client := &scaleLogs{logs: map[string][]scaleEvent{}, latency: scaleReadLatency, reads: map[string][]int64{}}
+	pool, w := checkStatesRig(t, client)
+	checks := make([]string, supersededChecks)
+	for index := range checks {
+		checks[index] = fmt.Sprintf("k%d", index+1)
+	}
+	keys := make([]string, 0, supersededIssues)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		for index := range supersededIssues {
+			key, head := fmt.Sprintf("ACME-%d", index+1), fmt.Sprintf("%040x", index+1)
+			if err := seedCheckStateIssue(ctx, tx, records, acmeIssue(key, phase.Implementing, "in_progress")); err != nil {
+				return err
+			}
+			held := map[string]int64{}
+			for seq := int64(1); seq <= supersededEvents; seq++ {
+				check := checks[(seq-1)%supersededChecks]
+				client.logs[key] = append(client.logs[key], scaleEvent{seq: seq, raw: passedAt(t, key, seq, seq, head, check, checks...)})
+				if seq <= supersededEvents-supersededNewer {
+					held[check] = seq
+				}
+			}
+			if _, err := records.PutCheckSet(ctx, tx, key, "acme/widgets", head, checks, supersededEvents-supersededNewer); err != nil {
+				return err
+			}
+			for check, seq := range held {
+				state := record.HeldCheckState{Issue: key, Repo: "acme/widgets", Head: head, Check: check, State: "yes", Roles: []string{"tester"}, Seq: seq}
+				if _, err := records.PutCheckState(ctx, tx, state); err != nil {
+					return err
+				}
+			}
+			keys = append(keys, key)
+		}
+		return nil
+	})
+
+	started := time.Now()
+	if err := w.catchUpCheckStates(context.Background()); err != nil {
+		t.Fatalf("the catch-up of check states: %v", err)
+	}
+	took := time.Since(started)
+	read, applied := client.servedEvents(), 0
+	newer := make([]int64, 0, supersededNewer)
+	for seq := int64(supersededEvents - supersededNewer + 1); seq <= supersededEvents; seq++ {
+		newer = append(newer, seq)
+	}
+	for _, key := range keys {
+		seqs := catchUpSeqs(t, pool, key)
+		applied += len(seqs)
+		if !slices.Equal(seqs, newer) {
+			t.Errorf("the catch-up applied the state events of %s at %v, want %v, the ones newer than its held states", key, seqs, newer)
+		}
+		if got := statesCursor(t, pool, key); got != supersededEvents {
+			t.Errorf("%s's cursor after the catch-up = %d, want %d, the end of its log", key, got, supersededEvents)
+		}
+	}
+	t.Logf("the catch-up of check states over %d issues read %d state events, applied %d and passed %d its held states carry, in %s, at %s a read of a log",
+		supersededIssues, read, applied, read-applied, took, scaleReadLatency)
+	if want := supersededIssues * supersededEvents; read != want {
+		t.Errorf("the catch-up read %d state events, want %d, each issue's log once", read, want)
 	}
 }

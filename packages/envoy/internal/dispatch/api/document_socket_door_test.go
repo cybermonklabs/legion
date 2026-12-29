@@ -61,10 +61,15 @@ func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	return socketAnswer{status: response.StatusCode, header: response.Header, body: string(body)}
 }
 
-func openedDoor(t *testing.T, server *httptest.Server, artifactID string, cookie *http.Cookie) socketDoor {
-	t.Helper()
+func doorTo(server *httptest.Server, artifactID string) socketDoor {
 	door := socketDoor{room: artifactID, path: "/ws/doc/" + artifactID}
 	door.url = server.URL + door.path
+	return door
+}
+
+func openedDoor(t *testing.T, server *httptest.Server, artifactID string, cookie *http.Cookie) socketDoor {
+	t.Helper()
+	door := doorTo(server, artifactID)
 	signedIn := door.knock(t, http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}})
 	if !signedIn.opened {
 		t.Fatalf("the signed-in person's cookie at %s answered %d %s, want 101", door.path, signedIn.status, strings.TrimSpace(signedIn.body))

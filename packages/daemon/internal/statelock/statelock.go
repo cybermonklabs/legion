@@ -1,3 +1,4 @@
+// Package statelock holds a daemon's state directory for the life of its process.
 package statelock
 
 import (

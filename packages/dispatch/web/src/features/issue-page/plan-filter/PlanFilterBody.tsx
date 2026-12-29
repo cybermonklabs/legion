@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,6 +53,10 @@ import {
   writtenOrder,
 } from "./plan-order";
 
+/** The three reads the Plan view is drawn from (`slots/view-plan.tsx`): the plan document's
+ *  blocks, which are its tasks and their estimates, the spec's blocks, which are the statements a
+ *  task serves, and the issue's steps read, the runs Legion recorded, which the chart's actual
+ *  bars come from. */
 export type PlanRead = "plan" | "statements" | "steps";
 
 export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
@@ -64,6 +69,8 @@ export type PlanReads =
   | {
       readonly state: "failed";
       readonly failed: readonly PlanFailedRead[];
+      /** Whether the plan's and the spec's blocks reads hold their answers, so the rows are drawn
+       *  under the failed lines: only the steps read stands failed, which hides no row. */
       readonly held: boolean;
       readonly out: boolean;
     };
@@ -81,13 +88,20 @@ export function PlanFilterBody({
   stepsRead,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
+  /** The issue's due date, `YYYY-MM-DD`: the chart marks the end of that day in the
+   *  reader's zone, and nothing where none is given. */
   due?: string | undefined;
+  /** Whether a words filter is on, under which the chart draws the view's tasks alone and no row
+   *  that no task stands behind. */
   filtered: boolean;
+  /** The issue's read, as the slot is handed it: its close, and which of its documents is its
+   *  plan (`planTaskRows`). */
   issue: IssueDetails;
   namesLine: OutlineReads["names"];
   plan: readonly TreeNode[];
   published: PublishedReferences;
   reads: PlanReads;
+  /** The issue's steps read, where it holds an answer. */
   stepsRead: IssueSteps | undefined;
 }): ReactNode {
   const [steps, setSteps] = useState(false);
@@ -157,6 +171,19 @@ export function PlanFilterBody({
   }, [entries, inView, root]);
   const revealed = tree.reveal?.at(-1)?.id;
   const [taken, setTaken] = useState<string | undefined>(undefined);
+  // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
+  // this page instead of taking it away, and draws it again where the reader comes back to it.
+  // The browser drops the focus of the row the chart landed on, so the landing belongs to each
+  // drawing of the page: React makes the layout effects again as it draws the page, which is how
+  // the chart knows to land again.
+  const drawnBefore = useRef(false);
+  useLayoutEffect(() => {
+    if (!drawnBefore.current) {
+      drawnBefore.current = true;
+      return;
+    }
+    setTaken(undefined);
+  }, []);
   const landing = revealed !== undefined && revealed !== taken;
   const show = (next: boolean): void => {
     setTaken(revealed);
@@ -336,6 +363,19 @@ export function PlanFilterBody({
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
 }
 
+/**
+ * The Plan view's chart (`GanttChart`) of `entries` at now, taken each minute (`useMinute`), in
+ * the reader's zone, with as many ticks as its axis column allows: `axisTicks`, and 12 until the
+ * chart says and where it draws no axis column. The body draws it only where it draws the chart,
+ * so the minute's timer and its render reach the chart alone, and not the body under Steps,
+ * while its reads are out, or on an empty view.
+ *
+ * An address that names a task puts the focus on its row, a cycle's included, and holds the row
+ * on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s `landOnRow`):
+ * the rows around it are still arriving and push it down the page. The hold is the chart's, and
+ * ends as it leaves the page. The landing takes the following's acts (`addressActs`), including
+ * the frame before focus; see the module doc of `components/focus-place.ts`.
+ */
 function PlanChart({
   addressActs,
   axisTicks,
@@ -345,8 +385,11 @@ function PlanChart({
   ...chart
 }: Omit<GanttChartProps, "layout" | "onLand"> & {
   readonly addressActs?: RefObject<AbortController | undefined>;
+  /** How many ticks the chart's axis column allows, where the chart has said. */
   readonly axisTicks: number | undefined;
+  /** The issue's due date, `YYYY-MM-DD`, where it has one. */
   readonly due: string | undefined;
+  /** The chart's rows in their order (`planOrder`). */
   readonly entries: readonly GanttEntry[];
   readonly onLanded: (key: string) => void;
 }): ReactNode {
@@ -374,12 +417,18 @@ const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {
   steps: STATE_LINES.steps_unreadable,
 };
 
+/** Each document's blocks in the order they are written, or undefined while its read is out. It
+ *  is one function for every render, so the reads' answer is one value until a read changes
+ *  (`useQueries`' `combine`). */
 function blocksOf(
   answers: readonly { readonly data?: readonly ArtifactBlock[] | undefined }[]
 ): readonly (readonly ArtifactBlock[] | undefined)[] {
   return answers.map((answer) => answer.data);
 }
 
+/** An estimate as the chart's facts draw it (`estimateWords`): "No estimate" is the page's own
+ *  words, and an estimate's minutes and hours are a value (`authorText`), as a fact's value is
+ *  (`NodeFacts.tsx`). */
 function EstimateWords({ minutes }: { minutes: number | undefined }): ReactNode {
   return minutes === undefined ? (
     <span {...pageChrome}>{PLAN_WORDS.no_estimate}</span>
@@ -388,6 +437,8 @@ function EstimateWords({ minutes }: { minutes: number | undefined }): ReactNode 
   );
 }
 
+/** The estimate a step's row draws in its body under Steps, which the chart draws in the row's
+ *  facts: its size in words (`estimateWords`), or "No estimate" where it holds none. */
 function estimateFact(minutes: number | undefined): NodeFact {
   return minutes === undefined
     ? { draw: "word", name: "size", value: PLAN_WORDS.no_estimate }
@@ -427,6 +478,8 @@ function useTaskLine(task: TreeNode): {
   };
 }
 
+/** A task's line (`useTaskLine`) in the marks that say whose words it is: the label of its row
+ *  in the chart, and the row a row that waits on it names. */
 function TaskLine({ task }: { task: TreeNode }): ReactNode {
   const line = useTaskLine(task);
   return (
@@ -469,6 +522,15 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
   );
 }
 
+/**
+ * A task's facts in the chart: its estimate in words, or "No estimate" (`EstimateWords`), and what
+ * it needs, each by the task's own `needs` chip for it (`needsChip`), as the tree names it and the
+ * steps' row draws it, in the needed task's marks: the author's words, or the page's own where
+ * that task holds none, since the tree names it then by its kind's word. A chip the tree has not
+ * named, or names by no words, names no task, so the row draws no need for it, names none from
+ * the needed task's own node, and draws "· needs" only before a need it draws. The arrows are the
+ * chart's, and join two drawn rows whatever the names.
+ */
 function TaskFacts({
   row,
   task,

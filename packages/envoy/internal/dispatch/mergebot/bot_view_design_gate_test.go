@@ -27,6 +27,11 @@ func (s designGateReads) DesignGate(context.Context, string) (*bool, bool, bool,
 	return s.open, true, true, nil
 }
 
+// In stage mode the bot reads a pull request's design gate before its issue's results, and a gate
+// read that fails is no closed gate: whether the bot would take the pull request is not known, so
+// WouldTake answers it unread, naming the pull request, and the window frees no lower pull request
+// that conflicts with it. The controls are a gate that reads closed, which the bot would not take,
+// and one that reads open, which it would.
 func TestMergeBotWouldTakeAnswersUnreadWhereTheDesignGateReadFails(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -48,9 +53,9 @@ func TestMergeBotWouldTakeAnswersUnreadWhereTheDesignGateReadFails(t *testing.T)
 			pr := readyPull(1, 1)
 			s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
 				PullRequests: []mergewindow.PullRequest{pr}}
-			take, unread := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr)
-			if take != row.take || (unread != "") != row.unread || row.unread && !strings.Contains(unread, "#1") {
-				t.Fatalf("WouldTake answers take %t, unread %q; want take %t, unread %t naming #1", take, unread, row.take, row.unread)
+			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr)
+			if got.Take != row.take || (got.Unread != "") != row.unread || row.unread && !strings.Contains(got.Unread, "#1") {
+				t.Fatalf("WouldTake answers %+v; want take %t, unread %t naming #1", got, row.take, row.unread)
 			}
 		})
 	}

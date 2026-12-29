@@ -18,6 +18,7 @@ const path = process.env.LEGION_BUN_CAP_FILE;
 const root = process.env.LEGION_BUN_CAP_ROOT;
 if (!path || !root) throw new Error("Bun case caps: no declared cap fragment or workspace");
 
+// Match JUnit's spelling for ordinary registrations. Bun owns table titles.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: C0 characters that Bun drops from XML.
 const NON_XML_CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f]/g;
 const capText = path === "default" ? "" : readFileSync(path, "utf8");

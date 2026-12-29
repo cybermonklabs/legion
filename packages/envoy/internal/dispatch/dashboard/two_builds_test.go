@@ -14,10 +14,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -60,7 +62,7 @@ func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets route
 	if err != nil {
 		t.Fatalf("build app context for %s: %v", distDir, err)
 	}
-	handler, background := routes.New(ctx)
+	handler, background := routes.New(ctx, api.Register, roles.All)
 	t.Cleanup(background.Wait)
 	return handler
 }

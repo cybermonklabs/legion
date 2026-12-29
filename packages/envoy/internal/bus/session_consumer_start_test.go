@@ -180,6 +180,34 @@ func requireConsumerCreated(t *testing.T, consumers *SessionConsumers, session s
 	}
 }
 
+// Every path that starts a session's consumer reports the stream's last sequence as the read that
+// settled the start read it (LastSeq), the consumer it found, as that consumer's info reported
+// it before the call, or, where the call had messages put back, as its last update answered
+// (PriorDelivered, PriorCreated, PriorSent),
+// and the consumer it left standing (CreatedAt), as that consumer's info reports it after
+// the call: the one it found where it kept or updated it, and a consumer created at another time
+// where it created one again.
+// The paths are a restart that recreates a consumer with a delivery awaiting an ack
+// (RestartAtFloor's create after its delete), a restart that keeps it (keepAtFloor), the relay's
+// keep of a listed consumer (KeepListed), an Ensure that creates a missing consumer and a restart
+// that creates one at the start a failed restart left pending (create, with no consumer before
+// it), and an Ensure that updates the consumer it finds (ensure).
+//
+// Each start a relay runs from checks LastSeq against a stream info the stream's owner reads
+// itself, after the call and with nothing stored between. The prior fields come from the info
+// the case reads just before the call, which nothing changes before the call reads its own: every
+// pull has stopped, every delivery the case makes is in it, and the consumers' ack wait is past
+// the test binary's deadline (pastTheDeadline), so nothing is delivered again. Each case also
+// requires the delivery counts its own deliveries give. A call that found no consumer reports zero
+// in every prior field. The Ensure that updates a consumer in place reads no stream: it reports a
+// LastSeq of 0, and a watcher of the stream's info subject counts no stream read from its
+// connection during the call (streamReadsUnder).
+//
+// With -capture the recreation case also writes bindingFixtureFile: the recreated consumer's
+// CONSUMER.INFO answers before its first delivery, after it and just before the restart, then,
+// on a push durable of the stream created as the listener creates its own (DeliverSubject an
+// inbox, deliver policy new, explicit acks), its answer while a subscription holds its deliver
+// subject, its answer once it is deleted, which carries no "ts", and the stream's info read after.
 func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *testing.T) {
 	t.Parallel()
 
@@ -201,7 +229,6 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if msg := next(t, pull); msg.StreamSeq != held {
 			t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
 		}
-		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		capture.take(t, replyAfterDelivery, consumerAPI("INFO", name))
 		waitForStoredState(t, owner, session)
@@ -213,7 +240,7 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 			t.Fatalf("restart at floor: %v", err)
 		}
 		if !start.Created || !start.Redeliver || start.StartSeq != held {
-			t.Fatalf("RestartAtFloor with a delivery awaiting an ack = %+v, want the consumer created again at %d to deliver it again", start, held)
+			t.Fatalf("RestartAtFloor with a delivery awaiting an ack while a pull request waits = %+v, want the consumer created again at %d to deliver it again", start, held)
 		}
 		if last := lastSeqRead(t, owner); start.LastSeq != last {
 			t.Errorf("the recreated consumer's start reports the stream's last sequence as %d, want %d, the stream's own", start.LastSeq, last)
@@ -342,7 +369,6 @@ func TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery(t *
 		if msg := next(t, pull); msg.StreamSeq != held {
 			t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
 		}
-		pull.Stop()
 		waitForAckPending(t, consumers, session, 1)
 		waitForStoredState(t, owner, session)
 		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })

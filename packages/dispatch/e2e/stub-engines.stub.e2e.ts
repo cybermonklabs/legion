@@ -22,6 +22,9 @@ const test = stubbed(async () => {
   return { issue: issue.key };
 });
 
+/** Opens the issue, reads the title its recording gives it, and reads the engine against the one
+ *  `stubProjects` names for the row's project (e2e/configurations.ts), not against the engine
+ *  Playwright launched: a project set up with the wrong engine then fails here. */
 async function readIssuePage(page: Page, issue: string, testInfo: TestInfo): Promise<void> {
   await page.goto(`/issues/${issue}`);
   await expect(page).toHaveTitle(`${issue} · ${title} · Dispatch`);

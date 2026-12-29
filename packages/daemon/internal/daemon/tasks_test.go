@@ -1,3 +1,8 @@
+// Whole-daemon tests of an example plan and its legacy tester-only variant: tasks a and b
+// `implementer:cd reviewer:r`, and e, which needs d, runs `implementer tester`.
+// E's implementer prepares the branch and opens its pull request without changing the tree.
+// Each test boots the daemon under the Kubernetes runtime's fake with a real git repository
+// behind the fake GitHub, then walks the plan to its merge (tasksRig, tasks_rig_test.go).
 package daemon
 
 import (
@@ -13,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// D begins its work with A's and C's final commits as ancestors. E's implementer starts after D
+// passes its own steps, and prepares a head that contains every input's final commit.
 func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -44,6 +51,11 @@ func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 	r.inOnePod()
 }
 
+// legion/<KEY>.b. D joins a and c before committing, and e starts with the last commit of
+// each other task. Each launch is in the issue's one pod. E's implementer opens its pull request
+// before its tester runs.
+// Its controls: leaving c's input out of d's task leaves its work without c's last commit
+// (startsFrom fails); and `legion working-copy` naming no branch
 func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -74,6 +86,9 @@ func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	r.examplePreparation()
 }
 
+// The first step of d is given the exact input revisions of a and c. Both changed the same
+// line of x.txt, so the agent's merge on d's branch conflicts. The agent resolves it before
+// writing its own work; e's implementer opens a pull request for that tree, which e's tester reads.
 func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, true)
@@ -108,6 +123,12 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 	r.inOnePod()
 }
 
+// A recorded legacy plan can still run a task with no built-in preparation step. An external
+// agent pushes its joined head and opens its pull request. The daemon restarts during e's original
+// tester step. After the tester passes, the daemon starts the merger and gives e's retro beside
+// it (workflow's giveRetroBesideMerge). The issue's architect completes the retro with a rating
+// of the plan, the daemon takes that completion (retroOf holds it to 200), and the issue reaches
+// done after the merge. The daemon promises no order between
 func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -90,7 +91,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	entry, delivery := takenWaitWork(held, run.Role)
 	id := uuid.NewString()
 	result, err := s.apply(r.Context(), "api", "wait-declared:"+id, intake.WaitDeclared{Run: run.Ref,
-		Claim: held.Token, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
+		Claim: held.Token, Generation: held.Generation, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
 		WakeAt: wakeAt.UTC().Truncate(time.Microsecond), At: s.now().UTC().Truncate(time.Microsecond),
 		TakenEntry: entry, TakenDelivery: delivery})
 	if err != nil {
@@ -133,12 +134,23 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if record.IsUpdateAskKey(held.Token, req.DeliveryKey) {
-		s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{UpdateAsk: true})
-		return
+	if key, updateAsk := record.CanonicalUpdateAskKey(held.Token, req.DeliveryKey); updateAsk {
+		if held.RecordedSessionBackend() == runtime.BackendCodex {
+			var err error
+			updateAsk, err = store.PublishedNoticeKeyKept(r.Context(), s.pool, key)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_READ_FAILED")
+				s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read whether the update ask was issued")
+				return
+			}
+		}
+		if updateAsk {
+			s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{UpdateAsk: true})
+			return
+		}
 	}
-	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, req.WaitID), intake.WaitNews{
-		Issue: held.Issue, Claim: held.Token, Session: held.Session, ID: req.WaitID})
+	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, held.Generation, req.WaitID), intake.WaitNews{
+		Issue: held.Issue, Claim: held.Token, Generation: held.Generation, Session: held.Session, ID: req.WaitID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the news report")
@@ -147,8 +159,8 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{Ended: result.WaitEnded})
 }
 
-func waitNewsFactID(token claim.Token, id string) string {
-	return "wait-news:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + id
+func waitNewsFactID(token claim.Token, generation uint64, id string) string {
+	return "wait-news-gen:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + strconv.FormatUint(generation, 10) + ":" + id
 }
 
 func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string) (supervise.Claim, bool) {

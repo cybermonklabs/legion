@@ -53,6 +53,9 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 	return c.CIStreamInfo(ctx, Stream)
 }
 
+// CIStreamInfo reads stream's state with one STREAM.INFO, within ctx's bound. A stream the hub lacks
+// that the topology Job or envoy-infra buckets create makes answers MissingStore's error, which names
+// that maker; the session listener's stream keeps the server's answer.
 func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
@@ -76,6 +79,9 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
 	}
 	if response.Error != nil {
+		if response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound && MissingStoreRepair(stream) != RepairSessionListener {
+			return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, MissingStore(stream, c.operatorMade, false, response.Error))
+		}
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)
 	}
 	return NotificationStreamState{
@@ -121,6 +127,9 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 	return published, found, nil
 }
 
+// NotificationSequenceMissing asks the stream leader for exactly seq. Only
+// JetStream's MessageNotFound response is evidence of absence, not an
+// independent check of the broker's storage health.
 func (c *Client) NotificationSequenceMissing(ctx context.Context, seq uint64) (bool, error) {
 	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
 	request = append(request, `,"no_hdr":true}`...)

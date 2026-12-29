@@ -13,8 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
+// ErrPullRequestNotFound is a 404 or 410 from GitHub fetching a specific pull request: the pull
+// request or its repository no longer exists, or no longer reaches this token. A permanent
+// condition, unlike every other FetchPullRequest failure (a transient 5xx, a rate limit) --
+// reconcile.completePartialPullRequest marks the row unfetchable rather than retrying it forever.
 var ErrPullRequestNotFound = errors.New("pull request not found or gone")
 
+// FetchedPullRequest is one pull request's GitHub facts: everything RawPullRequest needs for the
+// population/task-label decision, plus everything model.DeliveryPullRequest needs once a PR is
+// known to belong to the population.
 type FetchedPullRequest struct {
 	Number         int
 	Title          string
@@ -85,6 +92,14 @@ type commitPayload struct {
 	} `json:"commit"`
 }
 
+// FetchPullRequest fetches one pull request's complete facts: GET
+// /repos/{owner}/{repo}/pulls/{number} for everything but the first commit, then GET
+// /repos/{owner}/{repo}/pulls/{number}/commits?per_page=1 for FirstCommitAt (the first page's
+// first element's commit.author.date, or commit.committer.date when GitHub reports no author for
+// that commit). Mints its own token via client.RepositoryToken(ctx, owner, repo). A merged pull
+// request cannot have zero commits, but an empty or malformed commits answer is reported as an
+// error rather than indexed into, and every GitHub call error is wrapped with which call failed
+// and for which pull request. Both reads wait between their tries on waits (readGitHubPage).
 func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) (FetchedPullRequest, error) {
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
@@ -220,13 +235,13 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githuba
 	if err != nil {
 		return attributionFacts{}, "", 1, err
 	}
-	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number)
+	list, err := fetchCommitList(ctx, waits, client, tokenSource, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, "", 1 + pages, err
+		return attributionFacts{}, "", 1 + list.Pages, err
 	}
 	facts := payloadFacts(repoFull, payload)
-	facts.CommitMessages = messages
-	return facts, headRepositoryOf(payload, repoFull), 1 + pages, nil
+	facts.CommitMessages = list.Messages
+	return facts, headRepositoryOf(payload, repoFull), 1 + list.Pages, nil
 }
 
 func commitDate(c commitPayload) (time.Time, error) {

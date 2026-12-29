@@ -1,3 +1,16 @@
+// Command fixturebuckets provisions a test's or dev rig's NATS server with the buckets a
+// listener copies and marks it as a fixture (bustest.Provision).
+//
+//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects] [-ci-evidence]
+//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects] [-ci-evidence]
+//
+// A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
+// every user of the machine reads a process's arguments, and only its owner its environment.
+// Set FIXTUREBUCKETS_NKEY_SEED_FILE to provision a fixture server that requires an NKey.
+//
+// It is a test fixture, not a product: it refuses a server that is not on this machine's loopback,
+// and nothing deployed runs it. The operator creates a deployment's buckets with `envoy-infra
+// buckets create`, which makes only an absent bucket and needs no writer stopped.
 package main
 
 import (
@@ -14,13 +27,13 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := run(os.Args[1:], os.Stdout, os.Getenv); err != nil {
 		fmt.Fprintf(os.Stderr, "fixturebuckets: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, stdout io.Writer) error {
+func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	flags := flag.NewFlagSet("fixturebuckets", flag.ContinueOnError)
 	url := flags.String("url", "", "the fixture's own NATS server, on loopback (FIXTUREBUCKETS_URL when not given)")
 	replicas := flags.Int("replicas", 1, "the copies each bucket is created with")
@@ -34,7 +47,7 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("-ci-evidence-max-bytes must be positive")
 	}
 	if *url == "" {
-		*url = os.Getenv("FIXTUREBUCKETS_URL")
+		*url = getenv("FIXTUREBUCKETS_URL")
 	}
 	if *url == "" || flags.NArg() > 0 {
 		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects] [-ci-evidence], or FIXTUREBUCKETS_URL in place of -url")
@@ -48,7 +61,7 @@ func run(args []string, stdout io.Writer) error {
 	}
 	options := []nats.Option{nats.Name("fixturebuckets")}
 	const seedFile = "FIXTUREBUCKETS_NKEY_SEED_FILE"
-	if file := os.Getenv(seedFile); file != "" {
+	if file := getenv(seedFile); file != "" {
 		option, err := nats.NkeyOptionFromSeed(file)
 		if err != nil {
 			return fmt.Errorf("%s must name a readable NATS user seed file", seedFile)

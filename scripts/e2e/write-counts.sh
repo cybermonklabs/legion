@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# write-counts.sh: cf-write-counts, the check of the write counts of embeddings, against real
+# envoy-dispatch processes built from this checkout and against its compiled wrong builds. Run it
+# only in a builds Job: scripts/e2e/docs/write-counts.md says what it needs and how it runs.
+#
+# Usage: DATABASE_URL=<loopback PostgreSQL 18> TMPDIR=<disk> scripts/e2e/write-counts.sh --output <empty absolute directory>
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

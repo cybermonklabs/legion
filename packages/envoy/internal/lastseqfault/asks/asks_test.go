@@ -14,6 +14,8 @@ import (
 	"testing/fstest"
 )
 
+// seenLine is what a line of the fault report (lastseqfault.Outcome) says of one run: the row, by
+// label and writer, the trial and the head it ran at, and the harms it showed.
 type seenLine struct {
 	Row            string `json:"row"`
 	Writer         string `json:"writer"`
@@ -38,6 +40,9 @@ func (l seenLine) harms() []string {
 	return harms
 }
 
+// seenProblem is why the file d.SeenIn names in fsys does not show that d's trial varies, or nil:
+// the file must hold the report lines of two runs of d's trial of Envoy's code at one head, one
+// with harm only of kinds d.Varies names and one with no harm.
 func seenProblem(d Declaration, fsys fs.FS) error {
 	if d.SeenIn == "" {
 		return errors.New("it names no file of recorded runs")
@@ -60,6 +65,9 @@ func seenProblem(d Declaration, fsys fs.FS) error {
 		if line.Row != d.Row || line.Writer != d.Writer || line.Owner != d.Owner || line.Shape != d.Shape || line.Fault != d.Fault || line.Placement != d.Placement || line.Variant != "envoy" {
 			continue
 		}
+		if line.Head == "" {
+			return fmt.Errorf("%s holds a run of the trial that names no head: record the commit it ran at", d.SeenIn)
+		}
 		switch harms := line.harms(); {
 		case len(harms) == 0:
 			unharmed[line.Head] = true
@@ -78,6 +86,9 @@ func seenProblem(d Declaration, fsys fs.FS) error {
 	return fmt.Errorf("%s holds no two runs of the trial at one head, one with harm of a kind in %v and one with none", d.SeenIn, d.Varies)
 }
 
+// Every declaration of a varying trial rests on two recorded runs of it at one head, one with harm
+// of a kind it names and one with none, in the file it names. The rows below show what fails such
+// a file, beside the file that passes.
 func TestEveryVaryingDeclarationRestsOnTwoRecordedRunsAtOneHead(t *testing.T) {
 	t.Parallel()
 	for _, d := range Declared {
@@ -104,6 +115,7 @@ func TestEveryVaryingDeclarationRestsOnTwoRecordedRunsAtOneHead(t *testing.T) {
 		{"one run with the harm and one without at one head", line("abc", true, nil) + line("abc", false, nil), ""},
 		{"a file of one run", line("abc", true, nil), "holds no two runs"},
 		{"two runs at two heads", line("abc", true, nil) + line("def", false, nil), "holds no two runs"},
+		{"two runs that name no head", line("", true, nil) + line("", false, nil), "names no head"},
 		{"two runs that both show the harm", line("abc", true, nil) + line("abc", true, nil), "holds no two runs"},
 		{"a run of a harm the declaration does not name", line("abc", false, func(l *seenLine) { l.Lost = true }) + line("abc", false, nil), "holds no two runs"},
 		{"a run of another trial", line("abc", true, func(l *seenLine) { l.Fault = "leader-copy" }) + line("abc", false, nil), "holds no two runs"},

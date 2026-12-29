@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -13,6 +14,8 @@ func testSettings() DeliverySettings {
 	}
 }
 
+// GitHub spells a pull request's repository as the repository does, and the settings hold the
+// deploy repository in lower case.
 func TestIsTaskPRReadsTheDeployRepositoryInAnyCase(t *testing.T) {
 	t.Parallel()
 	if got, err := IsTaskPR("Acme/Widgets", 7, []string{"task"}, testSettings()); err != nil || !got {
@@ -83,8 +86,8 @@ func TestIsPopulationPR(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := IsPopulationPR(tt.pr, settings)
 			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("expected an error, got none")
+				if !errors.Is(err, errUnclassifiedPullRequest) {
+					t.Fatalf("error = %v, want errUnclassifiedPullRequest", err)
 				}
 				return
 			}

@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,9 +20,11 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,6 +49,7 @@ func (w *slowWriter) Flush() {
 
 type durationRig struct {
 	handler  http.Handler
+	server   *server
 	observer *accesslog.Observer
 	registry *metrics.Registry
 	clock    *clocktest.Fake
@@ -55,7 +60,7 @@ func newDurationRig(t *testing.T) durationRig {
 	t.Helper()
 	clock := clocktest.Held()
 	registry := metrics.New()
-	handler, _, _ := newTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 	observer := accesslog.NewObserver(registry, methods)
 	server := httptest.NewUnstartedServer(handler)
@@ -64,7 +69,7 @@ func newDurationRig(t *testing.T) durationRig {
 	}
 	server.Start()
 	testcleanup.Add(t, server.Close)
-	return durationRig{handler: handler, observer: observer, registry: registry, clock: clock, url: server.URL}
+	return durationRig{handler: handler, server: served, observer: observer, registry: registry, clock: clock, url: server.URL}
 }
 
 func (rig durationRig) series(t *testing.T, route, code string) (int64, float64) {
@@ -114,6 +119,40 @@ func (rig durationRig) requireTimedAtItsFirstByte(t *testing.T, route, code, tar
 	}
 }
 
+func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
+	t.Parallel()
+	rig := newDurationRig(t)
+	const metric = accesslog.PrioritiesRequestDurationMetric
+	for i, request := range prioritytest.RouteForms {
+		t.Run(request.Name, func(t *testing.T) {
+			before := string(rig.registry.Text(metric))
+			route := "/api/" + request.API + "/priorities"
+			took := rig.timed(t, route, "2xx", request.Target, "alice")
+			after := string(rig.registry.Text(metric))
+			for j, form := range prioritytest.RouteForms {
+				labels := `{api="` + form.API + `",form="` + form.Form + `",code="2xx"}`
+				was, _ := accesslogtest.HistogramSeries(t, before, metric, labels)
+				is, _ := accesslogtest.HistogramSeries(t, after, metric, labels)
+				var wantCount int64
+				var wantSum float64
+				if i == j {
+					wantCount, wantSum = 1, took
+				}
+				if count, sum := is.Count-was.Count, is.Sum-was.Sum; count != wantCount || math.Abs(sum-wantSum) > 1e-9 {
+					t.Errorf("%s: added %d observations with sum %g s, want %d with sum %g s", labels, count, sum, wantCount, wantSum)
+				}
+			}
+		})
+	}
+	t.Run("another route", func(t *testing.T) {
+		before := string(rig.registry.Text(metric))
+		rig.timed(t, "/api/v1/whoami", "2xx", "/api/v1/whoami", "alice")
+		if after := string(rig.registry.Text(metric)); after != before {
+			t.Fatalf("another route changed the priorities series:\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+	})
+}
+
 // One pattern answers both kinds, and the response decides: a document version's JSON is a reply,
 // timed to the end of its last write, and a file version's bytes stream, timed to their first
 // byte, a file stored as application/json too, since every file version is an attachment. All
@@ -161,11 +200,16 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 	going := func(prefix string) streamingCase {
 		return func(t *testing.T, rig durationRig, route string) {
 			seedGoingProject(t, rig.handler, "GOS")
-			asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": "pelicans", "project": "GOS"}, "alice")
+			asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "pelicans", "project": "GOS"}, "alice")
 			if asked.Code != http.StatusCreated {
 				t.Fatalf("ask: %d %s", asked.Code, asked.Body.String())
 			}
 			run := decodeBody[askedRun](t, asked)
+			goingRig := goingRoutesRig{handler: rig.handler, server: rig.server}
+			if frames := goingRig.awaitTerminal(t, run.ID); len(frames) != 1 ||
+				frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
+				t.Fatalf("the record holds %v, want the one no-model-configured frame", frames)
+			}
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", prefix+"00000000-0000-4000-8000-000000000000/stream", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+run.ID+"/stream", "alice")
 		}
@@ -212,7 +256,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", owner+"/artifacts/"+file.Slug+"/versions/9", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", bySlug(owner, file), "alice")
 		},
-		"GET /api/v1/going/requests/{id}/stream": going("/api/v1/going/requests/"),
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
 		"GET /api/v1/asks/{id}/rewrites/stream":  rewriteDraft("/api/v1/asks/"),
 		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),

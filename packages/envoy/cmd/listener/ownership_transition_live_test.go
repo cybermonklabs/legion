@@ -18,8 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const ownershipEvidenceWait = 65 * time.Second
+const ownershipEvidenceWait = pacedSessionAckWait + 5*time.Second
 
+// A loss followed by a gain before the relay loop drains still ends the lost binding's relays.
+// The package rows cover returned runs and repeated callbacks. The executable row holds the loop
+// while both real health/rebound callers run, with the relay log on; its per-run request trace is
+// checked against an independent core subscription, including an empty renewal and a canceled
+// initial request, and its relay log records against the metrics and the trace: each old relay
+// ends once naming binding_lost, and the new relay's start carries the rebind's bind id.
 func TestOwnershipLossThenGainBeforeLoopDrainEndsTheOldRelay(t *testing.T) {
 	t.Parallel()
 	t.Run("package timing rows", ownershipTimingRows)
@@ -110,7 +116,7 @@ func ownershipTimingRows(t *testing.T) {
 func ownershipLossBeforeDrain(t *testing.T) {
 	uri := testnats.URL(t)
 	const machine, sessionID, initialSession = "ownership-coalesced", "ses_ownership_coalesced", "ses_ownership_initial"
-	listener := startMoveListener(t, uri, machine, false, config.RelayLogEnvVar+"=1")
+	listener := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, false, config.RelayLogEnvVar+"=1")
 	control := listener.Control
 	health := control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	publisher := connectPublisher(t, uri)
@@ -170,8 +176,8 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	var request struct {
 		Expires time.Duration `json:"expires"`
 	}
-	if err := json.Unmarshal(wire[len(wire)-1].Data, &request); err != nil || request.Expires != 30*time.Second {
-		t.Fatalf("actual renewal %s has expiry %s, %v; want the production 30 s", wire[len(wire)-1].Data, request.Expires, err)
+	if err := json.Unmarshal(wire[len(wire)-1].Data, &request); err != nil || request.Expires != pacedPullExpires {
+		t.Fatalf("actual renewal %s has expiry %s, %v; want the paced build's %s", wire[len(wire)-1].Data, request.Expires, err, pacedPullExpires)
 	}
 	oldHold := control.Arm(t, barrierRelayBeforePull, listenertest.Selector{RelayID: first.RelayID})
 	held := control.AwaitReached(t, renewal.Seq, oldHold)
@@ -249,7 +255,7 @@ func ownershipLossBeforeDrain(t *testing.T) {
 			break
 		}
 	}
-	if err := standIn.Flush(testwait.Context(t)); err != nil {
+	if err := standIn.Flush(testnats.Context(t)); err != nil {
 		t.Error(err)
 	}
 	waitProcessSeries(t, listener, openReceiptsMetric, 0)

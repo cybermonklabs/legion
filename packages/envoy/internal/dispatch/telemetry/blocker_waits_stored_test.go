@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ const (
 func holdBlockerRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	for _, view := range []string{blockerWaitsRefresh, blockedByEdgesRefresh} {
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
 		}
 	}
@@ -41,6 +42,9 @@ func changedBlockerRules(t *testing.T, store *telemetrytest.Store, view string, 
 	}
 }
 
+// The migration stores each first snapshot with its refresh's own query: each INSERT's query, from
+// its SELECT on, is the text of its refreshable view's query, so a read right after the migration
+// answers as a refresh would. Control: the comparison finds a query that differs by one character.
 func TestTheBlockerWaitsMigrationStoresItsFirstSnapshotsWithTheRefreshQueries(t *testing.T) {
 	t.Parallel()
 	text, err := telemetry.SchemaFiles.ReadFile("schema/" + blockerWaitsStoredMigration)
@@ -104,11 +108,23 @@ func storedBlockersStore(t *testing.T, fixture *timelineFixture) (store *telemet
 	}
 	return store, func(old, stored, columns string) string {
 		t.Helper()
-		return store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT (SELECT count() FROM (SELECT %[3]s FROM %[1]s EXCEPT ALL SELECT %[3]s FROM %[2]s)), "+
-			"(SELECT count() FROM (SELECT %[3]s FROM %[2]s EXCEPT ALL SELECT %[3]s FROM %[1]s)), (SELECT count() FROM %[1]s)", old, stored, columns))
+		return store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT sum(greatest(old_rows, stored_rows) - stored_rows), "+
+			"sum(greatest(old_rows, stored_rows) - old_rows), sum(old_rows) FROM ("+
+			"SELECT * EXCEPT (comparison_side), countIf(comparison_side = 1) AS old_rows, countIf(comparison_side = 2) AS stored_rows FROM ("+
+			"SELECT %[3]s, 1 AS comparison_side FROM %[1]s UNION ALL SELECT %[3]s, 2 AS comparison_side FROM %[2]s) GROUP BY ALL)", old, stored, columns))
 	}
 }
 
+// The stored waits answer as the live views of 20261222063651_versions_prompts_blockers do, made
+// again in the control database, over the blockers' fixture once a refresh has stored it: every row
+// and column of events.issue_blocker_waits and events.issue_blocker_waits_summary, the old rows less
+// the stored ones and the stored rows less the old ones, for each pattern and window below: an open
+// wait on an issue the store holds no event of (TL-14's on TL-12), a wait on a private project's
+// issue (TL-15's on PV-1), and waits that the windows' since and until cut. An open wait's hours
+// run to each view's own read, so each view's are held against the server's clock just before and
+// just after the read. The controls: the fixture holds an open wait, a stored view whose clock is a
+// minute behind, the test's whole limit, ends its open waits before the read, and a snapshot of rules
+// that ignore the blocker's done differs from the live views.
 func TestTheStoredBlockerWaitsEqualTheLiveViews(t *testing.T) {
 	store, differences := storedBlockersStore(t, versionsBlockersIssues(t))
 	for _, pattern := range []string{"TL-%", "TL-10", "TL-11", "TL-14", "TL-15", "TL-1%", "PV-%", "NONE-%"} {
@@ -127,18 +143,51 @@ func TestTheStoredBlockerWaitsEqualTheLiveViews(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Admin, "SELECT count() FROM control.issue_blocker_waits(issues = 'TL-%') WHERE open = 1"); got == "0" {
 		t.Error("control: the fixture holds no open wait, so the open waits' hours go untested")
 	}
-	const openHours = "SELECT max(abs(o.hours - n.hours)) < 0.0001 FROM (SELECT * FROM control.issue_blocker_waits(issues = 'TL-%') WHERE open = 1) AS o " +
-		"INNER JOIN (SELECT * FROM events.issue_blocker_waits(issues = 'TL-%') WHERE open = 1) AS n USING (issue_key, blocker_key, from_at)"
-	if got := store.Query(t, telemetrytest.Admin, openHours); got != "1" {
-		t.Errorf("the open waits' hours differ from the live view's by a tenth of a second or more (%s)", got)
+	for _, view := range []string{"control.issue_blocker_waits", "events.issue_blocker_waits"} {
+		if outside := openWaitsEndOutsideRead(t, store, view); outside != "" {
+			t.Errorf("%s: an open wait's hours do not run to the view's read: %s", view, outside)
+		}
 	}
-	restore := changedBlockerRules(t, store, "issue_blocker_waits_rules", "\n            AND NOT arrayExists(x -> x.1 <= m AND m < x.2, blocker_done)", "")
+	restore := changedViewOf(t, store, blockerWaitsStoredMigration, "issue_blocker_waits", "    now64(3, 'UTC') AS as_of,", "    now64(3, 'UTC') - INTERVAL 1 MINUTE AS as_of,")
+	if openWaitsEndOutsideRead(t, store, "events.issue_blocker_waits") == "" {
+		t.Error("control: a stored view whose clock is a minute behind ends its open waits at the read")
+	}
+	restore()
+	restore = changedBlockerRules(t, store, "issue_blocker_waits_rules", "\n            AND NOT arrayExists(x -> x.1 <= m AND m < x.2, blocker_done)", "")
 	if got := differences("control.issue_blocker_waits(issues = 'TL-%')", "events.issue_blocker_waits(issues = 'TL-%')", storedWaitColumns); strings.HasPrefix(got, "0\t0\t") {
 		t.Errorf("control: a snapshot of rules that ignore the blocker's done gives the live waits (%q)", got)
 	}
 	restore()
 }
 
+func openWaitsEndOutsideRead(t *testing.T, store *telemetrytest.Store, view string) string {
+	t.Helper()
+	const clock = "SELECT toUnixTimestamp64Milli(now64(3, 'UTC'))"
+	before := count(t, store, clock)
+	ends := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT toUnixTimestamp64Milli(from_at) + toInt64(round(hours * 3600000)) FROM "+view+"(issues = 'TL-%') WHERE open = 1"))
+	after := count(t, store, clock)
+	if len(ends) == 0 {
+		return "it holds no open wait"
+	}
+	for _, end := range ends {
+		at, err := strconv.Atoi(end)
+		if err != nil {
+			t.Fatalf("%s answered the end %q, not a time", view, end)
+		}
+		t.Logf("%s: an open wait ends %d ms after the clock before the read, and the read took %d ms", view, at-before, after-before)
+		if at < before || at > after {
+			return fmt.Sprintf("one ends %d ms after the clock before the read, which took %d ms", at-before, after-before)
+		}
+	}
+	return ""
+}
+
+// The stored edges answer as the live view of 20261222075634_prerequisite_edges does, made again in
+// the control database, over the edges' fixture once a refresh has stored it: every row and column
+// of events.issue_blocked_by_edges, both ways, for each filter below, the recorded pull request
+// waits among them. An edge written after the newest snapshot reaches the view at the next refresh,
+// not before. The controls: the fixture holds a recorded wait, and a snapshot of rules that read no
+// recorded wait differs from the live view.
 func TestTheStoredBlockedByEdgesEqualTheLiveView(t *testing.T) {
 	store, differences := storedBlockersStore(t, prerequisiteEdgesFixture(t))
 	for _, filter := range []string{"1", "project = 'TL'", "project = 'TL' AND issue_key = 'TL-41'", "project = 'TL' AND issue_key = 'TL-42'", "project = 'PV'"} {

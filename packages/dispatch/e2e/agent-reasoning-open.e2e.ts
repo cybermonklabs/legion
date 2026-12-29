@@ -22,6 +22,11 @@ import { expect, type Locator, type Page, test } from "./test";
 
 type MessageFrame = Extract<AgentStreamFrame, { kind: "message" }>;
 
+/** A session of one runtime and four of its messages, in order: `prompt`, with no reasoning;
+ *  `settled`, finished with its reasoning before the view first draws it; `next`, a later turn;
+ *  and `after`, with no reasoning. `next.streaming` is the frame the host publishes while `next`'s
+ *  reasoning streams; the Codex host has none, since it publishes each row finished
+ *  (`packages/claude-envoy/src/codex/codex-agent-stream.ts`). */
 interface ReasoningSession {
   readonly runtime: string;
   readonly session: FakeSession;
@@ -86,6 +91,10 @@ const PI: ReasoningSession = {
   ]),
 };
 
+/** The frames claude-envoy's host published live for a recorded Claude Code turn of two steps,
+ *  each with its thinking summarized (`packages/claude-envoy/tests/fixtures/`: the recording
+ *  `claude-2.1.310-thinking-summaries.json` and its frames `claude/thinking-summaries.frames.json`,
+ *  which `claude-thinking-frames.test.ts` there holds the host to). */
 const CLAUDE_FRAMES: readonly AgentStreamFrame[] = (
   JSON.parse(
     readFileSync(
@@ -98,6 +107,7 @@ const CLAUDE_FRAMES: readonly AgentStreamFrame[] = (
   ) as { live: AgentStreamFrame[] }
 ).live;
 
+/** The last frame the host published of message `id`, while it streamed or once it was settled. */
 function claudeMessage(id: string, streaming: boolean): MessageFrame {
   const frame = [...CLAUDE_FRAMES]
     .reverse()
@@ -126,6 +136,10 @@ const CLAUDE: ReasoningSession = {
   settled: claudeMessage(`${CLAUDE_TURN}:0`, false),
 };
 
+/** The frames a Codex host published for a rollout that holds one entry of each kind it reads,
+ *  a reasoning summary among them (`packages/claude-envoy/tests/fixtures/codex/`: the rollout
+ *  `rollout-kinds.jsonl` and its frames `conversation-kinds.frames.json`, which
+ *  `codex-conversation-kinds.test.ts` there holds the host to). */
 const CODEX_FRAMES: readonly AgentStreamFrame[] = JSON.parse(
   readFileSync(
     new URL(
@@ -170,8 +184,14 @@ function toggleOf(view: Locator, frame: MessageFrame): Locator {
   return reasoningIn(view, frame).getByTestId("agent-reasoning-toggle");
 }
 
+/** How long each soft reading waits: a build that folds the parts fails every reading of every
+ *  step, and at the expect timeout (15 s) a runtime's case would run out of its 300 s before its
+ *  press readings report. */
 const READING_MS = 5_000;
 
+/** Holds each turn of `frames` that has reasoning to its reasoning drawn open, its words under
+ *  its toggle, and holds the view to drawing no other reasoning part. Each part's own reading is a
+ *  soft failure, so a build that folds a part fails every step it folds one at, not the first. */
 async function expectOpen(
   view: Locator,
   frames: readonly MessageFrame[],
@@ -220,6 +240,8 @@ function replayOf(
   return { earlier, frames, session_id: session.session_id, v: 1 };
 }
 
+/** A turn that only a rebuilt view draws, so a reading after a reconnect waits for the rebuilt
+ *  page rather than reading the one the reconnect replaces. */
 function rebuiltTurn(subject: ReasoningSession, rebuild: number): MessageFrame {
   const { at, id } = subject.after.message;
   return messageFrame(
@@ -231,6 +253,8 @@ function rebuiltTurn(subject: ReasoningSession, rebuild: number): MessageFrame {
   );
 }
 
+/** Drops the view's subscription onto a replay of `frames` and of a turn only the rebuilt view
+ *  draws, and waits until the rebuilt view draws that turn. */
 async function reconnect(
   view: Locator,
   subject: ReasoningSession,
@@ -246,6 +270,8 @@ async function reconnect(
   await expect(turnOf(view, marker)).toBeVisible();
 }
 
+/** Reloads the page onto a replay of `frames` whose host holds `page` before them, and presses
+ *  "Load earlier turns" for it once `frames` are drawn. */
 async function reloadWithEarlierPage(
   page: Page,
   subject: ReasoningSession,
@@ -319,6 +345,7 @@ async function showReasoningOpen(page: Page, subject: ReasoningSession): Promise
 
 for (const subject of [PI, CLAUDE, CODEX]) {
   // SLOW(>=2s): live frames, two rebuilt subscriptions, three reloads, two pages of earlier turns
+  // and two presses.
   test(`${subject.runtime}'s reasoning is open with no press live, after a reconnect, after a reload and in earlier turns, and only a press folds it`, async ({
     page,
   }) => {
@@ -327,10 +354,17 @@ for (const subject of [PI, CLAUDE, CODEX]) {
   });
 }
 
+/** The reasoning of an answer of `openAnswers`, as a runtime writes it: a line, a blank line and
+ *  a short list. */
 function answerReasoning(firstLine: string): string {
   return `${firstLine}\n\n- it adds a column\n- old readers still work`;
 }
 
+/**
+ * Opens a live view on `count` answers with reasoning, at the page's viewport: the parts far
+ * above the newest screenful hold their words in a held block, those on it in their formatted
+ * body. Answers the view and each answer's turn id with its reasoning, oldest first.
+ */
 async function openAnswers(
   page: Page,
   id: string,
@@ -356,6 +390,8 @@ async function openAnswers(
   return { answers, view };
 }
 
+/** The element the reasoning toggle of turn `turn` names (`aria-controls`): its words, held or
+ *  formatted. */
 async function wordsOf(view: Locator, turn: string): Promise<Locator> {
   const target = await view
     .locator(`[data-message-id="${turn}"] [data-testid="agent-reasoning-toggle"]`)
@@ -364,6 +400,8 @@ async function wordsOf(view: Locator, turn: string): Promise<Locator> {
   return view.page().locator(`[id="${target}"]`);
 }
 
+/** The id of the oldest turn whose reasoning holds its words in a held block, and of the newest
+ *  whose reasoning is formatted. */
 async function heldAndFormatted(view: Locator): Promise<{ held: string; formatted: string }> {
   const turnHolding = (part: string) =>
     view.locator(`[data-message-id]:has([data-testid="agent-reasoning"] ${part})`);
@@ -436,6 +474,9 @@ test("a held block keeps its words' line breaks and clips them to its height, an
   expect(await layoutWaits(formatted.locator(".dispatch-markdown"))).toBe("visible");
 });
 
+/** Holds each load of the parse worker's chunk until the function it returns is called, so a
+ *  body the worker is to parse shows its own text, pending, until then. A worker's own requests
+ *  reach the context's routes, not the page's. */
 async function holdParseWorker(page: Page): Promise<() => void> {
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   await page.context().route(/markdown-parse\.worker[^/]*\.js(\?.*)?$/, async (route) => {
@@ -496,6 +537,9 @@ test("a reasoning body waiting for its parse keeps its words' line breaks", asyn
   }
 });
 
+/** Where turn `turn` sits against the thread's scroller, in screens of the scroller: its top below
+ *  the scroller's bottom edge and its bottom above the scroller's top edge, each positive only
+ *  where the turn is off the screen that way. */
 function placeOf(thread: Locator, turn: string): Promise<{ above: number; below: number }> {
   return thread.evaluate((scroller, id) => {
     const box = scroller.getBoundingClientRect();
@@ -508,6 +552,9 @@ function placeOf(thread: Locator, turn: string): Promise<{ above: number; below:
   }, turn);
 }
 
+/** Jumps the thread's scroller so that turn `turn` sits `screens` screens off its screen: below its
+ *  bottom edge where positive, above its top edge where negative. A jump the reader did not
+ *  scroll, as the browser's find makes. */
 async function jumpTo(thread: Locator, turn: string, screens: number): Promise<void> {
   await thread.evaluate(
     (scroller, [id, away]) => {
@@ -580,6 +627,7 @@ test("a part whose turn the reader leaves three screens behind stays formatted, 
 });
 
 // SLOW(>=2s): two window widths, a scroll to the transcript's top and back down, and two more
+// widths, each waiting for the held block to take its height.
 test("a held block is the estimate's height at the column's width, and a part held again takes the height its body drew while the column keeps the width it drew at", async ({
   page,
 }) => {
@@ -630,10 +678,12 @@ test("a held block is the estimate's height at the column's width, and a part he
     .toBeLessThan(0.5);
 });
 
+/** A word no other part holds: letters only, so a formatted body keeps it whole. */
 function partWord(index: number): string {
   return `quillon${String.fromCharCode(97 + (index % 26))}${String.fromCharCode(97 + Math.floor(index / 26))}zeta`;
 }
 
+/** About 1,900 characters of reasoning in the runtimes' form, holding the part's own word. */
 function findReasoning(index: number): string {
   const lines = [
     `Turn ${index}: the **${partWord(index)}** step is the one that grew, so I read its \`retryBackoffMs\` first.`,
@@ -652,6 +702,7 @@ function findReasoning(index: number): string {
 }
 
 // SLOW(>=2s): a replay of 200 messages near the stream's byte limit, every part's words read and
+// two finds.
 test("every word of every open part is in the element its toggle controls, held or formatted, and the browser's find reaches a word only a held part holds @webkit", async ({
   page,
 }) => {

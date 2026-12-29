@@ -18,13 +18,12 @@ import (
 type PodReleaseAct string
 
 const (
-	PodReleaseIdleRelease  PodReleaseAct = "idle_release"
 	PodReleaseLeftPodClose PodReleaseAct = "left_pod_close"
 	PodReleaseUpdateRound  PodReleaseAct = "update_round"
 )
 
 func (a PodReleaseAct) valid() bool {
-	return a == PodReleaseIdleRelease || a == PodReleaseLeftPodClose || a == PodReleaseUpdateRound
+	return a == PodReleaseLeftPodClose || a == PodReleaseUpdateRound
 }
 
 const workspaceNoReaderKind = "workspace-no-reader"
@@ -56,7 +55,7 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 	if err := json.Unmarshal(row.Payload, &payload); err != nil {
 		return fmt.Errorf("decode its payload: %w", err)
 	}
-	if row.Kind != kind || row.Boundary || payload.Kind != workspaceNoReaderKind {
+	if row.Kind != kind || payload.Kind != workspaceNoReaderKind {
 		return fmt.Errorf("the row is a %s row of notice kind %q, want a %s row of kind %s", row.Kind, payload.Kind, kind, workspaceNoReaderKind)
 	}
 	return nil
@@ -111,7 +110,11 @@ const (
 	NoReaderController NoReaderRecipient = "controller"
 )
 
-const NoReaderDelivered = "delivered"
+const (
+	NoReaderDelivered = "delivered"
+	// NoReaderStored is a notice that waits for its recipient's next session, so it has no time of delivery.
+	NoReaderStored = "stored"
+)
 
 func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecipient, row int64, outcome string, at time.Time) (bool, error) {
 	outcome = strings.TrimSpace(outcome)
@@ -152,13 +155,12 @@ var (
 )
 
 type PodReleaseRequest struct {
-	Issue         string
-	PodUID        string
-	By            PauseActor
-	ConfirmedBy   string
-	Source        string
-	Reason        string
-	OutOfWorkflow func(status string) bool
+	Issue       string
+	PodUID      string
+	By          PauseActor
+	ConfirmedBy string
+	Source      string
+	Reason      string
 }
 
 type PodReleaseConfirmation struct {
@@ -180,7 +182,6 @@ type PodReleaseConfirmation struct {
 type PodReleaseConfirmationResult struct {
 	Confirmation PodReleaseConfirmation
 	Recorded     bool
-	PauseStopped bool
 }
 
 func (c PodReleaseConfirmation) Fence() pods.ReleaseConfirmation {
@@ -279,10 +280,6 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 		if inTurn != "" {
 			return fmt.Errorf("%w: %s of %s", ErrPodReleaseInTurn, inTurn, request.Issue)
 		}
-		result.PauseStopped, err = pauseStopWarningTx(ctx, tx, project, request)
-		if err != nil {
-			return err
-		}
 		inserted, err := tx.Exec(ctx, `insert into workspace_release_confirmations
 			(project, issue, pod_uid, caller_kind, caller_session, confirmed_by, source, reason, confirmed_at, started_row, turn_start)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, now(), $9, $10)
@@ -302,24 +299,6 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 		return PodReleaseConfirmationResult{}, fmt.Errorf("confirm the release of %s's pod %s: %w", request.Issue, request.PodUID, err)
 	}
 	return result, nil
-}
-
-func pauseStopWarningTx(ctx context.Context, tx pgx.Tx, project string, request PodReleaseRequest) (bool, error) {
-	stops, err := issuePauseStopPodsTx(ctx, tx, project, request.Issue)
-	if err != nil {
-		return false, err
-	}
-	if !stops.Covers(request.PodUID) {
-		return false, nil
-	}
-	if request.OutOfWorkflow != nil {
-		standing, err := resumeStanding(ctx, tx, request.Issue, request.OutOfWorkflow)
-		if err != nil {
-			return false, err
-		}
-		return standing.live, nil
-	}
-	return true, nil
 }
 
 const confirmationClaims = `select coalesce(string_agg(token || ' (' || state || ')', ', ' order by token)
@@ -459,7 +438,7 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at, w.last_read_at, w.last_evidence,
 		w.architect_outbox_id, a.id is not null, coalesce(a.attempts, 0), coalesce(a.last_error, ''), a.next_at,
 		w.architect_delivered_at, coalesce(w.architect_outcome, ''),
-		w.controller_outbox_id, c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
+		coalesce(w.controller_outbox_id, 0), c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
 		w.controller_delivered_at, coalesce(w.controller_outcome, '')
 		from workspace_no_reader_observations w
 		left join lateral (select o.id, o.attempts, o.last_error, o.next_at from outbox o

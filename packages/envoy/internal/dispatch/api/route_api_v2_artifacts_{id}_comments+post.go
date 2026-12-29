@@ -4,9 +4,9 @@ import (
 	"net/http"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostArtifactsIdComments = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Comment on a project document or one of its quotes, " +
 			"a bearer naming its session in actor. " + limitedCommentMentionDescription + "A reply names the " +

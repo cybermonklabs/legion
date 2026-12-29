@@ -5,12 +5,18 @@ import { specBlockRef } from "./issue-layout-seed-text";
 import { issuePage } from "./issue-page";
 
 export interface ChartRow {
+  /** What its facts say of its estimate, their first part: its size in words, or "No estimate"
+   *  where it holds none; "" for a cycle's line. */
   readonly estimate: string;
   readonly id: string;
   readonly kind: "bar" | "cycle";
   readonly needs: readonly string[];
+  /** Its planned bar's start and end (`data-from`, `data-to`), in epoch milliseconds, or null
+   *  where it draws none. */
   readonly planned: { readonly from: number; readonly to: number } | null;
   readonly serves: readonly string[];
+  /** Where its planned bar starts, in minutes after the now line its track draws (`data-at`), or
+   *  null where it draws no planned bar. */
   readonly start: number | null;
 }
 

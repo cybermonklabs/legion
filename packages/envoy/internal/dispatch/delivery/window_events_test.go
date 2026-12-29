@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strconv"
@@ -11,15 +12,36 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The intake journals each GitHub event of a window repository in merge_window_events (source
+// github) as route takes its envelope, with GitHub's own time and identity where the payload
+// carries them: a pull request's push (opened, synchronize; source_id the head), close, reopen,
+// draft change, label change and change of base branch at pull_request.updated_at; a queue entry
+// and exit at the createdAt of the pull request's newest timeline event of that move, read from
+// GitHub as the envelope arrives, and none where that read fails; an approval and a request for
+// changes, each at its review's submitted_at under its review id; a dismissal under its review id
+// at the time Dispatch recorded it, since the payload carries no time of the dismissal; and a push
+// to the default branch as number 0 under its sha at the payload's pushed_at. An edit that keeps
+// the base, a review that only comments and a push of another branch write none. The check runs of
+// a required check come from the CI intake (TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck).
+// Each event delivered again writes no second row, and the same event of a repository outside the
+// window writes none. It fails at the intake before the journal, which writes no row at all, where
+// a request for changes writes none, and where a queue move's row takes pull_request.updated_at or
+// the time recorded.
 func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -235,6 +257,13 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 }
 
+// The CI intake journals the runs of each check a window repository requires at an open pull
+// request's current head as it records the window's view of the head (CIWindow.RecordHead,
+// journalWindowCheckRuns): the newest run of each such name that concluded, under its run id, at
+// the completed_at Dispatch's CI record holds, or at the time recorded where the record holds none.
+// A run of a check the repository does not require, a run with no conclusion, the bot's and the
+// window's own check by either name, a run at an older head and a run of a closed pull request
+// write none, and the same runs delivered again write no second row.
 func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -356,6 +385,11 @@ func windowLaneCompletedAt(t *testing.T, message contracts.Envelope, completedAt
 	return message
 }
 
+// The CI intake journals the newest run of each App of a required check (journalWindowCheckRuns),
+// as #11280 journals a settlement's runs by App: GitHub Actions' run of lint, which completes after
+// another App's newer run of lint, is journalled beside that run, at its own completed_at, and the
+// same run delivered again writes no second row. Mutant: the newest run across Apps alone
+// journalled (run 100's row missing; fails).
 func TestTheCIIntakeJournalsTheNewestRunOfEachApp(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -453,6 +487,72 @@ func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
 	}
 }
 
+type slowCIRecords struct {
+	CIRecords
+	wait func()
+}
+
+func (s slowCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	s.wait()
+	return s.CIRecords.Head(ctx, owner, repo, number, sha)
+}
+
+func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
+	t.Parallel()
+	const repo, completedAt, bound = "acme/widgets", "2026-01-01T00:17:00Z", 500 * time.Millisecond
+	head := sha("f")
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', '{lint}', now())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	seedApprovedSeven(t, ctx, pool, head)
+	listener, records := openJournalCIStore(t, ctx)
+	if err := listener.Record(ctx, contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
+		CheckRunID: 300, Status: "completed", Conclusion: "success", ObservedAt: completedAt}); err != nil {
+		t.Fatal(err)
+	}
+	short := storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(bound.Milliseconds(), 10)
+	}).Pool
+	since := journalLastID(t, ctx, pool)
+	slow := slowCIRecords{CIRecords: records, wait: func() {
+		testwait.Span(t, 3*bound, "the wait is the read that the journal's transaction sits idle for")
+	}}
+	if err := RecordWindowEvents(ctx, short, nil, []string{repo}, map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
+		map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)}, "", slow); err != nil {
+		t.Fatalf("journal a check run whose record took %s to read: %v", 3*bound, err)
+	}
+	want := repo + " #7 check_run head=" + head + " github:300 at=" + completedAt
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("the journal after a read of %s:\n%s\nwant GitHub's own time:\n%s", 3*bound, got, want)
+	}
+
+	fake := clocktest.New(time.Now())
+	message, end := fake.WithTimeout(ctx, intakeMessageTimeout)
+	defer end()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var logs lockedBuffer
+	_, err = windowJournal(message, tx, slowCIRecords{CIRecords: records, wait: func() { fake.Advance(intakeMessageTimeout) }}, slog.New(slog.NewTextHandler(&logs, nil)), windowEnvelope{
+		repo:   repo,
+		p:      map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
+		fields: map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)},
+	}, "", nil)
+	if err == nil {
+		t.Fatal("the journal of a message whose limit ended while its CI record was read succeeded")
+	}
+	for _, part := range []string{"journal the merge window's GitHub events", "reached its own limit", "delivery.readWindowCIRecord"} {
+		if !strings.Contains(logs.String(), part) {
+			t.Errorf("a message whose limit ended while its CI record was read logged %q, want it to hold %q", logs.String(), part)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestMergeWindowEventsJournalHoldsNoRowOfAMalformedEvent(t *testing.T) {
 	t.Parallel()
@@ -480,7 +580,7 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cis
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}

@@ -15,10 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+// RepairCaller is the caller kind every GitHub call of the repair step counts under.
 const RepairCaller = "ci_repair"
 
+// CIRepairReadsPerPass bounds requests, including credentials and redirects, in one loss pass.
 const CIRepairReadsPerPass = 100
 
+// RepairStep reads the objects named by unapplied receipts only when their raw
+// copies are proved lost. Delivery reconciliation runs it under its existing
+// lease; the CI intake applies the answers.
 type RepairStep struct {
 	Pool         *store.Pool
 	Publisher    *lanerepair.Publisher
@@ -57,6 +62,7 @@ func (s *RepairStep) readsPerPass() int {
 
 var repairAnswers sync.Map
 
+// RepairAnswers is the intake's count of applied repair answers by need and result.
 func RepairAnswers(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil
@@ -68,6 +74,8 @@ func RepairAnswers(registry *metrics.Registry) *metrics.Counter {
 	return counter.(func() *metrics.Counter)()
 }
 
+// CountRepairAnswer also accepts legacy listing answers that remain on the lane
+// during rollout. A replay, a backfill and a refused or parked message count nothing.
 func CountRepairAnswer(counter *metrics.Counter, result Result) {
 	answer := result.Repair
 	if counter == nil || answer == nil || !answer.IsRead() || answer.Need == "" || result.Refused != "" || result.Parked != "" {

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -71,6 +72,11 @@ func baselineRunnerSet(t *testing.T) (fstest.MapFS, map[int]pgmigrate.Covered) {
 		pinned[m.Version] = pgmigrate.CoveredRecord(m)
 	}
 	set := baselineRunnerOrdinarySet(true)
+	pin := pinned[20]
+	file := set["migrations/"+pin.Identity.Name]
+	pin.Applied = pgmigrate.Checksum(file.Data)
+	pinned[20] = pin
+	file.Data = fmt.Appendf(file.Data, "-- replaces: %s sha256:%s\n", pin.Identity.Name, pin.Applied)
 	for version, covered := range baselineRunnerCovers {
 		var covers []pgmigrate.Covered
 		var body strings.Builder
@@ -330,8 +336,12 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := openEmptyTestStore(t)
-			if err := store.MigrateVersions(context.Background(), files, tc.listed); err != nil {
+			applied, err := store.MigrateVersions(context.Background(), files, tc.listed)
+			if err != nil {
 				t.Fatalf("MigrateVersions %v: %v", tc.listed, err)
+			}
+			if got, want := slices.Sorted(slices.Values(applied)), slices.Sorted(slices.Values(tc.listed)); !slices.Equal(got, want) {
+				t.Errorf("MigrateVersions answered %v, want every listed version, %v", got, want)
 			}
 			if ran := checkpointsRan(t, store); !slices.Equal(ran, append([]int{}, tc.ran...)) {
 				t.Errorf("baselines that ran: %v, want %v", ran, tc.ran)
@@ -344,14 +354,16 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 			if got := versionsOfRows(rows); !slices.Equal(got, want) {
 				t.Errorf("schema_migrations records %v, want exactly the list %v", got, want)
 			}
-			// The set's file 20 is edited (baselineRunnerSet), so the row a run of the file writes
-			// records its own applied text, and the row a baseline writes the pinned one.
 			i := slices.IndexFunc(rows, func(r versionRow) bool { return r.Version == 20 })
 			if i < 0 {
 				return
 			}
-			if fromBaseline := deref(rows[i].Applied) == pinned[20].Applied; fromBaseline != (len(tc.ran) > 0) {
-				t.Errorf("version 20 records the applied text %s, the baseline's pinned one %v; want the baseline's %v", deref(rows[i].Applied), fromBaseline, len(tc.ran) > 0)
+			wantText := pinned[20].Applied
+			if len(tc.ran) == 0 {
+				wantText = pgmigrate.Checksum([]byte(baselineRunnerFileSQL(20)))
+			}
+			if got := deref(rows[i].Applied); got != wantText {
+				t.Errorf("version 20 records the applied text %q, want %s", got, wantText)
 			}
 		})
 	}
@@ -421,7 +433,8 @@ func TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld(t *testing.T) {
 	adminURL := adminDatabaseURL(t)
 	url := testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test")
 	first, second := openStoreAt(t, url), openStoreAt(t, url)
-	fake := FakeClockForTest(second)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	second.locking.Clock = fake
 	gate := func() (chan struct{}, func()) {
 		ch, closed := make(chan struct{}), false
 		open := func() {
@@ -489,7 +502,7 @@ func openStoreAt(t *testing.T, url string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the store's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return store
+	return withTestDeadline(t, store)
 }
 
 // A baseline's statements and its records commit together or not at all. The first row fails one of
@@ -629,7 +642,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
 				t.Fatal(err)
 			}
-			rewritten, err := store.executeBaselineWith(ctx, store.locking.ForRun(), migrations, migrations[1])
+			rewritten, _, err := store.executeBaselineWith(ctx, store.locking.ForRun(), migrations, migrations[1])
 			if err != nil {
 				t.Fatalf("run the baseline: %v", err)
 			}

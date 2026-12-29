@@ -53,6 +53,7 @@ type legionHandoff struct {
 	agents   *legionAgentRegistry
 	logger   *logging.Logger
 	clock    clock.Clock
+	retain   func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error)
 }
 
 func (h *legionHandoff) clk() clock.Clock {
@@ -129,12 +130,16 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
-	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
+	msgID := "legion.handoff." + bus.MsgIDKey(handoff.Envelope).String() + ":" + subject
+	retain := h.retain
+	if retain == nil {
+		retain = h.client.PublishRetained
+	}
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
-		return h.client.PublishRetained(ctx, subject, data, msgID)
+		return retain(ctx, subject, data, msgID)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("publish legion hand-off to %s: %w", subject, err)
+		return nil, &handoffFailed{session: agent.SessionID, err: fmt.Errorf("publish legion hand-off to %s: %w", subject, err)}
 	}
 	handoff.subject, handoff.ack = subject, ack
 	h.logger.Info("listener handed a message to its legion daemon",
@@ -142,6 +147,15 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		slog.Bool("duplicate", handoff.ack.Duplicate))
 	return &handoff, nil
 }
+
+type handoffFailed struct {
+	session string
+	err     error
+}
+
+func (e *handoffFailed) Error() string { return e.err.Error() }
+
+func (e *handoffFailed) Unwrap() error { return e.err }
 
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
@@ -168,7 +182,7 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 	}
 	record.charge.published(handed.ack, nil)
 	if duplicate, err = answerHandedOff(ctx, h.client, record, sender, handed, item); err != nil {
-		return nil, false, err
+		return nil, false, &handoffFailed{session: handed.TargetSession, err: err}
 	}
 	return handed, duplicate, nil
 }

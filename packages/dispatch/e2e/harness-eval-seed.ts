@@ -55,6 +55,8 @@ export async function seedEval(
       );
       process.stderr.write(stdout);
     } catch (error) {
+      // goOutput's error carries go's stderr as `stderr`, which says why the seed refused; its
+      // message stays out, since it names the command line, whose database URL can hold a password.
       const stderr =
         error instanceof Error && "stderr" in error ? String(error.stderr ?? "").trim() : "";
       throw new Error(

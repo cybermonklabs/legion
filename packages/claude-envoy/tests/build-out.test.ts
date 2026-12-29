@@ -34,9 +34,7 @@ beforeAll(async () => {
   copy = await mkdtemp(
     join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-build-out-run-"),
   )
-  for (const part of ["bin", "dist"]) {
-    await cp(join(out, part), join(copy, part), { recursive: true })
-  }
+  await cp(out, copy, { recursive: true })
 }, 120_000)
 
 afterAll(async () => {
@@ -55,6 +53,26 @@ test("--out copies the skills as files, not links, and generates each role's plu
     ).toBe(true)
   }
 })
+
+test("--out ships the Codex role server apart from the dist copied into codex-envoy", async () => {
+  const bundle = "codex-role-server.js"
+  const entry = join(copy, "legion", bundle)
+  expect(existsSync(join(out, "dist", bundle))).toBe(false)
+  const run = Bun.spawn([process.execPath, "--no-install", entry, "register"], {
+    cwd: scratch,
+    env: { ...NO_TRANSPILER_CACHE, HOME: scratch },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [code, stdout, stderr] = await Promise.all([
+    run.exited,
+    new Response(run.stdout).text(),
+    new Response(run.stderr).text(),
+  ])
+  expect(code).not.toBe(0)
+  expect(stdout).toBe("")
+  expect(stderr).toContain("LEGION_ROLE")
+}, 30_000)
 
 test("--out keeps bin/dispatch executable, and it runs the built CLI", async () => {
   const shim = join(out, "bin", "dispatch")

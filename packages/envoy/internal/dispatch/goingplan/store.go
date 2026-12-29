@@ -96,6 +96,14 @@ func KeepPlan(ctx context.Context, tx pgx.Tx, run, login string, step int, propo
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, false, err
 	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `select coalesce((select state = 'approved' from going_plans
+		where run_id = $1::uuid order by plan desc limit 1), false)`, run).Scan(&pending); err != nil {
+		return nil, false, err
+	}
+	if pending {
+		return nil, false, refusal("the approved rows must run before a new plan")
+	}
 	built, err := build()
 	if err != nil {
 		return nil, false, err

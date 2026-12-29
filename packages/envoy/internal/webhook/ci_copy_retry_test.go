@@ -119,7 +119,7 @@ func TestCICopyRequiresEveryBrokerAck(t *testing.T) {
 func cutCICopyAck(t *testing.T, subject string, storedBeforeRetry int) {
 	t.Helper()
 	_, url := testnats.Start(t)
-	rig := newCILaneRigOn(t, url, nil, WithCILane(nil, nil))
+	rig := newCILaneRigOn(t, url, nil)
 	epoch := addCopyStream(t, rig.js, 12*time.Hour)
 	hold := testnats.StartReplyHold(t, url)
 	client, err := bus.Connect([]string{hold.URL()})
@@ -151,7 +151,9 @@ func cutCICopyAck(t *testing.T, subject string, storedBeforeRetry int) {
 	if copies := rig.streamMessages(t, "ENVOY_CI_COPIES"); len(copies) != 1 || copies[0].Subject != copyRetryRawTopic {
 		t.Fatalf("without the acknowledgement want one retained raw copy, got %v", copies)
 	}
-	if result := rig.postFrom(t, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
+	retry := GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{},
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI))
+	if result := serveSigned(retry, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
 		t.Fatalf("new handler answered HTTP %d: %s", result.Code, result.Body.String())
 	}
 	stored = rig.notificationMessages(t)

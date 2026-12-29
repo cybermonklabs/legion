@@ -22,15 +22,20 @@ const (
 	lossRangesPerPass    = 8
 )
 
+// CIIntakeGapAlertMessage is the ERROR message matched by dispatch-ci-intake-gap.
 const CIIntakeGapAlertMessage = "dispatch ci intake: messages left the stream before Dispatch read them"
 
 const CIReceiptWindowIncomplete = "receipt_window_incomplete"
 
+// LogCIReceiptWindowIncomplete reports a proven prefix whose receipt coverage
+// is unknown. Call only after the durable cursor first records that outcome.
 func LogCIReceiptWindowIncomplete(log *slog.Logger, epoch int64, first, last uint64) {
 	log.Error(CIIntakeGapAlertMessage, "durable", bus.DispatchCIDurable, "reason", CIReceiptWindowIncomplete,
 		"stream_epoch", epoch, "first_seq", first, "last_seq", last)
 }
 
+// The two copy consumers use the same broker durable name on different streams,
+// but their database positions must not share a row during the cutover.
 func copyPositionKey(stream string) string {
 	if stream == bus.Stream {
 		return bus.DispatchCIDurable
@@ -38,6 +43,9 @@ func copyPositionKey(stream string) string {
 	return bus.DispatchCICopiesPosition
 }
 
+// CaptureCILoss runs under the intake's position lock, before the intake can
+// advance that checkpoint. Only retained, unapplied receipts can name recovery
+// work in the lost raw sequence range.
 func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, applied uint64, appliedAt time.Time,
 	stream bus.NotificationStreamState) (unknown string, err error) {
 	if durable != bus.DispatchCIDurable || epoch == 0 {
@@ -116,6 +124,9 @@ const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coale
 		and d.raw_stream=$2
 		and d.raw_seq > d.claimed_through and d.raw_seq > d.answered_through and not d.recovery_checked)`
 
+// The operator records a gap before issuing the purge. Only use a recorded
+// range after the copy stream confirms the entire range has left its prefix.
+// This also finds purges committed before this intake created its checkpoint.
 const uncapturedPurgeGaps = `from ci_event_gaps g
 	where g.operator_purge and g.first_seq > 0 and g.last_seq >= g.first_seq
 	and not exists (select 1 from ci_loss_recovery l where
@@ -146,7 +157,7 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 	coalesce(p.receipt_seq,0), not exists (select 1 from ci_receipt_uncovered u where
 		(u.repo,u.head_sha,u.kind,u.object_id,u.context,u.attempt,u.stream_epoch,u.delivery_guid) =
 		(p.repo,p.head_sha,p.kind,p.object_id,p.context,p.attempt,p.stream_epoch,p.delivery_guid))
-	or exists (select 1 from ci_event_parked x where x.delivery = p.delivery_guid and x.kind = p.kind and x.reason = 'no_handler')
+	or exists (select 1 from ci_event_parked x where x.delivery = p.delivery_guid and x.kind = p.kind and x.reason in ('no_handler', 'lock_conflict'))
 	or exists (select 1 from ci_receipt_debts prior
 		where prior.stream_epoch=p.stream_epoch and prior.raw_stream=p.raw_stream and prior.repo=p.repo and prior.kind=p.kind
 			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id

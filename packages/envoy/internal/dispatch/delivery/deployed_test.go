@@ -54,17 +54,22 @@ func seedMergedPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, 
 
 func seedDeployRun(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, created, done time.Time, conclusion DeliveryJobConclusion) {
 	t.Helper()
+	seedDeployRunAttempt(t, ctx, pool, runID, nil, created, done, conclusion)
+}
+
+func seedDeployRunAttempt(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, attempt *int, created, done time.Time, conclusion DeliveryJobConclusion) {
+	t.Helper()
 	const repo = "acme/widgets"
 	if err := UpsertRun(ctx, pool, DeliveryRun{
 		Repo: repo, RunID: runID, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", runID),
 		HeadCommitAt: created, StartedAt: created, CreatedAt: &created, CompletedAt: &done,
-		URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID), HeadBranch: new("main"), Event: new("push"),
+		URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID), HeadBranch: new("main"), Event: new("push"), RunAttempt: attempt,
 	}); err != nil {
 		t.Fatalf("seed run %d: %v", runID, err)
 	}
-	if err := UpsertRunJobs(ctx, pool, repo, runID, nil, []DeliveryRunJob{{
+	if err := UpsertRunJobs(ctx, pool, repo, runID, attempt, []DeliveryRunJob{{
 		Repo: repo, RunID: runID, Name: "widgets-release / widgets-release", StartedAt: &created, CompletedAt: &done, Conclusion: &conclusion,
-	}}, ListedAfterEnd(nil)); err != nil {
+	}}, ListedAfterEnd(attempt)); err != nil {
 		t.Fatalf("seed run %d's jobs: %v", runID, err)
 	}
 }
@@ -170,6 +175,9 @@ func TestDeployedEventWaitsForAShippingRun(t *testing.T) {
 	pass("a failed deploy created after the merge")
 }
 
+// TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository: a pull request row keeps GitHub's
+// spelling of its repository, Acme/Widgets, and the settings hold acme/widgets: the waiting line,
+// a deploy's earlier pull requests and the issue.deployed pass all read it.
 func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -192,6 +200,12 @@ func TestAPullRequestSpelledInCapitalsIsReadAsTheDeployRepository(t *testing.T) 
 	}
 }
 
+// TestDeployedEventIsWrittenOncePerPullRequest: a pull request attributed to the deploy of a run
+// created after the merge whose production job succeeded writes one issue.deployed on its issue,
+// with the payload the daemon decodes, and sets the marker to the database's now(), not the
+// calling process's clock (here two hours ahead of the database's); a second pass writes none and
+// leaves the marker; a pull request outside the deploy repository, merged before that run, writes
+// none.
 func TestDeployedEventIsWrittenOncePerPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

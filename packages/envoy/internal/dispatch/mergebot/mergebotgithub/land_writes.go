@@ -13,6 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// LandWrites posts the merge-bot check with GITHUB_DISPATCH_CHECKS and merges with
+// GITHUB_MERGE_BOT_LAND, or GITHUB_MERGE_BOT_LAND_WORKFLOWS for a unit that changes a workflow
+// file, each with its profile's grant from grants, the secrets broker's session. client's calls
+// must go through the proxy with each call's grant (brokertokens.Client.HTTPClient), which every
+// write puts on its context (brokertokens.Call).
 type LandWrites struct {
 	client *githubapp.Client
 	pool   *store.Pool
@@ -27,9 +32,12 @@ func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants brokertoke
 func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
 	call, err := w.checksWrite(ctx, repo)
 	if err != nil {
-		return 0, err
+		return 0, &mergebot.CheckPostNotSent{Cause: err}
 	}
 	id, err := w.client.CreateCheckRun(call.ctx, call.grant.Placeholder, call.owner, call.name, post)
+	if notSent(err) {
+		return 0, &mergebot.CheckPostNotSent{Cause: call.failure(err)}
+	}
 	return id, call.failure(err)
 }
 
@@ -50,6 +58,8 @@ func (w LandWrites) checksWrite(ctx context.Context, repo string) (grantCall, er
 	return call, nil
 }
 
+// SquashMerge merges through the merge API with the land profile, which holds the Contents: write
+// GitHub's permission table names for it, taking the grant PrepareMerge took where ctx carries it.
 func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
@@ -59,6 +69,8 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 	return commit, call.mergeFailure(err)
 }
 
+// MergeStack asks GitHub to merge the stack with the land profile. A call that never reached
+// GitHub answers a *mergebot.MergeNotSent: its grant was not taken, or notSent reads its error so.
 func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
@@ -84,6 +96,7 @@ func notSent(err error) bool {
 	return errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect")
 }
 
+// StackMerge reads the request with the plain land profile: a read needs no workflows write.
 func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, request string) (mergebot.StackMerge, error) {
 	call, err := w.write(ctx, repo, brokertokens.GITHUB_MERGE_BOT_LAND)
 	if err != nil {
@@ -107,6 +120,9 @@ type preparedMerge struct {
 	call          grantCall
 }
 
+// PrepareMerge takes the grant of repo's next merge call, of the land profile workflows chooses,
+// and answers ctx carrying it, for SquashMerge or MergeStack on that context to take in place of
+// a grant of their own.
 func (w LandWrites) PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error) {
 	profile := landProfile(workflows)
 	call, err := w.write(ctx, repo, profile)

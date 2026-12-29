@@ -1,3 +1,8 @@
+// Package cichecks holds a repository's .dispatch/ci-checks.yaml: its schema and rules (Parse), the
+// App that proves a check-run name (Map.AppOf), the check-run names that prove an old name now
+// (Map.Checks), the workflow file whose run proves a name (Map.Workflows), and the read of the
+// version each repository's head row names (ReadHeads). The architecture importer stores the
+// versions.
 package cichecks
 
 import (
@@ -16,30 +21,54 @@ import (
 	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
+// FileName is the file name inside .dispatch/ and Path is its repo-relative path.
 const (
 	FileName = "ci-checks.yaml"
 	Path     = ".dispatch/" + FileName
 )
 
+// GitHubActionsAppID is the numeric id of the GitHub App that GitHub Actions
+// runs as (15368), the same on every repository.
 const GitHubActionsAppID int64 = 15368
 
+// Limits on one .dispatch/ci-checks.yaml file.
 const (
+	// MaxFileSize is 1 MiB (notes.MaxFileSize), the bound of each file that
+	// Dispatch reads of a repository.
 	MaxFileSize = notes.MaxFileSize
 
+	// MaxApps is the most check-run names that apps may override in one file.
 	MaxApps = 100
 
+	// MaxChecks is the most old check-run names in one file: twenty times the
+	// about 50 jobs a CI is expected to fold into one, so the names of a whole
+	// CI fit.
 	MaxChecks = 1000
 
+	// MaxMappedNames is the most check-run names one old name may map to: twice
+	// the about 50 jobs of that fold, so one old name can map to each job of
+	// the fold.
 	MaxMappedNames = 100
 
+	// MaxWorkflows is the most check-run names workflows may name a workflow
+	// file for in one file, the bound of old names.
 	MaxWorkflows = 1000
 
+	// MaxWorkflowPathBytes is the most bytes of one workflow file's path in
+	// workflows.
 	MaxWorkflowPathBytes = 1000
 )
 
+// Map is a validated .dispatch/ci-checks.yaml file. AppID is nil when the file
+// names no default CI App, and StatusCreator nil when it names no status
+// creator, which Dispatch stores and decides nothing by. Apps, Checks and
+// Workflows are always non-nil after Parse, Decode or ReadHeads, and each slice
+// in Checks keeps the mapped names in the file's order. Workflows maps a
+// check-run name to the path of the workflow file whose run proves it.
 type Map struct {
 	AppID         *int64              `yaml:"app_id"`
 	Apps          map[string]int64    `yaml:"apps"`
@@ -48,11 +77,19 @@ type Map struct {
 	StatusCreator *StatusCreator      `yaml:"status_creator"`
 }
 
+// StatusCreator is the GitHub account whose commit statuses count as CI's: its login and its
+// numeric account id, which GitHub never reuses as it may a freed login.
 type StatusCreator struct {
 	Login string `yaml:"login"`
 	ID    int64  `yaml:"id"`
 }
 
+// Parse validates and decodes a .dispatch/ci-checks.yaml file. An empty file
+// or a file holding only comments is a valid empty Map. Any rule violation is
+// returned as an error naming the rule and the offending name. No mapped name,
+// apps name or workflows name may be the window's or the bot's own check
+// (contracts.SelfDependentCheck), whose run is no check's CI proof, as a
+// Verification check's ci_check may not name either (docs.CICheckRule).
 func Parse(content []byte) (Map, error) {
 	if err := notes.CheckSize(Path, int64(len(content))); err != nil {
 		return Map{}, err
@@ -89,6 +126,9 @@ func Parse(content []byte) (Map, error) {
 		if err := checkName("apps", name); err != nil {
 			return Map{}, err
 		}
+		if err := refuseSelfDependent("apps", name); err != nil {
+			return Map{}, err
+		}
 		if id := raw.Apps[name]; id <= 0 {
 			return Map{}, fmt.Errorf("%s: apps[%q]: App id must be a positive integer, got %d", Path, name, id)
 		}
@@ -112,6 +152,9 @@ func Parse(content []byte) (Map, error) {
 			if target == oldName {
 				return Map{}, fmt.Errorf("%s: checks[%q]: old name must not map to itself", Path, oldName)
 			}
+			if err := refuseSelfDependent(fmt.Sprintf("checks[%q]", oldName), target); err != nil {
+				return Map{}, err
+			}
 			if _, alsoOld := raw.Checks[target]; alsoOld {
 				return Map{}, fmt.Errorf("%s: checks[%q]: mapped name %q is also an old name", Path, oldName, target)
 			}
@@ -123,6 +166,9 @@ func Parse(content []byte) (Map, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(raw.Workflows)) {
 		if err := checkName("workflows", name); err != nil {
+			return Map{}, err
+		}
+		if err := refuseSelfDependent("workflows", name); err != nil {
 			return Map{}, err
 		}
 		workflow := raw.Workflows[name]
@@ -158,6 +204,8 @@ func Parse(content []byte) (Map, error) {
 	return raw, nil
 }
 
+// Decode decodes the stored columns of a ci_check_maps row into a Map whose
+// Apps, Checks and Workflows maps are never nil.
 func Decode(appID *int64, appsJSON, entriesJSON, workflowsJSON []byte) (Map, error) {
 	result := emptyMap()
 	if appID != nil {
@@ -191,6 +239,8 @@ func Decode(appID *int64, appsJSON, entriesJSON, workflowsJSON []byte) (Map, err
 	return result, nil
 }
 
+// AppOf returns the numeric GitHub App id that proves check runs of name:
+// m.Apps[name] when present, else *m.AppID when set, else GitHubActionsAppID.
 func (m Map) AppOf(name string) int64 {
 	if id, ok := m.Apps[name]; ok {
 		return id
@@ -201,10 +251,17 @@ func (m Map) AppOf(name string) int64 {
 	return GitHubActionsAppID
 }
 
+// Querier is the one method ReadHeads needs, which the store's pool and a transaction both have.
 type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+// ReadHeads reads, in one statement, the version that each repository's head row names
+// (ci_check_map_heads joined to ci_check_maps), its renames and workflows included, keyed by the
+// lower-cased owner/name; a repository with no head row, or whose head row the importer retired, is
+// absent, and the empty Map applies to it. So is a repository whose version names the window's or
+// the bot's own check where Parse refuses one, as an importer that did not refuse it stored it. No
+// repository sends no statement.
 func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, error) {
 	heads := map[string]Map{}
 	if len(repos) == 0 {
@@ -242,6 +299,9 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 		if creatorLogin != nil && creatorID != nil {
 			read.StatusCreator = &StatusCreator{Login: *creatorLogin, ID: *creatorID}
 		}
+		if namesSelfDependent(read) {
+			continue
+		}
 		heads[repo] = read
 	}
 	if err := rows.Err(); err != nil {
@@ -256,6 +316,32 @@ func emptyMap() Map {
 		Checks:    map[string][]string{},
 		Workflows: map[string]string{},
 	}
+}
+
+func refuseSelfDependent(section, name string) error {
+	if contracts.SelfDependentCheck(name) {
+		return fmt.Errorf("%s: %s: %q is the merge window's or the merge bot's own check, which proves no check", Path, section, name)
+	}
+	return nil
+}
+
+func namesSelfDependent(m Map) bool {
+	for name := range m.Apps {
+		if contracts.SelfDependentCheck(name) {
+			return true
+		}
+	}
+	for _, targets := range m.Checks {
+		if slices.ContainsFunc(targets, contracts.SelfDependentCheck) {
+			return true
+		}
+	}
+	for name := range m.Workflows {
+		if contracts.SelfDependentCheck(name) {
+			return true
+		}
+	}
+	return false
 }
 
 func checkName(section, name string) error {

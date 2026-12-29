@@ -22,6 +22,7 @@ const (
 	enrollmentErrorFile  = "enrollment.error"
 	machineSessionMarker = "machine-session"
 	pendingMarker        = "enrollment.pending"
+	lostKeyMarker        = "enrollment.wait"
 	pendingMarkerLife    = 160 * time.Second
 	defaultEnrollWait    = 20 * time.Second
 	enrollPollInterval   = 100 * time.Millisecond
@@ -52,7 +53,7 @@ func keyDirName() string {
 func keyDirFile(name string) string { return name + " in " + keyDirName() }
 
 func brokerBaseURL() cipheraddr.Address {
-	return cipheraddr.New(cipherclient.WithoutTrailingSlashes(clientGetenv(brokerURLVar)))
+	return cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(clientGetenv(brokerURLVar))))
 }
 
 func helperSocket() (sock string, named bool) {

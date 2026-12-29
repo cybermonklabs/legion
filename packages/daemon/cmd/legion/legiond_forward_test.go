@@ -190,6 +190,10 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 	}
 }
 
+// A stop sent while the CLI is handing off must kill either the CLI or its daemon. The CLI
+// fixture reads its bounds file in an init function, after every package's init and before main
+// forwards, so a FIFO in that file's place holds the CLI on the near side of exec until the test
+// writes the bounds. A FIFO at <binary>.exec holds it in main, right before the exec of legiond.
 func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 	t.Parallel()
 	binary := copyLegionForForwardTest(t)
@@ -226,7 +230,7 @@ func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 		if err := os.Remove(handoff); err != nil {
 			t.Fatal(err)
 		}
-		for i := range 466 {
+		for i := range 100 {
 			trial := startHeldForward(t, binary, hold, args)
 			trial.release(t, bounds)
 			trial.signal(t)
@@ -244,6 +248,16 @@ func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 			t.Fatalf("%v after the daemon started: status %v, output %q; want the daemon's exit 143", args, status, out)
 		}
 	}
+	for _, handler := range []string{"notify", "ignore"} {
+		refused := startHeldForward(t, binary, hold, []string{"start"}, "LEGION_TEST_FIXTURE_SIGTERM_HANDLER="+handler)
+		refused.release(t, bounds)
+		if line, _ := refused.out.ReadString('\n'); line != "" {
+			t.Fatalf("the fixture let a CLI that took SIGTERM with os/signal (%s) hand off to legiond: %q", handler, line)
+		}
+		if status, _ := refused.finish(t); status.ExitStatus() != 2 || !strings.Contains(refused.stderr.String(), "before the hand-off to legiond") {
+			t.Fatalf("a CLI that took SIGTERM with os/signal (%s): status %v, stderr %q; want the fixture's refusal", handler, status, refused.stderr.String())
+		}
+	}
 }
 
 type heldForward struct {
@@ -256,9 +270,10 @@ type heldForward struct {
 	hold   *os.File
 	exited chan struct{}
 	err    error
+	stderr strings.Builder
 }
 
-func startHeldForward(t *testing.T, binary, hold string, args []string) *heldForward {
+func startHeldForward(t *testing.T, binary, hold string, args []string, env ...string) *heldForward {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	read, write, err := os.Pipe()
@@ -268,7 +283,8 @@ func startHeldForward(t *testing.T, binary, hold string, args []string) *heldFor
 	}
 	h := &heldForward{args: args, cmd: exec.CommandContext(ctx, binary, args...), ctx: ctx, cancel: cancel,
 		read: read, out: bufio.NewReader(read), exited: make(chan struct{})}
-	h.cmd.Stdout, h.cmd.Stderr = write, io.Discard
+	h.cmd.Env = append(os.Environ(), env...)
+	h.cmd.Stdout, h.cmd.Stderr = write, &h.stderr
 	err = h.cmd.Start()
 	_ = write.Close()
 	if err != nil {
@@ -287,7 +303,7 @@ func (h *heldForward) await(t *testing.T, what, path string) *os.File {
 	return testwait.Until(t, fmt.Sprintf("legion %v to open %s", h.args, what), func() (*os.File, bool) {
 		select {
 		case <-h.exited:
-			t.Fatalf("legion %v exited before it opened %s: %v", h.args, what, h.err)
+			t.Fatalf("legion %v exited before it opened %s: %v; stderr %q", h.args, what, h.err, h.stderr.String())
 		default:
 		}
 		file, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)

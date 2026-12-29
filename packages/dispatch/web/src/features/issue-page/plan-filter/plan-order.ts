@@ -3,15 +3,36 @@ import { documentOfNode } from "../issue-artifacts";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { axisOf, dayEnd, type GanttAxis, HOUR, MINUTE, wallClock } from "./gantt-time";
 
+/**
+ * The Gantt chart's one order and one layout, over rows of its own type.
+ *
+ * The order keeps the Plan view's walk: begin with each row nothing depends on, in the order
+ * handed over, place its dependencies in that same order, then place the row. A chain stays
+ * together. Rows that depend on each other form one cycle, drawn as one line with no bar.
+ *
+ * The layout works out each row's times from its dependencies, whatever the order of the
+ * entries. A cycle's members plan from their dependencies outside the cycle. Missing keys
+ * give no edge. The axis spans the drawn shapes, now and the end of the due day in the reader's
+ * time zone, on the local-time calendar of `gantt-time.ts`. Both functions are pure: no React,
+ * reads or clock.
+ */
+
+/** A chart row. Estimates are whole minutes; times are epoch milliseconds. */
 export interface GanttRow {
   readonly key: string;
   readonly label: string;
   readonly estimate?: number;
   readonly start?: number;
   readonly end?: number;
+  /** The keys of the rows this row is blocked by. */
   readonly dependsOn: readonly string[];
+  /** The start to plan from when blocked by nothing; now when absent. */
   readonly plansFrom?: number;
+  /** No longer open, even without an actual end: the default that carries it has ended, or the
+   *  issue has closed while its steps read stands refused. */
   readonly ended?: boolean;
+  /** Where the issue closed, on the row of a task that never ran: neither it nor the default that
+   *  carries it has a record. No longer open, with no end and no plan. */
   readonly closed?: number;
 }
 
@@ -73,6 +94,8 @@ export function writtenOrder(
     .map((held) => held.task);
 }
 
+/** Rows in the chart's order, each once at its first place. A dependency on a key no row has
+ *  gives no edge. */
 export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
   const seen = new Set<string>();
   const nodes = drawn.filter((node) => {
@@ -146,11 +169,17 @@ export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
   }
   return entries;
 }
+/** One shape on the time axis. */
 export interface GanttSpan {
   readonly from: number;
   readonly to: number;
 }
 
+/** Why a row draws no planned bar, in the order `planChart` tests: an unknown dependency end; a
+ *  task that never ran on a closed issue, at the close; its own end with no start, at that end; no
+ *  estimate; else, for a row that is ended with no end and no planned start - a task with an
+ *  estimate and no record of its own, carried by a default that has ended or on an issue closed
+ *  while its steps read stands refused - no time recorded for it. */
 export type GanttReason =
   | { readonly kind: "waits"; readonly key: string }
   | { readonly kind: "no-start"; readonly end: number }
@@ -200,6 +229,7 @@ interface RowTimes {
   readonly start?: number;
 }
 
+/** The latest end when all are known; minus infinity when there are none. */
 function latest(ends: readonly (number | undefined)[]): number | undefined {
   let found = Number.NEGATIVE_INFINITY;
   for (const end of ends) {
@@ -209,6 +239,7 @@ function latest(ends: readonly (number | undefined)[]): number | undefined {
   return found;
 }
 
+/** The chart's shapes, arrows and local-time axis, at the caller's clock. */
 export function planChart(entries: readonly GanttEntry[], options: GanttOptions): GanttLayout {
   const { now } = options;
   const all = entries.flatMap((entry) => (entry.kind === "row" ? [entry.row] : entry.rows));

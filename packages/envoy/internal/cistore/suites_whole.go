@@ -18,16 +18,20 @@ const (
 )
 
 type suiteGap struct {
-	suite  string
-	reason heldReason
+	suite   string
+	reason  heldReason
+	attempt int
 }
 
+// SettlementReady reports whether st can settle: every check it holds is terminal, one check has
+// a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
+// and the record holds every check of its commit, which an overflowed one does not. It is exported
+// for a reader of the bucket in another package, which tells a record the listener will settle
+// from one it will not by the listener's own rule, read with no verdict App: where the listener's
+// verdict App is GitHub Actions (WithVerdictApp), it calls some records not ready that the
+// listener settles.
 func SettlementReady(st State) bool {
 	return settlementReady(st, "")
-}
-
-func HeldOnlyForSuites(st State) bool {
-	return readyButSuites(st) && !suitesWhole(st, "")
 }
 
 func settlementReady(st State, verdictApp string) bool {
@@ -67,11 +71,24 @@ func suiteGaps(st State, verdictApp string) []suiteGap {
 		case n > 1 && !completionCurrent(st, suite, n, runs[id]):
 			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteRunning})
 		case heldInAttempt(st, id, n, runs[id]) < suite.LatestRuns:
-			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteShort})
+			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteShort, attempt: n})
 		}
 	}
 	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
 	return gaps
+}
+
+func shortReruns(gaps []suiteGap) []string {
+	var suites []string
+	for _, gap := range gaps {
+		if gap.reason != heldSuiteShort {
+			return nil
+		}
+		if gap.attempt > 1 {
+			suites = append(suites, gap.suite)
+		}
+	}
+	return suites
 }
 
 func suiteRuns(st State, verdictApp string) map[string][]Check {

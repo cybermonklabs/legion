@@ -20,7 +20,10 @@ const (
 	slowRequestMs     = 1000
 )
 
-const requestLineMarker = `msg="dispatch: request"`
+const (
+	requestLineMarker     = `msg="dispatch: request"`
+	jsonRequestLineMarker = `"message":"dispatch: request"`
+)
 
 type routeKey struct{ method, route string }
 
@@ -32,9 +35,13 @@ type requestLine struct {
 	status    int
 	elapsedMs int64
 	dbMs      int64
+	aborted   bool
 }
 
 func isRequestLine(line string) bool {
+	if isJSONLine(line) {
+		return strings.Contains(line, jsonRequestLineMarker)
+	}
 	for rest := line; ; {
 		i := strings.Index(rest, requestLineMarker)
 		if i < 0 {
@@ -86,13 +93,37 @@ func clipField(s string) string {
 	return s
 }
 
-var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
+type requestLineField struct {
+	key      string
+	optional bool
+}
+
+var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
+	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true}}
+
+func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
+	if !isJSONLine(line) {
+		return eachField(line, fn)
+	}
+	fields, err := jsonFields(line)
+	if err != nil {
+		return err
+	}
+	for _, field := range requestLineFields {
+		if value, ok := fields[field.key]; ok {
+			if err := fn(field.key, value, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
 	var have uint8
-	err := eachField(line, func(key, value string, quoted bool) error {
-		field := slices.Index(requestLineFields[:], key)
+	err := eachRequestLineField(line, func(key, value string, quoted bool) error {
+		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
 		if field < 0 {
 			return nil
 		}
@@ -117,6 +148,8 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
+		case "aborted":
+			r.aborted, err = parseAborted(value)
 		}
 		if err != nil {
 			if key == "time" {
@@ -131,9 +164,9 @@ func parseRequestLine(line string) (requestLine, error) {
 		return r, err
 	}
 	var missing []string
-	for field, key := range requestLineFields {
-		if have&(1<<field) == 0 {
-			missing = append(missing, key)
+	for field, f := range requestLineFields {
+		if !f.optional && have&(1<<field) == 0 {
+			missing = append(missing, f.key)
 		}
 	}
 	if len(missing) > 0 {
@@ -161,7 +194,7 @@ func (rl *routeLatency) add(r requestLine) {
 		rl.status = map[int]int{}
 	}
 	rl.status[r.status]++
-	if r.status/100 == 5 {
+	if r.status/100 == 5 || r.aborted {
 		rl.fiveXX++
 	}
 	if r.status == 503 {

@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { Button, IconButton } from "@legion/design/ui";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -10,8 +11,13 @@ import { ApiError, api } from "../../api/client";
 import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
+import { Timestamp } from "../../components/list/age";
+import { ClaimChip } from "../../components/list/holder";
+import { PriorityControl, PriorityEditor } from "../../components/list/priority";
+import { relativeTimeLabel } from "../../components/list/relative-time";
+import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
-import { LabelPill, Pill, StatusPill } from "../../components/Pill";
+import { LabelPill, Pill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
@@ -23,13 +29,11 @@ import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
-import { ClaimChip } from "../issue/ClaimChip";
 import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { componentsControlName, IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import {
   RouteReachUnknownMarker,
@@ -40,8 +44,6 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { relativeTimeLabel } from "../refs/relative-time";
-import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import {
@@ -145,6 +147,7 @@ interface Stubs {
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
+  readonly getProjectLabels: Mock<typeof api.getProjectLabels>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
@@ -176,6 +179,7 @@ beforeEach(() => {
     getDocumentRead: spyOn(api, "getDocumentRead"),
     getIssueDecisions: spyOn(api, "getIssueDecisions"),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers"),
+    getProjectLabels: spyOn(api, "getProjectLabels"),
     getReferences: spyOn(api, "getReferences"),
     githubRest: spyOn(api, "githubRest"),
     listAgents: spyOn(api, "listAgents"),
@@ -234,6 +238,7 @@ function answerDefaults(stalledSeen?: number): void {
     open_questions: [],
   });
   stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],
     node: graphNode({ id: "ask-1", kind: "ask" }),
@@ -468,7 +473,7 @@ const MOUNTS: readonly Mount[] = [
         <Pill>3</Pill>
         <LabelPill>api</LabelPill>
         <LabelPill selected>2 unread replies</LabelPill>
-        <StatusPill>In progress</StatusPill>
+        <StatusPill status="in_progress">In progress</StatusPill>
       </>
     ),
   },
@@ -490,6 +495,15 @@ const MOUNTS: readonly Mount[] = [
         <RefusableButton look="secondary-compact" refusal={null}>
           Attach
         </RefusableButton>
+      </>
+    ),
+  },
+  {
+    name: "the design package's Button and IconButton, refused",
+    node: () => (
+      <>
+        <Button refused="Write a reason first.">Send</Button>
+        <IconButton icon="assign" label="Assign" refused="Only the owner assigns." />
       </>
     ),
   },
@@ -1423,6 +1437,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [pinWithTitle, ["Pin CORE-1"]],
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
+  [
+    mountNamed("the design package's Button and IconButton, refused"),
+    ["Write a reason first.", "Only the owner assigns."],
+  ],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
     ["Say what needs to change.", "Approved at version 3; the latest version is 5"],

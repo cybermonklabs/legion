@@ -537,6 +537,7 @@ type Client struct {
 	limits           Limits
 	rate             *githubrate.Counter
 	rateApp          string
+	conditional      *ConditionalReads
 	limitClock       clock.Clock
 	appScope         string
 	requestTimeout   time.Duration
@@ -661,6 +662,9 @@ func NewRepositoryReader(base string, source RepositoryTokenSource, options ...O
 func (c *Client) configureREST(options []Option) error {
 	for _, option := range options {
 		option(c)
+	}
+	if c.conditional == nil {
+		c.conditional = NewConditionalReads()
 	}
 	if c.http == nil {
 		c.http = &http.Client{Transport: ownTransport()}
@@ -912,7 +916,8 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		return nil, err
 	}
 	var installations []Installation
-	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages}
+	var items int
+	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages, items: &items}
 	err = c.walkPages("/app/installations", walk, func(target string, page int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: c.appScope}, nil)
 		if err == nil {
@@ -925,6 +930,7 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		if err := json.Unmarshal(body, &payload); err != nil {
 			return nil, false, fmt.Errorf("decode installations (page %d): %w", page, ShownErr(err))
 		}
+		items = len(payload)
 		if len(payload) > maxInstallationEntries-len(installations) {
 			return nil, false, fmt.Errorf("%w: the App has more than %d installations", ErrInstallationListingTooLarge, maxInstallationEntries)
 		}
@@ -1130,7 +1136,10 @@ func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, htt
 // ReadWithin is Read with the caller's own body limit, for a caller that keeps only part of a
 // large answer; a body past limit is a *ResponseTooLargeError.
 func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	return c.ReadConditionalWithin(ctx, token, path, "", limit)
+	if c == nil {
+		return nil, 0, nil, ErrNoAppKey
+	}
+	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), limit: limit, raw: true})
 }
 
 // ReadConditionalWithin is ReadWithin with the ETag a caller remembered from this URL's last
@@ -1141,7 +1150,7 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
-	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
+	return c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
 }
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,

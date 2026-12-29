@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:te
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -230,6 +230,8 @@ const PLAN_ARTIFACT = "artifact-plan";
 
 const ANSWERED: PlanReads = { state: "answered" };
 
+/** What the slot hands the body beside its tree (`slots/view-plan.tsx`): the issue's due date,
+ *  the steps read's answer and whether a words filter is on. */
 interface BodyGiven {
   readonly due?: string;
   readonly filtered?: boolean;
@@ -256,6 +258,7 @@ function renderBody(
     reads = ANSWERED,
     reveal,
     sizes,
+    wrap,
     written,
     ...beside
   }: BodyGiven & {
@@ -267,6 +270,8 @@ function renderBody(
     reads?: PlanReads;
     reveal?: readonly TreeNode[];
     sizes?: Readonly<Record<string, number>>;
+    /** What the body is drawn inside, for a case that needs a Suspense boundary over it. */
+    wrap?: (drawn: ReactNode) => ReactNode;
     written?: readonly string[];
   } = {}
 ): DrawnBody {
@@ -341,14 +346,23 @@ function renderBody(
       </MemoryRouter>
     </ReferenceNamesProvider>
   );
+  const drawn = (
+    shown: TreeNode,
+    held: PlanReads,
+    names: PublishedReferences,
+    given: BodyGiven
+  ): ReactNode => {
+    const body = draw(shown, held, names, given);
+    return wrap === undefined ? body : wrap(body);
+  };
   const view = render(
-    draw(root, reads, published ?? publishedFor(root), beside),
+    drawn(root, reads, published ?? publishedFor(root), beside),
     container === undefined ? {} : { container }
   );
   return {
     ...view,
     redraw: (shown, held, names, given) =>
-      view.rerender(draw(shown, held, names ?? publishedFor(shown), given ?? beside)),
+      view.rerender(drawn(shown, held, names ?? publishedFor(shown), given ?? beside)),
   };
 }
 
@@ -378,8 +392,12 @@ async function showSteps(view: RenderResult): Promise<void> {
 
 const MINUTE = 60_000;
 
+/** The clock of the cases that fix one: the moment v-plan reads the chart at. */
 const NOW = Date.parse("2026-11-24T19:00:00Z");
 
+/** One shape of a row as the chart marks it (`selector`: `[data-plan-bar]`, `[data-plan-actual]`
+ *  or `[data-plan-overrun]`), from and to in epoch milliseconds, or null where the row draws
+ *  none. */
 function shapeOf(row: Element, selector: string): { from: number; to: number } | null {
   const shape = row.querySelector(selector);
   if (shape === null) return null;
@@ -389,18 +407,22 @@ function shapeOf(row: Element, selector: string): { from: number; to: number } |
   };
 }
 
+/** Where a row's now line stands, in epoch milliseconds. */
 function nowOf(row: Element): number {
   return Date.parse(row.querySelector("[data-plan-now]")?.getAttribute("data-at") ?? "");
 }
 
+/** How long after now a row's planned bar starts, in milliseconds. */
 function sinceNow(row: Element): number {
   return (shapeOf(row, "[data-plan-bar]")?.from ?? Number.NaN) - nowOf(row);
 }
 
+/** What a row's facts say of its estimate: their first part. */
 function estimateOf(row: Element): string | undefined {
   return row.querySelector("[data-plan-facts] > span")?.textContent ?? undefined;
 }
 
+/** Every task of the three-task plans below holds a size of 30 minutes. */
 const HALF_HOURS = { t1: 30, t2: 30, t3: 30 } as const;
 
 test("the plan opens on the chart: one bar per step, each after every step it needs", () => {
@@ -703,6 +725,59 @@ test("an address naming a step puts the focus on its bar's row", async () => {
   }
 });
 
+// The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides this
+// page instead of taking it away. A Back drawn before that code arrives draws the same chart
+// again, with the state it already held: the browser dropped the focus of the row while the page
+// was hidden, and the chart lands the address's step again. The browser row that meets this is
+// "the Plan chart drawn again after the shell's fallback lands the address's step" in
+// `e2e/issue-page-k.e2e.ts`.
+test("the chart drawn again after the shell's fallback lands the address's step again", async () => {
+  setViewport(1440);
+  const named = task("t2", { needs: ["t1"] });
+  const root = issue([task("t1"), named]);
+  const code = Promise.withResolvers<void>();
+  const held: { loading?: Promise<void> } = {};
+  const Hold = (): null => {
+    if (held.loading !== undefined) throw held.loading;
+    return null;
+  };
+  const view = renderBody(root, {
+    reveal: [root, named],
+    wrap: (drawn) => (
+      <Suspense fallback={<p>A page is loading</p>}>
+        <Hold />
+        {drawn}
+      </Suspense>
+    ),
+  });
+  try {
+    await waitFor(() => expect(focusedRow()).toBe(D("t2")));
+
+    held.loading = code.promise;
+    await act(async () => {
+      view.redraw(root, ANSWERED);
+    });
+    expect(
+      view.queryByText("A page is loading"),
+      "the page was taken away instead of hidden under the fallback"
+    ).not.toBeNull();
+    // The browser drops the focus of an element it no longer draws.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+
+    held.loading = undefined;
+    await act(async () => {
+      code.resolve();
+      view.redraw(root, ANSWERED);
+    });
+    await waitFor(
+      () => expect(focusedRow(), "the chart drawn again landed on no step").toBe(D("t2")),
+      { timeout: 5_000 }
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an address opened before the reads answer lands on its step once they answer", async () => {
   setViewport(1440);
   const named = task("t2", { needs: ["t1"] });
@@ -914,7 +989,7 @@ test("a step's row waits on the page's read for a reference the page asks for", 
   const rowWords = () => rowOf(view, "t1").querySelector("[data-node-words]")?.textContent ?? "";
   try {
     await showSteps(view);
-    await waitFor(() => expect(rowWords()).toContain(words));
+    await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.redraw(root, ANSWERED, publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));
@@ -943,6 +1018,8 @@ function issueRead(verification?: Artifact): IssueDetails {
   };
 }
 
+/** A plan task's block, as the plan document's blocks read holds it, with its `size` item, of kind
+ *  `minutes`, as the server answers it, a JSON number of minutes, where a case gives one. */
 function taskBlock(id: string, size?: number): ArtifactBlock {
   return {
     attributes: size === undefined ? [] : [{ kind: "minutes", name: "size", value: size }],
@@ -955,6 +1032,7 @@ function taskBlock(id: string, size?: number): ArtifactBlock {
   };
 }
 
+/** The issue's steps read with no Legion task, as the read answers an issue Legion never ran. */
 const NO_STEPS: IssueSteps = { issue: KEY, tasks: [] };
 
 function slotClient({
@@ -1851,6 +1929,9 @@ test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 p
   expect([47, 95, 96, 228, 624, 700].map(axisTicksFor)).toEqual([0, 1, 2, 4, 12, 12]);
 });
 
+/** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
+ *  zone, with no handler of the page's: for the shapes of rows given as the chart's own type
+ *  rather than made from a plan. */
 function renderChart(
   rows: readonly GanttRow[],
   { due, now }: { due?: string; now: number }
@@ -1877,6 +1958,7 @@ function renderChart(
   );
 }
 
+/** The drawn row of `key` in a chart, whatever kind of row it is. */
 function chartRow(view: RenderResult, key: string): HTMLElement {
   const row = view.container.querySelector<HTMLElement>(`[data-plan-bar-row="${CSS.escape(key)}"]`);
   if (row === null) throw new Error(`the chart draws no row of ${key}`);
@@ -1916,6 +1998,7 @@ test("only the arrow whose actual times break its order carries `data-plan-link-
   }
 });
 
+/** The instants a row's times are written in, as the chart writes them in the reader's zone. */
 function rowTimes(): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat(undefined, {
     day: "numeric",
@@ -1927,6 +2010,7 @@ function rowTimes(): Intl.DateTimeFormat {
   });
 }
 
+/** A row's name: its label, then its words, matched as they are written. */
 function named(label: string, words: string): RegExp {
   return new RegExp(
     `^${label}${words === "" ? "" : `\\s*${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`}$`
@@ -2134,6 +2218,7 @@ test("the now line, the overrun and an open row's end move when a minute passes"
   });
 });
 
+/** Each fact a row's body draws under Steps (`NodeFacts`), as its label and its value. */
 function stepFactsOf(row: HTMLElement): [string, string][] {
   return [...row.querySelectorAll("[data-node-body] dt")].map((term) => [
     term.textContent ?? "",
@@ -2268,10 +2353,12 @@ test("each kind of row takes the focus, Details and Enter as its kind says", asy
   }
 });
 
+/** The view's empty tree: busy while a read is out. */
 function emptyTree(view: RenderResult): Element | null {
   return view.container.querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`);
 }
 
+/** The page's names read, answered with no name, which every case through the slot sends. */
 function spyNames() {
   return spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
 }
@@ -2347,6 +2434,7 @@ test("with the blocks answered and the steps read out, the view draws no row and
   }
 });
 
+/** The steps read of Legion's run and of t1, each still running for the last hour. */
 function runningSteps(): IssueSteps {
   const started = new Date(Date.now() - 60 * MINUTE).toISOString();
   return {
