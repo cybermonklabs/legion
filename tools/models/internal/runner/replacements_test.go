@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testwait"
-	"github.com/sjawhar/legion/tools/internal/testcheckout"
+	"github.com/sjawhar/legion/tools/internal/moved/testcheckout"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
