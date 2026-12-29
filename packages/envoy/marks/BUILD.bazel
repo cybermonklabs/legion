@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "marks",
+    srcs = ["marks.go"],
+    importpath = "github.com/sjawhar/envoy/marks",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/listenerwire/native"],
+)
+
+go_test(
+    name = "marks_test",
+    size = "small",  # keep
+    srcs = ["marks_test.go"],
+    deps = [
+        ":marks",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
