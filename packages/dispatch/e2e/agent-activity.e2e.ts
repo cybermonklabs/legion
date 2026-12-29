@@ -746,7 +746,7 @@ test("a subagent's transcript opens from its row in the pane, and Back, Escape a
     await page.goto(liveAddress(agent));
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
-    await expect(view.getByText("Paragraph 59.")).toBeVisible();
+    await expectLongTurn(view);
     await publishScout(agent.id);
     const pane = view.getByRole("complementary", { name: "Activity" });
     await expect(pane.getByTestId("agent-subagent")).toHaveCount(1);
@@ -759,18 +759,18 @@ test("a subagent's transcript opens from its row in the pane, and Back, Escape a
     await child.getByRole("button", { name: /^Back to / }).click();
     await expect(child).toHaveCount(0);
     await expect(view.getByRole("textbox")).toBeVisible();
-    await expect.poll(() => middleParagraph(thread)).toEqual(reading);
+    await expectInPlace(thread, reading);
 
     await openScout(view, pane);
     await page.keyboard.press("Escape");
     await expect(child).toHaveCount(0);
-    await expect.poll(() => middleParagraph(thread)).toEqual(reading);
+    await expectInPlace(thread, reading);
 
     await openScout(view, pane);
     await page.goBack();
     await expect(child).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp(`/agents/${agent.id}/live`));
-    await expect.poll(() => middleParagraph(thread)).toEqual(reading);
+    await expectInPlace(thread, reading);
   } finally {
     await context.close();
   }
@@ -790,7 +790,7 @@ test("at 390 px a subagent's transcript opens from the Subagents list and Back r
     await page.goto(liveAddress(agent));
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
-    await expect(view.getByText("Paragraph 59.")).toBeVisible();
+    await expectLongTurn(view);
     await publishScout(agent.id);
     const pill = view.getByRole("button", { name: "1 subagent · 1 running", exact: true });
     await expect(pill).toBeVisible();
@@ -806,7 +806,7 @@ test("at 390 px a subagent's transcript opens from the Subagents list and Back r
     expect(sideways).toBe(0);
     await child.getByRole("button", { name: /^Back to / }).click();
     await expect(child).toHaveCount(0);
-    await expect.poll(() => middleParagraph(thread)).toEqual(reading);
+    await expectInPlace(thread, reading);
   } finally {
     await context.close();
   }
@@ -825,31 +825,30 @@ test("a subagent's transcript opened in one of two views leaves the other view a
     await page.setViewportSize({ height: 900, width: 2_600 });
     await page.goto(liveAddress(left, right));
     const views = (["left", "right"] as const).map((side) => sidePane(page, side));
-    for (const view of views) await expect(view.getByText("Paragraph 59.")).toBeVisible();
+    for (const view of views) await expectLongTurn(view);
     for (const { id } of [left, right]) await publishScout(id);
-    const readings: Awaited<ReturnType<typeof middleParagraph>>[] = [];
+    const readings: Reading[] = [];
     for (const view of views) {
       await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
       await readAcrossAGap(page, view);
       readings.push(await middleParagraph(view.getByTestId("agent-thread")));
     }
     const [first, second] = views;
+    const [firstReading, secondReading] = readings;
     if (first === undefined || second === undefined) throw new Error("two views are not drawn");
+    if (firstReading === undefined || secondReading === undefined) {
+      throw new Error("two readings were not taken");
+    }
 
     const child = await openScout(first, first.getByRole("complementary", { name: "Activity" }));
     await expect(second.getByRole("region", { name: /^Transcript of/ })).toHaveCount(0);
     await expect(second.getByRole("textbox")).toBeVisible();
-    await expect
-      .poll(() => middleParagraph(second.getByTestId("agent-thread")))
-      .toEqual(readings[1]);
+    await expectInPlace(second.getByTestId("agent-thread"), secondReading);
 
     await child.getByRole("button", { name: /^Back to / }).click();
     await expect(child).toHaveCount(0);
-    for (const [index, view] of views.entries()) {
-      await expect
-        .poll(() => middleParagraph(view.getByTestId("agent-thread")))
-        .toEqual(readings[index]);
-    }
+    await expectInPlace(first.getByTestId("agent-thread"), firstReading);
+    await expectInPlace(second.getByTestId("agent-thread"), secondReading);
   } finally {
     await context.close();
   }
