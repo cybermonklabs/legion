@@ -1979,7 +1979,7 @@ func (w *TaskWorkflow) deriveChangeHolds() {
 
 func (w *TaskWorkflow) defectRemedyHeld(slot *TaskSlot) bool {
 	remedy := w.FixesDefect(slot)
-	return remedy != "" && (w.nextChangeHeld || w.heldRemedies[remedy])
+	return remedy != "" && w.nextChangeHeld
 }
 
 func (w *TaskWorkflow) unfinishedChangeOf(slot *TaskSlot) (string, bool) {
