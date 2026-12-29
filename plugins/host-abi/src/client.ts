@@ -258,7 +258,19 @@ export class HostAbiClient {
     const { promise, resolve, reject } = Promise.withResolvers<Socket>();
     const socket = createConnection(socketPath, () => resolve(socket));
     socket.once("error", reject);
-    const connected = await promise;
+    let connected: Socket;
+    try {
+      connected = await promise;
+    } catch (err) {
+      this.resolvedSocket = undefined;
+      if (err instanceof Error && "code" in err) {
+        throw new HostAbiError(
+          `connection failed: ${err.message}`,
+          "NOT_CONNECTED"
+        );
+      }
+      throw err;
+    }
     connected.removeListener("error", reject);
     const conn = new HostAbiConnection(connected);
     try {

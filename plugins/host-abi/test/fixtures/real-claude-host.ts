@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHostAbiServer } from "../../src/server";
-import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
+import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "../../src/types";
 
 const claudeBin = process.env.CLAUDE_BIN;
 if (!claudeBin) {
@@ -21,8 +23,9 @@ const sessions = sessionList
   .map((s) => s.trim())
   .filter(Boolean);
 
+const fixtureHome = mkdtempSync(join(tmpdir(), "real-claude-home-"));
 const versionResult = spawnSync(claudeBin, ["--version"], {
-  env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/tmp" },
+  env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: fixtureHome },
   timeout: 5000,
   encoding: "utf8",
 });
@@ -46,7 +49,7 @@ const hostProc = Bun.spawn(
   {
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
-      HOME: "/tmp",
+      HOME: fixtureHome,
       ANTHROPIC_API_KEY: "sk-ant-test-fixture-live",
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockApi.port}`,
       CLAUDE_CODE_DISABLE_NONESSENTIAL: "1",
@@ -69,7 +72,7 @@ try {
 const server = await startHostAbiServer({
   hostPid,
   socketDir,
-  pointerFile: join(socketDir, HOST_ABI_POINTER_FILENAME),
+  pointerFile: join(socketDir, hostAbiPointerFilename(hostPid)),
 });
 
 server.onMethod("ping", async (s) => `pong-${s}`);

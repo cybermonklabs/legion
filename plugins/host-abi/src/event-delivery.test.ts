@@ -1602,6 +1602,44 @@ describe("event delivery over host-abi", () => {
     await server2.stop();
   });
 
+  test("watchSession receives major_mismatch when session re-registers with different major", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-watch-mismatch-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+
+    const events: HostAbiLifecycleEvent[] = [];
+    const { promise: gotEvent, resolve: onEvent } = Promise.withResolvers<void>();
+
+    const { connection } = await client.watchSession(session, (event) => {
+      events.push(event);
+      if (event.type === "major_mismatch") onEvent();
+    });
+
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR + 1,
+      capabilities: ["turn"],
+    });
+
+    await gotEvent;
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe("major_mismatch");
+    expect(events[0]?.generation).toBeGreaterThan(0);
+
+    connection.close();
+    await server2.stop();
+  });
+
   test("watch rejects major mismatch against registered session", async () => {
     const session = registerSession(uniqueSession("dispatch"));
     const client = new HostAbiClient({

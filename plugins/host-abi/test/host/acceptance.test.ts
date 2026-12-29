@@ -9,7 +9,7 @@ import { discoverSocketPath } from "../../src/discover";
 import { processExists } from "../../src/peer-check";
 import { getPeerCredentials } from "../../src/peercred";
 import { socketFd, startHostAbiServer } from "../../src/server";
-import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
+import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "../../src/types";
 import { waitForFiles } from "../fixtures/wait-for-file";
 
 const PROJECT_ROOT = resolve(import.meta.dir, "..", "..", "..", "..");
@@ -26,6 +26,9 @@ const DISPATCH_PLUGIN_DIR = join(FIXTURES, "dispatch-plugin");
 
 const CLAUDE_BIN = resolveClaudeBin();
 const CODEX_BIN = resolveCodexBin();
+
+const CLAUDE_PIN = readFileSync(join(PROJECT_ROOT, ".claude-code-pin"), "utf8").trim();
+const CODEX_PIN = readFileSync(join(PROJECT_ROOT, ".codex-pin"), "utf8").trim();
 
 function resolveClaudeBin(): string {
   const local = process.env.CLAUDE_BIN;
@@ -94,38 +97,34 @@ interface DispatchResult {
 }
 
 describe("build inputs", () => {
-  test("Claude Code pin file exists and declares 2.1.311", () => {
-    const pinPath = join(PROJECT_ROOT, ".claude-code-pin");
-    expect(existsSync(pinPath)).toBe(true);
-    const pin = readFileSync(pinPath, "utf8").trim();
-    expect(pin).toBe("2.1.311");
+  test("Claude Code pin file exists", () => {
+    expect(CLAUDE_PIN.length).toBeGreaterThan(0);
   });
 
-  test("Codex pin file exists and declares 0.171.0", () => {
-    const pinPath = join(PROJECT_ROOT, ".codex-pin");
-    expect(existsSync(pinPath)).toBe(true);
-    const pin = readFileSync(pinPath, "utf8").trim();
-    expect(pin).toStartWith("0.171.0");
+  test("Codex pin file exists", () => {
+    expect(CODEX_PIN.length).toBeGreaterThan(0);
   });
 
   test("Claude Code binary exists and matches pin", () => {
     expect(existsSync(CLAUDE_BIN)).toBe(true);
+    const versionHome = mkdtempSync(join(tmpdir(), "accept-claude-ver-"));
     const result = Bun.spawnSync([CLAUDE_BIN, "--version"], {
-      env: { PATH: process.env.PATH ?? "", HOME: "/tmp" },
+      env: { PATH: process.env.PATH ?? "", HOME: versionHome },
     });
     expect(result.exitCode).toBe(0);
     const output = result.stdout.toString().trim();
-    expect(output).toContain("2.1.311");
+    expect(output).toContain(CLAUDE_PIN);
   });
 
   test("Codex binary exists and matches pin", () => {
     expect(existsSync(CODEX_BIN)).toBe(true);
+    const versionHome = mkdtempSync(join(tmpdir(), "accept-codex-ver-"));
     const result = Bun.spawnSync([CODEX_BIN, "--version"], {
-      env: { PATH: process.env.PATH ?? "", HOME: "/tmp" },
+      env: { PATH: process.env.PATH ?? "", HOME: versionHome },
     });
     expect(result.exitCode).toBe(0);
     const output = result.stdout.toString().trim();
-    expect(output).toContain("0.171.0");
+    expect(output).toContain(CODEX_PIN);
   });
 
   test("fixture scripts exist", () => {
@@ -673,7 +672,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     const server = await startHostAbiServer({
       hostPid: process.pid,
       socketDir: envoyDir,
-      pointerFile: join(envoyDir, HOST_ABI_POINTER_FILENAME),
+      pointerFile: join(envoyDir, hostAbiPointerFilename(process.pid)),
     });
     server.onMethod("ping", async (s) => `pong-${s}`);
     server.register({
@@ -749,13 +748,13 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
 
   test("Claude Code host has genuine PID from live binary", () => {
     expect(claudeInfo.hostPid).toBeGreaterThan(0);
-    expect(claudeInfo.version).toContain("2.1.311");
+    expect(claudeInfo.version).toContain(CLAUDE_PIN);
     expect(() => process.kill(claudeInfo.hostPid, 0)).not.toThrow();
   });
 
   test("Codex host has genuine PID from live binary", () => {
     expect(codexInfo.hostPid).toBeGreaterThan(0);
-    expect(codexInfo.version).toContain("0.171.0");
+    expect(codexInfo.version).toContain(CODEX_PIN);
     expect(() => process.kill(codexInfo.hostPid, 0)).not.toThrow();
   });
 

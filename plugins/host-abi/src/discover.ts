@@ -1,6 +1,35 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { HOST_ABI_POINTER_FILENAME } from "./types";
+import { isDescendantOf } from "./peer-check";
+import { HOST_ABI_POINTER_PREFIX, HOST_ABI_POINTER_SUFFIX } from "./types";
+
+function parsePointerPid(filename: string): number | undefined {
+  if (!filename.startsWith(HOST_ABI_POINTER_PREFIX)) return undefined;
+  if (!filename.endsWith(HOST_ABI_POINTER_SUFFIX)) return undefined;
+  const pidStr = filename.slice(
+    HOST_ABI_POINTER_PREFIX.length,
+    filename.length - HOST_ABI_POINTER_SUFFIX.length
+  );
+  const pid = Number(pidStr);
+  return Number.isFinite(pid) && pid > 0 ? pid : undefined;
+}
+
+async function findAncestorPointer(dir: string): Promise<string | undefined> {
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch {
+    return undefined;
+  }
+  for (const entry of entries) {
+    const pid = parsePointerPid(entry);
+    if (pid === undefined) continue;
+    if (!isDescendantOf(process.pid, pid)) continue;
+    const result = await readPointer(join(dir, entry));
+    if (result !== undefined) return result;
+  }
+  return undefined;
+}
 
 export async function discoverSocketPath(dataDir?: string): Promise<string | undefined> {
   const envSocket = process.env["HOST_ABI_SOCKET"];
@@ -14,22 +43,20 @@ export async function discoverSocketPath(dataDir?: string): Promise<string | und
   const dir = dataDir ?? process.env["CLAUDE_PLUGIN_DATA"] ?? process.env["PLUGIN_DATA"];
   if (dir === undefined || dir === "") return undefined;
 
-  const sameDir = join(dir, HOST_ABI_POINTER_FILENAME);
-  const sameDirResult = await readPointer(sameDir);
+  const sameDirResult = await findAncestorPointer(dir);
   if (sameDirResult !== undefined) return sameDirResult;
 
   const parent = dirname(dir);
-  let entries: string[];
+  let parentEntries: string[];
   try {
-    entries = await readdir(parent);
+    parentEntries = await readdir(parent);
   } catch {
     return undefined;
   }
 
-  for (const entry of entries) {
+  for (const entry of parentEntries) {
     if (entry === "." || entry === "..") continue;
-    const siblingPointer = join(parent, entry, HOST_ABI_POINTER_FILENAME);
-    const result = await readPointer(siblingPointer);
+    const result = await findAncestorPointer(join(parent, entry));
     if (result !== undefined) return result;
   }
 

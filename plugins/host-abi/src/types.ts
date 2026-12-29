@@ -1,6 +1,11 @@
 export const HOST_ABI_MAJOR = 1;
 
-export const HOST_ABI_POINTER_FILENAME = "host-abi.pointer";
+export const HOST_ABI_POINTER_PREFIX = "host-abi.";
+export const HOST_ABI_POINTER_SUFFIX = ".pointer";
+
+export function hostAbiPointerFilename(hostPid: number): string {
+  return `${HOST_ABI_POINTER_PREFIX}${hostPid}${HOST_ABI_POINTER_SUFFIX}`;
+}
 
 export type HostAbiErrorCode =
   | "UNKNOWN_SESSION"
@@ -75,7 +80,7 @@ export interface HostAbiDisposition {
 
 export type HostAbiEventHandler = (event: HostAbiEvent) => Promise<HostAbiDisposition>;
 
-export type HostAbiLifecycleType = "registered" | "unregistered" | "generation_replaced";
+export type HostAbiLifecycleType = "registered" | "unregistered" | "generation_replaced" | "major_mismatch";
 
 export interface HostAbiLifecycleEvent {
   readonly type: HostAbiLifecycleType;

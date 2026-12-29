@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHostAbiServer } from "../../src/server";
-import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
+import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "../../src/types";
 
 const codexBin = process.env.CODEX_BIN;
 if (!codexBin) {
@@ -22,8 +23,9 @@ const threads = threadList
   .map((s) => s.trim())
   .filter(Boolean);
 
+const fixtureHome = mkdtempSync(join(tmpdir(), "real-codex-home-"));
 const versionResult = spawnSync(codexBin, ["--version"], {
-  env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/tmp" },
+  env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: fixtureHome },
   timeout: 5000,
   encoding: "utf8",
 });
@@ -38,7 +40,7 @@ mkdirSync(codexHome, { recursive: true });
 const hostProc = Bun.spawn([codexBin, "app-server", "--stdio"], {
   env: {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
-    HOME: "/tmp",
+    HOME: fixtureHome,
     CODEX_HOME: codexHome,
     OPENAI_API_KEY: "sk-test-fixture-live",
   },
@@ -64,7 +66,7 @@ mkdirSync(dispatchDataDir, { recursive: true });
 const server = await startHostAbiServer({
   hostPid,
   socketDir: envoyDataDir,
-  pointerFile: join(envoyDataDir, HOST_ABI_POINTER_FILENAME),
+  pointerFile: join(envoyDataDir, hostAbiPointerFilename(hostPid)),
 });
 
 server.onMethod("ping", async (s) => `pong-${s}`);

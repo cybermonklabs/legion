@@ -9,7 +9,7 @@ export {
   parseLinuxUcred,
 } from "./peercred";
 export type { HostAbiServer, HostAbiServerOptions } from "./server";
-export { startHostAbiServer } from "./server";
+export { socketFd, startHostAbiServer } from "./server";
 export type {
   HostAbiCapability,
   HostAbiDeliveryFailure,
@@ -27,4 +27,10 @@ export type {
   HostAbiRequest,
   HostAbiResponse,
 } from "./types";
-export { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME, HostAbiDeliveryError } from "./types";
+export {
+  HOST_ABI_MAJOR,
+  HOST_ABI_POINTER_PREFIX,
+  HOST_ABI_POINTER_SUFFIX,
+  HostAbiDeliveryError,
+  hostAbiPointerFilename,
+} from "./types";

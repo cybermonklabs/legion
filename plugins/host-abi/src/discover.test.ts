@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discoverSocketPath } from "./discover";
 import { type HostAbiServer, startHostAbiServer } from "./server";
-import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "./types";
+import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "./types";
 
 describe("discoverSocketPath", () => {
   const savedEnv: Record<string, string | undefined> = {};
@@ -56,7 +56,7 @@ describe("discoverSocketPath", () => {
       serverA = await startHostAbiServer({
         hostPid: process.pid,
         socketDir: mkdtempSync(join(tmpdir(), "discover-sockA-")),
-        pointerFile: join(dataDirA, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(dataDirA, hostAbiPointerFilename(process.pid)),
       });
       serverA.onMethod("whoami", async () => "host-A");
       serverA.register({ session: "sess-A", major: HOST_ABI_MAJOR, capabilities: [] });
@@ -64,7 +64,7 @@ describe("discoverSocketPath", () => {
       serverB = await startHostAbiServer({
         hostPid: process.pid,
         socketDir: mkdtempSync(join(tmpdir(), "discover-sockB-")),
-        pointerFile: join(dataDirB, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(dataDirB, hostAbiPointerFilename(process.pid)),
       });
       serverB.onMethod("whoami", async () => "host-B");
       serverB.register({ session: "sess-B", major: HOST_ABI_MAJOR, capabilities: [] });
@@ -112,6 +112,57 @@ describe("discoverSocketPath", () => {
     });
   });
 
+  describe("same directory, two hosts with different pids", () => {
+    let serverOwn: HostAbiServer;
+    let serverOther: HostAbiServer;
+    let sharedDir: string;
+
+    beforeAll(async () => {
+      sharedDir = mkdtempSync(join(tmpdir(), "discover-shared-"));
+
+      serverOwn = await startHostAbiServer({
+        hostPid: process.pid,
+        socketDir: mkdtempSync(join(tmpdir(), "discover-own-sock-")),
+        pointerFile: join(sharedDir, hostAbiPointerFilename(process.pid)),
+      });
+      serverOwn.register({ session: "sess-own", major: HOST_ABI_MAJOR, capabilities: [] });
+
+      serverOther = await startHostAbiServer({
+        hostPid: 2,
+        socketDir: mkdtempSync(join(tmpdir(), "discover-other-sock-")),
+        pointerFile: join(sharedDir, hostAbiPointerFilename(2)),
+      });
+      serverOther.register({ session: "sess-other", major: HOST_ABI_MAJOR, capabilities: [] });
+    });
+
+    afterAll(async () => {
+      await serverOwn.stop();
+      await serverOther.stop();
+    });
+
+    test("discovers only the ancestor host's socket", async () => {
+      delete process.env.HOST_ABI_SOCKET;
+      delete process.env.HOST_ABI_POINTER_FILE;
+      const result = await discoverSocketPath(sharedDir);
+      expect(result).toBe(serverOwn.socketPath);
+    });
+
+    test("after ancestor host stops, stale pointer is removed", async () => {
+      await serverOwn.stop();
+      delete process.env.HOST_ABI_SOCKET;
+      delete process.env.HOST_ABI_POINTER_FILE;
+      const result = await discoverSocketPath(sharedDir);
+      expect(result).toBeUndefined();
+
+      serverOwn = await startHostAbiServer({
+        hostPid: process.pid,
+        socketDir: mkdtempSync(join(tmpdir(), "discover-own2-sock-")),
+        pointerFile: join(sharedDir, hostAbiPointerFilename(process.pid)),
+      });
+      serverOwn.register({ session: "sess-own", major: HOST_ABI_MAJOR, capabilities: [] });
+    });
+  });
+
   describe("Codex sibling directory walk", () => {
     let server: HostAbiServer;
     let pluginParent: string;
@@ -128,7 +179,7 @@ describe("discoverSocketPath", () => {
       server = await startHostAbiServer({
         hostPid: process.pid,
         socketDir: mkdtempSync(join(tmpdir(), "discover-codex-sock-")),
-        pointerFile: join(envoyDataDir, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(envoyDataDir, hostAbiPointerFilename(process.pid)),
       });
       server.onMethod("ping", async () => "pong");
       server.register({ session: "thread-1", major: HOST_ABI_MAJOR, capabilities: [] });
@@ -158,7 +209,7 @@ describe("discoverSocketPath", () => {
       const server2 = await startHostAbiServer({
         hostPid: process.pid,
         socketDir: mkdtempSync(join(tmpdir(), "discover-codex2-sock-")),
-        pointerFile: join(envoy2Dir, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(envoy2Dir, hostAbiPointerFilename(process.pid)),
       });
 
       const result1 = await discoverSocketPath(dispatchDataDir);

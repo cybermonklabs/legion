@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import type {
   HostAbiRegistration,
   HostAbiResponse,
 } from "./types";
-import { HOST_ABI_MAJOR, HostAbiDeliveryError } from "./types";
+import { HOST_ABI_MAJOR, HostAbiDeliveryError, hostAbiPointerFilename } from "./types";
 
 export interface HostAbiServerOptions {
   readonly hostPid: number;
@@ -288,6 +288,8 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
         newline = buffer.indexOf("\n");
       }
     });
+
+    socket.on("error", () => {});
 
     socket.on("close", () => {
       allConnectedSockets.delete(socket);
@@ -694,6 +696,11 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       const { promise, resolve } = Promise.withResolvers<void>();
       netServer.close(() => resolve());
       await promise;
+      if (options.pointerFile !== undefined) {
+        try {
+          await unlink(options.pointerFile);
+        } catch {}
+      }
       if (ownedDir) {
         await rm(socketDir, { recursive: true, force: true });
       }

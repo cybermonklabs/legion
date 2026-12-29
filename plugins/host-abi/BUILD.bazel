@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -39,6 +39,12 @@ bun_test(
         "claude",
         "codex",
     ],
+)
+
+bun_script_test(
+    name = "typecheck",
+    command = ["bun", "x", "--no-install", "tsgo", "--noEmit"],
+    data = glob(["**"]),
 )
 
 filegroup(
