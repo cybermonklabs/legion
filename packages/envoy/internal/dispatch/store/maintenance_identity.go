@@ -8,10 +8,8 @@ const MaintenanceApplicationPrefix = "dispatch-maintenance:"
 
 const (
 	MaintenanceIndexBuildApplication = MaintenanceApplicationPrefix + "index-build"
-	// MeaningVectorPassApplicationName names the meaning vector prewarm pass's own transactions:
-	// its partition and row prewarms. Neither writes an embeddings row or a copy, so the owner
-	// repair's wait for older transactions leaves them out as it leaves out every maintenance
-	// backend (meaningVectorRepairWaitsFor).
+	// MeaningVectorPassApplicationName names transactions that write no vectors, so an owner
+	// repair need not wait for their potentially long reads.
 	MeaningVectorPassApplicationName = MaintenanceApplicationPrefix + "meaning-vector-pass"
 )
 
