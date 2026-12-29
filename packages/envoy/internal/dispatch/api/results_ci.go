@@ -197,6 +197,8 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	records := ciRecordHeads{reader: reader, issueKey: issueKey}
 	if event {
 		records.evidence = s.deps.ciEvidence()
+	} else {
+		records.listener = s.deps.CIRecords
 	}
 	for i := range proved {
 		p := &proved[i]
@@ -623,9 +625,9 @@ func ciRecordedSelectionInput(recorded ciRecordedHead, ciMap cichecks.Map, names
 // readCIAtHeads is the results read's CI read before the CI serving switch. It lists at GitHub the
 // check runs of each ordinary head the read compares a check with (compared), at the head's commit
 // repository, and of no other head. A head that is only the record a check reads there, a parent's
-// where the check's ci_repo names the parent (ciRecordHeads), reads the listener's record of the
-// parent's pull requests at the head (readListenerCIAt), as the gate and the settler do: the read
-// looks up no parent's installation and lists none of its check runs.
+// (ciRecordHeads), reads the listener's record of the parent's pull requests at the head
+// (readListenerCIAt), as the gate and the settler do: the read looks up no parent's installation and
+// lists none of its check runs.
 func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, asked []string, ordinaryHeads, compared map[ciHeadKey]bool, bridgeSubjects map[ciHeadKey]checkStateHead) ([]ciAtHead, error) {
 	atHeads, ciMaps, _, err := s.ciAtHeadsOf(ctx, reader.at, heads, nil)
 	if err != nil {
@@ -721,15 +723,16 @@ func ciPullsAt(head delivery.NewestHead, attributed []delivery.AttributedHead) c
 
 // ciRecordHeads answers, for a check and a head the results read compares it with, the head whose
 // CI record the check reads there (ciRecordHead), from the rows of the issue's pull requests at the
-// head and, where the read serves Dispatch's own record (evidence), whether that record holds a fact
-// of the head in a parent's repository. Every other serving reads the commit repository's record
-// for a check that names no ci_repo, as it did before. The gate's read takes, at its commit, the
-// record of the pull request it reads for alone (gateRow): another pull request at the commit, a
-// parent's against a fork's commit or the fork's own, never lends it its record.
+// head and whether a parent's record holds a fact of the head in the read's CI serving (fact):
+// Dispatch's own record (evidence) after the switch, and the listener's record (listener) before
+// it. The gate's read takes, at its commit, the record of the pull request it reads for alone
+// (gateRow): another pull request at the commit, a parent's against a fork's commit or the fork's
+// own, never lends it its record.
 type ciRecordHeads struct {
 	reader   *comparisonReader
 	issueKey string
 	evidence cievents.Reader
+	listener delivery.CIRecords
 	rows     []delivery.AttributedHead
 	rowsRead bool
 	known    map[ciHeadKey]bool
@@ -759,23 +762,34 @@ func (r *ciRecordHeads) of(ctx context.Context, head delivery.NewestHead, scope 
 	}
 	current := func(candidate delivery.NewestHead) bool { return open[ciPullKey(candidate.Repo, candidate.Number)] }
 	return ciRecordHead(head, scope, candidates, current, func(repo string) (bool, error) {
-		if r.evidence == nil {
+		if r.evidence == nil && r.listener == nil {
 			return false, nil
 		}
 		key := ciHeadKeyOf(repo, head.HeadSHA)
 		if fact, held := r.known[key]; held {
 			return fact, nil
 		}
-		recorded, err := r.evidence.Read(ctx, repo, head.HeadSHA)
+		fact, err := r.fact(ctx, repo, head.HeadSHA, candidates)
 		if err != nil {
 			return true, err
 		}
 		if r.known == nil {
 			r.known = make(map[ciHeadKey]bool)
 		}
-		r.known[key] = recorded.Known
-		return recorded.Known, nil
+		r.known[key] = fact
+		return fact, nil
 	}), nil
+}
+
+// fact is whether repo's CI record, a parent's, holds a fact of sha in the read's CI serving:
+// Dispatch's own record knows the commit (evidence), or the listener holds a record of a pull
+// request of candidates keyed under repo there (listenerCIFacts).
+func (r *ciRecordHeads) fact(ctx context.Context, repo, sha string, candidates []delivery.NewestHead) (bool, error) {
+	if r.evidence != nil {
+		recorded, err := r.evidence.Read(ctx, repo, sha)
+		return recorded.Known, err
+	}
+	return listenerCIFacts(ctx, r.listener, candidates, sha)(repo)
 }
 
 func ciPullKey(repo string, number int) string {

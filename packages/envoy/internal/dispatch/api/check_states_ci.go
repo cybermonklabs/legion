@@ -186,14 +186,16 @@ func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, recor
 
 // checkStatesListenerCIAt is the CI answer of each check at head from the listener's CI record,
 // before the CI serving switch. A check reads the record checkStatesRecordRepos names by the rule
-// the results read and the gate share (ciRecordHead, with no fact of any parent): at a commit a
-// parent repository's pull request holds, the parent's record of the parent's pull requests at head
-// where the check's ci_repo names the parent, and else the commit repository's record of head's pull
-// requests. Each check's answer stays at head. Only the commit repository's record asks a whole read
-// of a pull request: a whole read lists the commit repository's check runs, of which a check that
-// reads a parent's record reads none.
+// the results read and the gate share (ciRecordHead, with the listener's fact of a parent:
+// listenerCIFacts): at a commit a parent repository's pull request holds, the parent's record of
+// the parent's pull requests at head where the check's ci_repo names the parent, or names none and
+// the listener holds a record of the parent's pull requests at head, and else the commit
+// repository's record of head's pull requests. Each check's answer stays at head. Only the commit
+// repository's record asks a whole read of a pull request: a whole read lists the commit
+// repository's check runs, of which a check that reads a parent's record reads none.
 func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, ciWholeReads, error) {
-	repos, byRepo := checkStatesRecordRepos(head, checkStatesReadOf(head), nil)
+	candidates, _, _ := ciRecordCandidates(head)
+	repos, byRepo := checkStatesRecordRepos(head, checkStatesReadOf(head), listenerCIFacts(ctx, records, candidates, head.sha))
 	if len(repos) == 0 || len(repos) == 1 && strings.EqualFold(repos[0], head.repo) {
 		return checkStatesListenerRecordAt(ctx, records, head, head.repo)
 	}
@@ -546,6 +548,40 @@ func readCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo 
 		}
 	}
 	return reads, failed
+}
+
+// listenerCIFacts is, before the CI serving switch, the fact ciRecordHead asks of a parent's CI
+// record for a check with no ci_repo (NewestHead.CIRecordRepo), read from the listener's stored
+// records alone: whether the listener holds a record, settled or not, or overflowed, of a pull
+// request of candidates keyed under that repository at sha. Main named the head of an installed
+// parent's pull request by the parent and read the parent's record there; the listener holds no
+// record of a parent the App is not installed on, whose head main named by the fork. A failed read
+// answers true with its error, so the check reads the parent's record unread. It reads each
+// repository once and asks GitHub nothing.
+func listenerCIFacts(ctx context.Context, records delivery.CIRecords, candidates []delivery.NewestHead, sha string) func(repo string) (bool, error) {
+	known := map[string]bool{}
+	return func(repo string) (bool, error) {
+		if fact, held := known[refs.RepoKey(repo)]; held {
+			return fact, nil
+		}
+		var numbers []int
+		for _, candidate := range candidates {
+			if strings.EqualFold(candidate.Repo, repo) && !slices.Contains(numbers, candidate.Number) {
+				numbers = append(numbers, candidate.Number)
+			}
+		}
+		owner, name, err := refs.SplitGitHubRepo(repo)
+		if err != nil {
+			return true, err
+		}
+		reads, err := readCIRecords(ctx, records, owner, name, numbers, sha)
+		if err != nil {
+			return true, err
+		}
+		fact := slices.ContainsFunc(reads, func(read ciRecordRead) bool { return read.held || read.overflow != nil })
+		known[refs.RepoKey(repo)] = fact
+		return fact, nil
+	}
 }
 
 func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {
