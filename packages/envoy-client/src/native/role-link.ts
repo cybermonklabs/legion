@@ -30,6 +30,7 @@ import {
   type NatsConnection,
   PermissionViolationError,
 } from "@nats-io/nats-core";
+import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import type { HeartbeatAnswer } from "./heartbeat";
 import type { FittedPresence } from "./presence";
 import { Listener, ReplyInbox, randomToken } from "./reply-inbox";
@@ -85,7 +86,7 @@ export class RoleLink implements Omit<RoleWire, "close"> {
 
   send(call: RoleRequest, answer: (answer: RoleAnswer) => void): () => void {
     const { connection, session } = this.#options;
-    return this.#roles.request(
+    const drop = this.#roles.request(
       randomToken(),
       (body) => {
         const read = this.#read(`a ${call.verb}`, () => answerOf(call.verb, body));
@@ -99,6 +100,11 @@ export class RoleLink implements Omit<RoleWire, "close"> {
           headers: this.#authority,
         })
     );
+    if (
+      connection instanceof NatsConnectionImpl &&
+      connection.protocol.transport.isClosed
+    ) this.#options.down();
+    return drop;
   }
 
   beat(end: boolean, answer: (answer: HeartbeatAnswer) => void): () => void {
