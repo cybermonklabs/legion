@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The rig's world producer is back in the workflow package, on the scheduling that Dispatch tasks now drive: it gives the plan, starts the first phase, and passes each earlier step by the report its role writes. A review passes on the approval recorded for the pull request's head, which replaces the GitHub review fact that the move to Dispatch tasks removed.
+time: 2026-12-29T07:56:01Z
+custom:
+  Issue: INFRA-3570
