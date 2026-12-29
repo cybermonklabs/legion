@@ -157,6 +157,42 @@ func TestARowNamesAnAgentOnlyAsThePersonMaySeeIt(t *testing.T) {
 			t.Errorf("the message to %s names it %q; want %q", id, after.To, want[id])
 		}
 	}
+	// A saved row is named again at each read: once the reviewer's session is in the private
+	// project alone, the person no longer sees its title, in the message row or in what the
+	// comment reaches, and a restricted member sees no title at all.
+	seedExec(t, w.db, "the reviewer moves into the private project", `delete from session_projects where session_id = 'ses-rev-a';
+		insert into session_projects (session_id, project_key) values ('ses-rev-a', 'VAULT')`)
+	hidden := w.readPlan(t, path)
+	if json.Unmarshal(hidden.Rows[0].After, &reaches) != nil ||
+		!slices.Equal(reaches.Reaches, []string{"session:ses-vault-01", "session:ses-rev-a"}) {
+		t.Errorf("after the reviewer is hidden the comment reaches %q; want both by their ids alone", reaches.Reaches)
+	}
+	var reviewer struct{ To string }
+	if json.Unmarshal(hidden.Rows[1+slices.Index(ids, "ses-rev-a")].After, &reviewer) != nil || reviewer.To != "ses-rev-a" {
+		t.Errorf("after the reviewer is hidden its message row names it %q; want %q", reviewer.To, "ses-rev-a")
+	}
+	var board struct{ To string }
+	if json.Unmarshal(hidden.Rows[1+slices.Index(ids, "ses-board-a")].After, &board) != nil || board.To != want["ses-board-a"] {
+		t.Errorf("after the reviewer is hidden the board worker's row names it %q; want %q", board.To, want["ses-board-a"])
+	}
+	// A restricted member, who may not list the agents at all, reads the same rows: the agents of
+	// their own project by title, and every other session by its id.
+	seedExec(t, w.db, "a restricted member", `update people set member_kind = 'restricted' where email = $1`, commandWitnessAlice)
+	if listed := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/agents", nil, ""); listed.Code != http.StatusForbidden {
+		t.Fatalf("a restricted member lists the agents: HTTP %d %s; this case needs the 403", listed.Code, listed.Body)
+	}
+	restricted := w.readPlan(t, path)
+	if json.Unmarshal(restricted.Rows[0].After, &reaches) != nil ||
+		!slices.Equal(reaches.Reaches, []string{"session:ses-vault-01", "session:ses-rev-a"}) {
+		t.Errorf("a restricted member sees the comment reach %q; want both by their ids alone", reaches.Reaches)
+	}
+	want["ses-rev-a"] = "ses-rev-a"
+	for at, id := range ids {
+		var after struct{ To string }
+		if json.Unmarshal(restricted.Rows[at+1].After, &after) != nil || after.To != want[id] {
+			t.Errorf("a restricted member sees the message to %s named %q; want %q", id, after.To, want[id])
+		}
+	}
 }
 
 // A busy issue lists its people before its agents, so the planner reads every page of them.

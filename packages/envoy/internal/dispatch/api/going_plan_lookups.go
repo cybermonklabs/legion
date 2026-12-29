@@ -366,7 +366,61 @@ func (b *planBackend) releaseRow(ctx context.Context, row *goingplan.Row) error 
 		}
 		return err
 	}
+	if err := b.freshRowNames(ctx, row); err != nil {
+		return err
+	}
 	return row.FilterRelationships(ctx, b.visibleIssues)
+}
+
+// freshRowNames names the agents of a saved row as the person may see them now: the agent a
+// message goes to, and the agents and roles a comment's links reach. A title the person could see
+// when the plan was made is not shown once that agent is hidden from them.
+func (b *planBackend) freshRowNames(ctx context.Context, row *goingplan.Row) error {
+	if len(row.After) == 0 {
+		return nil
+	}
+	var after map[string]any
+	if json.Unmarshal(row.After, &after) != nil {
+		return nil
+	}
+	switch row.Class {
+	case goingtools.Send:
+		session, _ := after["session"].(string)
+		if session == "" {
+			return nil
+		}
+		names, err := b.sessionNames(ctx, []string{session}, row.Issue)
+		if err != nil {
+			return err
+		}
+		if name, shown := after["to"].(string); !shown || name == names[session] {
+			return nil
+		}
+		after["to"] = names[session]
+	case goingtools.Text:
+		body, _ := after["body"].(string)
+		if _, named := after["reaches"]; !named || body == "" {
+			return nil
+		}
+		reaches, err := b.commentReaches(ctx, row.Issue, body)
+		var refused goingplan.Refusal
+		switch {
+		case errors.As(err, &refused):
+			// The comment no longer writes: the row keeps the names it was planned with, and the
+			// write refuses it for the same reason.
+			return nil
+		case err != nil:
+			return err
+		case len(reaches) == 0:
+			delete(after, "reaches")
+		default:
+			after["reaches"] = reaches
+		}
+	default:
+		return nil
+	}
+	row.After = goingValue(after)
+	return nil
 }
 
 func (b *planBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {

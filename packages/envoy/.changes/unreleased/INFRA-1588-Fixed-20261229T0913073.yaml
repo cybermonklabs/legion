@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A comment row lists only the people the comment will reach: not a person who never signed in, not the writer, and, for a restricted member, nobody outside the project."
+time: 2026-12-29T09:13:07Z
+custom:
+  Issue: INFRA-1588

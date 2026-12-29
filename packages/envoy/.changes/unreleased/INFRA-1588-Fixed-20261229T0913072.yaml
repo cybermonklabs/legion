@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A saved plan row names an agent as the person may see it at each read: a title the person can no longer see is replaced by the session id."
+time: 2026-12-29T09:13:07Z
+custom:
+  Issue: INFRA-1588

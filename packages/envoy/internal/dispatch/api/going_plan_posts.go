@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type goingPostArguments map[string]any
@@ -62,7 +61,7 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 			return goingplan.Words{}, goingplan.Refusal{Reason: "the comment has no words"}
 		}
 		after := map[string]any{"body": body}
-		reaches, err := b.commentReaches(ctx, body)
+		reaches, err := b.commentReaches(ctx, issue.Key, body)
 		if err != nil {
 			return goingplan.Words{}, err
 		}
@@ -89,13 +88,15 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 		if strings.TrimSpace(body) == "" {
 			return goingplan.Words{}, goingplan.Refusal{Reason: "the message has no words"}
 		}
-		names, err := b.sessionNames(ctx, []string{session}, args.text("issue"))
-		if err != nil {
-			return goingplan.Words{}, err
-		}
-		shown := map[string]string{"to": names[session], "session": session, "delivery": mode, "body": body}
+		// The issue is read before the agent is named: a row on an issue the person may not see is
+		// refused for the issue, and no name of an agent is worked out for it.
 		if args.text("issue") == "" {
-			return goingplan.Words{Item: session, Fields: []string{"message"}, After: shown,
+			names, err := b.sessionNames(ctx, []string{session}, "")
+			if err != nil {
+				return goingplan.Words{}, err
+			}
+			return goingplan.Words{Item: session, Fields: []string{"message"},
+				After: map[string]string{"to": names[session], "session": session, "delivery": mode, "body": body},
 				Call: goingplan.Call{Method: http.MethodPost, Path: "/api/v2/agents/" + url.PathEscape(session) + "/messages",
 					Body: goingValue(map[string]string{"body": body, "delivery": mode})}}, nil
 		}
@@ -103,6 +104,11 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 		if err != nil {
 			return goingplan.Words{}, err
 		}
+		names, err := b.sessionNames(ctx, []string{session}, issue.Key)
+		if err != nil {
+			return goingplan.Words{}, err
+		}
+		shown := map[string]string{"to": names[session], "session": session, "delivery": mode, "body": body}
 		return goingplan.Words{Item: issue.Key, Issue: issue.Key, Fields: []string{"message"}, After: shown,
 			Call: goingplan.Call{Method: http.MethodPost, Path: "/api/v2/issues/" + url.PathEscape(issue.Key) + "/messages",
 				Body: goingValue(map[string]string{"body": body, "target": "session:" + session, "delivery": mode})}}, nil
@@ -113,8 +119,8 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 
 // commentReaches names whom a comment's dispatch links send it to, as the comment route reads
 // them: the agents and roles, each session by its title where the person may see it, then the
-// people it mentions.
-func (b *planBackend) commentReaches(ctx context.Context, body string) ([]string, error) {
+// people it mentions whom the route will tell.
+func (b *planBackend) commentReaches(ctx context.Context, issue, body string) ([]string, error) {
 	var parties commentParties
 	if unroutable, found := readBodyParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyReferences(body, b.server.deps.Origins)); found {
 		return nil, goingplan.Refusal{Reason: "the comment links to " + unroutable + ", which no agent or role receives"}
@@ -139,10 +145,46 @@ func (b *planBackend) commentReaches(ctx context.Context, body string) ([]string
 		}
 		reaches = append(reaches, target)
 	}
-	for _, login := range parties.people {
+	told, err := b.peopleTold(ctx, issue, parties.people)
+	if err != nil {
+		return nil, err
+	}
+	for _, login := range told {
 		reaches = append(reaches, "person:"+login)
 	}
 	return reaches, nil
+}
+
+// peopleTold keeps, in the order the comment names them, the people its mentions will reach: a
+// person Dispatch knows, who is not the writer, and, for a restricted member, one the member may
+// name in the issue's project. The comment route skips the others, so the row does not name them.
+func (b *planBackend) peopleTold(ctx context.Context, issue string, logins []string) ([]string, error) {
+	if len(logins) == 0 {
+		return nil, nil
+	}
+	rows, err := b.q.Query(ctx, `select email from people where email = any($1::text[]) and email <> $2`,
+		logins, model.CanonicalLogin(b.writer.actor.ID))
+	if err != nil {
+		return nil, fmt.Errorf("read which mentioned people are known: %w", err)
+	}
+	known, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which mentioned people are known: %w", err)
+	}
+	if b.viewer.Restricted && issue != "" {
+		read, err := b.issue(ctx, issue)
+		if err != nil {
+			return nil, err
+		}
+		if known, err = projectNamedPeople(ctx, b.q, b.viewer, read.Project, known); err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(known)
+	return slices.DeleteFunc(slices.Clone(logins), func(login string) bool {
+		_, told := slices.BinarySearch(known, login)
+		return !told
+	}), nil
 }
 
 // sessionNames names sessions on a row as the person sees them. A session the person may see, by
@@ -150,18 +192,13 @@ func (b *planBackend) commentReaches(ctx context.Context, body string) ([]string
 // Dispatch stored; any other session, and one with no title, is its bare id. When another session
 // the person sees has the same title, the name adds what tells them apart: the role, else being on
 // the row's issue, else the id. Every read goes through b.q, since a review names the rows again
-// inside its transaction.
+// inside its transaction, and it never waits for the listener: a plan refreshes the listener's
+// answer before it opens its transaction (freshenRouteRoster), so a review of the same plan reads
+// the stored answer that the plan showed.
 func (b *planBackend) sessionNames(ctx context.Context, ids []string, issue string) (map[string]string, error) {
 	names := make(map[string]string, len(ids))
 	if len(ids) == 0 {
 		return names, nil
-	}
-	if !poolguard.HoldsPooledConnection(ctx) {
-		// Outside a transaction, refresh the listener's answer as the agent list does, so that the
-		// stored answer a review reads again inside its transaction is the one this plan showed.
-		if _, err := b.server.readRouteRoster(ctx); err != nil {
-			return nil, err
-		}
 	}
 	listed, err := b.server.listedSessions(ctx, b.q)
 	if err != nil {
