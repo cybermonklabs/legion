@@ -235,6 +235,15 @@ test("the newest path change that was saved is the one that counts", () => {
   expect(pathChangeSaved).toBe("move-2");
 });
 
+test("a first opening is unsure only by the record that saves its time", () => {
+  const opened = news("opened", { connectedAt: T0 });
+  const unsure = { connectedAt: T0 + HOUR, connectedAtUnsure: true } as const;
+  expect(nativeOf(news("unsure", unsure), opened).connectedAtUnsure).toBe(true);
+  expect(nativeOf(opened, news("later", unsure)).connectedAtUnsure).toBeUndefined();
+  const alone = news("alone", { connectedAtUnsure: true });
+  expect(nativeOf(alone, opened).connectedAtUnsure).toBeUndefined();
+});
+
 describe("the sessions that this one replaced", () => {
   const list = { topics: ["deploys"], at: AT };
   const handled = (

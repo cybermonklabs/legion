@@ -512,11 +512,15 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       const missingSinceAfter = async (saved: HostRecord) => {
         expect((await (await harness.open()).append(binding, [saved])).kind).toBe("committed");
         const view = value(await (await harness.open()).read(binding));
+        expect(view.native.connectedAtUnsure).toBe(true);
         const since = missingSince(view.native);
         expect(replacedChain(view, "native").map(missingSince)).toEqual([since]);
         return since;
       };
-      const opened = optional(binding, "opened", "native-session", { connectedAt: 10 * minute });
+      const opened = optional(binding, "opened", "native-session", {
+        connectedAt: 10 * minute,
+        connectedAtUnsure: true,
+      });
       expect((await (await harness.open()).append(binding, [opened])).kind).toBe("committed");
       const { native } = value(await (await harness.open()).read(binding));
       expect(missingSince(native)).toEqual({ since: 10 * minute, orEarlier: true });
@@ -537,6 +541,8 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         listConfirmedAt: 60 * minute,
       });
       expect(await missingSinceAfter(confirmed)).toEqual({ since: 47 * minute, orEarlier: false });
+      const again = optional(binding, "again", "native-session", { connectedAt: 70 * minute });
+      expect(await missingSinceAfter(again)).toEqual({ since: 47 * minute, orEarlier: false });
     });
     register("native news whole or not at all", async (harness) => {
       const { binding } = harness;

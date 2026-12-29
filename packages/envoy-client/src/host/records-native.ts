@@ -48,6 +48,7 @@ export type NativeSessionPayload = {
   readonly wholeList?: "asked" | "over" | undefined;
   readonly pathChangeSaved?: string | undefined;
   readonly connectedAt?: number | undefined;
+  readonly connectedAtUnsure?: true | undefined;
   readonly recordLostAt?: number | undefined;
   readonly repeats?: readonly string[] | undefined;
   readonly replaces?: readonly ReplacedSession[] | undefined;
@@ -60,6 +61,7 @@ export type NativeSession = MissingMailFacts & {
   readonly list?: NativeList | undefined;
   readonly wholeListAsked: boolean;
   readonly pathChangeSaved?: string | undefined;
+  readonly connectedAtUnsure?: true | undefined;
   readonly recordLostAt?: number | undefined;
   readonly messageIds: ReadonlySet<string>;
   readonly replaced: readonly ReplacedSession[];
@@ -102,6 +104,7 @@ export const NativeSessionPayloadSchema = z
     wholeList: z.enum(["asked", "over"]).optional(),
     pathChangeSaved: text.optional(),
     connectedAt: time.optional(),
+    connectedAtUnsure: z.literal(true).optional(),
     recordLostAt: time.optional(),
     repeats: z.array(text).optional(),
     replaces: z
@@ -165,7 +168,10 @@ export function createNativeProjection(): NativeProjection {
     if (news.list !== undefined) native.list = news.list;
     if (news.wholeList !== undefined) native.wholeListAsked = news.wholeList === "asked";
     if (news.pathChangeSaved !== undefined) native.pathChangeSaved = news.pathChangeSaved;
-    native.connectedAt ??= news.connectedAt;
+    if (native.connectedAt === undefined && news.connectedAt !== undefined) {
+      native.connectedAt = news.connectedAt;
+      native.connectedAtUnsure = news.connectedAtUnsure;
+    }
     if (news.recordLostAt !== undefined) {
       native.recordLostAt = news.recordLostAt;
       native.connectedAt = "not-known";
