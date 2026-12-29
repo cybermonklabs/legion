@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
@@ -148,20 +151,20 @@ func TestTheDispatchTargetFollowsTheFiltersOfTheRunningConsumer(t *testing.T) {
 	}
 }
 
-func TestADispatchTargetThatIsNotReadIsTheStreamsLastMessage(t *testing.T) {
+func TestADispatchTargetThatIsNotReadIsAnError(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, _ := testJetStream(t)
 	masked := &lagStandIn{JetStream: js}
 	consumers := openLagConsumers(t, masked, migratedPool(t), consumerSpec(&lockedBuffer{}))
 	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	foreign := publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target != int64(issue.Sequence) {
 		t.Fatalf("control: DispatchTarget = %d, %v, want the issue sequence %d", target, err, issue.Sequence)
 	}
 	masked.info = nats.ErrNoResponders
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != int64(foreign.Sequence) {
-		t.Errorf("DispatchTarget = %d, %v with consumer info unavailable, want the stream's last message, %d", target, err, foreign.Sequence)
+	if target, err := consumers.DispatchTarget(ctx); target != 0 || !errors.Is(err, nats.ErrNoResponders) {
+		t.Errorf("DispatchTarget = %d, %v with consumer info unavailable, want no target and %v", target, err, nats.ErrNoResponders)
 	}
 	stopped, stop := context.WithCancel(ctx)
 	stop()
@@ -228,23 +231,7 @@ func TestAnUnreadableDispatchMessageStillHoldsItsTarget(t *testing.T) {
 	}
 }
 
-func TestADispatchTargetWithoutAReadableStreamTailReturnsAnError(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	defer cancel()
-	js, _ := testJetStream(t)
-	masked := &lagStandIn{JetStream: js}
-	consumers := openLagConsumers(t, masked, migratedPool(t), consumerSpec(&lockedBuffer{}))
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	masked.info = nats.ErrNoResponders
-	cut := &cutOnStream{JetStream: masked, cut: cancel}
-	consumers.js = cut
-	if target, err := consumers.DispatchTarget(ctx); !cut.done || target != 0 || !errors.Is(err, context.Canceled) {
-		t.Errorf("DispatchTarget = %d, %v with the fallback stream read canceled = %t, want no target and cancellation", target, err, cut.done)
-	}
-}
-
-func TestADispatchTargetBeforeAWaitingEventIsTheStreamsLastMessage(t *testing.T) {
+func TestADispatchTargetThatMissesAWaitingEventIsAnError(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
@@ -260,7 +247,7 @@ func TestADispatchTargetBeforeAWaitingEventIsTheStreamsLastMessage(t *testing.T)
 	consumers.names = names
 
 	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	foreign := publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 	name := dispatchConsumerName(spec.Project)
 	awaitWaiting(t, stream, name, 1)
 	info := consumerInfo(t, stream, name)
@@ -271,8 +258,8 @@ func TestADispatchTargetBeforeAWaitingEventIsTheStreamsLastMessage(t *testing.T)
 		t.Fatalf("control: DispatchTarget = %d, %v, want the waiting issue sequence %d", target, err, issue.Sequence)
 	}
 	consumers.names = empty
-	if target, err := consumers.DispatchTarget(ctx); err != nil || target != int64(foreign.Sequence) {
-		t.Errorf("DispatchTarget = %d, %v with an empty probe and one message waiting, want the stream's last message, %d", target, err, foreign.Sequence)
+	if target, err := consumers.DispatchTarget(ctx); err == nil {
+		t.Errorf("DispatchTarget = %d with an empty probe and one message waiting, want an error", target)
 	}
 }
 
@@ -292,7 +279,7 @@ func (n dispatchTargetFilter) info(ctx context.Context, name string) (*jetstream
 	return &other, nil
 }
 
-func TestADispatchTargetBeforeAnOpenEventIsTheStreamsLastMessage(t *testing.T) {
+func TestAnOpenEventOnNoneOfTheFiltersCountsTowardsTheDispatchTarget(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
@@ -352,7 +339,6 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 	})
 	consumers := openLagConsumers(t, daemon, migratedPool(t), spec)
 	issue := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	foreign := publish(t, admin, anotherRepositorysSubject, []byte(`{}`))
 	info := consumerInfo(t, stream, name)
 	if last, err := new(scopedReads).lastStoredOnFilters(ctx, admin, info, true); err != nil || last != issue.Sequence {
 		t.Fatalf("control: the authorized leader probe = %d, %v, want issue %d", last, err, issue.Sequence)
@@ -372,11 +358,6 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 		return out
 	}
 	deadline := clock.Now().Add(dispatchTargetBound)
-	delayed := &cutOnStream{JetStream: daemon, cut: func() {
-		clock.Set(deadline.Add(1500 * time.Millisecond))
-	}}
-	streamReads := &dispatchTargetStreamReads{JetStream: delayed}
-	consumers.js = streamReads
 	out := read(ctx)
 	if got := clock.Armed(); !slices.Equal(got, []time.Time{deadline}) {
 		t.Fatalf("DispatchTarget armed deadlines %v, want only %s", got, deadline)
@@ -386,16 +367,10 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 		t.Fatalf("DispatchTarget returned %+v before its read bound", got)
 	default:
 	}
-	if calls := streamReads.calls.Load(); calls != 0 {
-		t.Fatalf("DispatchTarget started %d stream reads before its read bound, want zero", calls)
-	}
 	clock.Set(deadline)
-	got := testwait.Receive(t, "DispatchTarget to fall back at the read bound", out)
-	if got.err != nil || got.target != int64(foreign.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v after a slow fallback, want the stream's last message, %d", got.target, got.err, foreign.Sequence)
-	}
-	if calls := streamReads.calls.Load(); calls != 1 {
-		t.Fatalf("DispatchTarget started %d stream reads at the read bound, want exactly one fallback", calls)
+	got := testwait.Receive(t, "DispatchTarget to give up at the read bound", out)
+	if got.target != 0 || !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("DispatchTarget = %d, %v at its read bound, want no target and %v", got.target, got.err, context.DeadlineExceeded)
 	}
 
 	stopped, stop := context.WithCancel(ctx)
@@ -406,17 +381,4 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 	if got.target != 0 || !errors.Is(got.err, context.Canceled) {
 		t.Fatalf("DispatchTarget = %d, %v on cancel, want no target and cancellation", got.target, got.err)
 	}
-	if calls := streamReads.calls.Load(); calls != 1 {
-		t.Fatalf("DispatchTarget started %d stream reads across the timeout and cancellation, want only the timeout's fallback", calls)
-	}
-}
-
-type dispatchTargetStreamReads struct {
-	jetstream.JetStream
-	calls atomic.Int32
-}
-
-func (s *dispatchTargetStreamReads) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	s.calls.Add(1)
-	return s.JetStream.Stream(ctx, name)
 }

@@ -152,7 +152,7 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 	})
 	if err != nil {
 		names.close()
-		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)
+		return nil, fmt.Errorf("open the hand-off durable consumer of %s: %w", notificationStream, err)
 	}
 	run := consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: remade}
 	return &Handoffs{token: token, names: names, consumer: consumer, run: run}, nil
