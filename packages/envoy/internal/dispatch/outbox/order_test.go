@@ -1724,6 +1724,11 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		t.Fatalf("acquire the connection the counters are read on: %v", err)
 	}
 	defer conn.Release()
+	t.Logf("control: with a backlog of %d and every page all-visible, planning the claim alone read %d rows", backlog, claimPlanningRows(t, conn, claim))
+	if backlog == 16000 {
+		loseStateEndVisibility(t, conn)
+		t.Logf("control: with a backlog of %d and the end pages of event_delivery_state not all-visible, planning the claim alone read %d rows", backlog, claimPlanningRows(t, conn, claim))
+	}
 	rowsRead, seqRead, blocks, kept := claimReads(t, conn, claim)
 	secondRowsRead, _, secondBlocks, _ := claimReads(t, conn, claim)
 	if rowsRead != secondRowsRead {
@@ -1750,6 +1755,84 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		plans:       plans,
 		fastest:     fastest,
 	}
+}
+
+func claimPlanningRows(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) int64 {
+	t.Helper()
+	ctx := testwait.Context(t)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("control setup: begin the planning read: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	before := readEventsRows(t, tx)
+	if _, err := tx.Exec(ctx, "explain "+claim.sql, claim.args...); err != nil {
+		t.Fatalf("control setup: plan the claim: %v\n%s", err, claim.sql)
+	}
+	after := readEventsRows(t, tx)
+	return after.seq - before.seq + after.fetched - before.fetched
+}
+
+func loseStateEndVisibility(t *testing.T, conn *pgxpool.Conn) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var first, last, rows int64
+	if err := conn.QueryRow(ctx, `select min(id), max(id), count(*) from event_delivery_state`).Scan(&first, &last, &rows); err != nil {
+		t.Fatalf("control setup: read the ends of event_delivery_state: %v", err)
+	}
+	if fetched := stateEndHeapFetches(t, conn, first, last); fetched != 0 {
+		t.Fatalf("control setup: reading rows %d and %d of event_delivery_state fetched %.0f heap rows before the rollback, want 0", first, last, fetched)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("control setup: begin the rolled-back delete: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	deleted, err := tx.Exec(ctx, `delete from event_delivery_state where id in ($1, $2)`, first, last)
+	if err != nil || deleted.RowsAffected() != 2 {
+		t.Fatalf("control setup: delete rows %d and %d of event_delivery_state: %d deleted, %v, want 2", first, last, deleted.RowsAffected(), err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("control setup: roll the delete back: %v", err)
+	}
+	var kept int64
+	if err := conn.QueryRow(ctx, `select count(*) from event_delivery_state`).Scan(&kept); err != nil || kept != rows {
+		t.Fatalf("control setup: event_delivery_state holds %d rows after the rollback, %v, want %d", kept, err, rows)
+	}
+	fetched := stateEndHeapFetches(t, conn, first, last)
+	if fetched != 2 {
+		t.Fatalf("control setup: reading rows %d and %d of event_delivery_state fetched %.0f heap rows after the rollback, want 2", first, last, fetched)
+	}
+	t.Logf("control: event_delivery_state holds the same %d rows, and the pages of rows %d and %d are no longer all-visible", kept, first, last)
+}
+
+func stateEndHeapFetches(t *testing.T, conn *pgxpool.Conn, first, last int64) float64 {
+	t.Helper()
+	ctx := testwait.Context(t)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("control setup: begin the end rows' read: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	for _, setting := range []string{`set local enable_seqscan = off`, `set local enable_bitmapscan = off`} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("control setup: %s: %v", setting, err)
+		}
+	}
+	var body []byte
+	if err := tx.QueryRow(ctx, `explain (analyze, format json) select id from event_delivery_state where id in ($1::bigint, $2::bigint)`, first, last).Scan(&body); err != nil {
+		t.Fatalf("control setup: explain the end rows' read: %v", err)
+	}
+	var explained []struct {
+		Plan struct {
+			NodeType    string  `json:"Node Type"`
+			HeapFetches float64 `json:"Heap Fetches"`
+		} `json:"Plan"`
+	}
+	if err := json.Unmarshal(body, &explained); err != nil || len(explained) != 1 || explained[0].Plan.NodeType != "Index Only Scan" {
+		t.Fatalf("control setup: the end rows' read is no index-only scan: %v\n%s", err, body)
+	}
+	return explained[0].Plan.HeapFetches
 }
 
 // someIDs renders ids as how many there are and at most the first twelve of them, so a message
