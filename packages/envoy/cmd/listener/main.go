@@ -1112,7 +1112,19 @@ func main() {
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
 	start.extra = dialOptions
-	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
+	endpointsOn, endpointsErr := dispatchEndpointsSetting(os.LookupEnv)
+	if endpointsErr != nil {
+		log.Fatal(endpointsErr)
+	}
+	endpointSeries := newDispatchEndpointSeries(met)
+	var endpoints atomic.Pointer[dispatchEndpoints]
+	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) {
+		issuerHealthFields(apiAuthConfig, health)
+		if endpointsOn {
+			served := endpoints.Load().serves()
+			health.DispatchEndpoints = &served
+		}
+	})
 
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
@@ -1512,7 +1524,7 @@ func main() {
 		sockets.repositories, sockets.laneRefused = repositories, laneRefused
 		repositories.refresh(context.Background())
 	}
-	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
+	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
 	var stopPrivate func()
 	var privateDone chan struct{}
 	if private != nil {
@@ -1527,11 +1539,12 @@ func main() {
 			private.run(privateCtx, ticker.C)
 		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
+		deliveryConfig.privateProjects = private
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on",
 			private.absent)
 	}
 	parts := listenerParts{
@@ -1591,6 +1604,16 @@ func main() {
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
+	if endpointsOn {
+		served, err := newDispatchEndpoints(ready, cfg.MachineID, endpointSeries, logger)
+		if err != nil {
+			logger.Error("the endpoints for Dispatch cannot be served", slog.String("error", err.Error()))
+			shutdownListener(logger, parts, listenerLoops{})
+		}
+		served.start()
+		endpoints.Store(served)
+		parts.endpoints = served
+	}
 
 	observeBeforeBind(stopping)
 	bind, err := bindStartupListenerDurable(stopping, clock.Real(), ready, jetStreamDeliveryHandler(deliveryConfig), logger, bindings.acquire())
@@ -1855,6 +1878,7 @@ type listenerParts struct {
 	handovers   *roleKeepGuards
 	stopPrivate func()
 	privateDone <-chan struct{}
+	endpoints   *dispatchEndpoints
 }
 
 const (
@@ -1895,6 +1919,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
 	}
+	parts.endpoints.stop(shutdownCtx)
 	if !parts.rolePass.await(shutdownCtx) {
 		logger.Warn("role sends handed over still running at shutdown")
 	}
