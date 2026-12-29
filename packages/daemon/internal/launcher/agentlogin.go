@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,30 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-type roleCommand struct {
-	Argv           []string
-	Env            []string
-	Stdout, Stderr io.Writer
-}
-
 type roleCommands interface {
 	Run(ctx context.Context, command roleCommand) error
 	Beside(ctx context.Context, command roleCommand) error
-}
-
-type noRoleCommands struct{}
-
-var errNoRoleCommands = errors.New("this launcher cannot yet run a command of its own for a role")
-
-func (noRoleCommands) Run(context.Context, roleCommand) error { return errNoRoleCommands }
-
-func (noRoleCommands) Beside(context.Context, roleCommand) error { return errNoRoleCommands }
-
-func roleCommandsFor(m *manager) roleCommands {
-	if commands, ok := any(m).(roleCommands); ok {
-		return commands
-	}
-	return noRoleCommands{}
 }
 
 const (
@@ -110,7 +88,7 @@ func NewAgentLogin(m *manager, command shimwire.LauncherStart) *AgentLogin {
 		keyDir:     roleKeyDirOf(m.cfg, m.role),
 		tokenFile:  podTokenFileOf(m.cfg),
 		providers:  command.Agent.ProviderEnvDir,
-		commands:   roleCommandsFor(m),
+		commands:   m,
 		logf:       m.logf,
 		after:      time.After,
 	}
