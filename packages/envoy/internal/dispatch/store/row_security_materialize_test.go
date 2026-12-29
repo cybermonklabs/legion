@@ -42,6 +42,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			}
 			return RowSecuritySessionTuplesDownSQL()
 		}},
+		{"20261229030100_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
