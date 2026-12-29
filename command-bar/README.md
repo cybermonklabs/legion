@@ -36,3 +36,8 @@ Two of them can need more than the text above. Nobody has compiled the tests wit
 - `going_agent_test.go.patch` uses `firstRow`, a helper of our part 5b.
 - `going_command_review_controls_test.go.patch` sets `EveryProject` in a viewer, a field that our parts bring.
 - The others: `going_card_window_test.go`, `going_copy_privacy_test.go` (new), `going_grant_privacy_test.go`, `going_privacy_test.go`, `going_source_lock_order_test.go`.
+
+## A sixteenth patch: `going_historical_priority_test.go.patch` (from 9b)
+
+- It holds `TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut`, which sets `planBackend.inherits`, a field that only INFRA-10019's tree has.
+- In our joined tree the same test still stands in `api/issue_priority_consumers_test.go`. Whoever joins 12c deletes one of the two.
