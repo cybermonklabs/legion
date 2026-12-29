@@ -190,7 +190,13 @@ def modules_like_pythons(folder: str) -> list[str]:
     such as `json.py`: a Python that looks there first takes that one. And those that say which
     package is installed there, which `importlib.metadata` looks for in the same places."""
     names = _names(folder)
-    return sorted({*(names & _LIKE_PYTHONS), *filter(_OF_A_PACKAGE.search, names)})
+    like = {name for name in names & _LIKE_PYTHONS if "." in name or _is_package(folder, name)}
+    return sorted({*like, *filter(_OF_A_PACKAGE.search, names)})
+
+
+def _is_package(folder: str, name: str) -> bool:
+    """Not where it holds no code of its own: such a one never goes before another of the name."""
+    return any(there(f"{folder}/{name}/__init__{suffix}") for suffix in _OF_MODULES)
 
 
 def _forms(name: str, names: frozenset[str]) -> list[str]:

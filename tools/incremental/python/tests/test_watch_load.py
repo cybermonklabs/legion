@@ -231,7 +231,7 @@ def test_without_the_library_the_c_code_of_the_load_is_said(root: pathlib.Path) 
     )
     (said,) = load(root)[1]
     assert said == (
-        "C code that was loaded can have read files, and there is no library here to hear it: "
+        "C code that was loaded can have read files, and there is no library here that could hear it: "
         "libc.so.6, tables"
     )
 
@@ -332,3 +332,168 @@ def test_a_place_for_modules_that_is_a_link_into_the_project_counts(root: pathli
         print([one["file"] for one in watch.questions()[0] if "file" in one])
     """
     assert "'code/part.txt'" in in_a_process(root, program)
+
+
+def test_what_the_host_asks_for_itself_in_a_load_is_not_told(root: pathlib.Path) -> None:
+    """Nor what a library asks that the host calls. What the host reads for the project's own code
+    counts, and what a library asks that the project calls."""
+    host = root.parent / "host/more.py"
+    host.parent.mkdir()
+    host.write_text(
+        "import os, subprocess, lib\n"
+        "def own():\n    os.listdir('.'), os.path.exists('own.txt'), lib.ask('of-host')\n"
+        "    open('log.txt', 'a').close(), subprocess.run(['true'])\n"
+        "    try:\n        import only_the_host_wants_it\n    except ImportError:\n        pass\n"
+        "def read(path):\n    lib.ask('by-host')\n    return open(path).read()\n"
+    )
+    lib = root / "site-packages/lib.py"
+    lib.write_text("import os\ndef ask(path): os.path.exists(path)\n")
+    (root / "data.txt").write_text("")
+    (root / "project.py").write_text("import more, lib\nmore.read('data.txt')\nlib.ask('x')\n")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), os.getcwd() + "/site-packages", {str(host.parent)!r}]
+        import more
+        watch.load_begins(os.getcwd(), until=__file__, own=[{str(host.parent)!r}])
+        more.own()
+        import project
+        more.own()
+        watch.load_is_over()
+        of_imports = ("project", "lib", "only", "more")
+        for one in watch.questions()[0]:
+            (path,) = one.values()
+            if not path.startswith(of_imports):
+                print(*one.items())
+        print([one for one in watch.questions()[0] if "only_the_host" in str(one)])
+        print(watch.load_missed(), [one[:2] for one in watch.asked_by_libraries() if one[1] == "x"])
+        print([one for one in watch.asked_by_libraries() if "host" in one[1]])
+    """
+    assert in_a_process(root, program).splitlines() == [
+        "('file', 'data.txt')",
+        "('link', 'by-host')",
+        "('link', 'x')",
+        "[]",
+        "[] [('link', 'x')]",
+        "[]",
+    ]
+
+
+def test_what_a_library_asks_that_the_host_imports_counts(root: pathlib.Path) -> None:
+    """A pipeline can lie in an installed package, with no code of the project on the way."""
+    (root / "site-packages/pipeline_of_all.py").write_text("open('words.txt').close()\n")
+    (root / "words.txt").write_text("")
+    program = """
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd() + "/site-packages"]
+        watch.load_begins(os.getcwd(), until=__file__, own=["/host/"])
+        import pipeline_of_all
+        watch.load_is_over()
+        print({"file": "words.txt"} in watch.questions()[0], watch.load_was_relative())
+        print([os.path.basename(by) for _, path, by in watch.asked_by_libraries() if path[0] == "w"])
+    """
+    assert in_a_process(root, program) == "True True\n['pipeline_of_all.py']\n"
+
+
+RUNS_EACH_MODULE = """
+import importlib, importlib.machinery, sys
+
+
+class Loader(importlib.machinery.SourceFileLoader):
+    def exec_module(self, module):
+        super().exec_module(module)
+
+
+class Finder:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is not None and isinstance(spec.loader, importlib.machinery.SourceFileLoader):
+            spec.loader = Loader(spec.loader.name, spec.loader.path)
+        return spec
+
+
+def load(name):
+    sys.meta_path.insert(0, Finder)
+    return importlib.import_module(name)
+"""
+
+
+@pytest.mark.parametrize("until", ["runs.py", "small.py"])
+@pytest.mark.parametrize("name", ["pipeline", "pipeline_of_all"])
+def test_a_host_that_runs_each_module_itself_asks_for_none_of_them(
+    name: str, until: str, root: pathlib.Path
+) -> None:
+    """Its loader stands between a library and who imported it, as Python's own does elsewhere."""
+    host = root.parent / "host"
+    host.mkdir()
+    (host / "runs.py").write_text(RUNS_EACH_MODULE)
+    (host / "small.py").write_text("import runs\ndef load(name): return runs.load(name)\n")
+    (root / "kept.txt").write_text("")
+    (root / "site-packages/keeper.py").write_text("HELD = open('kept.txt').read()\n")
+    (root / "site-packages/pipeline_of_all.py").write_text("import keeper\n")
+    (root / "pipeline.py").write_text("import keeper\n")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), os.getcwd() + "/site-packages", {str(host)!r}]
+        import small
+        watch.load_begins(os.getcwd(), until={str(host / until)!r}, own=[{str(host)!r}])
+        small.load({name!r})
+        watch.load_is_over()
+        print({{"file": "kept.txt"}} in watch.questions()[0])
+        print(*[os.path.basename(by) for _, path, by in watch.asked_by_libraries() if path == "kept.txt"])
+    """
+    said, by = in_a_process(root, program).splitlines()
+    assert (said, "keeper.py" in by.split()) == ("True", True)
+
+
+def test_a_project_that_is_named_by_a_link_asks_for_itself(root: pathlib.Path) -> None:
+    (root / "words.txt").write_text("")
+    (root / "project.py").write_text("open('words.txt').close()\n")
+    os.symlink(root, root.parent / "linked")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [{str(root)!r}]
+        watch.load_begins({str(root.parent / "linked")!r}, until=__file__)
+        import project
+        watch.load_is_over()
+        print({{"file": "words.txt"}} in watch.questions()[0], watch.asked_by_libraries())
+    """
+    assert in_a_process(root, program) == "True []\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "was_relative"),
+    [
+        ("open('data.txt')", True),
+        ("open(HERE + '/data.txt')", False),
+        ("os.path.exists('data.txt')", True),
+        ("os.path.exists(HERE + '/data.txt')", False),
+        ("os.listdir()", True),
+        ("os.listdir('.')", True),
+        ("os.listdir(HERE)", False),
+        ("[entry.is_dir() for entry in os.scandir(HERE)]", False),
+        ("os.open('data.txt', os.O_RDONLY, dir_fd=os.open(HERE, os.O_RDONLY))", False),
+        ("os.chdir('part'); open('../data.txt')", True),
+        ("import lib", True),
+        ("import helper", False),
+    ],
+)
+def test_whether_a_path_of_the_load_was_given_from_the_working_directory(
+    line: str, was_relative: bool, root: pathlib.Path
+) -> None:
+    (root / "part").mkdir()
+    (root / "data.txt").write_text("")
+    (root / "helper.py").write_text("")
+    (root / "site-packages/lib.py").write_text("open('data.txt')\n")
+    here = "import os\nHERE = os.path.dirname(__file__)\n"
+    (root / "project.py").write_text(here + line + "\n")
+    program = """
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), os.getcwd() + "/site-packages"]
+        watch.load_begins(os.getcwd(), until=__file__)
+        os.path.exists("the host asks for this")
+        import project
+        watch.load_is_over()
+        print(watch.load_was_relative())
+    """
+    assert in_a_process(root, program) == f"{was_relative}\n"

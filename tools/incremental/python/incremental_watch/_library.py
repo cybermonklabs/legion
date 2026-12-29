@@ -21,6 +21,7 @@ from collections.abc import Generator, Iterator, Mapping
 NOTES = "INCREMENTAL_WATCH"
 UNWATCHED = "nobody watched what {} used: {}"
 NO_LIBRARY = "there is no library here that could hear it"
+"""In each text about what only the library hears, where there is none."""
 LOST = "{} uses of C code or programs found no place in the notes"
 OWN_CALLS = "{} can use files that nobody hears: it calls the kernel itself"
 MODULES = "{} looked for modules, and nobody heard which: one that appears does not run this stage"

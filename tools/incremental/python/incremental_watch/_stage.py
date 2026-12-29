@@ -247,6 +247,8 @@ class Seen:
             if not any(one is names for one in lists):
                 lists.append(names)
 
+    def is_from_here(self) -> None: ...
+
     def make(self, path: str) -> None:
         self._changes(path)
         if path not in self.removed:
@@ -387,6 +389,8 @@ class _Forked:
         self._tell(b"i", f"{folder}/{module}")
 
     def found(self, path: str, what: int) -> None: ...
+
+    def is_from_here(self) -> None: ...
 
     def make(self, path: str) -> None:
         self._tell(b"m", path)
