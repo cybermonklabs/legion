@@ -2,7 +2,7 @@
 
 BROWSER_REAL_GROUPS = [
     {
-        "seconds": 35,
+        "seconds": 82,
         "specs": [
             "e2e/activity.e2e.ts",
             "e2e/ask-card-rewrite-instructions.e2e.ts",

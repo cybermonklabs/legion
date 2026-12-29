@@ -369,6 +369,7 @@ export interface RowWindowProps<Row> {
   readonly label: string;
   readonly as?: "ol" | "ul";
   readonly words?: ContinuationWords;
+  readonly onPagePress?: (control: HTMLButtonElement) => void;
 }
 
 export interface ContinuationWords {
@@ -380,9 +381,11 @@ export interface ContinuationWords {
 
 function ContinuationControl({
   paging,
+  onPagePress,
   words,
 }: {
   readonly paging: Paging;
+  readonly onPagePress?: (control: HTMLButtonElement) => void;
   readonly words: ContinuationWords;
 }): ReactNode {
   if (paging.shown === "end") return null;
@@ -393,7 +396,13 @@ function ContinuationControl({
           {words.refused}
         </p>
       ) : null}
-      <Button onClick={paging.press} pending={paging.shown === "loading"}>
+      <Button
+        onClick={(event) => {
+          onPagePress?.(event.currentTarget);
+          paging.press();
+        }}
+        pending={paging.shown === "loading"}
+      >
         {paging.shown === "loading"
           ? words.loading
           : paging.shown === "failed"
@@ -411,6 +420,7 @@ export function RowWindow<Row>({
   estimate,
   gap = 0,
   label,
+  onPagePress,
   rowKey,
   rows,
   scroller,
@@ -436,6 +446,9 @@ export function RowWindow<Row>({
   const listRef = useRef<HTMLElement | null>(null);
   const focus = useWindowFocus(listRef, keys);
   const setSize = total ?? -1;
+  const paging = rowsWindow.paging;
+  // Keep the focused control until the page it will hand focus to has rendered.
+  const shown = paging.shown === "end" && after?.cursor !== undefined ? "loading" : paging.shown;
   return (
     <>
       <List
@@ -469,7 +482,11 @@ export function RowWindow<Row>({
         })}
       </List>
       {after === undefined || words === undefined ? null : (
-        <ContinuationControl paging={rowsWindow.paging} words={words} />
+        <ContinuationControl
+          onPagePress={onPagePress}
+          paging={{ ...paging, shown }}
+          words={words}
+        />
       )}
     </>
   );
