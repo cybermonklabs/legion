@@ -4087,6 +4087,7 @@ item_blocks.go	itemBlockRowsQueries	conversations
 item_blocks.go	readItemBlockRows	conversations
 json_members.go	declaredMembers	core
 json_members.go	membersDeclaredBy	core
+json_members.go	publicWireField	!core
 json_members.go	collectDeclaredMembers	core
 json_members.go	undeclaredMembers	core
 json_members.go	logUndeclaredMembers	core

@@ -52,25 +52,25 @@ var (
 func v2AskIDs() *core.IdRoute { return &core.IdRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
 type askListV2Query struct {
-	core.PageQuery
-	State         string                   `query:"state" enum:"open,answered,resolved,all"`
-	Project       []string                 `query:"project"`
-	WaitingOn     core.QueryFilter[string] `query:"waiting_on"`
-	AuthorSession string                   `query:"author_session"`
-	Source        string                   `query:"source"`
-	From          *time.Time               `query:"from"`
-	To            *time.Time               `query:"to"`
-	Include       []string                 `query:"include,comma" enum:"thread,mark" renders:"thread"`
-	Sort          core.QuerySort           `query:"sort" enum:"priority,created_at" default:"priority"`
+	core.PageQuery `dispatch:"private"`
+	State          string                   `query:"state" enum:"open,answered,resolved,all"`
+	Project        []string                 `query:"project"`
+	WaitingOn      core.QueryFilter[string] `query:"waiting_on"`
+	AuthorSession  string                   `query:"author_session"`
+	Source         string                   `query:"source"`
+	From           *time.Time               `query:"from"`
+	To             *time.Time               `query:"to"`
+	Include        []string                 `query:"include,comma" enum:"thread,mark" renders:"thread"`
+	Sort           core.QuerySort           `query:"sort" enum:"priority,created_at" default:"priority"`
 }
 
 type askListV2 struct {
-	core.Page[core.AskV2]
-	Count          int     `json:"count"`
-	WaitingOnHuman int     `json:"waiting_on_human"`
-	WaitingOnAgent int     `json:"waiting_on_agent"`
-	AsOf           string  `json:"as_of"`
-	Document       *string `json:"document,omitempty"`
+	core.Page[core.AskV2] `dispatch:"private"`
+	Count                 int     `json:"count"`
+	WaitingOnHuman        int     `json:"waiting_on_human"`
+	WaitingOnAgent        int     `json:"waiting_on_agent"`
+	AsOf                  string  `json:"as_of"`
+	Document              *string `json:"document,omitempty"`
 }
 
 type askReadV2Query struct {

@@ -56,8 +56,8 @@ const projectProvenSessionsText = "true while the project's proven-sessions sett
 	"credential that proves it"
 
 type projectListV2Query struct {
-	core.PageQuery
-	Include []string `query:"include,comma" enum:"default_assignee"`
+	core.PageQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"default_assignee"`
 }
 
 type projectV2 struct {
@@ -272,7 +272,7 @@ func (s *server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type projectPlansV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 	From           *time.Time `query:"from"`
 	To             *time.Time `query:"to"`
 	PlannedOrRated bool       `query:"planned_or_rated"`
@@ -297,7 +297,7 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type architectureSourcesV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http.Request) {
@@ -415,9 +415,9 @@ func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type nearCopyChecksV2Query struct {
-	core.PageQuery
-	From *time.Time `query:"from"`
-	To   *time.Time `query:"to"`
+	core.PageQuery `dispatch:"private"`
+	From           *time.Time `query:"from"`
+	To             *time.Time `query:"to"`
 }
 
 const (
@@ -502,16 +502,16 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type prioritiesV2Query struct {
-	core.PageQuery
-	Project []string `query:"project"`
-	Include []string `query:"include,comma" enum:"fault_issues"`
+	core.PageQuery `dispatch:"private"`
+	Project        []string `query:"project"`
+	Include        []string `query:"include,comma" enum:"fault_issues"`
 }
 
 type prioritiesV2 struct {
-	core.Page[displaymodel.PriorityRow]
-	WorkUnderNoPriority workUnderNoPriorityV2 `json:"work_under_no_priority"`
-	PriorityWorkParked  priorityWorkParkedV2  `json:"priority_work_parked"`
-	Empty               string                `json:"empty,omitempty"`
+	core.Page[displaymodel.PriorityRow] `dispatch:"private"`
+	WorkUnderNoPriority                 workUnderNoPriorityV2 `json:"work_under_no_priority"`
+	PriorityWorkParked                  priorityWorkParkedV2  `json:"priority_work_parked"`
+	Empty                               string                `json:"empty,omitempty"`
 }
 
 type workUnderNoPriorityV2 struct {
@@ -600,8 +600,8 @@ func (s *server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type priorityActsV2Query struct {
-	core.PageQuery
-	Sort core.QuerySort `query:"sort" enum:"at" default:"-at"`
+	core.PageQuery `dispatch:"private"`
+	Sort           core.QuerySort `query:"sort" enum:"at" default:"-at"`
 }
 
 func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {

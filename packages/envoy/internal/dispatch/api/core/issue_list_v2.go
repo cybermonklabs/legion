@@ -31,9 +31,9 @@ type issueListItemV2 struct {
 }
 
 type IssueListPageV2 struct {
-	LogPage[issueListItemV2]
-	ChangedThrough  *int64 `json:"changed_through,omitempty" description:"Present only on a page read with changed_after, which it is the caller's next cursor for: the last_event_id of the page's last item where the page filled; otherwise the largest last_event_id the read examined, or the commit-safe horizon where it examined every issue up to the horizon. The largest last_event_id of a page that changed_after did not order is no cursor."`
-	ChangedComplete *bool  `json:"changed_complete,omitempty" description:"Present only on a page read with changed_after: true where the read examined every issue up to the commit-safe horizon (changed_through is then the horizon), so the caller waits for its next poll; false where more issues changed after changed_through, so the caller reads again from it at once."`
+	LogPage[issueListItemV2] `dispatch:"private"`
+	ChangedThrough           *int64 `json:"changed_through,omitempty" description:"Present only on a page read with changed_after, which it is the caller's next cursor for: the last_event_id of the page's last item where the page filled; otherwise the largest last_event_id the read examined, or the commit-safe horizon where it examined every issue up to the horizon. The largest last_event_id of a page that changed_after did not order is no cursor."`
+	ChangedComplete          *bool  `json:"changed_complete,omitempty" description:"Present only on a page read with changed_after: true where the read examined every issue up to the commit-safe horizon (changed_through is then the horizon), so the caller waits for its next poll; false where more issues changed after changed_through, so the caller reads again from it at once."`
 }
 
 func newIssueListPageV2(items []issueListItemV2, total int, query PageQuery) IssueListPageV2 {
@@ -125,8 +125,8 @@ func (s *Server) readIssueBillingOwners(ctx context.Context, issues []issueListI
 }
 
 type issueListRowV2 struct {
-	IssueSummaryRow
-	lastEventID *int64
+	IssueSummaryRow `dispatch:"private"`
+	lastEventID     *int64
 }
 
 func (r *issueListRowV2) targets(leading ...any) []any {

@@ -614,8 +614,8 @@ func parseAskListThread(r *http.Request) (bool, error) {
 }
 
 type askRead struct {
-	Ask core.ShapedAsk `json:"ask"`
-	core.AskThread
+	Ask            core.ShapedAsk `json:"ask"`
+	core.AskThread `dispatch:"private"`
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {

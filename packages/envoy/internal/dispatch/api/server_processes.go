@@ -13,7 +13,7 @@ type serverProcess struct {
 }
 
 type serverProcessesQuery struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listServerProcesses(w http.ResponseWriter, r *http.Request) {

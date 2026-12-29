@@ -80,11 +80,11 @@ type DeliveryLiveFreshness struct {
 type LiveEventFrame = live.LiveEventFrame
 
 type LiveAgentFrame struct {
-	Type   string          `json:"type"`
-	Sub    string          `json:"sub"`
-	Event  string          `json:"event"`
-	Data   json.RawMessage `json:"data"`
-	Timing AgentFrameTiming
+	Type   string           `json:"type"`
+	Sub    string           `json:"sub"`
+	Event  string           `json:"event"`
+	Data   json.RawMessage  `json:"data"`
+	Timing AgentFrameTiming `json:"-" dispatch:"private"`
 }
 
 // LiveError is live.LiveError: move 20261207223504-dispatch-live-frames put the declaration there.
@@ -120,7 +120,7 @@ func (r viewReads) refusal(err error) (code, message string, refused bool) {
 }
 
 type deliveryLiveClasses struct {
-	Body        reflect.Type
+	Body        reflect.Type `json:"-" dispatch:"private"`
 	lists       []string
 	maps        []string
 	counts      []string

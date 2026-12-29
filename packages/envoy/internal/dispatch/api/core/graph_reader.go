@@ -125,12 +125,12 @@ func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 type RequestViewerKey struct{}
 
 type LazyViewer struct {
-	Caller model.Actor
+	Caller model.Actor `json:"-" dispatch:"private"`
 	held   bool
 	once   sync.Once
-	Read   atomic.Bool
-	Viewer model.Viewer
-	Err    error
+	Read   atomic.Bool  `json:"-" dispatch:"private"`
+	Viewer model.Viewer `json:"-" dispatch:"private"`
+	Err    error        `json:"-" dispatch:"private"`
 	hold   atomic.Pointer[model.Viewer]
 	listed atomic.Pointer[string]
 }

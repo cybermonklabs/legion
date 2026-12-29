@@ -31,7 +31,7 @@ type QuestionMapTagState struct {
 }
 
 type QuestionMapETagSeal struct {
-	Aeads []cipher.AEAD
+	Aeads []cipher.AEAD `json:"-" dispatch:"private"`
 }
 
 func (s QuestionMapETagSeal) Ready() bool {
@@ -80,7 +80,7 @@ func (s QuestionMapETagSeal) OpenOpaque(aad []byte, opaque string) (QuestionMapT
 }
 
 type questionMapReadHooks struct {
-	AfterScope         func()
-	BeforeCopy         func()
-	BeforeCopySnapshot func()
+	AfterScope         func() `json:"-" dispatch:"private"`
+	BeforeCopy         func() `json:"-" dispatch:"private"`
+	BeforeCopySnapshot func() `json:"-" dispatch:"private"`
 }

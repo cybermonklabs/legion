@@ -34,35 +34,35 @@ const (
 )
 
 type LiveSocket struct {
-	Conn         *gws.Conn
-	Ctx          context.Context
-	Cancel       context.CancelFunc
-	Credential   *model.Credential
-	Caller       model.Actor
-	ReadMu       sync.Mutex
-	Read         LiveSocketRead
-	Queue        chan any
-	Stream       chan LiveStreamFrame
-	Full         chan struct{}
+	Conn         *gws.Conn            `json:"-" dispatch:"private"`
+	Ctx          context.Context      `json:"-" dispatch:"private"`
+	Cancel       context.CancelFunc   `json:"-" dispatch:"private"`
+	Credential   *model.Credential    `json:"-" dispatch:"private"`
+	Caller       model.Actor          `json:"-" dispatch:"private"`
+	ReadMu       sync.Mutex           `json:"-" dispatch:"private"`
+	Read         LiveSocketRead       `json:"-" dispatch:"private"`
+	Queue        chan any             `json:"-" dispatch:"private"`
+	Stream       chan LiveStreamFrame `json:"-" dispatch:"private"`
+	Full         chan struct{}        `json:"-" dispatch:"private"`
 	fullOnce     sync.Once
-	Shut         chan struct{}
+	Shut         chan struct{} `json:"-" dispatch:"private"`
 	shutOnce     sync.Once
 	shutCode     int
 	shutReason   string
-	Closed       chan struct{}
+	Closed       chan struct{} `json:"-" dispatch:"private"`
 	deadline     sync.Mutex
 	closing      bool
-	Clock        clock.Clock
+	Clock        clock.Clock `json:"-" dispatch:"private"`
 	readsEnd     clock.Timer
 	readsDue     time.Time
 	pingTag      [8]byte
 	pingSent     time.Time
 	roundTrip    time.Duration
-	RelayClock   clock.Clock
-	RelayLatency *metrics.Histogram
-	Subs         map[string]*LiveSub
-	Ending       sync.WaitGroup
-	BeforePick   func(socket *LiveSocket, takesStream bool)
+	RelayClock   clock.Clock                                `json:"-" dispatch:"private"`
+	RelayLatency *metrics.Histogram                         `json:"-" dispatch:"private"`
+	Subs         map[string]*LiveSub                        `json:"-" dispatch:"private"`
+	Ending       sync.WaitGroup                             `json:"-" dispatch:"private"`
+	BeforePick   func(socket *LiveSocket, takesStream bool) `json:"-" dispatch:"private"`
 }
 
 func (socket *LiveSocket) holds(scope string) bool {
@@ -70,8 +70,8 @@ func (socket *LiveSocket) holds(scope string) bool {
 }
 
 type LiveSocketRead struct {
-	Epoch  <-chan struct{}
-	Viewer *model.Viewer
+	Epoch  <-chan struct{} `json:"-" dispatch:"private"`
+	Viewer *model.Viewer   `json:"-" dispatch:"private"`
 }
 
 func (socket *LiveSocket) Send(frame any) bool {

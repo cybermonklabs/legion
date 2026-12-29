@@ -123,7 +123,7 @@ var (
 )
 
 type IssueFiltersV2 struct {
-	PageQuery
+	PageQuery `dispatch:"private"`
 	issuelist.BoardFilters
 	Sort         QuerySort  `query:"sort" enum:"status,rank" default:"status"`
 	Status       []string   `query:"status"`

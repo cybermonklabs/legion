@@ -15,16 +15,16 @@ import (
 )
 
 type DeliveryIntentInsert struct {
-	PostKind      string
-	PostID        string
-	Target        string
-	Attempt       int
-	EventOwner    string
-	Addressee     string
-	Reason        string
-	Delivery      string
-	ConnectedOnly bool
-	DedupeID      string
+	PostKind      string `json:"-" dispatch:"private"`
+	PostID        string `json:"-" dispatch:"private"`
+	Target        string `json:"-" dispatch:"private"`
+	Attempt       int    `json:"-" dispatch:"private"`
+	EventOwner    string `json:"-" dispatch:"private"`
+	Addressee     string `json:"-" dispatch:"private"`
+	Reason        string `json:"-" dispatch:"private"`
+	Delivery      string `json:"-" dispatch:"private"`
+	ConnectedOnly bool   `json:"-" dispatch:"private"`
+	DedupeID      string `json:"-" dispatch:"private"`
 }
 
 func IntentAddressee(target string) string {

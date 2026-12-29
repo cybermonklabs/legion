@@ -34,18 +34,18 @@ const (
 )
 
 type AgentListener struct {
-	S            *Server
-	Dir          string
-	Listener     net.Listener
-	SecretForAPI []byte
-	Ctx          context.Context
-	Cancel       context.CancelFunc
+	S            *Server            `json:"-" dispatch:"private"`
+	Dir          string             `json:"-" dispatch:"private"`
+	Listener     net.Listener       `json:"-" dispatch:"private"`
+	SecretForAPI []byte             `json:"-" dispatch:"private"`
+	Ctx          context.Context    `json:"-" dispatch:"private"`
+	Cancel       context.CancelFunc `json:"-" dispatch:"private"`
 	wg           sync.WaitGroup
-	Closed       chan struct{}
+	Closed       chan struct{} `json:"-" dispatch:"private"`
 	mu           sync.Mutex
 	closeIn      func()
 	instance     string
-	Slots        chan struct{}
+	Slots        chan struct{} `json:"-" dispatch:"private"`
 	leaseSlots   atomic.Int64
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]

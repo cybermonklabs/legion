@@ -14,8 +14,8 @@ import (
 )
 
 type GateOpenHeads struct {
-	Repo   string
-	Number int
+	Repo   string `json:"-" dispatch:"private"`
+	Number int    `json:"-" dispatch:"private"`
 }
 
 func (g *GateOpenHeads) forIssue(ctx context.Context, s *Server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {

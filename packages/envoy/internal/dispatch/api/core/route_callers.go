@@ -67,28 +67,28 @@ const (
 type CallerRefusal func(s *Server, r *http.Request, actor model.Actor, human bool) bool
 
 type callerKindFacts struct {
-	Name               string
-	Auth               string
-	Scopes             RouteScopeSet
-	Alternative        scopeRule
-	NoCredential       bool
+	Name               string        `json:"-" dispatch:"private"`
+	Auth               string        `json:"-" dispatch:"private"`
+	Scopes             RouteScopeSet `json:"-" dispatch:"private"`
+	Alternative        scopeRule     `json:"-" dispatch:"private"`
+	NoCredential       bool          `json:"-" dispatch:"private"`
 	code               apicode.Code
 	message            string
 	refuse             func(s *Server, w http.ResponseWriter, r *http.Request, rule CallerRule)
-	ScopeRefuses       CallerRefusal
-	Refuses            CallerRefusal
-	LateRefuses        CallerRefusal
-	LateGate           func(s *Server, route ApiRoute, next http.HandlerFunc) http.HandlerFunc
-	SocketGate         func(s *Server, next http.HandlerFunc) http.HandlerFunc
-	BrowserLate        bool
-	OwnSession         bool
-	IntoAnotherSession bool
-	Path               string
-	Record             bool
-	Services           ServiceList
+	ScopeRefuses       CallerRefusal                                                           `json:"-" dispatch:"private"`
+	Refuses            CallerRefusal                                                           `json:"-" dispatch:"private"`
+	LateRefuses        CallerRefusal                                                           `json:"-" dispatch:"private"`
+	LateGate           func(s *Server, route ApiRoute, next http.HandlerFunc) http.HandlerFunc `json:"-" dispatch:"private"`
+	SocketGate         func(s *Server, next http.HandlerFunc) http.HandlerFunc                 `json:"-" dispatch:"private"`
+	BrowserLate        bool                                                                    `json:"-" dispatch:"private"`
+	OwnSession         bool                                                                    `json:"-" dispatch:"private"`
+	IntoAnotherSession bool                                                                    `json:"-" dispatch:"private"`
+	Path               string                                                                  `json:"-" dispatch:"private"`
+	Record             bool                                                                    `json:"-" dispatch:"private"`
+	Services           ServiceList                                                             `json:"-" dispatch:"private"`
 
-	RefusesUnlisted     bool
-	LateRefusesUnlisted bool
+	RefusesUnlisted     bool `json:"-" dispatch:"private"`
+	LateRefusesUnlisted bool `json:"-" dispatch:"private"`
 }
 
 func CallerKindFactsOf(kind CallerKind) callerKindFacts {

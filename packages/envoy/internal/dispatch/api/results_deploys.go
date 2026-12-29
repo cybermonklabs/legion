@@ -56,8 +56,8 @@ type deploysQuery struct {
 }
 
 type deploysV2Query struct {
-	core.PageQuery
-	Repo string `query:"repo"`
+	core.PageQuery `dispatch:"private"`
+	Repo           string `query:"repo"`
 }
 
 func deployWriterOf(actor model.Actor) model.Actor {

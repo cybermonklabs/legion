@@ -175,17 +175,17 @@ type suggestionSource struct {
 }
 
 type RelatedInput struct {
-	Project       string
-	Text          string
-	Title         string
+	Project       string `json:"-" dispatch:"private"`
+	Text          string `json:"-" dispatch:"private"`
+	Title         string `json:"-" dispatch:"private"`
 	source        suggestionSource
-	ExcludeIssue  string
-	ExcludeIssues []string
-	KeywordsOnly  bool
-	Question      bool
+	ExcludeIssue  string   `json:"-" dispatch:"private"`
+	ExcludeIssues []string `json:"-" dispatch:"private"`
+	KeywordsOnly  bool     `json:"-" dispatch:"private"`
+	Question      bool     `json:"-" dispatch:"private"`
 	record        bool
-	Trees         bool
-	Viewer        func(context.Context) (model.Viewer, error)
+	Trees         bool                                        `json:"-" dispatch:"private"`
+	Viewer        func(context.Context) (model.Viewer, error) `json:"-" dispatch:"private"`
 }
 
 func (s *Server) relatedCheckOf(r *http.Request, input RelatedInput) *displaymodel.Suggestions {

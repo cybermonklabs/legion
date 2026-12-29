@@ -22,6 +22,8 @@ func (s *Server) InSettingsRead(ctx context.Context, settings string, read func(
 	return read(tx)
 }
 
-type RefusedRow struct{ Err error }
+type RefusedRow struct {
+	Err error `json:"-" dispatch:"private"`
+}
 
 func (r RefusedRow) Scan(...any) error { return r.Err }

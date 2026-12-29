@@ -31,7 +31,7 @@ type IssueRoleHolderSetRecord struct {
 	Claim        string    `json:"claim"`
 	WorksStep    bool      `json:"works_step"`
 	RecordedAt   time.Time `json:"recorded_at"`
-	DaemonProven bool
+	DaemonProven bool      `json:"-" dispatch:"private"`
 }
 
 type IssueRoleHolderSet struct {
@@ -107,9 +107,9 @@ func UnprovenRoleHolderNotice(issue, role, session string) string {
 const roleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
 
 type IssueActorRole struct {
-	Role, Project, UnprovenRole string
-	Unproven                    bool
-	DaemonProven                bool
+	Role, Project, UnprovenRole string `json:"-" dispatch:"private"`
+	Unproven                    bool   `json:"-" dispatch:"private"`
+	DaemonProven                bool   `json:"-" dispatch:"private"`
 }
 
 func ReadIssueActorRole(ctx context.Context, q Queryer, issueKey string, actor model.Actor) (IssueActorRole, error) {

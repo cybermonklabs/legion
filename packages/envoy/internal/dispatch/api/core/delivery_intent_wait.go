@@ -16,7 +16,7 @@ const relayOutcomeBound = time.Second
 type SettleNotices struct {
 	mu      sync.Mutex
 	next    uint64
-	Waiting map[string]map[uint64]chan struct{}
+	Waiting map[string]map[uint64]chan struct{} `json:"-" dispatch:"private"`
 }
 
 func (n *SettleNotices) waitFor(intents []string) (<-chan struct{}, func()) {

@@ -11,8 +11,8 @@ import (
 )
 
 type GateUnread struct {
-	Check string
-	Block displaymodel.CheckBlock
+	Check string                  `json:"-" dispatch:"private"`
+	Block displaymodel.CheckBlock `json:"-" dispatch:"private"`
 }
 
 func (u GateUnread) Cause() string {

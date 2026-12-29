@@ -20,8 +20,8 @@ import (
 var ErrGitHubSnippetUndrawable = errors.New("the path holds no lines to draw at its commit: no file, a file over the read's bound, or no whole UTF-8 text")
 
 type GitHubSnippetFile struct {
-	Commit, Path string
-	Content      string
+	Commit, Path string `json:"-" dispatch:"private"`
+	Content      string `json:"-" dispatch:"private"`
 	resolvedAt   time.Time
 }
 

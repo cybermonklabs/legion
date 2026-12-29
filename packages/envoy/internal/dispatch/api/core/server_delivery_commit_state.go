@@ -7,8 +7,8 @@ import (
 )
 
 type ServerDeliveryCommitState struct {
-	BeforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error
-	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)
+	BeforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error `json:"-" dispatch:"private"`
+	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)                  `json:"-" dispatch:"private"`
 }
 
 type DeliveryWrite struct {

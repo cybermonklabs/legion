@@ -20,20 +20,20 @@ import (
 )
 
 type ReasoningNode struct {
-	Kind, Id             string
-	Visibility           string
-	ParentKind, ParentID string
-	Attributes           graphstore.Attributes
-	Tuples               []graphstore.Tuple
+	Kind, Id             string                `json:"-" dispatch:"private"`
+	Visibility           string                `json:"-" dispatch:"private"`
+	ParentKind, ParentID string                `json:"-" dispatch:"private"`
+	Attributes           graphstore.Attributes `json:"-" dispatch:"private"`
+	Tuples               []graphstore.Tuple    `json:"-" dispatch:"private"`
 }
 
 // again under the issue's owner lock (refuseGoneFarEnds): the lens a lens is triggered by.
 type ReasoningWrite struct {
-	ReasoningCaller
-	Issue   string
-	At      time.Time
-	Nodes   []ReasoningNode
-	FarEnds []NamedEnd
+	ReasoningCaller `dispatch:"private"`
+	Issue           string          `json:"-" dispatch:"private"`
+	At              time.Time       `json:"-" dispatch:"private"`
+	Nodes           []ReasoningNode `json:"-" dispatch:"private"`
+	FarEnds         []NamedEnd      `json:"-" dispatch:"private"`
 }
 
 func LockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) {
@@ -284,11 +284,11 @@ const (
 
 // gave, which the write reads again under the issue's owner lock (refuseGoneFarEnds): the lens of a
 type ReasoningPointer struct {
-	Issue        string
-	Action       string
-	Pointer      graphstore.Tuple
-	ToKind, ToID string
-	FarEnds      []NamedEnd
+	Issue        string           `json:"-" dispatch:"private"`
+	Action       string           `json:"-" dispatch:"private"`
+	Pointer      graphstore.Tuple `json:"-" dispatch:"private"`
+	ToKind, ToID string           `json:"-" dispatch:"private"`
+	FarEnds      []NamedEnd       `json:"-" dispatch:"private"`
 }
 
 // (refuseGoneNode), as a gone parent is for writeReasoningNodes; one that stands on a document its

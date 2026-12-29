@@ -45,7 +45,7 @@ const AskRowText = "The ask's own fields at top level, ref (its dispatch:// addr
 var V2AskList = ListBoundsForAPI{}
 
 type AskWriteV2 struct {
-	ShapedAsk
+	ShapedAsk       `dispatch:"private"`
 	People          []string            `json:"people,omitempty"`
 	OpenedEventID   int64               `json:"opened_event_id"`
 	Ref             string              `json:"ref"`
@@ -58,9 +58,9 @@ type AskWriteV2 struct {
 }
 
 type AskV2 struct {
-	AskWriteV2
-	Thread *AskThread `json:"thread,omitempty"`
-	Mark   *askMarkV2 `json:"mark,omitempty"`
+	AskWriteV2 `dispatch:"private"`
+	Thread     *AskThread `json:"thread,omitempty"`
+	Mark       *askMarkV2 `json:"mark,omitempty"`
 }
 
 type askMarkV2 struct {
@@ -70,14 +70,14 @@ type askMarkV2 struct {
 }
 
 type IssueAsksV2Query struct {
-	PageQuery
-	State   string   `query:"state" enum:"all,open,answered,resolved" default:"all"`
-	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
+	PageQuery `dispatch:"private"`
+	State     string   `query:"state" enum:"all,open,answered,resolved" default:"all"`
+	Include   []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
 }
 
 type AskV2Include struct {
-	Thread bool
-	MarkOf string
+	Thread bool   `json:"-" dispatch:"private"`
+	MarkOf string `json:"-" dispatch:"private"`
 }
 
 func (s *Server) AskIncludeOf(w http.ResponseWriter, r *http.Request, include []string) (AskV2Include, bool) {
@@ -94,10 +94,10 @@ func (s *Server) AskIncludeOf(w http.ResponseWriter, r *http.Request, include []
 
 type AskV2Read struct {
 	conditions []string
-	Arguments  []any
-	Order      string
-	MarkOf     string
-	ScopeFor   *model.Actor
+	Arguments  []any        `json:"-" dispatch:"private"`
+	Order      string       `json:"-" dispatch:"private"`
+	MarkOf     string       `json:"-" dispatch:"private"`
+	ScopeFor   *model.Actor `json:"-" dispatch:"private"`
 }
 
 func (read *AskV2Read) Argument(value any) string {
@@ -312,7 +312,7 @@ type writtenAskV2 struct {
 	server *Server
 	reader model.Actor
 	rows   []AskV2
-	People []string
+	People []string `json:"-" dispatch:"private"`
 }
 
 func (s *Server) NewWrittenAskV2(r *http.Request) *writtenAskV2 {

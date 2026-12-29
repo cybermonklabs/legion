@@ -101,7 +101,7 @@ func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
 
 type SearchTrace struct {
 	id           string
-	Started      time.Time
+	Started      time.Time `json:"-" dispatch:"private"`
 	origin       searchorigin.Origin
 	words        string
 	wordsCut     bool
@@ -121,8 +121,8 @@ type SearchTrace struct {
 	total        *int
 	broadened    bool
 	status       string
-	TotalUS      int64
-	HttpStatus   *int
+	TotalUS      int64 `json:"-" dispatch:"private"`
+	HttpStatus   *int  `json:"-" dispatch:"private"`
 }
 
 func NewSearchTrace() *SearchTrace {

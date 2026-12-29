@@ -61,14 +61,14 @@ type testHookAck struct {
 }
 
 type TestHookFanout struct {
-	Server   *Server
-	Lifetime context.Context
-	Running  sync.WaitGroup
+	Server   *Server         `json:"-" dispatch:"private"`
+	Lifetime context.Context `json:"-" dispatch:"private"`
+	Running  sync.WaitGroup  `json:"-" dispatch:"private"`
 
 	mu      sync.Mutex
 	key     int32
-	Partial map[string]*TestHookParts
-	Waiting map[string]*TestHookWait
+	Partial map[string]*TestHookParts `json:"-" dispatch:"private"`
+	Waiting map[string]*TestHookWait  `json:"-" dispatch:"private"`
 }
 
 type TestHookParts struct {

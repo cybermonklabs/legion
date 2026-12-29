@@ -186,11 +186,11 @@ const IssueComponentsJoin = `left join comp on comp.key = i.key`
 const IssueComponentsColumns = `comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown`
 
 type ComponentsScan struct {
-	OwnerKey *string
-	Mode     *string
-	Reason   *string
-	Ids      []string
-	Unknown  []string
+	OwnerKey *string  `json:"-" dispatch:"private"`
+	Mode     *string  `json:"-" dispatch:"private"`
+	Reason   *string  `json:"-" dispatch:"private"`
+	Ids      []string `json:"-" dispatch:"private"`
+	Unknown  []string `json:"-" dispatch:"private"`
 }
 
 func (c *ComponentsScan) Targets() []any {

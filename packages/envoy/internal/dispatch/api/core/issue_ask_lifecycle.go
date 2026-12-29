@@ -123,9 +123,9 @@ func (s *Server) RecordWithdrawnAsksTx(ledger *docs.Ledger, issueKey string, pla
 }
 
 type restoration struct {
-	Restored         []askWithScope
+	Restored         []askWithScope `json:"-" dispatch:"private"`
 	restoredHeld     []graphstore.Uncaused
-	LeftResolved     []askWithScope
+	LeftResolved     []askWithScope `json:"-" dispatch:"private"`
 	leftResolvedHeld []graphstore.Uncaused
 	versions         []docs.ClosedIssueVersion
 	at               time.Time

@@ -32,7 +32,7 @@ type NamedBlock struct {
 	node       string
 	item       string
 	id         string
-	Excerpt    string
+	Excerpt    string `json:"-" dispatch:"private"`
 	quote      *string
 	occurrence *int
 }

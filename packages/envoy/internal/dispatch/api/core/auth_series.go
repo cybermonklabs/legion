@@ -26,7 +26,7 @@ const (
 )
 
 type AuthTime struct {
-	Seconds    *metrics.Histogram
+	Seconds    *metrics.Histogram `json:"-" dispatch:"private"`
 	mu         sync.Mutex
 	open       int
 	opened     time.Time

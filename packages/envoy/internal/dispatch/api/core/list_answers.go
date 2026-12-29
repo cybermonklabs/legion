@@ -28,8 +28,8 @@ const (
 type ListAnswerKey struct {
 	route string
 	owner string
-	Etag  string
-	Sight string
+	Etag  string `json:"-" dispatch:"private"`
+	Sight string `json:"-" dispatch:"private"`
 	gzip  bool
 }
 

@@ -56,8 +56,8 @@ func referenceReadsMux(s *server, routes []core.ApiRoute) *http.ServeMux {
 }
 
 type referenceReadsQuery struct {
-	core.PageQuery
-	Read []string `query:"read"`
+	core.PageQuery `dispatch:"private"`
+	Read           []string `query:"read"`
 }
 
 type referenceRead struct {

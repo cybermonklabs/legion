@@ -25,13 +25,13 @@ import (
 )
 
 type meInboxQuery struct {
-	core.AsOfQuery
-	Shape     string   `query:"shape" enum:"list,counts" default:"list"`
-	State     string   `query:"state" enum:"inbox,unread" default:"inbox"`
-	WaitingOn string   `query:"waiting_on"`
-	Type      []string `query:"type" enum:"question,decision,approval,thread"`
-	Issue     string   `query:"issue"`
-	Artifact  string   `query:"artifact"`
+	core.AsOfQuery `dispatch:"private"`
+	Shape          string   `query:"shape" enum:"list,counts" default:"list"`
+	State          string   `query:"state" enum:"inbox,unread" default:"inbox"`
+	WaitingOn      string   `query:"waiting_on"`
+	Type           []string `query:"type" enum:"question,decision,approval,thread"`
+	Issue          string   `query:"issue"`
+	Artifact       string   `query:"artifact"`
 }
 
 const meInboxShapeCounts = "counts"
@@ -52,7 +52,7 @@ type meInboxEntry struct {
 }
 
 type meInboxAsk struct {
-	core.InboxAsk
+	core.InboxAsk `dispatch:"private"`
 	OpenedEventID int64 `json:"opened_event_id"`
 }
 

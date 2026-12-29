@@ -101,8 +101,8 @@ type RelayedEvent struct {
 }
 
 type EventStreamRelay struct {
-	Server   *Server
-	Lifetime context.Context
+	Server   *Server         `json:"-" dispatch:"private"`
+	Lifetime context.Context `json:"-" dispatch:"private"`
 
 	dial                  func(ctx context.Context) (*pgx.Conn, error)
 	coalesce, gapFallback time.Duration
@@ -134,12 +134,12 @@ type relayGeneration struct {
 }
 
 type RelaySubscription struct {
-	Events <-chan RelayedEvent
-	Ended  <-chan struct{}
-	Head   int64
-	HeadAt time.Time
-	Wake   func()
-	Cancel func()
+	Events <-chan RelayedEvent `json:"-" dispatch:"private"`
+	Ended  <-chan struct{}     `json:"-" dispatch:"private"`
+	Head   int64               `json:"-" dispatch:"private"`
+	HeadAt time.Time           `json:"-" dispatch:"private"`
+	Wake   func()              `json:"-" dispatch:"private"`
+	Cancel func()              `json:"-" dispatch:"private"`
 }
 
 func (r *EventStreamRelay) Subscribe(ctx context.Context, buffer int) (RelaySubscription, error) {

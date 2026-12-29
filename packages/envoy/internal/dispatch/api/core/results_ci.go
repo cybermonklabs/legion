@@ -91,10 +91,10 @@ type ciApp struct {
 }
 
 type CiGate struct {
-	Heads         *GateOpenHeads
-	CiOKAbsent    map[string]bool
-	Records       []string
-	ListenerHeads int
+	Heads         *GateOpenHeads  `json:"-" dispatch:"private"`
+	CiOKAbsent    map[string]bool `json:"-" dispatch:"private"`
+	Records       []string        `json:"-" dispatch:"private"`
+	ListenerHeads int             `json:"-" dispatch:"private"`
 }
 
 func (g *CiGate) noteAbsent(check string, ciOK bool) {

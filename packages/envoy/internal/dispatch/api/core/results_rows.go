@@ -103,7 +103,7 @@ const (
 )
 
 type ciSupersedingRun struct {
-	Id      int64
+	Id      int64 `json:"-" dispatch:"private"`
 	outcome ciSupersession
 }
 

@@ -84,13 +84,13 @@ func ParseEventListOptions(r *http.Request) (EventListOptions, error) {
 }
 
 type EventListOptions struct {
-	After        int64
-	Before       int64
-	HasBefore    bool
-	Descending   bool
-	Ids          []int64
-	Limit        int
-	ExcludeTypes []string
+	After        int64    `json:"-" dispatch:"private"`
+	Before       int64    `json:"-" dispatch:"private"`
+	HasBefore    bool     `json:"-" dispatch:"private"`
+	Descending   bool     `json:"-" dispatch:"private"`
+	Ids          []int64  `json:"-" dispatch:"private"`
+	Limit        int      `json:"-" dispatch:"private"`
+	ExcludeTypes []string `json:"-" dispatch:"private"`
 }
 
 func (options EventListOptions) excludeTypesCondition(arguments ...any) (string, []any) {

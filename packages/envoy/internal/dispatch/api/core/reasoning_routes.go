@@ -31,7 +31,7 @@ type ReasoningAuthor struct {
 }
 
 type ReasoningCaller struct {
-	Proving, Recorded, Reader model.Actor
+	Proving, Recorded, Reader model.Actor `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReasoningCallerOf(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (ReasoningCaller, bool) {
@@ -51,7 +51,9 @@ func (s *Server) ReasoningCallerOf(w http.ResponseWriter, r *http.Request, suppl
 	return ReasoningCaller{Proving: proving, Recorded: recorded, Reader: reader.Reader()}, true
 }
 
-type StoredEnd struct{ Kind, Id string }
+type StoredEnd struct {
+	Kind, Id string `json:"-" dispatch:"private"`
+}
 
 func (e StoredEnd) Stored() StoredEnd {
 	e.Kind = refs.StoredKindOf(e.Kind)
@@ -59,8 +61,8 @@ func (e StoredEnd) Stored() StoredEnd {
 }
 
 type NamedEnd struct {
-	StoredEnd
-	Address string
+	StoredEnd `dispatch:"private"`
+	Address   string `json:"-" dispatch:"private"`
 }
 
 func RefusalNamed(err error, ends ...NamedEnd) (refusal error, named bool) {

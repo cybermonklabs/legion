@@ -42,16 +42,16 @@ const (
 )
 
 type IssueCloseRecord struct {
-	Issue            string          `json:"issue"`
-	RequestID        string          `json:"request_id" format:"uuid"`
-	ExpectedRevision int64           `json:"expected_revision" minimum:"0"`
-	Actor            issueCloseActor `json:"actor"`
-	Outcome          string          `json:"outcome" enum:"closed,already_closed,refused"`
-	Code             *string         `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
-	Reason           string          `json:"reason"`
-	Revision         int64           `json:"revision" minimum:"0"`
-	AnsweredAt       time.Time       `json:"answered_at"`
-	ReasonDetails    []closeReasonDetail
+	Issue            string              `json:"issue"`
+	RequestID        string              `json:"request_id" format:"uuid"`
+	ExpectedRevision int64               `json:"expected_revision" minimum:"0"`
+	Actor            issueCloseActor     `json:"actor"`
+	Outcome          string              `json:"outcome" enum:"closed,already_closed,refused"`
+	Code             *string             `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
+	Reason           string              `json:"reason"`
+	Revision         int64               `json:"revision" minimum:"0"`
+	AnsweredAt       time.Time           `json:"answered_at"`
+	ReasonDetails    []closeReasonDetail `json:"-" dispatch:"private"`
 	requestReason    string
 }
 
@@ -115,14 +115,14 @@ func (c *issueCloseRequest) refuseChangedRequest(held IssueCloseRecord) error {
 
 type issueCloseRequest struct {
 	requestID  string
-	Expected   int64
+	Expected   int64 `json:"-" dispatch:"private"`
 	actor      issueCloseActor
 	reason     string
 	parentOnly bool
 	cancelled  bool
-	Inclusions map[workflowstore.MergeInclusion]bool
+	Inclusions map[workflowstore.MergeInclusion]bool `json:"-" dispatch:"private"`
 	sees       func(project string) bool
-	Record     *IssueCloseRecord
+	Record     *IssueCloseRecord `json:"-" dispatch:"private"`
 }
 
 func (c *issueCloseRequest) needsManagingParent() bool {

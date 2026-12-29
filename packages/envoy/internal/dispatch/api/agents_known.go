@@ -20,8 +20,8 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 type knownSessionsV2Query struct {
-	core.PageQuery
-	ID []string `query:"id"`
+	core.PageQuery `dispatch:"private"`
+	ID             []string `query:"id"`
 }
 
 func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {

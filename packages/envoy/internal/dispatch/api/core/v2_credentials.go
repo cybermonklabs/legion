@@ -144,7 +144,7 @@ const BrokerRelayText = "404 FEATURE_OFF without a configured secrets broker, 50
 const BrokerPageText = "limit 1 to 200 (default 50) and offset over what the broker answers, which Dispatch slices"
 
 type BrokerListV2Query struct {
-	PageQuery
+	PageQuery `dispatch:"private"`
 }
 
 type brokerRefusalV2 struct {

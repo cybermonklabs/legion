@@ -130,7 +130,7 @@ func noBases(reason string) comparison {
 }
 
 type repositoryAnswer struct {
-	Repo     *string
+	Repo     *string `json:"-" dispatch:"private"`
 	answered bool
 }
 

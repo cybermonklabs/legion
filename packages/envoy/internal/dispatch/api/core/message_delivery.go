@@ -21,8 +21,8 @@ type AcceptedDelivery struct {
 }
 
 type ReplyRead struct {
-	ShapedMessage
-	Duplicate bool `json:"duplicate,omitempty"`
+	ShapedMessage `dispatch:"private"`
+	Duplicate     bool `json:"duplicate,omitempty"`
 }
 
 const MessageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`

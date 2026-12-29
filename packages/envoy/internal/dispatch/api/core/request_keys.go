@@ -47,15 +47,15 @@ var ErrRequestKeyTakenOver = Errorf(apicode.KeyInFlight,
 type KeyedReplay func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte)
 
 type KeyedRoute struct {
-	Replay  KeyedReplay
-	Resumes bool
+	Replay  KeyedReplay `json:"-" dispatch:"private"`
+	Resumes bool        `json:"-" dispatch:"private"`
 	// A mode with its own replay must reach its handler to check current authority.
-	Unkeyed                bool
-	Refuse                 func(*Server, http.ResponseWriter, *http.Request, error, json.RawMessage)
-	Reread                 keyedReread
-	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool
+	Unkeyed                bool                                                                      `json:"-" dispatch:"private"`
+	Refuse                 func(*Server, http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
+	Reread                 keyedReread                                                               `json:"-" dispatch:"private"`
+	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
-	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool
+	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
 }
 
 func CommentReplay(s *Server) KeyedReplay { return ReplayRecovered(s, s.ReplayComment) }
@@ -136,10 +136,10 @@ func KeyedMethod(route ApiRoute) bool {
 }
 
 type RequestKeyClaim struct {
-	Login     string
-	Key       string
-	Attempt   int
-	CreatedAt time.Time
+	Login     string    `json:"-" dispatch:"private"`
+	Key       string    `json:"-" dispatch:"private"`
+	Attempt   int       `json:"-" dispatch:"private"`
+	CreatedAt time.Time `json:"-" dispatch:"private"`
 }
 
 type RequestKeyClaimKey struct{}
@@ -170,9 +170,9 @@ func (w *ReplayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter
 type ResolvedCallerKey struct{}
 
 type ResolvedCaller struct {
-	Actor model.Actor
-	Human bool
-	Err   error
+	Actor model.Actor `json:"-" dispatch:"private"`
+	Human bool        `json:"-" dispatch:"private"`
+	Err   error       `json:"-" dispatch:"private"`
 }
 
 func resolvedActor(ctx context.Context) (model.Actor, bool) {
@@ -232,9 +232,9 @@ func PatternWildcards(pattern string) []string {
 }
 
 type KeyedBody struct {
-	Head  []byte
-	Spill *os.File
-	Size  int64
+	Head  []byte   `json:"-" dispatch:"private"`
+	Spill *os.File `json:"-" dispatch:"private"`
+	Size  int64    `json:"-" dispatch:"private"`
 }
 
 func (b *KeyedBody) Reader() (io.Reader, error) {
@@ -257,30 +257,30 @@ func (b *KeyedBody) Close() {
 }
 
 type FilePickerUpload struct {
-	ArtifactID string
-	Version    int
+	ArtifactID string `json:"-" dispatch:"private"`
+	Version    int    `json:"-" dispatch:"private"`
 }
 
 type HeldRequestKey struct {
-	Digest           string
-	Method           string
-	Path             string
-	Attempt          int
-	CreatedAt        time.Time
-	Status           *int
-	Headers          http.Header
-	LinkValues       map[string][]string
-	FilePickerUpload FilePickerUpload
-	Recipients       *model.WriteRecipients
-	Response         []byte
-	Kept             bool
-	Recovery         json.RawMessage
-	Finished         bool
-	Committed        bool
-	Lapsed           bool
-	Expired          bool
+	Digest           string                 `json:"-" dispatch:"private"`
+	Method           string                 `json:"-" dispatch:"private"`
+	Path             string                 `json:"-" dispatch:"private"`
+	Attempt          int                    `json:"-" dispatch:"private"`
+	CreatedAt        time.Time              `json:"-" dispatch:"private"`
+	Status           *int                   `json:"-" dispatch:"private"`
+	Headers          http.Header            `json:"-" dispatch:"private"`
+	LinkValues       map[string][]string    `json:"-" dispatch:"private"`
+	FilePickerUpload FilePickerUpload       `json:"-" dispatch:"private"`
+	Recipients       *model.WriteRecipients `json:"-" dispatch:"private"`
+	Response         []byte                 `json:"-" dispatch:"private"`
+	Kept             bool                   `json:"-" dispatch:"private"`
+	Recovery         json.RawMessage        `json:"-" dispatch:"private"`
+	Finished         bool                   `json:"-" dispatch:"private"`
+	Committed        bool                   `json:"-" dispatch:"private"`
+	Lapsed           bool                   `json:"-" dispatch:"private"`
+	Expired          bool                   `json:"-" dispatch:"private"`
 
-	AnsweredBeforeReadCheck bool
+	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
 }
 
 type KeyState int
@@ -484,13 +484,13 @@ func ReplayKeptOrRecovered[T recoveryPoint](
 }
 
 type KeyedAnswer struct {
-	W          http.ResponseWriter
-	Request    *http.Request
+	W          http.ResponseWriter `json:"-" dispatch:"private"`
+	Request    *http.Request       `json:"-" dispatch:"private"`
 	header     http.Header
 	status     int
-	Body       bytes.Buffer
-	Passed     bool
-	Recipients *model.WriteRecipients
+	Body       bytes.Buffer           `json:"-" dispatch:"private"`
+	Passed     bool                   `json:"-" dispatch:"private"`
+	Recipients *model.WriteRecipients `json:"-" dispatch:"private"`
 }
 
 func (a *KeyedAnswer) Header() http.Header {

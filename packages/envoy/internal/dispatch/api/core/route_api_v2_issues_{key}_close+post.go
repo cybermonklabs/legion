@@ -13,8 +13,8 @@ import (
 type AdmittedIssueCloseKey struct{}
 
 type AdmittedIssueClose struct {
-	Writer  IssueWriter
-	Request *issueCloseRequest
+	Writer  IssueWriter        `json:"-" dispatch:"private"`
+	Request *issueCloseRequest `json:"-" dispatch:"private"`
 }
 
 func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput, writer IssueWriter) *issueCloseRequest {

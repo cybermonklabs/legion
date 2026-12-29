@@ -8,11 +8,11 @@ import (
 )
 
 type ServerQuestionsState struct {
-	QuestionMapSeal        QuestionMapETagSeal
-	QuestionBlocksCache    *refs.QuestionBlocksCache
-	OwedVersionTexts       refs.VersionTexts
-	QuestionMapHooks       *questionMapReadHooks
-	GraphExcerptLogs       *slog.Logger
-	ReferencesBound        time.Duration
-	BetweenPersonPageReads func()
+	QuestionMapSeal        QuestionMapETagSeal       `json:"-" dispatch:"private"`
+	QuestionBlocksCache    *refs.QuestionBlocksCache `json:"-" dispatch:"private"`
+	OwedVersionTexts       refs.VersionTexts         `json:"-" dispatch:"private"`
+	QuestionMapHooks       *questionMapReadHooks     `json:"-" dispatch:"private"`
+	GraphExcerptLogs       *slog.Logger              `json:"-" dispatch:"private"`
+	ReferencesBound        time.Duration             `json:"-" dispatch:"private"`
+	BetweenPersonPageReads func()                    `json:"-" dispatch:"private"`
 }

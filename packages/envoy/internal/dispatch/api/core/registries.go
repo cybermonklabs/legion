@@ -18,9 +18,9 @@ const (
 // names its route by the value its route file's declaration answered, and the table resolves it to
 // the route served at the row's version when the server builds.
 type RouteRef struct {
-	Module string
-	Row    bool
-	Index  int
+	Module string `json:"-" dispatch:"private"`
+	Row    bool   `json:"-" dispatch:"private"`
+	Index  int    `json:"-" dispatch:"private"`
 }
 
 // HandlerKey names the handler of a v1legacy declaration whose handler a module serves: the
@@ -28,8 +28,8 @@ type RouteRef struct {
 type HandlerKey string
 
 type routeRegistry struct {
-	Module   string
-	Defaults Policy
+	Module   string `json:"-" dispatch:"private"`
+	Defaults Policy `json:"-" dispatch:"private"`
 
 	mu     sync.Mutex
 	sealed bool
@@ -43,7 +43,7 @@ var (
 )
 
 type RouteRegistries struct {
-	Api, V1Legacy *routeRegistry
+	Api, V1Legacy *routeRegistry `json:"-" dispatch:"private"`
 }
 
 func PackageRegistries() RouteRegistries {

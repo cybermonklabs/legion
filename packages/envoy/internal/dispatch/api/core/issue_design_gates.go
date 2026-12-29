@@ -22,10 +22,10 @@ type IssueDesignGate struct {
 }
 
 type DesignGatePublication struct {
-	By          model.Actor
-	Daemon      bool
-	Open        *bool
-	OpenPresent bool
+	By          model.Actor `json:"-" dispatch:"private"`
+	Daemon      bool        `json:"-" dispatch:"private"`
+	Open        *bool       `json:"-" dispatch:"private"`
+	OpenPresent bool        `json:"-" dispatch:"private"`
 }
 
 func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []IssueDesignGate, publication DesignGatePublication) (*time.Time, *bool, error) {

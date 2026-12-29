@@ -13,7 +13,7 @@ import (
 )
 
 type ApprovalGateDocuments struct {
-	Primary, Verification displaymodel.ApprovalGateLine
+	Primary, Verification displaymodel.ApprovalGateLine `json:"-" dispatch:"private"`
 }
 
 func ApprovalGate(steps []string, documents ApprovalGateDocuments) []displaymodel.ApprovalGateLine {

@@ -66,7 +66,9 @@ func (s *Server) RequireSeenIssue(w http.ResponseWriter, r *http.Request, key st
 
 type SeenIssueKey struct{}
 
-type SeenIssueRow struct{ Key, Project string }
+type SeenIssueRow struct {
+	Key, Project string `json:"-" dispatch:"private"`
+}
 
 func (s *Server) SubscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
 	project, _, err := IssueProject(r.Context(), s.Deps.Store.Pool, key)

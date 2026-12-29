@@ -233,7 +233,7 @@ func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*
 
 type HeadCIRecords struct {
 	reads      []ciRecordRead
-	Problem    string
+	Problem    string `json:"-" dispatch:"private"`
 	settled    bool
 	readFailed bool
 }

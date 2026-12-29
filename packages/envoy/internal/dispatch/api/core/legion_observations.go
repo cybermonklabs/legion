@@ -5,8 +5,8 @@ import (
 )
 
 type LegionObservationBound struct {
-	Whole    time.Time
-	Fraction string
+	Whole    time.Time `json:"-" dispatch:"private"`
+	Fraction string    `json:"-" dispatch:"private"`
 }
 
 func (b LegionObservationBound) After(other LegionObservationBound) bool {

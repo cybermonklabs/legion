@@ -9,10 +9,10 @@ import (
 )
 
 type QueuedLiveEvent struct {
-	Wire      LiveEventFrame
-	Epoch     <-chan struct{}
-	Position  int64
-	CreatedAt time.Time
+	Wire      LiveEventFrame  `json:"-" dispatch:"private"`
+	Epoch     <-chan struct{} `json:"-" dispatch:"private"`
+	Position  int64           `json:"-" dispatch:"private"`
+	CreatedAt time.Time       `json:"-" dispatch:"private"`
 }
 
 func EncodeLiveEvent(event model.Event) ([]byte, error) {

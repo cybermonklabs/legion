@@ -19,11 +19,11 @@ type pastAnswerKey struct{}
 
 type PastAnswer struct {
 	http.ResponseWriter
-	Route    string
+	Route    string `json:"-" dispatch:"private"`
 	version  ApiVersion
-	Absent   []asof.AbsentField
-	Cut      asof.Cut
-	Misnamed func(route, problem string)
+	Absent   []asof.AbsentField          `json:"-" dispatch:"private"`
+	Cut      asof.Cut                    `json:"-" dispatch:"private"`
+	Misnamed func(route, problem string) `json:"-" dispatch:"private"`
 
 	mu               sync.Mutex
 	members          []string

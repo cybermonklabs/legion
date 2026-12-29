@@ -70,7 +70,7 @@ const searchRecordsWindowMax = 24 * time.Hour
 var searchRecordsWindowRefusal = apicode.Refusal{Condition: apicode.SearchRecordsWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours}
 
 type searchRecordsQuery struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 	From           *time.Time `query:"from"`
 	To             *time.Time `query:"to"`
 	After          *string    `query:"after"`

@@ -24,27 +24,27 @@ import (
 )
 
 type CheckStateHead struct {
-	Repo, Sha    string
-	Checks       []displaymodel.CheckBlock
-	PullRequests []checkStatePullRequest
-	CiMap        cichecks.Map
-	KeepExpired  bool
-	ResultStore  *store.Pool
+	Repo, Sha    string                    `json:"-" dispatch:"private"`
+	Checks       []displaymodel.CheckBlock `json:"-" dispatch:"private"`
+	PullRequests []checkStatePullRequest   `json:"-" dispatch:"private"`
+	CiMap        cichecks.Map              `json:"-" dispatch:"private"`
+	KeepExpired  bool                      `json:"-" dispatch:"private"`
+	ResultStore  *store.Pool               `json:"-" dispatch:"private"`
 }
 
 type checkStatePullRequest struct {
-	Number    int
-	Branch    string
-	IsFormer  bool
-	RowRepo   string
-	WholeRead string
+	Number    int    `json:"-" dispatch:"private"`
+	Branch    string `json:"-" dispatch:"private"`
+	IsFormer  bool   `json:"-" dispatch:"private"`
+	RowRepo   string `json:"-" dispatch:"private"`
+	WholeRead string `json:"-" dispatch:"private"`
 }
 
 type CheckStateCI struct {
-	Ci           *model.CheckCI
-	Result       *displaymodel.CheckResult
-	Fallback     bool
-	FailedJobs   cichecks.FailedRuns
+	Ci           *model.CheckCI            `json:"-" dispatch:"private"`
+	Result       *displaymodel.CheckResult `json:"-" dispatch:"private"`
+	Fallback     bool                      `json:"-" dispatch:"private"`
+	FailedJobs   cichecks.FailedRuns       `json:"-" dispatch:"private"`
 	cannotDecide cichecks.Answer
 }
 
@@ -102,10 +102,10 @@ func (g *CiGate) noteRecords(owner, repo string, numbers []int, sha string) {
 }
 
 type ciRecordRead struct {
-	Number   int
-	State    cistore.State
-	Held     bool
-	Overflow *cistore.OverflowError
+	Number   int                    `json:"-" dispatch:"private"`
+	State    cistore.State          `json:"-" dispatch:"private"`
+	Held     bool                   `json:"-" dispatch:"private"`
+	Overflow *cistore.OverflowError `json:"-" dispatch:"private"`
 }
 
 func ReadCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo string, numbers []int, sha string) ([]ciRecordRead, error) {

@@ -35,7 +35,7 @@ type unsubscribeRequest struct {
 }
 
 type unsubscribeRequestsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 const subscriptionSessionColumn = "payload ->> 'session_id'"

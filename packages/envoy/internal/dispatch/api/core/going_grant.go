@@ -51,11 +51,11 @@ func (e GoingGrantEnded) Error() string {
 }
 
 type GoingGrant struct {
-	Kind       string
-	Login      string
-	Generation *int64
-	Expires    *time.Time
-	Token      *string
+	Kind       string     `json:"-" dispatch:"private"`
+	Login      string     `json:"-" dispatch:"private"`
+	Generation *int64     `json:"-" dispatch:"private"`
+	Expires    *time.Time `json:"-" dispatch:"private"`
+	Token      *string    `json:"-" dispatch:"private"`
 }
 
 func (s *Server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (GoingGrant, bool) {

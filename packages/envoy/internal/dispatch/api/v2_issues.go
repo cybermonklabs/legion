@@ -143,13 +143,13 @@ var (
 )
 
 type issueListV2Query struct {
-	core.IssueFiltersV2
-	Project []string `query:"project"`
-	Ref     *string  `query:"ref"`
+	core.IssueFiltersV2 `dispatch:"private"`
+	Project             []string `query:"project"`
+	Ref                 *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
-	core.IssueFiltersV2
+	core.IssueFiltersV2 `dispatch:"private"`
 }
 
 type issueReadV2Query struct {
@@ -183,12 +183,12 @@ type issueReachV2 struct {
 }
 
 type patchIssueV2Input struct {
-	core.UpdateIssueInput
-	DesignGates     *[]issueDesignGateInput `json:"design_gates"`
-	IncludeChildren *bool                   `json:"include_children,omitempty"`
-	UnlinkChildren  *bool                   `json:"unlink_children,omitempty"`
-	DryRun          *bool                   `json:"dry_run,omitempty"`
-	IncludeParent   *bool                   `json:"include_parent,omitempty"`
+	core.UpdateIssueInput `dispatch:"private"`
+	DesignGates           *[]issueDesignGateInput `json:"design_gates"`
+	IncludeChildren       *bool                   `json:"include_children,omitempty"`
+	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
+	DryRun                *bool                   `json:"dry_run,omitempty"`
+	IncludeParent         *bool                   `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
@@ -240,7 +240,7 @@ func (body patchIssueV2Input) statusChangeInput() (core.StatusChangeInput, error
 }
 
 type issueCollaboratorsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type collaboratorV2 struct {
@@ -254,20 +254,20 @@ type collaboratorV2 struct {
 }
 
 type issueCollaboratorsV2 struct {
-	core.Page[collaboratorV2]
-	IssueKey       string `json:"issue_key"`
-	LegionRegistry string `json:"legion_registry" enum:"ok,unavailable"`
+	core.Page[collaboratorV2] `dispatch:"private"`
+	IssueKey                  string `json:"issue_key"`
+	LegionRegistry            string `json:"legion_registry" enum:"ok,unavailable"`
 }
 
 type issueDecisionsV2Query struct {
-	core.PageQuery
-	Include []string `query:"include,comma" enum:"open_questions"`
+	core.PageQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"open_questions"`
 }
 
 type issueDecisionsV2 struct {
-	core.Page[displaymodel.Decision]
-	Document      *string       `json:"document"`
-	OpenQuestions *[]core.AskV2 `json:"open_questions,omitempty"`
+	core.Page[displaymodel.Decision] `dispatch:"private"`
+	Document                         *string       `json:"document"`
+	OpenQuestions                    *[]core.AskV2 `json:"open_questions,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -276,8 +276,8 @@ type keepDecisionStateInput struct {
 }
 
 type issueReferencesV2Query struct {
-	core.PageQuery
-	Relation string `query:"relation" enum:"members,links,linked_from" default:"members"`
+	core.PageQuery `dispatch:"private"`
+	Relation       string `query:"relation" enum:"members,links,linked_from" default:"members"`
 }
 
 type referenceRowV2 struct {
@@ -367,8 +367,8 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links
 }
 
 type issueChecksV2Query struct {
-	core.PageQuery
-	At string `query:"at"`
+	core.PageQuery `dispatch:"private"`
+	At             string `query:"at"`
 }
 
 type checkV2 struct {
@@ -377,21 +377,21 @@ type checkV2 struct {
 }
 
 type issueChecksV2 struct {
-	core.Page[checkV2]
+	core.Page[checkV2]     `dispatch:"private"`
 	Issue                  string `json:"issue"`
 	VerificationArtifactID string `json:"verification_artifact_id"`
 }
 
 type issueSubscribersV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type issueStepsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type issueStepTasksV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type retractResultStateInput struct {

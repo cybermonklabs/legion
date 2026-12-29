@@ -15,18 +15,18 @@ import (
 type goingMutationKey struct{}
 
 type GoingRouteMutation struct {
-	Item          string
-	Fields        []string
-	Sequence      *int
+	Item          string   `json:"-" dispatch:"private"`
+	Fields        []string `json:"-" dispatch:"private"`
+	Sequence      *int     `json:"-" dispatch:"private"`
 	session       string
 	following     *bool
-	Rank          *string
-	BeforeIssue   func(context.Context, pgx.Tx) error
-	Keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	Rank          *string                                                     `json:"-" dispatch:"private"`
+	BeforeIssue   func(context.Context, pgx.Tx) error                         `json:"-" dispatch:"private"`
+	Keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error `json:"-" dispatch:"private"`
 	document      *goingDocumentBase
 	documentIssue string
-	Reject        *goingplan.Effect
-	KeptRejection func()
+	Reject        *goingplan.Effect `json:"-" dispatch:"private"`
+	KeptRejection func()            `json:"-" dispatch:"private"`
 	answerBody    json.RawMessage
 }
 

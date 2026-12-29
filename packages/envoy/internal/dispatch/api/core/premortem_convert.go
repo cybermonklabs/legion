@@ -12,13 +12,13 @@ const (
 )
 
 type PremortemRisk struct {
-	Number                            int
-	Heading, EarlyWarning, Prevention string
+	Number                            int    `json:"-" dispatch:"private"`
+	Heading, EarlyWarning, Prevention string `json:"-" dispatch:"private"`
 }
 
 type Premortem struct {
-	Verdict, WorldClass, FirstSlice string
-	Risks                           []PremortemRisk
+	Verdict, WorldClass, FirstSlice string          `json:"-" dispatch:"private"`
+	Risks                           []PremortemRisk `json:"-" dispatch:"private"`
 }
 
 func (p Premortem) LensVerdict() string {

@@ -16,7 +16,7 @@ type RunReportRecovery struct {
 }
 
 type RunReportTarget struct {
-	Issue, Run, Receipt string
+	Issue, Run, Receipt string `json:"-" dispatch:"private"`
 }
 
 func RunReportTargetOf(r *http.Request) (RunReportTarget, error) {

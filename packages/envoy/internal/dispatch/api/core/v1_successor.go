@@ -8,7 +8,7 @@ import (
 )
 
 type SuccessorValues struct {
-	Values map[string][]string
+	Values map[string][]string `json:"-" dispatch:"private"`
 }
 
 type SuccessorValuesKey struct{}
@@ -48,16 +48,16 @@ const (
 )
 
 type LinkPart struct {
-	Source  linkSource
-	Text    string
-	InQuery bool
+	Source  linkSource `json:"-" dispatch:"private"`
+	Text    string     `json:"-" dispatch:"private"`
+	InQuery bool       `json:"-" dispatch:"private"`
 }
 
 type SuccessorLink struct {
-	Path, Query []LinkPart
-	Resolves    string
-	Unfilled    string
-	None        string
+	Path, Query []LinkPart `json:"-" dispatch:"private"`
+	Resolves    string     `json:"-" dispatch:"private"`
+	Unfilled    string     `json:"-" dispatch:"private"`
+	None        string     `json:"-" dispatch:"private"`
 }
 
 func (link *SuccessorLink) Values(r *http.Request, recorded map[string][]string, status int) []string {

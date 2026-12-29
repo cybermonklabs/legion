@@ -262,6 +262,7 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 				piece.edit(start, node.End(), "")
 				return false
 			}
+			piece.preserveFieldVisibility(node)
 		case *ast.CallExpr:
 			piece.adaptArguments(node)
 		case *ast.SelectorExpr:

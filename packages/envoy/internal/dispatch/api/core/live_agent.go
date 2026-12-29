@@ -7,8 +7,8 @@ import (
 )
 
 type AgentFrameTiming struct {
-	PublishedAt int64
-	Closing     int
+	PublishedAt int64 `json:"-" dispatch:"private"`
+	Closing     int   `json:"-" dispatch:"private"`
 }
 
 const MaxEpochMillis = 1<<53 - 1

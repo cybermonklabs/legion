@@ -19,9 +19,9 @@ type LiveStreamer interface {
 }
 
 type NatsExitWait struct {
-	Ctx                    context.Context
-	Expire                 context.CancelFunc
-	AbandonedSubscriptions atomic.Int64
+	Ctx                    context.Context    `json:"-" dispatch:"private"`
+	Expire                 context.CancelFunc `json:"-" dispatch:"private"`
+	AbandonedSubscriptions atomic.Int64       `json:"-" dispatch:"private"`
 }
 
 func (exit *NatsExitWait) Arm(deadline time.Time) {
@@ -36,22 +36,22 @@ func (exit *NatsExitWait) Arm(deadline time.Time) {
 }
 
 type LiveKind struct {
-	Resumes bool
-	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *LiveError)
+	Resumes bool                                                                                                                               `json:"-" dispatch:"private"`
+	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *LiveError) `json:"-" dispatch:"private"`
 }
 
 type LiveSub struct {
-	Streamed *StreamedLiveSub
+	Streamed *StreamedLiveSub `json:"-" dispatch:"private"`
 }
 
 type StreamedLiveSub struct {
-	Running LiveSubscription
-	Stream  *LiveSubscriptionStream
+	Running LiveSubscription        `json:"-" dispatch:"private"`
+	Stream  *LiveSubscriptionStream `json:"-" dispatch:"private"`
 }
 
 type LiveSubscriptionStream struct {
-	Socket   *LiveSocket
-	Stopped  atomic.Bool
+	Socket   *LiveSocket `json:"-" dispatch:"private"`
+	Stopped  atomic.Bool `json:"-" dispatch:"private"`
 	progress EventWriteProgress
 }
 
@@ -61,8 +61,8 @@ type LiveStreamFrame struct {
 }
 
 type EventWriteProgress struct {
-	Written int64
-	Dropped []QueuedLiveEvent
+	Written int64             `json:"-" dispatch:"private"`
+	Dropped []QueuedLiveEvent `json:"-" dispatch:"private"`
 }
 
 type EventCursorBarrier chan EventWriteProgress

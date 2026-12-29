@@ -117,8 +117,8 @@ type Deps struct {
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
-	PushCanonicalOrigin string
-	PushFormerOrigins   []string
+	PushCanonicalOrigin string   `json:"-" dispatch:"private"`
+	PushFormerOrigins   []string `json:"-" dispatch:"private"`
 	// ReferenceReadGate wraps each single read a read of several records runs
 	// (GET /api/v2/reference-reads, referenceReadsMux), outside that read's mount and layers: the
 	// gate the router holds every /api/v1 path to before its mux runs (routes: gateAPIV1Member,
@@ -337,21 +337,21 @@ type Deps struct {
 	// deployment runs; a line of any other function of the package, which writes through slog
 	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
 	// own, so it runs beside the others.
-	Logger *slog.Logger
-	ChecksDeps
-	IssuesDeps
-	DeploysDeps
-	DocumentsDeps
-	SearchDeps
-	GoingDeps
-	GithubDeps
-	ArchitectureDeps
-	DeliveryDeps
-	IdentityDeps
-	AgentsDeps
-	PostsDeps
-	ProjectsDeps
-	GraphDeps
+	Logger           *slog.Logger
+	ChecksDeps       `dispatch:"private"`
+	IssuesDeps       `dispatch:"private"`
+	DeploysDeps      `dispatch:"private"`
+	DocumentsDeps    `dispatch:"private"`
+	SearchDeps       `dispatch:"private"`
+	GoingDeps        `dispatch:"private"`
+	GithubDeps       `dispatch:"private"`
+	ArchitectureDeps `dispatch:"private"`
+	DeliveryDeps     `dispatch:"private"`
+	IdentityDeps     `dispatch:"private"`
+	AgentsDeps       `dispatch:"private"`
+	PostsDeps        `dispatch:"private"`
+	ProjectsDeps     `dispatch:"private"`
+	GraphDeps        `dispatch:"private"`
 }
 
 // defaultStreamHeartbeat is how often a live socket pings its page and sends it a heartbeat frame;
@@ -363,10 +363,10 @@ const DefaultStreamHeartbeat = 15 * time.Second
 // value for each handler concern. New fields belong to the state file for their concern, so
 // independent work does not converge on this declaration.
 type Server struct {
-	Deps Deps
+	Deps Deps `json:"-" dispatch:"private"`
 	// telemetry is Deps.Telemetry, the reads of the event store's views, nil where the deployment
 	// configures none; each read takes a Scope of one project for one caller (telemetryScope).
-	Telemetry *telemetry.Reader
+	Telemetry *telemetry.Reader `json:"-" dispatch:"private"`
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket
 	// with 1012, ending every subscription it carries, and http.Server.Shutdown is not held for
@@ -376,40 +376,40 @@ type Server struct {
 	// shutdown for it (detached). Register sets it from its lifetime parameter and refuses a nil one, since nothing would
 	// ever end the work it bounds; a test passes its own t.Context(). A server a test builds
 	// directly has none unless the test sets it (directServer sets context.Background()).
-	Lifetime context.Context
+	Lifetime context.Context `json:"-" dispatch:"private"`
 	// rosters is how this process reads and refreshes the stored listener answer every process's
 	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
 	// register gives it non-zero TTLs.
-	Rosters RosterCache
+	Rosters RosterCache `json:"-" dispatch:"private"`
 	// listAnswers keeps what the comment list and the activity feed last answered, under the ETag
 	// each answers with, so a warm read of either writes bytes instead of making them again
 	// (list_answers.go). Every server register mounts has one; a server a test builds directly
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
-	ListAnswers *ListAnswerCache
-	ServerRouteState
-	ServerSearchState
-	ServerReadWorkersState
-	ServerSourceMapsState
-	ServerDeliveryState
-	ServerDeliveryCommitState
-	ServerCommentsState
-	ServerEventState
-	ServerLiveState
-	ServerWriteState
-	ServerPrioritiesState
-	ServerNoticeState
-	ServerResultsState
-	ServerQuestionsState
-	ServerAuthState
-	ServerIssueMapsState
-	ServerBroadcastState
-	ServerGitHubState
-	ServerDocumentsState
-	ServerAgentsState
-	ServerGoingState
-	ServerIssueListState
-	ServerSessionsState
+	ListAnswers               *ListAnswerCache `json:"-" dispatch:"private"`
+	ServerRouteState          `dispatch:"private"`
+	ServerSearchState         `dispatch:"private"`
+	ServerReadWorkersState    `dispatch:"private"`
+	ServerSourceMapsState     `dispatch:"private"`
+	ServerDeliveryState       `dispatch:"private"`
+	ServerDeliveryCommitState `dispatch:"private"`
+	ServerCommentsState       `dispatch:"private"`
+	ServerEventState          `dispatch:"private"`
+	ServerLiveState           `dispatch:"private"`
+	ServerWriteState          `dispatch:"private"`
+	ServerPrioritiesState     `dispatch:"private"`
+	ServerNoticeState         `dispatch:"private"`
+	ServerResultsState        `dispatch:"private"`
+	ServerQuestionsState      `dispatch:"private"`
+	ServerAuthState           `dispatch:"private"`
+	ServerIssueMapsState      `dispatch:"private"`
+	ServerBroadcastState      `dispatch:"private"`
+	ServerGitHubState         `dispatch:"private"`
+	ServerDocumentsState      `dispatch:"private"`
+	ServerAgentsState         `dispatch:"private"`
+	ServerGoingState          `dispatch:"private"`
+	ServerIssueListState      `dispatch:"private"`
+	ServerSessionsState       `dispatch:"private"`
 }
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
@@ -625,14 +625,14 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 // and the status each version answers it with, and its message. writeHandlerError writes it for
 // the version of the request it answers.
 type ApiError struct {
-	Code           apicode.Code
-	Message        string
-	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
+	Code           apicode.Code `json:"-" dispatch:"private"`
+	Message        string       `json:"-" dispatch:"private"`
+	statusOverride int          // ANSWER_NOT_KEPT uses the original answer's status.
 	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
 	// that carries none. Only a refusal that knows when the caller may come back sets it, as
 	// brokerTokenActor's 503 PROOF_STORE_UNAVAILABLE does with 1. writeHandlerError writes the
 	// header.
-	RetryAfter int
+	RetryAfter int `json:"-" dispatch:"private"`
 	// scope is the OAuth scope a missing-scope refusal names, and is empty for every other
 	// refusal. Only missingScopeError sets it; writeHandlerError writes the challenge header
 	// from it, so a refusal a handler returns as an error is the same answer refuseMissingScope

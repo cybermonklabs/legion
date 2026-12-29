@@ -196,8 +196,8 @@ func ConfiguredTaskApprovalDocuments(ctx context.Context, q store.Queryer, issue
 }
 
 type TaskApprovalBasis struct {
-	Version  int
-	Approved bool
+	Version  int  `json:"-" dispatch:"private"`
+	Approved bool `json:"-" dispatch:"private"`
 }
 
 func ReadTaskApprovalBasis(ctx context.Context, q store.Queryer, artifact string) (TaskApprovalBasis, error) {
@@ -253,7 +253,7 @@ func TaskApprovalReviewChanged(ctx context.Context, tx pgx.Tx, artifact string, 
 }
 
 type TaskApprovalReadinessChange struct {
-	Standing bool
+	Standing bool `json:"-" dispatch:"private"`
 	version  int
 	approved bool
 }

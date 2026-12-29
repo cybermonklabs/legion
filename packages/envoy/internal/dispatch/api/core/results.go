@@ -62,9 +62,9 @@ type CheckResultInput struct {
 }
 
 type ResultWrite struct {
-	CheckResultInput
-	CarriedFrom *string
-	Reason      string
+	CheckResultInput `dispatch:"private"`
+	CarriedFrom      *string
+	Reason           string
 }
 
 type IssueCheckResults struct {
@@ -74,9 +74,9 @@ type IssueCheckResults struct {
 }
 
 type ResultsView struct {
-	Standing      bool
-	Check         string
-	NoComparisons bool
+	Standing      bool   `json:"-" dispatch:"private"`
+	Check         string `json:"-" dispatch:"private"`
+	NoComparisons bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *DisplayTreeReader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {

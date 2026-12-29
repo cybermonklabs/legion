@@ -52,9 +52,9 @@ type UpdateIssueInput struct {
 	Parent         json.RawMessage       `json:"parent"`
 	Needs          json.RawMessage       `json:"needs"`
 	BlockedBy      json.RawMessage       `json:"blocked_by"`
-	Waits          IssueWaitsInput
-	NeedsAdd       *[]string `json:"needs_add"`
-	NeedsRemove    *[]string `json:"needs_remove"`
+	Waits          IssueWaitsInput       `json:"-" dispatch:"private"`
+	NeedsAdd       *[]string             `json:"needs_add"`
+	NeedsRemove    *[]string             `json:"needs_remove"`
 	// may change at most one relation (refuseAdvancesRevision).
 	Advances         *[]string       `json:"advances"`
 	AdvancesRevision *int64          `json:"advances_revision"`
@@ -81,34 +81,34 @@ type IssueAdmissionRecovery struct {
 }
 
 type IssueWriteCall struct {
-	Writer         IssueWriter
-	Key            string
-	Fields         UpdateIssueInput
-	Gates          []IssueDesignGate
-	CloseRead      *CloseCheckRead
+	Writer         IssueWriter       `json:"-" dispatch:"private"`
+	Key            string            `json:"-" dispatch:"private"`
+	Fields         UpdateIssueInput  `json:"-" dispatch:"private"`
+	Gates          []IssueDesignGate `json:"-" dispatch:"private"`
+	CloseRead      *CloseCheckRead   `json:"-" dispatch:"private"`
 	closeRetry     *closeLockRetry
-	Outliving      context.Context
-	AdviceRoute    string
-	Comment        *IssueComment
-	Step           *IssueWriteCallStep
+	Outliving      context.Context     `json:"-" dispatch:"private"`
+	AdviceRoute    string              `json:"-" dispatch:"private"`
+	Comment        *IssueComment       `json:"-" dispatch:"private"`
+	Step           *IssueWriteCallStep `json:"-" dispatch:"private"`
 	outageEnd      *outageEndWrite
-	Close          *issueCloseRequest
-	WriteID        string
+	Close          *issueCloseRequest `json:"-" dispatch:"private"`
+	WriteID        string             `json:"-" dispatch:"private"`
 	rankVisibility []byte
 }
 
 type IssueWriteCallStep struct {
-	Named       string
-	Fence       *IssueWriteFence
-	Claim       *RequestKeyClaim
-	Leaves      func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error)
-	Moved       func(before model.Issue) StatusChangeMove
-	SweepsLater bool
+	Named       string                                                                 `json:"-" dispatch:"private"`
+	Fence       *IssueWriteFence                                                       `json:"-" dispatch:"private"`
+	Claim       *RequestKeyClaim                                                       `json:"-" dispatch:"private"`
+	Leaves      func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) `json:"-" dispatch:"private"`
+	Moved       func(before model.Issue) StatusChangeMove                              `json:"-" dispatch:"private"`
+	SweepsLater bool                                                                   `json:"-" dispatch:"private"`
 }
 
 type IssueWriteFence struct {
 	sequence int64
-	Own      map[int64]bool
+	Own      map[int64]bool `json:"-" dispatch:"private"`
 }
 
 // refuseForeignEvents is the fence of one step, which holds the named issue's owner lock: 409
@@ -134,18 +134,18 @@ func ErrIssueChanged() error {
 }
 
 type IssueWriteResult struct {
-	Issue           model.Issue
-	Advice          *WriteAdvice
-	PreviousLastSeq int
-	Wrote           bool
+	Issue           model.Issue  `json:"-" dispatch:"private"`
+	Advice          *WriteAdvice `json:"-" dispatch:"private"`
+	PreviousLastSeq int          `json:"-" dispatch:"private"`
+	Wrote           bool         `json:"-" dispatch:"private"`
 	appended        []*model.Event
-	NamedEvents     []int64
-	Closed          bool
-	Withdrawn       []model.Ask
-	Moved           *StatusChangeMove
-	NeedsChange     *issueNeedsChange
-	ReopenedAbove   reopenedIssues
-	AdmissionReply  json.RawMessage
+	NamedEvents     []int64           `json:"-" dispatch:"private"`
+	Closed          bool              `json:"-" dispatch:"private"`
+	Withdrawn       []model.Ask       `json:"-" dispatch:"private"`
+	Moved           *StatusChangeMove `json:"-" dispatch:"private"`
+	NeedsChange     *issueNeedsChange `json:"-" dispatch:"private"`
+	ReopenedAbove   reopenedIssues    `json:"-" dispatch:"private"`
+	AdmissionReply  json.RawMessage   `json:"-" dispatch:"private"`
 }
 
 // parkPlansStop answers whether a status write to status, from the status prior its issue stood in

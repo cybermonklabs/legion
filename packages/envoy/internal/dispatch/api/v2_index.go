@@ -10,12 +10,12 @@ import (
 )
 
 type routeIndexV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type routeIndexV2 struct {
-	Docs string `json:"docs"`
-	core.Page[core.RouteIndexV2Entry]
+	Docs                              string `json:"docs"`
+	core.Page[core.RouteIndexV2Entry] `dispatch:"private"`
 }
 
 func routeIndexV2Entries(routes []core.ApiRoute) []core.RouteIndexV2Entry {

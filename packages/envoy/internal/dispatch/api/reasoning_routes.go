@@ -342,15 +342,15 @@ type riskInput struct {
 }
 
 type riskWritten struct {
-	Address string `json:"address"`
-	ID      string `json:"id"`
-	Lens    string `json:"lens"`
-	core.RiskTexts
-	PreventedBy []string              `json:"prevented_by"`
-	Author      *core.ReasoningAuthor `json:"author"`
-	CreatedAt   time.Time             `json:"created_at"`
-	State       string                `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility  string                `json:"visibility" enum:"project,author"`
+	Address        string `json:"address"`
+	ID             string `json:"id"`
+	Lens           string `json:"lens"`
+	core.RiskTexts `dispatch:"private"`
+	PreventedBy    []string              `json:"prevented_by"`
+	Author         *core.ReasoningAuthor `json:"author"`
+	CreatedAt      time.Time             `json:"created_at"`
+	State          string                `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility     string                `json:"visibility" enum:"project,author"`
 }
 
 func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {

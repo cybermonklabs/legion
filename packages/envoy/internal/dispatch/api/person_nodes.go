@@ -37,9 +37,9 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 type personNodesV2Query struct {
-	core.PageQuery
-	Person  *string  `query:"person"`
-	Project []string `query:"project"`
+	core.PageQuery `dispatch:"private"`
+	Person         *string  `query:"person"`
+	Project        []string `query:"project"`
 }
 
 func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {

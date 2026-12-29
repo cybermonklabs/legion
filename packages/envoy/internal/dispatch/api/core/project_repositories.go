@@ -33,7 +33,7 @@ const (
 type serviceSubjectList struct {
 	entries       []ServiceSubject
 	stores        PrivacyStores
-	HeldWhenEmpty bool
+	HeldWhenEmpty bool `json:"-" dispatch:"private"`
 }
 
 type serviceSubjectLists [serviceListCount]serviceSubjectList

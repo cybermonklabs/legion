@@ -461,7 +461,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 	for index := range typ.NumField() {
 		field := typ.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !field.IsExported() || name == "-" {
+		if !core.PublicWireField(field) || name == "-" {
 			continue
 		}
 		if name == "" {

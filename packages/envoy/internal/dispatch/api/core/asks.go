@@ -472,7 +472,7 @@ type OpenAskOwner struct {
 }
 
 type IssueAskRow struct {
-	ShapedAsk
+	ShapedAsk `dispatch:"private"`
 	LastReply *model.AskLastReply `json:"last_reply"`
 	Thread    *AskThread          `json:"thread,omitempty"`
 }

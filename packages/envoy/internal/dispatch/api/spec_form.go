@@ -43,17 +43,17 @@ func parseSpecRoots(raw string) ([]string, error) {
 }
 
 type specFormRead struct {
-	ArtifactID    string                 `json:"artifact_id"`
-	Name          string                 `json:"name"`
-	Version       int                    `json:"version"`
-	InScope       bool                   `json:"in_scope"`
-	Scope         string                 `json:"scope"`
-	Plays         string                 `json:"plays"`
-	Root          *string                `json:"root"`
-	Texts         map[specform.Kind]int  `json:"texts"`
-	Findings      []core.SpecFormFinding `json:"findings"`
-	FindingsTotal int                    `json:"findings_total"`
-	FindingLines  []string               `json:"finding_lines"`
-	core.SpecFormList
-	RefusesApproval bool `json:"refuses_approval"`
+	ArtifactID        string                 `json:"artifact_id"`
+	Name              string                 `json:"name"`
+	Version           int                    `json:"version"`
+	InScope           bool                   `json:"in_scope"`
+	Scope             string                 `json:"scope"`
+	Plays             string                 `json:"plays"`
+	Root              *string                `json:"root"`
+	Texts             map[specform.Kind]int  `json:"texts"`
+	Findings          []core.SpecFormFinding `json:"findings"`
+	FindingsTotal     int                    `json:"findings_total"`
+	FindingLines      []string               `json:"finding_lines"`
+	core.SpecFormList `dispatch:"private"`
+	RefusesApproval   bool `json:"refuses_approval"`
 }

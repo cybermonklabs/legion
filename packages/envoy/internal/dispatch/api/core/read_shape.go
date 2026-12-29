@@ -11,11 +11,11 @@ import (
 )
 
 type ReadShape struct {
-	Members []ReadShapeMember
+	Members []ReadShapeMember `json:"-" dispatch:"private"`
 }
 
 type ReadShapeMember struct {
-	Name, Value string
+	Name, Value string `json:"-" dispatch:"private"`
 }
 
 func (shape *ReadShape) List(name string, values []string) {

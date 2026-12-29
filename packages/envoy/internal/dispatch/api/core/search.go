@@ -775,7 +775,7 @@ func SearchStatementEnded(err error) bool {
 var ErrSearchTimedOut = errors.New("the search statement ran past its statement_timeout")
 
 type EndedSearchStatement struct {
-	Bound time.Duration
+	Bound time.Duration `json:"-" dispatch:"private"`
 	err   error
 }
 

@@ -142,8 +142,8 @@ func ScanOpenApprovalRequest(row pgx.Row) (string, OpenApprovalRequest, error) {
 }
 
 type ApprovalFacts struct {
-	Reviews  map[string]model.ArtifactReview
-	Requests map[string]OpenApprovalRequest
+	Reviews  map[string]model.ArtifactReview `json:"-" dispatch:"private"`
+	Requests map[string]OpenApprovalRequest  `json:"-" dispatch:"private"`
 }
 
 func applyApprovals(id string, latest int, retired bool, facts ApprovalFacts) *model.ArtifactApproval {

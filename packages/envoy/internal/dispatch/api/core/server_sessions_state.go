@@ -1,5 +1,5 @@
 package core
 
 type ServerSessionsState struct {
-	SessionRecords sessionRecords
+	SessionRecords sessionRecords `json:"-" dispatch:"private"`
 }

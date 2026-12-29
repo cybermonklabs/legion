@@ -199,8 +199,8 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 }
 
 type RecipientJSON struct {
-	Body       json.RawMessage
-	Recipients *model.WriteRecipients
+	Body       json.RawMessage        `json:"-" dispatch:"private"`
+	Recipients *model.WriteRecipients `json:"-" dispatch:"private"`
 }
 
 func (answer RecipientJSON) MarshalJSON() ([]byte, error) {

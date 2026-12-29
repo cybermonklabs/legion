@@ -14,9 +14,9 @@ import (
 var ErrDecisionModelUnreachable = errors.New("the decision model cannot be reached")
 
 type Decider struct {
-	ModelForAPI  agentloop.Model
-	RecordForAPI going.Record
-	Timeout      time.Duration
+	ModelForAPI  agentloop.Model `json:"-" dispatch:"private"`
+	RecordForAPI going.Record    `json:"-" dispatch:"private"`
+	Timeout      time.Duration   `json:"-" dispatch:"private"`
 }
 
 func (d *Decider) Model() string {

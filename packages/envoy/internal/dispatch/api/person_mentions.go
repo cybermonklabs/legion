@@ -5,6 +5,6 @@ import (
 )
 
 type issueMessageResponse struct {
-	core.ShapedMessage
-	People []string `json:"people,omitempty"`
+	core.ShapedMessage `dispatch:"private"`
+	People             []string `json:"people,omitempty"`
 }

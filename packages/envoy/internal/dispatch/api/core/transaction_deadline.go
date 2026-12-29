@@ -45,7 +45,7 @@ type Committer interface {
 }
 
 type CommitPastBoundError struct {
-	Err error
+	Err error `json:"-" dispatch:"private"`
 }
 
 func (e *CommitPastBoundError) Error() string {
@@ -55,7 +55,7 @@ func (e *CommitPastBoundError) Error() string {
 func (e *CommitPastBoundError) Unwrap() error { return e.Err }
 
 type CommitUnknownError struct {
-	Err error
+	Err error `json:"-" dispatch:"private"`
 }
 
 func (e *CommitUnknownError) Error() string {

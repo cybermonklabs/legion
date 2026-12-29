@@ -71,9 +71,9 @@ type commentReadV2Query struct {
 }
 
 type commentReadV2 struct {
-	core.ShapedComment
-	Replies []core.ShapedComment     `json:"replies"`
-	Blocks  *displaymodel.ItemBlocks `json:"blocks,omitempty"`
+	core.ShapedComment `dispatch:"private"`
+	Replies            []core.ShapedComment     `json:"replies"`
+	Blocks             *displaymodel.ItemBlocks `json:"blocks,omitempty"`
 }
 
 type commentStateInput struct {
@@ -87,8 +87,8 @@ type resolveCommentStateInput struct {
 }
 
 type issueCommentsV2Query struct {
-	core.PageQuery
-	Artifact string `query:"artifact"`
+	core.PageQuery `dispatch:"private"`
+	Artifact       string `query:"artifact"`
 }
 
 type messageReadV2Query struct {
@@ -96,8 +96,8 @@ type messageReadV2Query struct {
 }
 
 type messageThreadV2 struct {
-	core.ShapedMessage
-	Replies []core.ShapedMessage `json:"replies"`
+	core.ShapedMessage `dispatch:"private"`
+	Replies            []core.ShapedMessage `json:"replies"`
 }
 
 func messageThreadOf(read messageRead) messageThreadV2 {
@@ -110,9 +110,9 @@ type messageReadV2 struct {
 }
 
 type postCorrectionsV2Query struct {
-	core.PageQuery
-	After  *string `query:"after"`
-	Before *string `query:"before"`
+	core.PageQuery `dispatch:"private"`
+	After          *string `query:"after"`
+	Before         *string `query:"before"`
 }
 
 type postCorrectionV2 struct {
@@ -121,9 +121,9 @@ type postCorrectionV2 struct {
 }
 
 type postCorrectionsV2 struct {
-	DeletedAt *time.Time   `json:"deleted_at"`
-	DeletedBy *model.Actor `json:"deleted_by"`
-	core.Page[postCorrectionV2]
+	DeletedAt                   *time.Time   `json:"deleted_at"`
+	DeletedBy                   *model.Actor `json:"deleted_by"`
+	core.Page[postCorrectionV2] `dispatch:"private"`
 }
 
 type acceptDeliveryStateInput struct {
@@ -137,12 +137,12 @@ type messageRepliesV2Query struct {
 }
 
 type issueMessagesV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type agentMessagesV2Query struct {
-	core.PageQuery
-	Unread bool `query:"unread"`
+	core.PageQuery `dispatch:"private"`
+	Unread         bool `query:"unread"`
 }
 
 type agentMessageV2 struct {
@@ -152,7 +152,7 @@ type agentMessageV2 struct {
 }
 
 type broadcastsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type createBroadcastV2Input struct {
@@ -162,10 +162,10 @@ type createBroadcastV2Input struct {
 }
 
 type issueHandoffsV2Query struct {
-	core.PageQuery
-	Phase   string         `query:"phase"`
-	Include []string       `query:"include,comma" enum:"body" renders:"body"`
-	Sort    core.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
+	core.PageQuery `dispatch:"private"`
+	Phase          string         `query:"phase"`
+	Include        []string       `query:"include,comma" enum:"body" renders:"body"`
+	Sort           core.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
 }
 
 type handoffV2 struct {

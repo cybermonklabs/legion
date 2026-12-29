@@ -34,13 +34,13 @@ const (
 const ActRead specform.Act = "read"
 
 type SpecForm struct {
-	Roots   []string
-	Origins text.Origins
+	Roots   []string     `json:"-" dispatch:"private"`
+	Origins text.Origins `json:"-" dispatch:"private"`
 }
 
 type specScope struct {
-	Scope string
-	Root  *string
+	Scope string  `json:"-" dispatch:"private"`
+	Root  *string `json:"-" dispatch:"private"`
 }
 
 func (s specScope) InScope() bool {
@@ -122,14 +122,14 @@ type specFormDocument struct {
 	artifact model.Artifact
 	version  int
 	specScope
-	Texts      map[specform.Kind]int
-	Findings   []SpecFormFinding
-	List       SpecFormList
+	Texts      map[specform.Kind]int `json:"-" dispatch:"private"`
+	Findings   []SpecFormFinding     `json:"-" dispatch:"private"`
+	List       SpecFormList          `json:"-" dispatch:"private"`
 	unreadable *SpecFormFinding
 }
 
 type specFormResult struct {
-	Documents []specFormDocument
+	Documents []specFormDocument `json:"-" dispatch:"private"`
 }
 
 func (r specFormResult) refusing() []SpecFormFinding {

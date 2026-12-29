@@ -52,8 +52,8 @@ type goingRosterClaim struct {
 }
 
 type goingRosterRow struct {
-	AgentResponse
-	Claims []goingRosterClaim `json:"claims,omitempty"`
+	AgentResponse `dispatch:"private"`
+	Claims        []goingRosterClaim `json:"claims,omitempty"`
 }
 
 type goingRoster struct {

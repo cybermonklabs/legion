@@ -66,7 +66,7 @@ type artifactUploadInput struct {
 	deleteCount  *int64
 	contentType  string
 	summary      string
-	Supplied     *model.Actor
+	Supplied     *model.Actor `json:"-" dispatch:"private"`
 	blank        bool
 	file         bool
 	filePicker   bool
@@ -1344,9 +1344,9 @@ func (s *Server) GetArtifactVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 type ArtifactVersionOptions struct {
-	Download       bool
-	Blocks         bool
-	TaskIdentities bool
+	Download       bool `json:"-" dispatch:"private"`
+	Blocks         bool `json:"-" dispatch:"private"`
+	TaskIdentities bool `json:"-" dispatch:"private"`
 }
 
 type savedPlanOpening struct {
@@ -1869,7 +1869,9 @@ type EditArtifactInput struct {
 	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the batch was made at; absent is 0. A batch made at another count is refused 409 and stores nothing."`
 }
 
-type JsonMember struct{ Null bool }
+type JsonMember struct {
+	Null bool `json:"-" dispatch:"private"`
+}
 
 func (m *JsonMember) UnmarshalJSON(data []byte) error {
 	m.Null = string(data) == "null"
@@ -2304,10 +2306,10 @@ func LoadArtifactDetails(ctx context.Context, q Queryer, artifacts []*model.Arti
 }
 
 type ArtifactHead struct {
-	Number    *int
-	WrittenAt *time.Time
-	Size      *int
-	Count     int
+	Number    *int       `json:"-" dispatch:"private"`
+	WrittenAt *time.Time `json:"-" dispatch:"private"`
+	Size      *int       `json:"-" dispatch:"private"`
+	Count     int        `json:"-" dispatch:"private"`
 }
 
 func (head ArtifactHead) newest() int {

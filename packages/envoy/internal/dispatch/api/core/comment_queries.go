@@ -102,10 +102,10 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 
 type CommentListBasis struct {
 	commentListStamp
-	LastSeq   int64
-	CreatedAt time.Time
-	OwnerHeld bool
-	Sight     string
+	LastSeq   int64     `json:"-" dispatch:"private"`
+	CreatedAt time.Time `json:"-" dispatch:"private"`
+	OwnerHeld bool      `json:"-" dispatch:"private"`
+	Sight     string    `json:"-" dispatch:"private"`
 }
 
 func (b CommentListBasis) Keeps() bool {
@@ -524,8 +524,8 @@ var scopedCommentSideTablesQuery = `
 `
 
 type CommentSideRows struct {
-	Mentions   []model.Mention
-	Deliveries []model.CommentDelivery
+	Mentions   []model.Mention         `json:"-" dispatch:"private"`
+	Deliveries []model.CommentDelivery `json:"-" dispatch:"private"`
 	scopes     commentScopes
 }
 

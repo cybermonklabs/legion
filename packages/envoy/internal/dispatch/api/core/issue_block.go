@@ -7,12 +7,12 @@ import (
 const IssueRunPart = 4000
 
 type IssueFactRows struct {
-	Places        []int32
-	First, Second []string
-	Optional      []*string
-	Ids           []pgtype.UUID
-	Number        []int64
-	Holds, Also   []bool
+	Places        []int32       `json:"-" dispatch:"private"`
+	First, Second []string      `json:"-" dispatch:"private"`
+	Optional      []*string     `json:"-" dispatch:"private"`
+	Ids           []pgtype.UUID `json:"-" dispatch:"private"`
+	Number        []int64       `json:"-" dispatch:"private"`
+	Holds, Also   []bool        `json:"-" dispatch:"private"`
 
 	starts, rows []int32
 }

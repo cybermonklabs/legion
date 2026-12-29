@@ -35,7 +35,7 @@ type DeliverySubscription struct {
 	Resume      *DeliveryLiveResume
 	Visible     []string
 	Caller      model.Actor
-	ReaderEpoch <-chan struct{}
+	ReaderEpoch <-chan struct{} `json:"-" dispatch:"private"`
 }
 
 func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscription) bool {
@@ -157,10 +157,10 @@ const deliveryFreshnessChannel = "delivery_freshness"
 const deliveryHubFeedBuffer = 1024
 
 type DeliveryHub struct {
-	Server                  *Server
-	Clock                   HubClock
-	Lifetime                context.Context
-	Dial                    func(ctx context.Context) (*pgx.Conn, error)
+	Server                  *Server                                      `json:"-" dispatch:"private"`
+	Clock                   HubClock                                     `json:"-" dispatch:"private"`
+	Lifetime                context.Context                              `json:"-" dispatch:"private"`
+	Dial                    func(ctx context.Context) (*pgx.Conn, error) `json:"-" dispatch:"private"`
 	listenIdle, pingTimeout time.Duration
 	backoff                 func(attempt int) time.Duration
 	observe                 func(deliveryHubNote)

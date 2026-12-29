@@ -67,7 +67,7 @@ var (
 )
 
 type runReportWrite struct {
-	core.RunReportTarget
+	core.RunReportTarget      `dispatch:"private"`
 	request                   *http.Request
 	tx                        pgx.Tx
 	writer                    core.IssueWriter

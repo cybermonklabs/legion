@@ -62,7 +62,7 @@ type defineInput struct {
 }
 
 type myDefinitionsQuery struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type definitionAnswerRead struct {

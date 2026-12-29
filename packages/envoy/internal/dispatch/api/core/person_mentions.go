@@ -15,8 +15,8 @@ import (
 )
 
 type AskMentionResponse struct {
-	ShapedAsk
-	People []string `json:"people,omitempty"`
+	ShapedAsk `dispatch:"private"`
+	People    []string `json:"people,omitempty"`
 }
 
 func bodyPersonMentions(body string, origins text.Origins) []string {

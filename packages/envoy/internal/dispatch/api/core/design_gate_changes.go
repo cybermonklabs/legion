@@ -12,7 +12,7 @@ import (
 )
 
 type designGateRecord struct {
-	Gates       []IssueDesignGate
+	Gates       []IssueDesignGate `json:"-" dispatch:"private"`
 	open        *bool
 	openPresent bool
 }

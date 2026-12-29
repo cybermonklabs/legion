@@ -44,7 +44,7 @@ const graphNodeText = -1
 
 type graphFootnotes struct {
 	node, pin BlockTreeSource
-	Excerpts  map[int]BlockTreeSource
+	Excerpts  map[int]BlockTreeSource `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {

@@ -85,10 +85,10 @@ func ScanAskFollower(row pgx.Row) (string, model.AskFollower, error) {
 }
 
 type AskThreadParts struct {
-	Replies   []model.Comment
-	Edits     []model.AskEdit
-	Followers []model.AskFollower
-	Reach     AskReach
+	Replies   []model.Comment     `json:"-" dispatch:"private"`
+	Edits     []model.AskEdit     `json:"-" dispatch:"private"`
+	Followers []model.AskFollower `json:"-" dispatch:"private"`
+	Reach     AskReach            `json:"-" dispatch:"private"`
 }
 
 func shapeAskThread(parts AskThreadParts, reader *DisplayTreeReader) AskThread {
@@ -102,14 +102,14 @@ func shapeAskThread(parts AskThreadParts, reader *DisplayTreeReader) AskThread {
 }
 
 type ListedAskThreadRows struct {
-	IncludeAnswers bool
+	IncludeAnswers bool `json:"-" dispatch:"private"`
 	replies        []model.Comment
 	spans          map[string][2]int
 	edits          map[string][]model.AskEdit
 	followers      map[string][]model.AskFollower
 	reaches        map[string]AskReach
 	answers        map[string][]model.AskAnswer
-	Routes         *askRoutes
+	Routes         *askRoutes `json:"-" dispatch:"private"`
 }
 
 func queueListedAskThreads(ctx context.Context, b *pgx.Batch, ids []string, thread *ListedAskThreadRows) {

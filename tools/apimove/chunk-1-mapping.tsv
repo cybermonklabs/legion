@@ -7269,6 +7269,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	item_blocks.go	itemBlockRowsQueri
 github.com/sjawhar/envoy/internal/dispatch/api	item_blocks.go	readItemBlockRows	github.com/sjawhar/envoy/internal/dispatch/api		readItemBlockRows	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	json_members.go	declaredMembers	github.com/sjawhar/envoy/internal/dispatch/api/core		declaredMembers	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	json_members.go	membersDeclaredBy	github.com/sjawhar/envoy/internal/dispatch/api/core		MembersDeclaredBy	func
+github.com/sjawhar/envoy/internal/dispatch/api	json_members.go	publicWireField	github.com/sjawhar/envoy/internal/dispatch/api/core		PublicWireField	func
 github.com/sjawhar/envoy/internal/dispatch/api	json_members.go	collectDeclaredMembers	github.com/sjawhar/envoy/internal/dispatch/api/core		collectDeclaredMembers	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	json_members.go	undeclaredMembers	github.com/sjawhar/envoy/internal/dispatch/api/core		UndeclaredMembers	func
 github.com/sjawhar/envoy/internal/dispatch/api	json_members.go	logUndeclaredMembers	github.com/sjawhar/envoy/internal/dispatch/api/core		LogUndeclaredMembers	func

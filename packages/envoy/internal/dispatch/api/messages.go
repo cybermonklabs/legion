@@ -33,8 +33,8 @@ type messageRead struct {
 }
 
 type agentConversationMessage struct {
-	core.ShapedMessage
-	SendRequestKey *string `json:"send_request_key,omitempty" description:"The request key of a direct Send, returned only to its author acting as themselves."`
+	core.ShapedMessage `dispatch:"private"`
+	SendRequestKey     *string `json:"send_request_key,omitempty" description:"The request key of a direct Send, returned only to its author acting as themselves."`
 }
 
 type agentConversationRead struct {

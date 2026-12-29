@@ -28,8 +28,8 @@ func ParseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo
 }
 
 type repoScan struct {
-	Own, Resolved *string
-	TooDeep       bool
+	Own, Resolved *string `json:"-" dispatch:"private"`
+	TooDeep       bool    `json:"-" dispatch:"private"`
 }
 
 func (r *repoScan) targets() []any { return []any{&r.Own, &r.Resolved, &r.TooDeep} }

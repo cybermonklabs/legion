@@ -66,8 +66,8 @@ func askReplyTurn(actor model.Actor, requested *string) string {
 }
 
 type CommentParties struct {
-	Targets    []string
-	People     []string
+	Targets    []string `json:"-" dispatch:"private"`
+	People     []string `json:"-" dispatch:"private"`
 	explicit   []string
 	bodyPeople []string
 	named      bool
@@ -403,9 +403,9 @@ type commentRoute struct {
 }
 
 type CommentResolution struct {
-	Mentions      []model.Mention
+	Mentions      []model.Mention `json:"-" dispatch:"private"`
 	route         commentRoute
-	DecidesRoutes bool
+	DecidesRoutes bool `json:"-" dispatch:"private"`
 }
 
 func (resolved CommentResolution) routeSuppression() (suppressed bool, suppressedRoute string, suppressedSessionID *string) {
@@ -422,9 +422,9 @@ func (resolved CommentResolution) routeSuppression() (suppressed bool, suppresse
 }
 
 type commentWrite struct {
-	tx     pgx.Tx
-	status *string
-	CommentResolution
+	tx                pgx.Tx
+	status            *string
+	CommentResolution `dispatch:"private"`
 }
 
 func (s *Server) resolveCommentDeliveries(
@@ -585,11 +585,11 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 }
 
 type ValidatedComment struct {
-	Input      CommentInput
-	Actor      model.Actor
-	Visibility string
-	Delivery   string
-	Parties    CommentParties
+	Input      CommentInput   `json:"-" dispatch:"private"`
+	Actor      model.Actor    `json:"-" dispatch:"private"`
+	Visibility string         `json:"-" dispatch:"private"`
+	Delivery   string         `json:"-" dispatch:"private"`
+	Parties    CommentParties `json:"-" dispatch:"private"`
 }
 
 func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owner, validated ValidatedComment) {
@@ -911,8 +911,8 @@ func joinedThreadBy(ctx context.Context, q Queryer, actor model.Actor, target Co
 }
 
 type IssueComment struct {
-	Author model.Actor
-	Words  func(before model.Issue) string
+	Author model.Actor                     `json:"-" dispatch:"private"`
+	Words  func(before model.Issue) string `json:"-" dispatch:"private"`
 }
 
 func (s *Server) QueueIssueComment(
@@ -1080,8 +1080,8 @@ func (s *Server) QueueCommentCreated(
 }
 
 type CommentStoreWrite struct {
-	Written     graphstore.Uncaused
-	Unprojected bool
+	Written     graphstore.Uncaused `json:"-" dispatch:"private"`
+	Unprojected bool                `json:"-" dispatch:"private"`
 }
 
 func CommentStored(

@@ -7,9 +7,9 @@ import (
 )
 
 type ServerEventState struct {
-	HorizonOnce     sync.Once
-	EventHorizon    *events.Horizon
-	HorizonObserver sync.WaitGroup
-	BootMark        chan struct{}
-	EventMarks      eventMarks
+	HorizonOnce     sync.Once       `json:"-" dispatch:"private"`
+	EventHorizon    *events.Horizon `json:"-" dispatch:"private"`
+	HorizonObserver sync.WaitGroup  `json:"-" dispatch:"private"`
+	BootMark        chan struct{}   `json:"-" dispatch:"private"`
+	EventMarks      eventMarks      `json:"-" dispatch:"private"`
 }

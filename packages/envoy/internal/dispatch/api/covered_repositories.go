@@ -10,7 +10,7 @@ import (
 )
 
 type coveredRepositoriesQuery struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type coveredRepository struct {

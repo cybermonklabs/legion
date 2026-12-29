@@ -24,7 +24,7 @@ type ThreadPage struct {
 	limit  int
 	before *threadPosition
 	author string
-	Person string
+	Person string `json:"-" dispatch:"private"`
 }
 
 type threadPosition struct {
@@ -124,9 +124,9 @@ func (p ThreadPage) commentArgs(key, artifact string) []any {
 }
 
 type selectedThreads struct {
-	Positions []threadPosition
-	Before    *string
-	Remaining int
+	Positions []threadPosition `json:"-" dispatch:"private"`
+	Before    *string          `json:"-" dispatch:"private"`
+	Remaining int              `json:"-" dispatch:"private"`
 }
 
 func (s selectedThreads) Ids() []string {
@@ -170,7 +170,7 @@ func ThreadAuthorMatches(actor string) string {
 }
 
 type commentThreadRow struct {
-	CommentRead
+	CommentRead    `dispatch:"private"`
 	LastActivityAt string `json:"last_activity_at"`
 }
 

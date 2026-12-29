@@ -40,10 +40,10 @@ type GoingRoute struct {
 	Method  string `json:"method"`
 	Pattern string `json:"pattern"`
 
-	Path         map[string]string
-	WhenArgument string
-	WhenValue    any
-	Body         map[string]any
+	Path         map[string]string `json:"-" dispatch:"private"`
+	WhenArgument string            `json:"-" dispatch:"private"`
+	WhenValue    any               `json:"-" dispatch:"private"`
+	Body         map[string]any    `json:"-" dispatch:"private"`
 }
 
 // GoingAction is one action an agent may propose: a dispatch tool that writes, with the
@@ -60,10 +60,10 @@ type GoingAction struct {
 // GoingCatalogue is every action an agent may propose, read whole, at the rows of one version of
 // the API.
 type GoingCatalogue struct {
-	ActionsForAPI []GoingAction
-	ByAction      map[string]int
-	Version       ApiVersion
-	ActionsV2     []GoingActionV2
+	ActionsForAPI []GoingAction   `json:"-" dispatch:"private"`
+	ByAction      map[string]int  `json:"-" dispatch:"private"`
+	Version       ApiVersion      `json:"-" dispatch:"private"`
+	ActionsV2     []GoingActionV2 `json:"-" dispatch:"private"`
 }
 
 // Actions is the catalogue in the order the tool specs state the tools.

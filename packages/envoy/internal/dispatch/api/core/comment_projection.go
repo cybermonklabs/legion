@@ -61,10 +61,10 @@ type CommentEventThread struct {
 }
 
 type CommentWriteResponse struct {
-	ShapedComment
-	AskWaitingOn string   `json:"ask_waiting_on,omitempty"`
-	People       []string `json:"people,omitempty"`
-	JoinedThread string   `json:"joined_thread,omitempty" description:"The first comment of a thread this write made the calling session follow, so a person's later replies there reach it: the new comment where it starts a thread, else the thread's first comment where the session had neither written in it nor followed it, or had left it since. Absent otherwise, on a reply to an ask, on the answer to a mention's delivery and for a person's write."`
+	ShapedComment `dispatch:"private"`
+	AskWaitingOn  string   `json:"ask_waiting_on,omitempty"`
+	People        []string `json:"people,omitempty"`
+	JoinedThread  string   `json:"joined_thread,omitempty" description:"The first comment of a thread this write made the calling session follow, so a person's later replies there reach it: the new comment where it starts a thread, else the thread's first comment where the session had neither written in it nor followed it, or had left it since. Absent otherwise, on a reply to an ask, on the answer to a mention's delivery and for a person's write."`
 }
 
 func (s *Server) CommentEventPayload(ctx context.Context, q Queryer, comment *model.Comment, artifactName string, thread CommentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {

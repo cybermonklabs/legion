@@ -40,6 +40,6 @@ func WarnOfALoneCR(r *http.Request, field string, values ...string) {
 }
 
 type LoneCRWarner struct {
-	Callers *auth.CallerLog
-	Clock   clock.Clock
+	Callers *auth.CallerLog `json:"-" dispatch:"private"`
+	Clock   clock.Clock     `json:"-" dispatch:"private"`
 }

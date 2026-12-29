@@ -25,7 +25,7 @@ type LegionIssueResponse struct {
 	State                      *legionIssueState `json:"state"`
 	Read                       *legionIssueRead  `json:"read"`
 	RunsRevision               int64             `json:"runs_revision"`
-	StartWait, StartHoldReason string
+	StartWait, StartHoldReason string            `json:"-" dispatch:"private"`
 }
 
 type legionIssueState struct {

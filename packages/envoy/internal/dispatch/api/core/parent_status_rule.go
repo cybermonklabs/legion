@@ -39,7 +39,7 @@ func StatusGroup(status string) group {
 }
 
 type ParentStatusRule struct {
-	Projects []string
+	Projects []string `json:"-" dispatch:"private"`
 }
 
 func (rule ParentStatusRule) On() bool { return len(rule.Projects) != 0 }
@@ -52,10 +52,10 @@ func (rule ParentStatusRule) Holds(project string) bool {
 var ParentStatusRuleActor = model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 
 type IssueWriter struct {
-	Actor         model.Actor
-	Credential    *model.Credential
-	Caller        model.Actor
-	CallerProject string
+	Actor         model.Actor       `json:"-" dispatch:"private"`
+	Credential    *model.Credential `json:"-" dispatch:"private"`
+	Caller        model.Actor       `json:"-" dispatch:"private"`
+	CallerProject string            `json:"-" dispatch:"private"`
 }
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
@@ -80,18 +80,18 @@ type statusChangeOptions struct {
 }
 
 type IssueWritePlan struct {
-	Steps []IssueWriteStep
+	Steps []IssueWriteStep `json:"-" dispatch:"private"`
 }
 
 type IssueWriteStep struct {
-	Key          string
-	Title        string
-	Project      string
-	StatusBefore string
-	StatusAfter  *string
-	ParentBefore *string
-	Reparent     bool
-	ParentAfter  *string
+	Key          string  `json:"-" dispatch:"private"`
+	Title        string  `json:"-" dispatch:"private"`
+	Project      string  `json:"-" dispatch:"private"`
+	StatusBefore string  `json:"-" dispatch:"private"`
+	StatusAfter  *string `json:"-" dispatch:"private"`
+	ParentBefore *string `json:"-" dispatch:"private"`
+	Reparent     bool    `json:"-" dispatch:"private"`
+	ParentAfter  *string `json:"-" dispatch:"private"`
 	fold         bool
 }
 
@@ -124,10 +124,10 @@ type ruleIssue struct {
 }
 
 type issueWriteRow struct {
-	Key, Title, status, Project string
-	Parent                      *string
-	LastSeq                     int
-	Private, ProvenSessions     bool
+	Key, Title, status, Project string  `json:"-" dispatch:"private"`
+	Parent                      *string `json:"-" dispatch:"private"`
+	LastSeq                     int     `json:"-" dispatch:"private"`
+	Private, ProvenSessions     bool    `json:"-" dispatch:"private"`
 }
 
 func ReadIssueWriteRows(ctx context.Context, q Queryer, keys []string) (map[string]issueWriteRow, error) {

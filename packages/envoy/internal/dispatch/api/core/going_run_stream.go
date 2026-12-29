@@ -13,7 +13,7 @@ const (
 
 type GoingRunEventSignal struct {
 	mu   sync.Mutex
-	Runs map[string]*GoingRunWaiters
+	Runs map[string]*GoingRunWaiters `json:"-" dispatch:"private"`
 }
 
 type GoingRunWaiters struct {

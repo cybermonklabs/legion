@@ -1,7 +1,7 @@
 package core
 
 type ServerPrioritiesState struct {
-	PriorityPageOff bool
-	PriorityShares  priorityShareRead
-	PrioritySide    prioritySide
+	PriorityPageOff bool              `json:"-" dispatch:"private"`
+	PriorityShares  priorityShareRead `json:"-" dispatch:"private"`
+	PrioritySide    prioritySide      `json:"-" dispatch:"private"`
 }

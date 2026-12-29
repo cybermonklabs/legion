@@ -74,7 +74,9 @@ func ParseOptionalWindow(query url.Values) (from, to *time.Time, err error) {
 	return ParseWindow(WindowBound{Name: "from", Text: query.Get("from")}, WindowBound{Name: "to", Text: query.Get("to")})
 }
 
-type WindowBound struct{ Name, Text string }
+type WindowBound struct {
+	Name, Text string `json:"-" dispatch:"private"`
+}
 
 func ParseWindow(sinceBound, untilBound WindowBound) (since, until *time.Time, err error) {
 	if since, err = sinceBound.parsed(); err != nil {

@@ -18,6 +18,6 @@ func (s *Server) CorrectionActor(w http.ResponseWriter, r *http.Request, supplie
 }
 
 type AcceptedComment struct {
-	ShapedComment
-	Lost *bool `json:"lost"`
+	ShapedComment `dispatch:"private"`
+	Lost          *bool `json:"lost"`
 }

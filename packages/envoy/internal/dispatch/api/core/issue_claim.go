@@ -31,7 +31,7 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 }
 
 type ClaimConflict struct {
-	Claim      model.IssueClaim
+	Claim      model.IssueClaim `json:"-" dispatch:"private"`
 	liveTitle  string
 	state      string
 	lastSeen   time.Time
@@ -95,13 +95,13 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, holder model.IssueClai
 }
 
 type PersonRule struct {
-	Override bool
-	Forcible bool
+	Override bool `json:"-" dispatch:"private"`
+	Forcible bool `json:"-" dispatch:"private"`
 }
 
 type Judgement struct {
-	Holder *model.IssueClaim
-	Live   holderLiveness
+	Holder *model.IssueClaim `json:"-" dispatch:"private"`
+	Live   holderLiveness    `json:"-" dispatch:"private"`
 }
 
 func ClaimBlockedBy(

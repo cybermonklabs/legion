@@ -16,8 +16,8 @@ import (
 )
 
 type issueCloseRefusalBody struct {
-	core.IssueCloseRecord
-	Error string `json:"error"`
+	core.IssueCloseRecord `dispatch:"private"`
+	Error                 string `json:"error"`
 }
 
 type issueCloseState struct {

@@ -14,26 +14,26 @@ import (
 const undeliveredReferenceUnits = 4096
 
 type UndeliveredEvent struct {
-	EventType  string
-	IssueKey   *string
-	ArtifactID *string
-	PostID     string
-	WrittenAt  time.Time
-	Stopped    time.Time
-	Document   undeliveredDocument
+	EventType  string              `json:"-" dispatch:"private"`
+	IssueKey   *string             `json:"-" dispatch:"private"`
+	ArtifactID *string             `json:"-" dispatch:"private"`
+	PostID     string              `json:"-" dispatch:"private"`
+	WrittenAt  time.Time           `json:"-" dispatch:"private"`
+	Stopped    time.Time           `json:"-" dispatch:"private"`
+	Document   undeliveredDocument `json:"-" dispatch:"private"`
 	// second is the key of the issue that the event tells its owner of: a child, or the issue that
 	// recorded a result for a check. Of a step or a plan it is the owner itself.
-	Second *string
+	Second *string `json:"-" dispatch:"private"`
 }
 
 type undeliveredDocument struct {
-	Id       *string
-	IssueKey *string
-	Project  string
-	Session  *string
-	Slug     string
-	Kind     string
-	Primary  bool
+	Id       *string `json:"-" dispatch:"private"`
+	IssueKey *string `json:"-" dispatch:"private"`
+	Project  string  `json:"-" dispatch:"private"`
+	Session  *string `json:"-" dispatch:"private"`
+	Slug     string  `json:"-" dispatch:"private"`
+	Kind     string  `json:"-" dispatch:"private"`
+	Primary  bool    `json:"-" dispatch:"private"`
 }
 
 // project is that of the issue or document that the event is on, and empty where it is of none.

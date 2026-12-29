@@ -36,7 +36,7 @@ var (
 )
 
 type agentsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +48,7 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type sessionAnswersV2Query struct {
-	core.PageQuery
+	core.PageQuery  `dispatch:"private"`
 	From            *time.Time `query:"from"`
 	To              *time.Time `query:"to"`
 	MaxChars        *int       `query:"max_chars" min:"1" max:"100000"`
@@ -56,10 +56,10 @@ type sessionAnswersV2Query struct {
 }
 
 type sessionAnswersV2 struct {
-	SessionID string     `json:"session_id"`
-	From      time.Time  `json:"from"`
-	To        *time.Time `json:"to"`
-	core.Page[displaymodel.SessionAnswerWithTrees]
+	SessionID                                      string     `json:"session_id"`
+	From                                           time.Time  `json:"from"`
+	To                                             *time.Time `json:"to"`
+	core.Page[displaymodel.SessionAnswerWithTrees] `dispatch:"private"`
 }
 
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
@@ -112,15 +112,15 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type blockLinksV2Query struct {
-	core.PageQuery
-	From string `query:"from"`
-	To   string `query:"to"`
+	core.PageQuery `dispatch:"private"`
+	From           string `query:"from"`
+	To             string `query:"to"`
 }
 
 type blockLinksV2 struct {
-	From model.GraphNode `json:"from"`
-	To   model.GraphNode `json:"to"`
-	core.Page[model.BlockLink]
+	From                       model.GraphNode `json:"from"`
+	To                         model.GraphNode `json:"to"`
+	core.Page[model.BlockLink] `dispatch:"private"`
 }
 
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
@@ -148,8 +148,8 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type referenceTargetsV2Query struct {
-	core.PageQuery
-	Ref []string `query:"ref"`
+	core.PageQuery `dispatch:"private"`
+	Ref            []string `query:"ref"`
 }
 
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
@@ -226,16 +226,16 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	core.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {
-	core.PageQuery
-	Q             string     `query:"q"`
-	Project       []string   `query:"project"`
-	NumberProject string     `query:"number_project"`
-	Status        *string    `query:"status"`
-	Author        *string    `query:"author"`
-	From          *time.Time `query:"from"`
-	To            *time.Time `query:"to"`
-	KeywordsOnly  bool       `query:"keywords_only"`
-	Kind          []string   `query:"kind" enum:"issue,document,comment,ask,message"`
+	core.PageQuery `dispatch:"private"`
+	Q              string     `query:"q"`
+	Project        []string   `query:"project"`
+	NumberProject  string     `query:"number_project"`
+	Status         *string    `query:"status"`
+	Author         *string    `query:"author"`
+	From           *time.Time `query:"from"`
+	To             *time.Time `query:"to"`
+	KeywordsOnly   bool       `query:"keywords_only"`
+	Kind           []string   `query:"kind" enum:"issue,document,comment,ask,message"`
 }
 
 type searchFiltersV2 struct {
@@ -247,14 +247,14 @@ type searchFiltersV2 struct {
 }
 
 type searchResultsV2 struct {
-	core.Page[displaymodel.SearchResult]
-	Reachable   int                      `json:"reachable"`
-	TotalCapped bool                     `json:"total_capped,omitempty"`
-	TookMS      int64                    `json:"took_ms"`
-	Degraded    string                   `json:"degraded,omitempty"`
-	Query       model.SearchQueryReading `json:"query"`
-	Filters     searchFiltersV2          `json:"filters"`
-	SearchID    string                   `json:"search_id,omitempty"`
+	core.Page[displaymodel.SearchResult] `dispatch:"private"`
+	Reachable                            int                      `json:"reachable"`
+	TotalCapped                          bool                     `json:"total_capped,omitempty"`
+	TookMS                               int64                    `json:"took_ms"`
+	Degraded                             string                   `json:"degraded,omitempty"`
+	Query                                model.SearchQueryReading `json:"query"`
+	Filters                              searchFiltersV2          `json:"filters"`
+	SearchID                             string                   `json:"search_id,omitempty"`
 }
 
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
@@ -345,7 +345,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (core.Searc
 }
 
 type goingActionsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
@@ -361,7 +361,7 @@ func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type usersV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
@@ -374,7 +374,7 @@ func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type dashboardBuildsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 type dashboardBuildV2 struct {
@@ -404,9 +404,9 @@ func (s *server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type ciReconcilePassesV2Query struct {
-	core.PageQuery
-	From *time.Time `query:"from"`
-	To   *time.Time `query:"to"`
+	core.PageQuery `dispatch:"private"`
+	From           *time.Time `query:"from"`
+	To             *time.Time `query:"to"`
 }
 
 func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request) {

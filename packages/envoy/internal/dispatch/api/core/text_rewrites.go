@@ -80,14 +80,14 @@ func ScanAskRewrite(source pgx.Row, bound time.Duration, into map[string]model.T
 }
 
 type AskRewriteRow struct {
-	Id                                 string
-	EditedAt                           *time.Time
-	Previous, Rewrite                  []byte
-	State                              *string
-	StartedAt, FinishedAt, HeartbeatAt *time.Time
-	RunOriginal                        []byte
-	Reason, Instructions               string
-	Running                            bool
+	Id                                 string     `json:"-" dispatch:"private"`
+	EditedAt                           *time.Time `json:"-" dispatch:"private"`
+	Previous, Rewrite                  []byte     `json:"-" dispatch:"private"`
+	State                              *string    `json:"-" dispatch:"private"`
+	StartedAt, FinishedAt, HeartbeatAt *time.Time `json:"-" dispatch:"private"`
+	RunOriginal                        []byte     `json:"-" dispatch:"private"`
+	Reason, Instructions               string     `json:"-" dispatch:"private"`
+	Running                            bool       `json:"-" dispatch:"private"`
 }
 
 func (row AskRewriteRow) TextRewrite(bound time.Duration) (*model.TextRewrite, error) {

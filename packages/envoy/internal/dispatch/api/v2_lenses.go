@@ -15,9 +15,13 @@ func (s *server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
 	s.invokeLensFrom(w, r, core.V2Body[lensInvocationInput](r))
 }
 
-type lensKindsQuery struct{ core.PageQuery }
+type lensKindsQuery struct {
+	core.PageQuery `dispatch:"private"`
+}
 
-type lensKindsRead struct{ core.Page[lensKindRead] }
+type lensKindsRead struct {
+	core.Page[lensKindRead] `dispatch:"private"`
+}
 
 func (s *server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[lensKindsQuery](r)

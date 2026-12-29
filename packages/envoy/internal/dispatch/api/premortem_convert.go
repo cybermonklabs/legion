@@ -62,11 +62,11 @@ type PremortemLens struct {
 }
 
 type PremortemRisk struct {
-	Number  int     `json:"number"`
-	Address *string `json:"address"`
-	core.RiskTexts
-	PreventedBy []string `json:"prevented_by"`
-	Reason      string   `json:"reason"`
+	Number         int     `json:"number"`
+	Address        *string `json:"address"`
+	core.RiskTexts `dispatch:"private"`
+	PreventedBy    []string `json:"prevented_by"`
+	Reason         string   `json:"reason"`
 }
 
 func (report *PremortemReport) texts(visit core.TextVisit) {

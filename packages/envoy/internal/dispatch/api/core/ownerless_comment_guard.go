@@ -76,8 +76,8 @@ func (s *Server) OwnerlessRefusalAfterBody(r *http.Request, requested string) er
 type CommentBodyCheckKey struct{}
 
 type CommentBodyCheck struct {
-	Server  *Server
-	Id      string
+	Server  *Server `json:"-" dispatch:"private"`
+	Id      string  `json:"-" dispatch:"private"`
 	checked bool
 }
 

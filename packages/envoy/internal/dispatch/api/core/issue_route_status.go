@@ -22,13 +22,13 @@ import (
 )
 
 type RouteRoster struct {
-	Answered   bool
-	Reason     string
-	RetryAfter string
-	Sessions   []envoy.Session
+	Answered   bool            `json:"-" dispatch:"private"`
+	Reason     string          `json:"-" dispatch:"private"`
+	RetryAfter string          `json:"-" dispatch:"private"`
+	Sessions   []envoy.Session `json:"-" dispatch:"private"`
 	entries    map[string]int
 	holders    map[string]string
-	Err        error
+	Err        error `json:"-" dispatch:"private"`
 }
 
 func (r RouteRoster) state(sessionID string) string {
@@ -51,8 +51,8 @@ const (
 )
 
 type RosterCache struct {
-	Ttl        time.Duration
-	SilenceTTL time.Duration
+	Ttl        time.Duration `json:"-" dispatch:"private"`
+	SilenceTTL time.Duration `json:"-" dispatch:"private"`
 	timeout    time.Duration
 
 	mu        sync.Mutex

@@ -59,10 +59,10 @@ type commentListPiece struct {
 }
 
 type commentListStamp struct {
-	Watermark int64
-	RaisedBy  uint32
-	Epoch     int64
-	Storage   string
+	Watermark int64  `json:"-" dispatch:"private"`
+	RaisedBy  uint32 `json:"-" dispatch:"private"`
+	Epoch     int64  `json:"-" dispatch:"private"`
+	Storage   string `json:"-" dispatch:"private"`
 	unstored  bool
 }
 
@@ -120,12 +120,12 @@ type commentList struct {
 }
 
 type CommentListCache struct {
-	Limit int64
+	Limit int64 `json:"-" dispatch:"private"`
 
 	mu      sync.Mutex
 	held    int64
-	Items   map[CommentListKey]*list.Element
-	Order   *list.List
+	Items   map[CommentListKey]*list.Element `json:"-" dispatch:"private"`
+	Order   *list.List                       `json:"-" dispatch:"private"`
 	evicted int
 }
 

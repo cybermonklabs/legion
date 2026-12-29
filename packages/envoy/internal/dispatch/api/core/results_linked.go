@@ -25,8 +25,8 @@ func JoinAnd(items []string) string {
 }
 
 type LinkedRepository struct {
-	Repo    string
-	Numbers []int
+	Repo    string `json:"-" dispatch:"private"`
+	Numbers []int  `json:"-" dispatch:"private"`
 }
 
 func (s *Server) LinkedRepositories(ctx context.Context, q store.Queryer, issueKey string) ([]LinkedRepository, error) {

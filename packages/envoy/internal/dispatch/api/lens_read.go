@@ -58,11 +58,11 @@ type lensFindingRead struct {
 }
 
 type riskRead struct {
-	Address string `json:"address"`
-	core.RiskTexts
-	PreventedBy []string `json:"prevented_by"`
-	State       string   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility  string   `json:"visibility" enum:"project,author"`
+	Address        string `json:"address"`
+	core.RiskTexts `dispatch:"private"`
+	PreventedBy    []string `json:"prevented_by"`
+	State          string   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility     string   `json:"visibility" enum:"project,author"`
 }
 
 type lensRead struct {

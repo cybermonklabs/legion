@@ -229,10 +229,10 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q Queryer, key string,
 
 type CloseCheckRead struct {
 	inputs       closeCheckInputs
-	Edit         *CloseBasisEdit
+	Edit         *CloseBasisEdit `json:"-" dispatch:"private"`
 	basisRefused bool
 	comparisons  closeCheckComparisons
-	Refusal      error
+	Refusal      error `json:"-" dispatch:"private"`
 }
 
 type closeCheckComparisons struct {

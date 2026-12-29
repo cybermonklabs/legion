@@ -220,13 +220,13 @@ func ThreadPageDescription(entries, filters string) string {
 }
 
 type registeredDecl struct {
-	Decl RouteDecl
-	Ref  RouteRef
+	Decl RouteDecl `json:"-" dispatch:"private"`
+	Ref  RouteRef  `json:"-" dispatch:"private"`
 }
 
 type RegisteredRow struct {
-	Row RouteRow
-	Ref RouteRef
+	Row RouteRow `json:"-" dispatch:"private"`
+	Ref RouteRef `json:"-" dispatch:"private"`
 }
 
 func (pair RouteRegistries) SortedDeclarations() []registeredDecl {

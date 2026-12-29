@@ -8,8 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type DeployRecorderRow struct{ Repo, Program string }
-type DeployRecorderOwner struct{ Service, Session string }
+type DeployRecorderRow struct {
+	Repo, Program string `json:"-" dispatch:"private"`
+}
+type DeployRecorderOwner struct {
+	Service, Session string `json:"-" dispatch:"private"`
+}
 
 // DeployRecorderRows names the one verified workflow and session allowed to write each row.
 // Its zero value grants nothing.

@@ -23,11 +23,11 @@ import (
 
 type PlanBackend struct {
 	server     *Server
-	Q          Queryer
+	Q          Queryer `json:"-" dispatch:"private"`
 	viewer     model.Viewer
 	visibility []byte
 	writer     IssueWriter
-	Lookups    goingplan.Lookups
+	Lookups    goingplan.Lookups `json:"-" dispatch:"private"`
 	issues     map[string]model.Issue
 }
 
@@ -267,13 +267,13 @@ type goingDocumentBase struct {
 func (b *PlanBackend) observeDocument(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
 	var shown goingplan.Observation
 	var args struct {
-		EditArtifactInput
-		Issue       string `json:"issue"`
-		Artifact    string `json:"artifact"`
-		Quote       string `json:"quote"`
-		Occurrence  *int   `json:"occurrence"`
-		ReplaceWith string `json:"replace_with"`
-		Body        string `json:"body"`
+		EditArtifactInput `dispatch:"private"`
+		Issue             string `json:"issue"`
+		Artifact          string `json:"artifact"`
+		Quote             string `json:"quote"`
+		Occurrence        *int   `json:"occurrence"`
+		ReplaceWith       string `json:"replace_with"`
+		Body              string `json:"body"`
 	}
 	if err := json.Unmarshal(change.Arguments, &args); err != nil {
 		return shown, goingplan.Refusal{Reason: "invalid document operation arguments"}

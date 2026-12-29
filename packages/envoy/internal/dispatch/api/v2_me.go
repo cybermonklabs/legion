@@ -142,7 +142,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type agentTokensV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +201,7 @@ func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type myAnswersV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
@@ -313,9 +313,9 @@ type markSetV2 struct {
 }
 
 type markListV2Query struct {
-	core.PageQuery
-	Kind *string  `query:"kind" enum:"issue,agent,document,thread,message,ask"`
-	ID   []string `query:"id"`
+	core.PageQuery `dispatch:"private"`
+	Kind           *string  `query:"kind" enum:"issue,agent,document,thread,message,ask"`
+	ID             []string `query:"id"`
 }
 
 func markTargetID(kind, id string) string {

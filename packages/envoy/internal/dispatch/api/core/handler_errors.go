@@ -443,10 +443,10 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 }
 
 type ErrorAnswer struct {
-	Outer        http.ResponseWriter
-	HeaderForAPI http.Header
-	Status       int
-	Body         bytes.Buffer
+	Outer        http.ResponseWriter `json:"-" dispatch:"private"`
+	HeaderForAPI http.Header         `json:"-" dispatch:"private"`
+	Status       int                 `json:"-" dispatch:"private"`
+	Body         bytes.Buffer        `json:"-" dispatch:"private"`
 }
 
 func (a *ErrorAnswer) Header() http.Header         { return a.HeaderForAPI }

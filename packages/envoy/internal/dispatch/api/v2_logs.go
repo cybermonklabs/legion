@@ -28,14 +28,14 @@ var (
 )
 
 type eventLogV2Query struct {
-	core.PageQuery
-	After  *string        `query:"after"`
-	Before *string        `query:"before"`
-	Sort   core.QuerySort `query:"sort" enum:"id" default:"id"`
+	core.PageQuery `dispatch:"private"`
+	After          *string        `query:"after"`
+	Before         *string        `query:"before"`
+	Sort           core.QuerySort `query:"sort" enum:"id" default:"id"`
 }
 
 type referencesV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 	To             string         `query:"to"`
 	From           string         `query:"from"`
 	Kind           []string       `query:"kind,comma"`
@@ -46,24 +46,24 @@ type referencesV2Query struct {
 }
 
 type referencesV2 struct {
-	Node         core.GraphNodeRead `json:"node"`
-	UnknownKinds []string           `json:"unknown_kinds,omitempty"`
-	core.Page[core.GraphEdgeRead]
+	Node                          core.GraphNodeRead `json:"node"`
+	UnknownKinds                  []string           `json:"unknown_kinds,omitempty"`
+	core.Page[core.GraphEdgeRead] `dispatch:"private"`
 }
 
 type myThreadsV2Query struct {
-	core.PageQuery
-	Kind     []string `query:"kind,comma" enum:"reply,agent"`
-	State    string   `query:"state" enum:"unread,inbox,dismissed" default:"unread"`
-	After    *string  `query:"after"`
-	Before   *string  `query:"before"`
-	Issue    string   `query:"issue"`
-	Artifact string   `query:"artifact"`
+	core.PageQuery `dispatch:"private"`
+	Kind           []string `query:"kind,comma" enum:"reply,agent"`
+	State          string   `query:"state" enum:"unread,inbox,dismissed" default:"unread"`
+	After          *string  `query:"after"`
+	Before         *string  `query:"before"`
+	Issue          string   `query:"issue"`
+	Artifact       string   `query:"artifact"`
 }
 
 type myThreadsV2 struct {
-	core.LogPage[displaymodel.MyReplyRow]
-	AsOf time.Time `json:"as_of"`
+	core.LogPage[displaymodel.MyReplyRow] `dispatch:"private"`
+	AsOf                                  time.Time `json:"as_of"`
 }
 
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {

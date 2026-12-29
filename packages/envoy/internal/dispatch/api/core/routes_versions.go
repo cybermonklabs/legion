@@ -289,7 +289,7 @@ func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {
 }
 
 type ApiRoute struct {
-	RouteRow
+	RouteRow  `dispatch:"private"`
 	Version   ApiVersion
 	Successor Successor
 	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
@@ -301,10 +301,10 @@ type ApiRoute struct {
 	ApproveApprovalAsks bool
 	Delegation          DelegationWriteForAPI
 	DelegationState     string
-	StoresNothing       bool
-	Columns             bool
-	Ref                 RouteRef
-	HandlerKey          HandlerKey
+	StoresNothing       bool       `json:"-" dispatch:"private"`
+	Columns             bool       `json:"-" dispatch:"private"`
+	Ref                 RouteRef   `json:"-" dispatch:"private"`
+	HandlerKey          HandlerKey `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {

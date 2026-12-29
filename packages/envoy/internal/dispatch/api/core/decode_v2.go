@@ -58,14 +58,14 @@ type UploadFile struct {
 }
 
 type V2Request struct {
-	Query     any
-	Values    map[string][]string
-	Body      any
-	BodyRead  bool
-	Delegated bool
-	Members   map[string]json.RawMessage
-	Raw       []byte
-	File      *UploadFile
+	Query     any                        `json:"-" dispatch:"private"`
+	Values    map[string][]string        `json:"-" dispatch:"private"`
+	Body      any                        `json:"-" dispatch:"private"`
+	BodyRead  bool                       `json:"-" dispatch:"private"`
+	Delegated bool                       `json:"-" dispatch:"private"`
+	Members   map[string]json.RawMessage `json:"-" dispatch:"private"`
+	Raw       []byte                     `json:"-" dispatch:"private"`
+	File      *UploadFile                `json:"-" dispatch:"private"`
 }
 
 type V2RequestKey struct{}
@@ -247,7 +247,7 @@ func (schema *QuerySchema) collect(typ reflect.Type, index []int) error {
 			}
 			continue
 		}
-		if !field.IsExported() {
+		if !PublicWireField(field) {
 			continue
 		}
 		if !tagged {

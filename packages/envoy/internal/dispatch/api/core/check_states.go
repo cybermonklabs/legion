@@ -16,21 +16,21 @@ import (
 )
 
 type CheckStatesSchedule struct {
-	MinGap, Retry, RetryMax time.Duration
-	Batch, Rounds, Part     int
+	MinGap, Retry, RetryMax time.Duration `json:"-" dispatch:"private"`
+	Batch, Rounds, Part     int           `json:"-" dispatch:"private"`
 }
 
 type CheckStatesHooks struct {
-	AfterMarks   func(issue string)
-	AfterCompute func(issue string)
-	AfterPart    func(issue string)
-	Waiting      func(at time.Time, ok bool)
+	AfterMarks   func(issue string)          `json:"-" dispatch:"private"`
+	AfterCompute func(issue string)          `json:"-" dispatch:"private"`
+	AfterPart    func(issue string)          `json:"-" dispatch:"private"`
+	Waiting      func(at time.Time, ok bool) `json:"-" dispatch:"private"`
 }
 
 type CheckStateSubject struct {
-	Repo, Head   string
-	PullRequests []checkStatePullRequest
-	Current      bool
+	Repo, Head   string                  `json:"-" dispatch:"private"`
+	PullRequests []checkStatePullRequest `json:"-" dispatch:"private"`
+	Current      bool                    `json:"-" dispatch:"private"`
 }
 
 func CheckStateSubjects(ctx context.Context, q Queryer, heads []delivery.AttributedHead) ([]CheckStateSubject, error) {

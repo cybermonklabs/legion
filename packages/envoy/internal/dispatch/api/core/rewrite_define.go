@@ -18,7 +18,7 @@ type RewriteDefineConfig struct {
 }
 
 type RewriteDefine struct {
-	Config RewriteDefineConfig
+	Config RewriteDefineConfig `json:"-" dispatch:"private"`
 }
 
 func (s *Server) SideQuestionSession(ctx context.Context, writer string) bool {

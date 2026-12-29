@@ -47,7 +47,7 @@ var IssueStatusOutsidePlace = len(model.IssueStatuses) + 1
 var IssueStatusCase = IssueStatusOrderSQL("i.status", false)
 
 type ListingValues struct {
-	Parent, PriorityColumns, RepoColumns, Joins string
+	Parent, PriorityColumns, RepoColumns, Joins string `json:"-" dispatch:"private"`
 }
 
 func IssuePinnedJoin(login string) string {
@@ -326,8 +326,8 @@ func ParseAdvancesFilter(values []string) (ids []string, none, some bool, err er
 }
 
 type ClaimScan struct {
-	Actor []byte
-	At    *time.Time
+	Actor []byte     `json:"-" dispatch:"private"`
+	At    *time.Time `json:"-" dispatch:"private"`
 }
 
 func (c *ClaimScan) Targets() []any { return []any{&c.Actor, &c.At} }
@@ -352,8 +352,8 @@ func (c *ClaimScan) resolveWith(key string, actors ActorDecodeCache) (*model.Iss
 }
 
 type progressScan struct {
-	TasksDone, TasksTotal       *int
-	ChildrenDone, ChildrenTotal int
+	TasksDone, TasksTotal       *int `json:"-" dispatch:"private"`
+	ChildrenDone, ChildrenTotal int  `json:"-" dispatch:"private"`
 }
 
 func (p *progressScan) targets() []any {
@@ -372,9 +372,9 @@ func (p *progressScan) resolve() model.IssueProgress {
 }
 
 type AdvancesScan struct {
-	Ids       []string
-	Revision  int64
-	Inherited []string
+	Ids       []string `json:"-" dispatch:"private"`
+	Revision  int64    `json:"-" dispatch:"private"`
+	Inherited []string `json:"-" dispatch:"private"`
 }
 
 func (a *AdvancesScan) Targets() []any { return []any{&a.Ids, &a.Revision, &a.Inherited} }
@@ -564,15 +564,15 @@ func cloneActor(src *model.Actor) *model.Actor {
 }
 
 type IssueSummaryRow struct {
-	Issue      displaymodel.IssueSummary
-	CreatedBy  []byte
-	MovedBy    []byte
-	Unmet      []*string
-	Advances   AdvancesScan
-	Claim      ClaimScan
-	Progress   progressScan
-	Components ComponentsScan
-	Repo       repoScan
+	Issue      displaymodel.IssueSummary `json:"-" dispatch:"private"`
+	CreatedBy  []byte                    `json:"-" dispatch:"private"`
+	MovedBy    []byte                    `json:"-" dispatch:"private"`
+	Unmet      []*string                 `json:"-" dispatch:"private"`
+	Advances   AdvancesScan              `json:"-" dispatch:"private"`
+	Claim      ClaimScan                 `json:"-" dispatch:"private"`
+	Progress   progressScan              `json:"-" dispatch:"private"`
+	Components ComponentsScan            `json:"-" dispatch:"private"`
+	Repo       repoScan                  `json:"-" dispatch:"private"`
 }
 
 func (r *IssueSummaryRow) Targets(leading ...any) []any {
@@ -672,7 +672,7 @@ type IssuePullRequest struct {
 }
 
 type IssueOpenAsk struct {
-	ShapedAsk
+	ShapedAsk `dispatch:"private"`
 	LastReply *model.AskLastReply `json:"last_reply"`
 }
 

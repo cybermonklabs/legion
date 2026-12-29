@@ -22,7 +22,7 @@ import (
 )
 
 type BlockTreeSource struct {
-	Labels []string
+	Labels []string `json:"-" dispatch:"private"`
 	piece  bool
 }
 
@@ -189,8 +189,8 @@ func (s *Server) documentVersionAt(ctx context.Context, artifactID string, versi
 }
 
 type DrawnText struct {
-	Block               refs.DocumentBlock
-	Text                string
+	Block               refs.DocumentBlock `json:"-" dispatch:"private"`
+	Text                string             `json:"-" dispatch:"private"`
 	ambiguous, unplaced bool
 }
 

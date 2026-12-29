@@ -10,13 +10,15 @@ import (
 
 type GoingFrozenSearch struct {
 	mu        sync.Mutex
-	Questions map[GoingFrozenKey]*GoingFrozenQuestion
+	Questions map[GoingFrozenKey]*GoingFrozenQuestion `json:"-" dispatch:"private"`
 }
 
-type GoingFrozenKey struct{ Project, Words string }
+type GoingFrozenKey struct {
+	Project, Words string `json:"-" dispatch:"private"`
+}
 
 type GoingFrozenQuestion struct {
-	Reads []displaymodel.SearchResponse
+	Reads []displaymodel.SearchResponse `json:"-" dispatch:"private"`
 	asked int
 }
 

@@ -9,19 +9,19 @@ import (
 )
 
 type ServerLiveState struct {
-	LiveSockets         liveSocketSet
-	UpgradedLiveSockets atomic.Int64
-	SocketAccess        store.AccessChanges
-	LiveKinds           map[string]LiveKind
+	LiveSockets         liveSocketSet       `json:"-" dispatch:"private"`
+	UpgradedLiveSockets atomic.Int64        `json:"-" dispatch:"private"`
+	SocketAccess        store.AccessChanges `json:"-" dispatch:"private"`
+	LiveKinds           map[string]LiveKind `json:"-" dispatch:"private"`
 
-	NatsExit NatsExitWait
+	NatsExit NatsExitWait `json:"-" dispatch:"private"`
 
-	LiveWriterBeforePick      func(socket *LiveSocket, takesStream bool)
-	BrokerTokenCheck          func(*http.Request) error
-	SocketCheckBound          time.Duration
-	HeartbeatChecks           atomic.Int64
-	LiveChecksAwaitingUpgrade atomic.Int64
-	RoomReadsStarted          atomic.Int64
-	RoomReadsAnswered         atomic.Int64
-	TestHooks                 *TestHookFanout
+	LiveWriterBeforePick      func(socket *LiveSocket, takesStream bool) `json:"-" dispatch:"private"`
+	BrokerTokenCheck          func(*http.Request) error                  `json:"-" dispatch:"private"`
+	SocketCheckBound          time.Duration                              `json:"-" dispatch:"private"`
+	HeartbeatChecks           atomic.Int64                               `json:"-" dispatch:"private"`
+	LiveChecksAwaitingUpgrade atomic.Int64                               `json:"-" dispatch:"private"`
+	RoomReadsStarted          atomic.Int64                               `json:"-" dispatch:"private"`
+	RoomReadsAnswered         atomic.Int64                               `json:"-" dispatch:"private"`
+	TestHooks                 *TestHookFanout                            `json:"-" dispatch:"private"`
 }

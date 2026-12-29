@@ -16,8 +16,8 @@ var (
 )
 
 type readerWordsQuery struct {
-	core.PageQuery
-	Reader string `query:"reader"`
+	core.PageQuery `dispatch:"private"`
+	Reader         string `query:"reader"`
 }
 
 func readsWordsOf(caller model.Actor, human bool, login string) bool {

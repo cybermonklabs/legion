@@ -15,10 +15,10 @@ const (
 type MountKey struct{}
 
 type Mount struct {
-	Version ApiVersion
-	Route   *ApiRoute
-	Name    string
-	LoneCRs LoneCRWarner
+	Version ApiVersion   `json:"-" dispatch:"private"`
+	Route   *ApiRoute    `json:"-" dispatch:"private"`
+	Name    string       `json:"-" dispatch:"private"`
+	LoneCRs LoneCRWarner `json:"-" dispatch:"private"`
 }
 
 func RequestAPIVersion(r *http.Request) ApiVersion {

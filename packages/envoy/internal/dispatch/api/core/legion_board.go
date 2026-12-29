@@ -126,7 +126,7 @@ type legionBoardPopulation struct {
 	cards     map[string][]legionBoardCard
 	telemetry legionBoardTelemetry
 	ranked    []string
-	Reader    model.Viewer
+	Reader    model.Viewer `json:"-" dispatch:"private"`
 	times     legionBoardReadTimes
 }
 

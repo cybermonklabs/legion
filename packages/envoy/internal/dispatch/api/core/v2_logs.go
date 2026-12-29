@@ -39,17 +39,17 @@ const OwnerLogText = "Position: seq, each event's place in its owner's log. afte
 	"seq; more than 50 ids is 400 INVALID_QUERY."
 
 type OwnerEventsV2Query struct {
-	PageQuery
-	After  *string   `query:"after"`
-	Before *string   `query:"before"`
-	IDs    []int64   `query:"ids,comma" min:"1"`
-	Sort   QuerySort `query:"sort" enum:"seq" default:"seq"`
+	PageQuery `dispatch:"private"`
+	After     *string   `query:"after"`
+	Before    *string   `query:"before"`
+	IDs       []int64   `query:"ids,comma" min:"1"`
+	Sort      QuerySort `query:"sort" enum:"seq" default:"seq"`
 }
 
 const MaxEventIDs = 50
 
 type logPositions struct {
-	After, Before *int64
+	After, Before *int64 `json:"-" dispatch:"private"`
 }
 
 func IntegerPositions(after, before *string, field string, last func() (int64, error)) (logPositions, error) {
@@ -121,9 +121,9 @@ func SqlDirection(sort QuerySort) string {
 
 type OwnerEventsRead struct {
 	logPositions
-	Ids  []int64
-	Sort QuerySort
-	Page PageQuery
+	Ids  []int64   `json:"-" dispatch:"private"`
+	Sort QuerySort `json:"-" dispatch:"private"`
+	Page PageQuery `json:"-" dispatch:"private"`
 }
 
 func OwnerEventsReadOf(r *http.Request, query OwnerEventsV2Query, last int64) (OwnerEventsRead, error) {

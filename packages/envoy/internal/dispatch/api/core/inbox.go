@@ -30,7 +30,7 @@ type AskThread struct {
 	Edits     []AskEditRead                    `json:"edits"`
 	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
 	Followers []model.AskFollower              `json:"followers"`
-	AskReach
+	AskReach  `dispatch:"private"`
 }
 
 type AskReach struct {
@@ -40,7 +40,7 @@ type AskReach struct {
 }
 
 type InboxAsk struct {
-	ShapedAsk
+	ShapedAsk        `dispatch:"private"`
 	Issue            *inboxIssue                     `json:"issue,omitempty"`
 	Document         *inboxDocument                  `json:"document,omitempty"`
 	Priority         *int                            `json:"priority"`
@@ -72,8 +72,8 @@ func (s *Server) InboxAssigneeFilter(ctx context.Context, raw string, caller mod
 const InboxViewer = "(select arg from ask_visibility)"
 
 type InboxAskRead struct {
-	Ask    InboxAsk
-	Thread AskThreadParts
+	Ask    InboxAsk       `json:"-" dispatch:"private"`
+	Thread AskThreadParts `json:"-" dispatch:"private"`
 }
 
 func ShapeInboxAsks(reads []InboxAskRead, resolveRoute func(*AskReach), reader *DisplayTreeReader) []InboxAsk {

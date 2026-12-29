@@ -10,5 +10,5 @@ type ServerBroadcastState struct {
 	// TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree needs:
 	// no clock a test moves can give that, since a fake fires a positive budget only once the test
 	// moves it, and the resolution looks before any move can.
-	BroadcastResolveBudget time.Duration
+	BroadcastResolveBudget time.Duration `json:"-" dispatch:"private"`
 }

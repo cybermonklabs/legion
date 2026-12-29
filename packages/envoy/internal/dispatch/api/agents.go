@@ -346,9 +346,9 @@ type agentStateRow struct {
 }
 
 type agentStatesQuery struct {
-	core.PageQuery
-	ID   []string `query:"id"`
-	Role []string `query:"role"`
+	core.PageQuery `dispatch:"private"`
+	ID             []string `query:"id"`
+	Role           []string `query:"role"`
 }
 
 func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {

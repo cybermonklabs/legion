@@ -6,10 +6,10 @@ import (
 )
 
 type ServerDeliveryState struct {
-	SweepBatch            int
-	DeliveryHub           *DeliveryHub
-	DeliveryAcceptLatency *metrics.Histogram
-	EventRelay            *EventStreamRelay
-	Detached              duty.Work
-	BeforeTreeStore       func()
+	SweepBatch            int                `json:"-" dispatch:"private"`
+	DeliveryHub           *DeliveryHub       `json:"-" dispatch:"private"`
+	DeliveryAcceptLatency *metrics.Histogram `json:"-" dispatch:"private"`
+	EventRelay            *EventStreamRelay  `json:"-" dispatch:"private"`
+	Detached              duty.Work          `json:"-" dispatch:"private"`
+	BeforeTreeStore       func()             `json:"-" dispatch:"private"`
 }

@@ -13,9 +13,9 @@ import (
 )
 
 type sessionMoveCurrent struct {
-	Sandbox    string
-	Person     string
-	Generation time.Time
+	Sandbox    string    `json:"-" dispatch:"private"`
+	Person     string    `json:"-" dispatch:"private"`
+	Generation time.Time `json:"-" dispatch:"private"`
 }
 
 func CurrentSessionMove(ctx context.Context, q Queryer, session string) (sessionMoveCurrent, error) {

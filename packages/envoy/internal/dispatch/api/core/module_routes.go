@@ -5,9 +5,9 @@ package core
 // with the module's defaults, whether it has a handler, and the key a module's handler is bound
 // to it by.
 type Route struct {
-	Route        ApiRoute
-	ModuleForAPI string
-	Defaults     Policy
+	Route        ApiRoute `json:"-" dispatch:"private"`
+	ModuleForAPI string   `json:"-" dispatch:"private"`
+	Defaults     Policy   `json:"-" dispatch:"private"`
 }
 
 // Module is the module whose registry declares the route.

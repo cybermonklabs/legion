@@ -34,8 +34,8 @@ type agentPodRow struct {
 }
 
 type agentPodsQuery struct {
-	core.PageQuery
-	ID []string `query:"id"`
+	core.PageQuery `dispatch:"private"`
+	ID             []string `query:"id"`
 }
 
 func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {

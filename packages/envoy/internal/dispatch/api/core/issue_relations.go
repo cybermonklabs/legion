@@ -17,13 +17,13 @@ const (
 
 type IssueWaitsInput struct {
 	targets  []string
-	Provided bool
+	Provided bool `json:"-" dispatch:"private"`
 	field    string
 }
 
 type IssueDependencyMembers struct {
-	Needs, BlockedBy json.RawMessage
-	Owner            string
+	Needs, BlockedBy json.RawMessage `json:"-" dispatch:"private"`
+	Owner            string          `json:"-" dispatch:"private"`
 }
 
 func (input *CreateIssueInput) dependencyMembers() IssueDependencyMembers {

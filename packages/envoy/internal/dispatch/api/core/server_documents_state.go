@@ -9,8 +9,8 @@ import (
 )
 
 type ServerDocumentsState struct {
-	UnguardedReplacements     *metrics.Counter
-	DocumentRepairs           *metrics.Counter
-	UnguardedFileReplacements *metrics.Counter
-	AdviceQueryHook           func(context.Context, pgx.Tx, string) error
+	UnguardedReplacements     *metrics.Counter                            `json:"-" dispatch:"private"`
+	DocumentRepairs           *metrics.Counter                            `json:"-" dispatch:"private"`
+	UnguardedFileReplacements *metrics.Counter                            `json:"-" dispatch:"private"`
+	AdviceQueryHook           func(context.Context, pgx.Tx, string) error `json:"-" dispatch:"private"`
 }

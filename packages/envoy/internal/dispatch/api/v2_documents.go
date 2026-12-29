@@ -76,14 +76,14 @@ type artifactReadV2Query struct {
 }
 
 type artifactListV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 	Slug           string   `query:"slug"`
 	IncludeDeleted bool     `query:"include_deleted"`
 	Include        []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
 
 type projectArtifactsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 	Issue          core.QueryFilter[string] `query:"issue"`
 	Slug           string                   `query:"slug"`
 	Reference      *string                  `query:"reference"`
@@ -92,8 +92,8 @@ type projectArtifactsV2Query struct {
 }
 
 type agentArtifactsV2Query struct {
-	core.PageQuery
-	Slug string `query:"slug"`
+	core.PageQuery `dispatch:"private"`
+	Slug           string `query:"slug"`
 }
 
 var agentArtifactListAuthority = core.AuthorityRuleForAPI{
@@ -359,7 +359,7 @@ func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 }
 
 type artifactCommentsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
@@ -438,8 +438,8 @@ func (s *server) rebuildArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type artifactReferencesV2Query struct {
-	core.PageQuery
-	Direction string `query:"direction" enum:"in,out" default:"in"`
+	core.PageQuery `dispatch:"private"`
+	Direction      string `query:"direction" enum:"in,out" default:"in"`
 }
 
 type artifactReferenceV2 struct {
@@ -518,7 +518,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 }
 
 type artifactReviewsV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
@@ -563,7 +563,7 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 }
 
 type artifactSubscribersV2Query struct {
-	core.PageQuery
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
@@ -591,8 +591,8 @@ func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 }
 
 type artifactVersionsV2Query struct {
-	core.PageQuery
-	Sort core.QuerySort `query:"sort" enum:"number" default:"number"`
+	core.PageQuery `dispatch:"private"`
+	Sort           core.QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {

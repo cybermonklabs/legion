@@ -32,8 +32,8 @@ type issuePullRequestV2 struct {
 }
 
 type pageOfIssuePullRequestV2 struct {
-	core.Page[issuePullRequestV2]
-	Revision string `json:"revision"`
+	core.Page[issuePullRequestV2] `dispatch:"private"`
+	Revision                      string `json:"revision"`
 }
 
 const issuePullRequestsPage = `

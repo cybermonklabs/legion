@@ -13,11 +13,11 @@ import (
 type ArtifactUploadPreparationKey struct{}
 
 type ArtifactUploadPreparation struct {
-	Input     artifactUploadInput
+	Input     artifactUploadInput `json:"-" dispatch:"private"`
 	file      multipart.File
 	form      *multipart.Form
-	ActorRead bool
-	Err       error
+	ActorRead bool  `json:"-" dispatch:"private"`
+	Err       error `json:"-" dispatch:"private"`
 }
 
 func preparedArtifactUpload(r *http.Request) *ArtifactUploadPreparation {
@@ -26,9 +26,9 @@ func preparedArtifactUpload(r *http.Request) *ArtifactUploadPreparation {
 }
 
 type ArtifactUploadMedia struct {
-	RequestType string
-	Parameters  map[string]string
-	Refusal     *ApiError
+	RequestType string            `json:"-" dispatch:"private"`
+	Parameters  map[string]string `json:"-" dispatch:"private"`
+	Refusal     *ApiError         `json:"-" dispatch:"private"`
 }
 
 func ArtifactUploadMediaType(r *http.Request) ArtifactUploadMedia {

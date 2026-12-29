@@ -76,8 +76,8 @@ func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key
 }
 
 type askThreadRow struct {
-	core.IssueAskRow
-	LastActivityAt string `json:"last_activity_at"`
+	core.IssueAskRow `dispatch:"private"`
+	LastActivityAt   string `json:"last_activity_at"`
 }
 
 type askThreadPage struct {
