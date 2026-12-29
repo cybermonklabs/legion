@@ -306,6 +306,60 @@ func TestPublishFixtureResumesOneRegionAtTheOriginalSequence(t *testing.T) {
 			}
 		})
 	}
+
+	for _, change := range []string{"changed_fixture", "missing_indexed_version"} {
+		t.Run(change, func(t *testing.T) {
+			fake := newCommandStorage(t)
+			fake.mu.Lock()
+			fake.refuseUpload = fixtureCentral + "/" + base + "manifest.json"
+			fake.mu.Unlock()
+			if out, err := fake.run(t, "publish", seed...); err == nil || !strings.Contains(err.Error(), "injected fixture upload refusal") {
+				t.Fatalf("first publication = %s, %v; want injected Central write refusal", out, err)
+			}
+			var west codegraphbases.Index
+			fake.read(t, fixtureWest, prefix+"index.json", &west)
+			if len(west.Entries) != 1 || west.Entries[0].RunSequence != 1 {
+				t.Fatalf("West before retry = %+v; want an indexed fixture at sequence 1", west)
+			}
+			database := filepath.Join(dir, "codegraph.db")
+			fake.mu.Lock()
+			fake.refuseUpload = ""
+			writesBefore := fake.writes
+			fake.mu.Unlock()
+
+			var want string
+			switch change {
+			case "changed_fixture":
+				want = "SHA-256"
+				t.Cleanup(func() {
+					if err := os.WriteFile(database, []byte("sealed fixture"), 0600); err != nil {
+						t.Error(err)
+					}
+				})
+				if err := os.WriteFile(database, []byte("sealed fixturE"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "missing_indexed_version":
+				want = "generation " + strconv.FormatInt(west.Entries[0].Database.ObjectGeneration, 10)
+				key := fixtureWest + "/" + base + "codegraph.db.zst"
+				fake.mu.Lock()
+				replacement := fake.objects[key]
+				fake.next++
+				replacement.version = strconv.Itoa(fake.next)
+				fake.objects[key] = replacement
+				fake.mu.Unlock()
+			}
+			output, err := fake.run(t, "publish", seed...)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("retry accepted invalid indexed fixture (%s): %s, %v; want %q", change, output, err, want)
+			}
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			if fake.writes != writesBefore {
+				t.Fatalf("retry made %d write requests before refusing the invalid indexed fixture", fake.writes-writesBefore)
+			}
+		})
+	}
 }
 
 func TestPublishListRejectsUnmarkedFixtures(t *testing.T) {
