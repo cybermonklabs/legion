@@ -481,3 +481,98 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestTheJoinGateRequiresEvidenceOnlyForInputsItDelivers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		delivered bool
+	}{
+		{name: "a delivered input needs no new check", delivered: true},
+		{name: "an undelivered input still needs its check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newJoinedInputRig(t)
+			const repo, aPull, joinedPull = mergewindowtest.Repo, 71, 70
+			if err := delivery.RecordProjectRepository(t.Context(), r.database.Pool, r.served.deps.Events, r.served.deps.GitHub, repo); err != nil {
+				t.Fatalf("record the project's GitHub repository: %v", err)
+			}
+			a := r.commit(t, r.base, "Implement input a", map[string]string{"a.txt": "the first contribution\n"})
+			joined := r.commit(t, a, "Join a and add work", map[string]string{"join.txt": "the joined contribution\n"})
+			r.open(t, aPull, "input-a", a)
+			r.open(t, joinedPull, "joined", joined)
+			r.setPlan(t,
+				map[string]any{"id": "a", "role": "implementer", "merges": false},
+				map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a"}, "merges": true},
+				map[string]any{"id": "check-a", "role": "reviewer", "needs": []string{"joined"}, "attests": []string{"a"}},
+				map[string]any{"id": "check-joined", "role": "reviewer", "needs": []string{"joined"}, "attests": []string{"joined"}})
+			finish := func(task, session string, number int, facts report.Facts) report.Receipt {
+				t.Helper()
+				attempt := r.take(t, task, r.team)
+				worker := r.worker(t, session)
+				binding := uuid.NewString()
+				wantStatus(t, "confirm "+task+" for durable reporting", r.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, r.daemon, report.Binding{
+					TeamRun: r.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
+					Repository: repo, PullRequest: number, Revision: facts.Commit, ReadinessRevision: r.launchRevision(t, attempt),
+				}), http.StatusOK)
+				return r.reportFor(t, attempt, binding, worker, facts)
+			}
+			first := finish("a", "session-author-a", aPull, report.Facts{
+				Summary: "Implemented input a", Commit: a, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: aPull},
+			})
+			base := r.base
+			if tc.delivered {
+				r.git(t, "push", "--quiet", "origin", a+":refs/heads/main")
+				r.writeFact(t, aPull, "input-a", a, "merged", a)
+				base = a
+			}
+			before := r.workflow(t)
+			if got := taskAttemptIn(t, before, first.Run); got.Delivered != tc.delivered || !got.PassStands ||
+				got.Report == nil || got.Report.ID != first.ID || got.Report.Commit != a {
+				t.Fatalf("input a attempt = %+v, want standing report %s at %s with delivered=%t", got, first.ID, a, tc.delivered)
+			}
+			if pull := before.Pull(repo, aPull); pull == nil || pull.Head != a || pull.Protected != tc.delivered ||
+				tc.delivered && (pull.State != "merged" || pull.Merge != a) || !tc.delivered && pull.State != "open" {
+				t.Fatalf("input a pull request #%d = %+v, want head %s with protected merge=%t", aPull, pull, a, tc.delivered)
+			}
+			join := finish("joined", "session-joiner", joinedPull, report.Facts{
+				Summary: "Joined input a", Verdict: "pass", Commit: joined,
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: joinedPull},
+			})
+			review := finish("check-joined", "session-joined-reviewer", joinedPull, report.Facts{
+				Summary: "Reviewed the joined contribution", Verdict: "pass", Commit: joined, Body: "{}",
+			})
+			view := r.workflow(t)
+			input, delivery := taskSlotIn(t, view, "a"), taskSlotIn(t, view, "joined")
+			if got := taskAttemptIn(t, view, join.Run); !got.PassStands ||
+				!slices.Equal(got.Inputs, []workflowstore.AttemptInput{{Attempt: first.Run}}) {
+				t.Fatalf("joined attempt = %+v, want a standing report using input attempt %s", got, first.Run)
+			}
+			if got := taskAttemptIn(t, view, review.Run); !got.PassStands || got.Report == nil || got.Report.ID != review.ID ||
+				got.Report.Commit != joined || !slices.Equal(got.Independent, []string{delivery.Key}) {
+				t.Fatalf("joined check = %+v, want standing report %s at %s attesting only %s", got, review.ID, joined, delivery.Key)
+			}
+			gate := NewGateReader(r.deps, r.h.Evaluator.Worker)
+			got, err := gate.ResultsAt(t.Context(), r.issue.Key, joined, repo, base, joinedPull)
+			if err != nil {
+				t.Fatalf("read the joined delivery's merge gate: %v", err)
+			}
+			items := evidenceFailingView(t, got, joined)
+			ready := botReadiness(r.issue.Key, joined, joinedPull, got)
+			if tc.delivered {
+				if len(items) != 0 || !got.Read || !ready.Ready {
+					t.Fatalf("the join gate requires new evidence for a protected delivery: evidence %+v, readiness %+v", got, ready)
+				}
+				return
+			}
+			check := taskSlotIn(t, view, "check-a")
+			want := []workflowstore.MissingEvidence{
+				{Kind: workflowstore.MissingTaskCheck, Task: check.Key, Slug: "check-a", Expected: joined},
+				{Kind: workflowstore.MissingIndependentPass, Task: delivery.Key, Input: input.Key, Slug: "a", Expected: a},
+			}
+			if !slices.Equal(items, want) || !got.Read || ready.Ready {
+				t.Fatalf("the join gate answered %+v with readiness %+v, want exactly the missing evidence %+v and an unready gate", got, ready, want)
+			}
+		})
+	}
+}
