@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,22 +13,39 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-const projectDeploysMigration = "20261222073103_project_deploys.up.sql"
+const deployCurrentProject = "DC"
 
 func projectDeploysFixture(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	d := func(hm string) time.Time { return f.at("2026-12-15T" + hm + ":00Z") }
-	written := func(at time.Time, deploy displaymodel.Deploy, projects ...string) {
+	publish := func(at time.Time, actor model.Actor, payload any, projects ...string) {
 		t.Helper()
 		for _, project := range projects {
 			f.event++
-			data, err := json.Marshal(model.Event{ID: f.event, Project: project, Type: "deploy.written", Actor: deploy.RecordedBy,
-				CreatedAt: at, Payload: deploy})
+			data, err := json.Marshal(model.Event{ID: f.event, Project: project, Type: "deploy.written", Actor: actor,
+				CreatedAt: at, Payload: payload})
 			if err != nil {
 				t.Fatal(err)
 			}
 			f.publish = append(f.publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
 		}
+	}
+	written := func(at time.Time, deploy displaymodel.Deploy, projects ...string) {
+		t.Helper()
+		publish(at, deploy.RecordedBy, deploy, projects...)
+	}
+	selected := func(at time.Time, deploy displaymodel.Deploy, current bool) {
+		t.Helper()
+		data, err := json.Marshal(deploy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := map[string]any{}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["current"] = current
+		publish(at, deploy.RecordedBy, payload, deployCurrentProject)
 	}
 	deployer, timeline := session("envoy-workflow-deploys"), model.Actor{Kind: "system", ID: "delivery-timeline"}
 	commit := func(digit string) string { return strings.Repeat(digit, 40) }
@@ -50,6 +68,18 @@ func projectDeploysFixture(t *testing.T) *timelineFixture {
 		Source: "route", RecordedAt: d("15:01"), RecordedBy: deployer}, "TL", "PV")
 	written(d("16:00"), displaymodel.Deploy{ID: 6, Repo: "acme/gadgets", Program: "gizmo", Commit: commit("6"), DeployedAt: d("16:00"),
 		Source: "route", RecordedAt: d("16:00"), RecordedBy: deployer}, "TL")
+	rocket := func(id int64, program string, deployedAt time.Time) displaymodel.Deploy {
+		return displaymodel.Deploy{ID: id, Repo: "acme/rockets", Program: program, Commit: fmt.Sprintf("%040d", id),
+			DeployedAt: deployedAt, Source: "route", RecordedAt: deployedAt, RecordedBy: deployer}
+	}
+	selected(d("17:01"), rocket(11, "booster", d("17:00")), true)
+	selected(d("18:01"), rocket(12, "booster", d("18:00")), false)
+	selected(d("18:02"), rocket(13, "booster", d("17:00")), false)
+	written(d("19:01"), rocket(14, "lander", d("19:00")), deployCurrentProject)
+	written(d("19:02"), rocket(15, "lander", d("19:00")), deployCurrentProject)
+	selected(d("20:01"), rocket(16, "capsule", d("20:00")), false)
+	selected(d("21:01"), rocket(17, "capsule", d("21:00")), false)
+	selected(d("21:30"), rocket(16, "capsule", d("20:00")), true)
 	return f
 }
 
@@ -86,18 +116,34 @@ func TestEveryDeployOfAProjectsRepositories(t *testing.T) {
 	if got := timelineRows(t, store, "SELECT count() FROM events.project_deploys WHERE project = 'PV'"); got != "5" {
 		t.Errorf("events.project_deploys of PV holds %s rows, want 5: each deploy of acme/widgets, and none of acme/gadgets", got)
 	}
+	currentOf := func(program string) string {
+		return "SELECT deploy_id FROM events.project_deploys WHERE project = '" + deployCurrentProject + "' AND program = '" + program + "' AND current"
+	}
+	for _, program := range []struct{ name, want, why string }{
+		{"booster", "11", "the deploy its write made current, not deploy 12 of a later time nor deploy 13 of the same time and a greater id, whose writes did not"},
+		{"lander", "15", "of deploys whose events say nothing of current, the greatest deployed_at, then the greatest id"},
+		{"capsule", "16", "the deploy whose newest event says current, though its first said not, and not deploy 17 of a later time, whose write did not"},
+	} {
+		if got := timelineRows(t, store, currentOf(program.name)); got != program.want {
+			t.Errorf("%s's current deploy of %s = %q, want %s: %s", deployCurrentProject, program.name, got, program.want, program.why)
+		}
+	}
 
+	const pick = "argMaxIf(deploy_id, (deployed_at, deploy_id), selected)"
 	for _, control := range []struct {
 		what, from, to, query, want string
 	}{
 		{"takes the oldest write of each deploy", "argMax(payload, event_id) AS last_payload", "argMin(payload, event_id) AS last_payload",
 			deploysQuery, wantDeploys},
-		{"breaks a tie of deployed_at by the smaller id", "argMax(deploy_id, (deployed_at, deploy_id))",
-			"argMax(deploy_id, (deployed_at, -deploy_id))", currentQuery, wantCurrent},
+		{"breaks a tie of deployed_at by the smaller id", pick, "argMaxIf(deploy_id, (deployed_at, -deploy_id), selected)", currentQuery, wantCurrent},
+		{"reads no selection fact", pick, "argMax(deploy_id, (deployed_at, deploy_id))", currentOf("booster"), "11"},
+		{"counts a write that says nothing of current as not selected", "NOT JSONHas(last_payload, 'current') OR ", "", currentOf("lander"), "15"},
+		{"reads the selection fact of each deploy's first write", "JSONExtractBool(last_payload, 'current')",
+			"JSONExtractBool(argMin(payload, event_id), 'current')", currentOf("capsule"), "16"},
 	} {
-		restore := changedViewOf(t, store, projectDeploysMigration, "project_deploys", control.from, control.to)
+		restore := changedView(t, store, "project_deploys", control.from, control.to)
 		if got := timelineRows(t, store, control.query); got == control.want {
-			t.Errorf("control: events.project_deploys that %s still gives TL's answer", control.what)
+			t.Errorf("control: events.project_deploys that %s still answers %q", control.what, got)
 		}
 		restore()
 	}
