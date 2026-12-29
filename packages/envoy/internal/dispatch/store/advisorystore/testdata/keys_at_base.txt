@@ -131,6 +131,7 @@ merge-window-readiness-check|exclusive|transaction|repo=example/acme;sha=0123456
 project-copies|tried|transaction|project=ACME|advisory|1129271385|3154950384|2|ExclusiveLock
 # captured at cae6f56f (source: internal/dispatch/api/going_plan_caller.go:37; standalone SQL capture on an isolated database)
 going-plan-writes|exclusive|transaction|run=00000000-0000-4000-8000-000000000003|advisory|2820482358|4288364743|1|ExclusiveLock
+# captured at efde3a34 (source: internal/dispatch/api/going_plan_caller.go:48; standalone SQL capture on an isolated database)
 going-plan-writes|tried|transaction|run=00000000-0000-4000-8000-000000000003|advisory|2820482358|4288364743|1|ExclusiveLock
 # captured at 3d5945b4 (internal/dispatch/api/issue_patch.go:1277)
 external-link|exclusive|transaction|link=example/acme#7|advisory|927274464|3539536981|1|ExclusiveLock

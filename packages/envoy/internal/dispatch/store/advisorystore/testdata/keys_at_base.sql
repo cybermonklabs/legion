@@ -656,6 +656,7 @@ select 'going-plan-writes', 'exclusive', 'transaction', 'run=' || :'plan_run', *
 rollback;
 begin;
 select pg_try_advisory_xact_lock(hashtextextended('going_plan_writes:' || :'plan_run', 0)) \g /dev/null
+\echo '# captured at efde3a34 (source: internal/dispatch/api/going_plan_caller.go:48; standalone SQL capture on an isolated database)'
 select 'going-plan-writes', 'tried', 'transaction', 'run=' || :'plan_run', * from fixture_advisory_locks;
 rollback;
 
