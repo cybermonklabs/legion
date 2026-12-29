@@ -1,0 +1,10 @@
+# nats-mailrules-changed-uses-callers-rights: changed answers with the caller's rights instead of the counting entry's.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAChangedListKeepsItsRightsAndANewWriteUsesItsOwn
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -108,3 +108,3 @@
+ 		}
+-		return ListDecision{Status: "changed", List: &answer, ContextID: answer.ContextID, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), Gap: base.Gap, OpenStart: base.OpenStart}
++		return ListDecision{Status: "changed", List: &answer, ContextID: f.ContextID, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), Gap: base.Gap, OpenStart: base.OpenStart}
+ 	case "no_list":

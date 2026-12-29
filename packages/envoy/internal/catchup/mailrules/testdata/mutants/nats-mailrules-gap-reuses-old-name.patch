@@ -1,0 +1,10 @@
+# nats-mailrules-gap-reuses-old-name: a distinct loss reuses an older gap name.
+# package: ./internal/catchup/mailrules/
+# must fail: TestEachLossIsToldOnce/distinct_same_name
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -87,3 +87,3 @@
+-	for slices.ContainsFunc(open, func(gap Gap) bool { return sameGapName(gap, next) }) {
++	if false {
+ 		next.Since++
+ 	}

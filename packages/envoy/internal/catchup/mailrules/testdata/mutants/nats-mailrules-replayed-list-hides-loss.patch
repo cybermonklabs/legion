@@ -1,0 +1,14 @@
+# nats-mailrules-replayed-list-hides-loss: a late replay at a higher number replaces the finished copy without noting the intervening loss.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAReplayedFinishedListNamesItsLossBeforeTakingTheHigherNumber
+# must fail: TestALateReplayAfterBothStoresLoseTheNewestListSettlesWithAGap
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -47,6 +47,6 @@
+ 			passedOver := f.Fanout.LogID == f.LogID && f.Fanout.LogSeq >= found.Number && (f.Row.LogID != f.LogID || f.Row.LogSeq != found.Number || f.RowID != found.WriteID)
+ 			if sameWriting && !passedOver {
+-				return LandingDecision{Take: &found, Gap: newLogGap || (found.WriteID == f.Finished.WriteID && f.Finished.LogID == f.LogID && found.Number > f.Finished.Number)}
++				return LandingDecision{Take: &found, Gap: newLogGap}
+ 			}
+ 		}
+ 	}

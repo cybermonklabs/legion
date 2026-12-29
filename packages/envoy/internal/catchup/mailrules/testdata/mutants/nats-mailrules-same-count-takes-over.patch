@@ -1,0 +1,11 @@
+# nats-mailrules-same-count-takes-over: a cancelled writing replaces the finished one at the same count.
+# package: ./internal/catchup/mailrules/
+# must fail: TestACancelledWritingNeverReplacesTheFinishedOne
+# must fail: TestTheCopyOfAListIsNeverBehindTheLog/same_count_another_identity
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -31,3 +31,3 @@
+ 		found := *f.Landing
+-		if found.Count > entry.Count {
++		if found.Count >= entry.Count {
+ 			entry = found

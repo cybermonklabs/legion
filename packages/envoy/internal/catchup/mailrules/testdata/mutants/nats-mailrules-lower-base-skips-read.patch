@@ -1,0 +1,11 @@
+# nats-mailrules-lower-base-skips-read: a changed list with identical topics hides missing mail at the lower base.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheSameFollowAfterALossIsToldEvenWithoutATopicDifference/higher_number
+# must fail: TestTwoProgramsLearnTheListAfterBothStoresLoseIt
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -89,3 +89,3 @@
+-	if base != nil && base.LogSeq < number {
++	if false {
+ 		switch status := readListBase(f.LogID, *base, f.BaseWrite, f.AtBase); status {
+ 		case "read_base", "unavailable":

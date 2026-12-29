@@ -1,0 +1,10 @@
+# nats-mailrules-implausible-base-repeats-gap: a whole-list retry or an existing open loss notes the same bad base again.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnImplausibleBaseDoesNotRepeatAnOpenGapOrAWholeSignIn
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -52,3 +52,3 @@
+ 	out.OpenStart = out.OpenStart || lost
+-	out.Gap = out.Gap || lost || (tooHigh && f.Start && !f.Whole && !f.OpenLostGap)
++	out.Gap = out.Gap || lost || tooHigh
+ 	return out

@@ -1,0 +1,13 @@
+# nats-mailrules-base-number-only: a late base changes an older list rewritten at the lost list's number.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnEqualNumberWithAnotherWriteDoesNotTakeTheChange
+# must fail: TestALateBaseDoesNotFitTheOlderListRewrittenAtItsNumber
+# must fail: TestTheSameFollowAfterALossIsToldEvenWithoutATopicDifference/same_number
+# must fail: TestTwoProgramsLearnTheListAfterBothStoresLoseIt
+--- a/packages/envoy/internal/catchup/mailrules/list_base.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base.go
+@@ -110,3 +110,3 @@
+-	different := base != nil && entry != nil && base.LogSeq == number && f.BaseWrite != listWriteName(*entry)
++	different := false
+ 	if different {
+ 		out.Gap, out.OpenStart = true, true

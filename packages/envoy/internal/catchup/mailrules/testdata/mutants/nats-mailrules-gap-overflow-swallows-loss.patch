@@ -1,0 +1,9 @@
+# nats-mailrules-gap-overflow-swallows-loss: an unjoinable overflow silently stores the old gap record.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheThirtyThirdGapJoinsOnlyTheNewestLossesOfOneMailbox
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -114,2 +114,2 @@
+-	return GapDecision{Retry: true, LogError: true}
++	return GapDecision{Gaps: slices.Clone(open), Write: true}
+ }

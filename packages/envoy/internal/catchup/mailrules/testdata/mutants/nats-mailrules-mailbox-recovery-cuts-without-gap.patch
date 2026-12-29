@@ -1,0 +1,13 @@
+# nats-mailrules-mailbox-recovery-cuts-without-gap: an unjoinable gap still permits the recovery cut.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMailboxRecoveryWritesNoCutWithoutItsGap
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -58,6 +58,6 @@
+ 	gap := AddGap(record.Gaps, f.Gap)
+-	if !gap.Write {
++	if false {
+ 		return MailboxRecoveryDecision{Retry: gap.Retry, LogError: gap.LogError}
+ 	}
+ 	through := mailboxRecoveryThrough(f.Parts)
+ 	out := record

@@ -1,0 +1,10 @@
+# nats-mailrules-gap-name-includes-open-start: a receipt cannot end a gap when its open_start word differs.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnOpenStartIsNotPartOfAGapsReceiptName
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -130,3 +130,3 @@
+ func sameGapName(a, b Gap) bool {
+-	return a.Kind == b.Kind && a.Session == b.Session && a.MailboxID == b.MailboxID && a.LastLost == b.LastLost && a.Since == b.Since && a.To == b.To
++	return a == b
+ }

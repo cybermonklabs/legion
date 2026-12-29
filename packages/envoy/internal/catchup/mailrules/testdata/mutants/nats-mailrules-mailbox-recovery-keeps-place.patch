@@ -1,0 +1,13 @@
+# nats-mailrules-mailbox-recovery-keeps-place: the new mailbox starts after retained unread copies.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMailboxRecoveryCutsNumbersWithItsGap
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -64,6 +64,6 @@
+ 	out.MailboxID = f.MailboxID
+ 	out.Gaps = gap.Gaps
+-	out.Place = clipMailboxPlace(record.Place, through)
++	out.Place = record.Place
+ 	out.OthersPlace = clipMailboxPlace(record.OthersPlace, through)
+ 	out.Refused = nil
+ 	for _, refusal := range record.Refused {

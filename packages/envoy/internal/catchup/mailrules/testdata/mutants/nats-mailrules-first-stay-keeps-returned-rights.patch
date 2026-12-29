@@ -1,0 +1,14 @@
+# nats-mailrules-first-stay-keeps-returned-rights: the first list carries returned-rights history from the move end of the previous stay.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheFirstListOfAStayDoesNotCarryReturnedRightsFromThePreviousStay/move_end
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -133,7 +133,7 @@
+ 		if prior.Kind == "handover" && prior.OfList != 0 {
+ 			number = prior.OfList
+ 		}
+-		next.CameBack = CameBack(prior.CameBack, prior.Rights, number, f.Rights, prior.LogID == f.LogID, f.FirstAfterMove)
++		next.CameBack = CameBack(prior.CameBack, prior.Rights, number, f.Rights, prior.LogID == f.LogID, false)
+ 	}
+ 	if r.Start {
+ 		next.ListID = f.NewListID

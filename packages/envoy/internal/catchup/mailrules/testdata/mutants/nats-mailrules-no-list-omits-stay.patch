@@ -1,0 +1,10 @@
+# nats-mailrules-no-list-omits-stay: no_list cannot distinguish the saved list of a preceding stay.
+# package: ./internal/catchup/mailrules/
+# must fail: TestEachAnswerNamesTheStayThatOwnsItsList
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -116,3 +116,3 @@
+-			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy, Gap: base.Gap, OpenStart: base.OpenStart}
++			return ListDecision{Status: "no_list", Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), CameBy: cameBy * 0, Gap: base.Gap, OpenStart: base.OpenStart}
+ 		}
+ 		current = nil
