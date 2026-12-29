@@ -419,22 +419,6 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 	return read, nil
 }
 
-func issuesStepTasks(ctx context.Context, q store.Queryer, keys []string) (map[string]model.IssueSteps, error) {
-	steps, err := workflowstore.IssuesStepReads(ctx, q, keys)
-	if err != nil {
-		return nil, err
-	}
-	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
-	if err != nil {
-		return nil, err
-	}
-	read := make(map[string]model.IssueSteps, len(keys))
-	for _, key := range keys {
-		read[key] = issueStepTasks(key, plans[key].Versions, steps[key])
-	}
-	return read, nil
-}
-
 type firstStepRecords struct {
 	records []model.StepRecord
 	runs    int
