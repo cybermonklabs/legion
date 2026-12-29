@@ -27,10 +27,7 @@ describe.skipIf(!stackEnabled)("an answer the older build did not store, on a lo
           );
           return {
             sid: session.sid,
-            prompt: async (text) => {
-              await session.settled();
-              session.send({ type: "prompt", message: text });
-            },
+            prompt: (text) => session.prompt(text),
             dispatch: (args) => shellStep("omp", ["dispatch", ...args].map(shellQuote).join(" ")),
           };
         }
