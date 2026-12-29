@@ -16,7 +16,6 @@ go_library(
 go_test(
     name = "app_test",
     size = "small",
-    timeout = "short",
     srcs = [
         "absent_fields_test.go",
         "modules_hooks_test.go",
