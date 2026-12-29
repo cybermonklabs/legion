@@ -59,7 +59,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		head := fmt.Sprintf("head-%d", n)
 		p["baseRef"] = map[string]any{"target": map[string]any{"oid": base}}
 		p["reviewDecision"], p["mergeable"] = "APPROVED", "MERGEABLE"
-		p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n), "readinessMerge": nil,
+		p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n), "statusCheckRollup": nil,
 			"parents": map[string]any{"nodes": []any{map[string]any{"oid": base}, map[string]any{"oid": head}}}}
 		if n < candidateRefs && n%4 == 0 {
 			p["stack"] = map[string]any{"number": n, "baseRefName": "main"}
@@ -92,7 +92,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			page := map[string]any{"commit": map[string]any{"oid": head}, "contexts": map[string]any{
 				"totalCount": checks, "pageInfo": map[string]any{"hasNextPage": end < checks, "endCursor": fmt.Sprint(end)}, "nodes": nodes}}
 			if start == 0 {
-				p["readinessHead"] = page
+				p["statusCheckRollup"] = page
 			} else if n <= candidates {
 				fake.readinessPages[head+":"+fmt.Sprint(start)] = page
 			}
@@ -122,8 +122,10 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 			}
 			rollupReads.Add(int32(n))
 			clock.Advance(time.Duration(n) * 110 * time.Millisecond)
-		case strings.Contains(query, "pullRequests(states:OPEN"):
+		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "potentialMergeCommit"):
 			clock.Advance(2450 * time.Millisecond)
+		case strings.Contains(query, "pullRequests(states:OPEN"):
+			clock.Advance(1700 * time.Millisecond)
 		default:
 			clock.Advance(200 * time.Millisecond)
 		}
