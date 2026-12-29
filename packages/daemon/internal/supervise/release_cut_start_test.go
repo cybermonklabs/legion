@@ -4,13 +4,108 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+type findingRuntime struct {
+	*fake.Runtime
+	find func(claim.Token, uint64) (runtime.Locator, bool, error)
+}
+
+func (r *findingRuntime) FindTaskProcess(_ context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	return r.find(token, generation)
+}
+
+func TestALeftPodsClaimIsStoppedOnlyWithProofItsLaunchMadeNoProcess(t *testing.T) {
+	t.Parallel()
+	launching := queuedClaim()
+	launching.State, launching.Generation = StateLaunching, 2
+	silent := errors.New("the launcher of legion-LEGION-209-implementer has not reported its process in pod uid-1")
+	for _, tc := range []struct {
+		name   string
+		claim  Claim
+		answer func() (runtime.Locator, bool, error)
+		want   string
+	}{
+		{name: "a launch whose launcher has not answered is not proven", claim: launching,
+			answer: func() (runtime.Locator, bool, error) { return runtime.Locator{}, false, silent },
+			want:   "its launch at generation 2 records no process, and the runtime could not say none runs: " + silent.Error()},
+		{name: "a launch whose process the runtime holds is not proven", claim: launching,
+			answer: func() (runtime.Locator, bool, error) { return runtime.Locator{Claim: testToken}, true, nil },
+			want:   "its launch at generation 2 records no process, but the runtime holds a process of that generation"},
+		{name: "a launch the runtime answers for with no process is proven", claim: launching,
+			answer: func() (runtime.Locator, bool, error) { return runtime.Locator{}, false, nil }},
+		{name: "a queued claim needs no proof", claim: queuedClaim(),
+			answer: func() (runtime.Locator, bool, error) { return runtime.Locator{}, false, silent }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			var asked []uint64
+			h.deps.Runtime = &findingRuntime{Runtime: h.rt, find: func(token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+				asked = append(asked, generation)
+				return tc.answer()
+			}}
+			h.token = tc.claim.Token
+			if _, err := h.store.PutClaim(h.ctx, tc.claim); err != nil {
+				t.Fatal(err)
+			}
+			h.start(tc.claim)
+			if got := h.m.UnprovenLaunch(h.ctx); got != tc.want {
+				t.Fatalf("UnprovenLaunch = %q, want %q (the runtime was asked for generations %v)", got, tc.want, asked)
+			}
+		})
+	}
+
+	t.Run("a launch the release cut before any process is proven without asking the runtime", func(t *testing.T) {
+		t.Parallel()
+		h := newBareHarness(t)
+		var asked []uint64
+		h.deps.Runtime = &findingRuntime{Runtime: h.rt, find: func(_ claim.Token, generation uint64) (runtime.Locator, bool, error) {
+			asked = append(asked, generation)
+			return runtime.Locator{}, false, silent
+		}}
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+		if !h.m.CutStartShort(1, "the project release leaves its pod") {
+			t.Fatal("the release's cut did not reach the start in flight")
+		}
+		testwait.Receive(t, "the cut start", done)
+		if got := h.m.UnprovenLaunch(h.ctx); got != "" || len(asked) != 0 {
+			t.Fatalf("UnprovenLaunch after the release's cut = %q, asking the runtime for %v; want it proven by the cut alone", got, asked)
+		}
+	})
+
+	t.Run("a launch another cause cut is not proven by the cut", func(t *testing.T) {
+		t.Parallel()
+		h := newBareHarness(t)
+		h.deps.Runtime = &findingRuntime{Runtime: h.rt, find: func(claim.Token, uint64) (runtime.Locator, bool, error) {
+			return runtime.Locator{}, false, silent
+		}}
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+		if !h.m.stopStart("an end of the claim's session is waiting for its start", nil) {
+			t.Fatal("the end did not reach the start in flight")
+		}
+		testwait.Receive(t, "the start the end cut", done)
+		if got := h.m.UnprovenLaunch(h.ctx); !strings.Contains(got, silent.Error()) {
+			t.Fatalf("UnprovenLaunch after a cut that was not the release's = %q, want the runtime's refusal", got)
+		}
+	})
+}
 
 type cutStartClears struct {
 	tokens      []claim.Token

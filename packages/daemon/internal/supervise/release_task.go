@@ -82,6 +82,34 @@ func (m *Machine) SettleCutStart(ctx context.Context, generation uint64, clear f
 	return true, nil
 }
 
+func (m *Machine) UnprovenLaunch(ctx context.Context) string {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "UnprovenLaunch"
+	c := m.claim
+	if !c.UnfinishedLaunch() {
+		return ""
+	}
+	m.startMu.Lock()
+	cut := m.cutStartNoProcess
+	m.startMu.Unlock()
+	if cut != 0 && cut == c.Generation {
+		return ""
+	}
+	finder, ok := m.deps.Runtime.(runtime.TaskProcessFinder)
+	if !ok {
+		return fmt.Sprintf("its launch at generation %d records no process, and the runtime cannot search for one, so the release cannot say none runs", c.Generation)
+	}
+	_, found, err := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("its launch at generation %d records no process, and the runtime could not say none runs: %v", c.Generation, err)
+	case found:
+		return fmt.Sprintf("its launch at generation %d records no process, but the runtime holds a process of that generation", c.Generation)
+	}
+	return ""
+}
+
 func (m *Machine) ReleaseAnswered(ctx context.Context, round string, generation uint64, session string, answered func()) error {
 	m.mu.Lock()
 	defer m.unlock()
