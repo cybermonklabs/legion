@@ -1729,6 +1729,39 @@ fn collecting_leaves_a_record_that_was_used_and_the_values_of_each_asker() {
     assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
 }
 
+/// A host can have a cache of its own, with things that the outputs of a run name. What it may remove there is what no run
+/// names that can still be given back, not only the newest one.
+#[test]
+fn a_host_can_ask_for_an_output_of_each_run_that_can_be_given_back() {
+    let scratch = Scratch::new();
+    let out = scratch.path("out");
+    let run = |_: &str| {
+        fs::write(&out, scratch.read("in")).unwrap();
+        with_path(done("u", vec![Asked::Alone(file("in"))]), "lock", "out")
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(_) => value(serde_json::json!({"asks": [file("in")]})),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    for content in ["old", "new"] {
+        scratch.write("in", content);
+        assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)));
+    }
+    let named = |name: &str| {
+        let found = scratch.store().outputs_named(name).unwrap();
+        found.into_iter().map(|(unit, at)| (unit, fs::read_to_string(at).unwrap())).collect::<BTreeSet<_>>()
+    };
+    let both = ["old", "new"].map(|content| ("u".to_owned(), content.to_owned()));
+    assert_eq!(named("lock"), BTreeSet::from(both));
+    assert!(named("other").is_empty());
+    let records = scratch.store_dir().join("records");
+    let one = records.join(&names(&records)[0]);
+    let bytes = fs::read(&one).unwrap();
+    fs::write(&one, &bytes[..bytes.len() / 2]).unwrap();
+    assert!(scratch.store().outputs_named("lock").is_err(), "nobody knows what the broken file names");
+}
+
 #[test]
 fn a_time_limit_while_what_a_process_shares_is_not_said_yet() {
     let scratch = Scratch::new();

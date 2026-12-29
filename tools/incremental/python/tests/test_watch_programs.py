@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 import zlib
 from collections.abc import Callable
 
@@ -127,6 +128,31 @@ def test_what_python_opens_itself_is_not_noted_twice(root: pathlib.Path, library
     )
     assert (one["files"], one["dirs"]) == (["words.txt"], ["notes"])
     assert [line for line in raw if str(root) in line] == []
+
+
+def test_the_looks_of_the_watch_leave_no_note(root: pathlib.Path, library: str) -> None:
+    for name in ("old", "gone", "from"):
+        (root / "notes" / name).write_text("old")
+    time.sleep(0.05)  # a directory that is older than the stage is listed by the watch
+    work = """
+        import os
+        os.lstat("notes/one.txt")
+        open("notes/new", "w").close()
+        os.lstat("notes/old")
+        open("notes/old", "a").close()
+        open("notes/one.txt", "w").close()
+        os.remove("notes/gone")
+        os.rename("notes/from", "notes/to")
+        os.mkdir("notes/made")
+        for fails in (lambda: open("notes/to", "x"), lambda: os.remove("no"), lambda: os.mkdir("notes")):
+            try:
+                fails()
+            except OSError:
+                pass
+    """
+    (record,), raw = do(root, library, work)
+    assert raw[-1] == []
+    assert record["files"] == []
 
 
 def test_a_program(stages: Stages) -> None:

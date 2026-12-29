@@ -23,14 +23,24 @@ LOCK = """static void put(char kind, const struct part *parts, int count) {
 # name: (what the source says, what the fault makes of it, the tests that are to see it)
 FAULTS = {
     "no listing is the import system's": (
-        'int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);',
-        "int found = 0;",
+        "unsigned found = text ? asker(text, (size_t)size) : 0;",
+        "unsigned found = 0;",
         "started_python",
     ),
     "every listing is the import system's": (
-        'int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);',
-        "int found = 1;",
+        "unsigned found = text ? asker(text, (size_t)size) : 0;",
+        "unsigned found = LISTS;",
         "started_python",
+    ),
+    "who looks for the installed packages lists the project": (
+        "for (int i = 0; i < 2; i++) {\n        size_t end",
+        "for (int i = 0; i < 0; i++) {\n        size_t end",
+        "started_python or installed_packages",
+    ),
+    "a listing for the installed packages notes no place": (
+        "had & PACKAGES ? 2 : 1;",
+        "had & PACKAGES ? 1 : 1;",
+        "installed_packages",
     ),
     "no library is of the project": (
         "int project = !installed(info->dlpi_name);",
@@ -235,9 +245,8 @@ FAULTS = {
         "listing_is_noted",
     ),
     "a listing counts as an import's once one import listed the directory": (
-        "    if (!listening() || !path || !*path || left_out(what, dir, from)) return;",
-        "    if (!listening() || !path || !*path) return;\n"
-        "    if (left_out(what, dir, from)) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));",
+        "    if (out == 1) return;\n",
+        "    if (out == 1) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));\n",
         "counts_beside_an_import or started_python",
     ),
     "a rename leaves its old name there": (
@@ -264,6 +273,27 @@ FAULTS = {
         "    forget_the_other_side(seed, kind, text, size);\n",
         "",
         "notes_a_path_again",
+    ),
+    "the watch's own listing is remembered as the program's": (
+        "    if (own_listing || !in_stage || hooked != 1",
+        "    if (!in_stage || hooked != 1",
+        "watch_lists_itself",
+    ),
+    "what Python announced before the watch's own listing is lost": (
+        "    if (!on && own_listing) announced = announced_before;",
+        "    if (!on && own_listing) (void)announced_before;",
+        "watch_lists_in_an_audit_hook",
+    ),
+    "past what the set of listed directories holds, a look is no read": (
+        "    if (atomic_load_explicit(&scanned_too_many, memory_order_relaxed)) return 1;",
+        "    if (0) return 1;",
+        "scandir_is_a_read_in_each",
+    ),
+    "the listed directories are forgotten at each stage's begin": (
+        "    hook_python(1);\n    in_stage = 1;",
+        "    hook_python(1);\n    for (unsigned i = 0; i < SCANNED; i++) atomic_store(&scanned[i], 0);\n"
+        "    atomic_store(&scans, 0);\n    in_stage = 1;",
+        "later_stage_looks_at",
     ),
 }
 

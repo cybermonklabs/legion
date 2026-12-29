@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import gc
 import importlib
 import inspect
@@ -439,8 +440,8 @@ def test_a_module_that_a_stage_imports_can_keep_what_it_reads(
 ) -> None:
     (root / "late_settings.py").write_text("text = open('table.txt').read()\n")
     monkeypatch.delitem(sys.modules, "late_settings", raising=False)
-    stage(lambda: __import__("late_settings"))
-    assert stage(lambda: __import__("late_settings").text)["files"] == ["table.txt"]
+    stage(lambda: exec("import late_settings"))
+    assert stage(lambda: exec("import late_settings; late_settings.text"))["files"] == ["table.txt"]
     monkeypatch.delitem(sys.modules, "late_settings")
 
 
@@ -510,6 +511,53 @@ def test_a_library_that_was_imported_before_a_stage_is_no_change(
     assert stage(lambda: None)["files"] == ["table.txt"]
 
 
+def declares(root: pathlib.Path, work: Work, *files: str) -> watch.Record:
+    watch.begin(str(root), str(root / ".scratch"), [str(root / name) for name in files])
+    work()
+    watch.pause()
+    return watch.finish_stage()
+
+
+def test_what_a_stage_declared_counts_for_a_later_one_if_a_module_keeps_it(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    settings = load("words = None", "settings")
+    assert declares(root, lambda: None, "own.txt")["files"] == []
+    assert stage(lambda: None)["files"] == []
+    # The host read it, and gave the stage what is in there.
+    first = declares(root, lambda: setattr(settings, "words", "own"), "own.txt")
+    assert first["files"] == []
+    later = stage(lambda: settings.words)
+    assert (later["files"], later["earlier"]) == (["own.txt"], ["own.txt"])
+    assert later["as_of"] == {"own.txt": first["began"]}
+    assert declares(root, lambda: None, "own.txt")["files"] == []
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_library_keeps_of_what_was_declared_only_what_it_read(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    library = __import__("reader_lib")
+    declares(root, lambda: library.use("table.txt"), "own.txt", "table.txt")
+    assert stage(lambda: None)["files"] == ["table.txt"]
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_library_can_keep_what_it_looked_at_and_nothing_else(stage: Finish) -> None:
+    library = __import__("reader_lib")
+    stage(lambda: (read_own(), library.use("table.txt")))
+    later = stage(lambda: None)
+    assert later["files"] == ["table.txt"]
+    assert ["own.txt" in said for said in later["missed"]] == [True]
+
+
+def test_a_look_whether_a_file_is_there_does_not_answer_for_its_content(stage: Finish) -> None:
+    kept = list[str]()
+    stage(lambda: kept.append(read_own()))
+    assert stage(lambda: os.path.exists("own.txt"))["missed"] != []
+    assert stage(read_own)["missed"] == []
+
+
 def test_what_was_imported_before_a_stage_is_no_change(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
@@ -549,6 +597,24 @@ def test_where_there_is_too_much_to_compare_it_counts(
     monkeypatch.setattr(_kept, "_MOST", 10)
     stage(read_own)
     assert stage(lambda: None)["files"] == ["own.txt"]
+
+
+def test_a_module_can_be_of_a_class_of_its_own(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Module(types.ModuleType):
+        @property
+        def __file__(self) -> str:
+            raise RuntimeError("nobody may ask")
+
+    monkeypatch.setitem(sys.modules, "of_its_own", Module("of_its_own"))
+    monkeypatch.setitem(sys.modules, "no_module", object())
+    tables = load(WAYS["a dictionary"])
+    vars(tables)[1] = 23
+    tables.cached = functools.lru_cache(lambda: None)
+    tables.cached.cache_info = None
+    stage(tables.use)
+    assert stage(lambda: None)["files"] == ["table.txt"]
 
 
 def test_the_code_of_what_a_module_holds_does_not_run(

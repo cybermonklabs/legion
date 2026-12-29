@@ -18,11 +18,12 @@ import os
 import posix
 import sys
 import time
+from collections.abc import Collection
 from typing import Any
 
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
-from incremental_watch._places import STANDARD_LIBRARY, normal, places_of_modules, there
+from incremental_watch._places import STANDARD_LIBRARY, names_of_modules, normal, there
 
 _INSTALLED = f"{os.sep}site-packages{os.sep}"
 _HERE = os.path.join(os.path.dirname(__file__), "")
@@ -74,6 +75,8 @@ class _Load:
     def read(self, path: str) -> None:
         self.note("file", path)
 
+    def load(self, path: str) -> None: ...
+
     def write(self, path: str, *, anew: bool) -> None:
         self.note("file", path)
 
@@ -83,7 +86,11 @@ class _Load:
     def ask(self, path: str) -> None:
         self.note("link", path)
 
-    def look_for(self, folder: str, module: str) -> None: ...
+    def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
+        """Python lists the directory only once in a process."""
+        self.note("dir", folder)
+
+    def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -96,6 +103,9 @@ class _Load:
     def line_number(self) -> None: ...
 
     def unread(self, program: str, why: str) -> None: ...
+
+    def failed(self, error: Exception) -> None:
+        _missed[f"the watch itself failed, and what was asked then is not known: {error!r}"] = None
 
 
 _load: _Load | None = None
@@ -157,6 +167,8 @@ def load_is_over() -> None:
         return
     if _hooks.listener is _load:
         _hooks.listener = None
+        if replaced := _hooks.replaced():
+            _missed[_hooks.REPLACED.format(replaced)] = None
     _end_notes(_load)
     importlib.machinery.ExtensionFileLoader.create_module = _create  # type: ignore[method-assign]
 
@@ -187,7 +199,8 @@ def _end_notes(load: _Load) -> None:
             _missed[_library.MODULES.format(text)] = None
         if kind == "i":
             folder, _, module = normal(text).rpartition("/")
-            for path in places_of_modules([(folder, module)]):
+            for _, name in names_of_modules([(folder, module)]):
+                path = f"{folder}/{name}"
                 load.note("link", path, is_python=False)
         if kind in _KINDS:
             load.note(_KINDS[kind], normal(text), is_python=False)

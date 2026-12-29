@@ -1,5 +1,5 @@
-//! Files that somebody really has open for writing. The engine remembers them for the whole process, and with some of them it
-//! waits less for the others, so this test has a program of its own.
+//! What a run waits for a file that somebody else has open for writing. It is by itself, since that is noted for the whole
+//! process: from the fourth such file on, each other test would wait only a little.
 #![cfg(target_os = "linux")]
 #![allow(missing_docs)]
 

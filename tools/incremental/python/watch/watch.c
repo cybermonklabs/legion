@@ -27,6 +27,9 @@
 //   m                      a directory that was made, after the call, where it was
 //   g                      a file or directory that was removed, or the old name of a rename, after the call, where it
 //                          worked
+//   i <directory>/<module>
+//                          a module that a started Python looked for in a place of sys.path; importlib.metadata as the
+//                          module: it looked there for the packages that are installed
 //   n <directory>\0<entries>
 //                          the names in a directory, before a call that gives one there or takes one away, where nobody
 //                          changed them since the stage began. An entry is d (a directory), l (a link) or f, then its
@@ -350,10 +353,14 @@ static int is_seen(uint64_t hash) {
 // The interpreter's own calls. In the process that called watch_begin, Python's hooks hear a call that Python announces by
 // an audit event: the event marks the thread, and the next call of its kind from the interpreter there is left out. A look
 // from the interpreter is left out always. Where Python has no audit hooks, so is each call from it. In a started Python,
-// a listing by the import system is left out: one that os.listdir announces from code whose file begins with
-// "<frozen importlib". Where a function of Python that tells it is missing, the listing is noted.
+// a listing that os.listdir announces is left out where the code that asks is the import system's (its file begins with
+// "<frozen importlib"), and noted as i <directory>/importlib.metadata where it is that of importlib.metadata or of its
+// backport, which list each place of sys.path for the packages that are installed there. Where a function of Python that
+// tells it is missing, the listing is noted.
 
-enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128 };
+enum announced {
+    OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, REMOVES = 128, PACKAGES = 256
+};
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
@@ -373,14 +380,25 @@ static struct {
     void (*clear)(void);
 } python;
 
-// Whether the Python code that runs now is the import system's. Not where an error was pending before.
-static int asked_by_import(void) {
+// Who asks for a listing, by the file of its code: LISTS for the import system, LISTS | PACKAGES for importlib.metadata.
+static unsigned asker(const char *file, size_t size) {
+    static const char *const packages[] = {"/importlib/metadata/__init__.py", "/importlib_metadata/__init__.py"};
+    if (size >= 17 && !memcmp(file, "<frozen importlib", 17)) return LISTS;
+    for (int i = 0; i < 2; i++) {
+        size_t end = strlen(packages[i]);
+        if (size >= end && !memcmp(file + size - end, packages[i], end)) return LISTS | PACKAGES;
+    }
+    return 0;
+}
+
+// Who in Python asks now, as `asker` tells it. Not where an error was pending before.
+static unsigned asked_by_import(void) {
     if (!python.clear || python.failed()) return 0;
     void *frame = python.frame(), *code = frame ? python.code_of(frame) : NULL;
     void *file = code ? python.attribute(code, "co_filename") : NULL;
     ssize_t size = 0;
     const char *text = file ? python.text(file, &size) : NULL;
-    int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);
+    unsigned found = text ? asker(text, (size_t)size) : 0;
     if (file) python.drop(file);
     if (code) python.drop(code);
     if (python.failed()) python.clear();
@@ -395,7 +413,7 @@ static int hear_python(const char *event, void *args, void *data) {
         if (!strcmp(event, "open")) now = OPENS;
         else if (event[1] == 's' && event[2] == '.') {
             const char *rest = event + 3;
-            if (!strcmp(rest, "listdir")) now = in_stage || asked_by_import() ? LISTS : 0;
+            if (!strcmp(rest, "listdir")) now = in_stage ? LISTS : asked_by_import();
             else if (!strcmp(rest, "scandir")) now = SCANS;
             else if (!strcmp(rest, "mkdir")) now = MAKES;
             else if (!strcmp(rest, "rename")) now = RENAMES;
@@ -448,13 +466,14 @@ static int from_interpreter(const void *from) {
     return 0;
 }
 
+// 1 where the call is left out, 2 where it is a listing for the packages that are installed, else 0.
 static int left_out(unsigned what, int dir, const void *from) {
     if (!what || interpreters <= 0 || !from_interpreter(from)) return 0;
     unsigned had = announced;
     if (!in_stage) {
         if (!(what & LISTS) || !(had & LISTS)) return 0;
-        announced = had & ~LISTS;
-        return dir == AT_FDCWD;
+        announced = had & ~(LISTS | PACKAGES);
+        return dir != AT_FDCWD ? 0 : had & PACKAGES ? 2 : 1;
     }
     if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;
     if (had & what) announced = had & ~what;
@@ -462,41 +481,67 @@ static int left_out(unsigned what, int dir, const void *from) {
 }
 
 // os.scandir gives DirEntry.stat, which Python does not announce: a look from the interpreter at a path in a directory that
-// it listed so is an r, since what it found counts. The directories, as their paths were given, by a hash.
-#define SCANNED 64
-static uint64_t scanned[SCANNED];
+// it listed so is an r, since what it found counts. The directories, as their paths were given, by a hash. The entries can
+// live on into a later stage, so a directory stays there for the life of the process; past what the set holds, each look
+// counts. The watch's own listings (watch_own_listing) are not kept.
+#define SCANNED 1024
+#define PROBES 16
+static _Atomic uint64_t scanned[SCANNED];
 static _Atomic unsigned scans;
+static _Atomic int scanned_too_many;
+static __thread int own_listing __attribute__((tls_model("initial-exec")));
+static __thread unsigned announced_before __attribute__((tls_model("initial-exec")));
 
 static uint64_t directory_key(const char *path, size_t size) {
     while (size && path[size - 1] == '/') size--;
-    return hash_of(0x9e3779b97f4a7c15u, path, size);
+    return hash_of(0x9e3779b97f4a7c15u, path, size) | 1;
 }
 
 static void remember_scan(const char *path, const void *from) {
-    if (in_stage && hooked == 1 && (announced & SCANS) && path && from_interpreter(from))
-        scanned[atomic_fetch_add(&scans, 1) % SCANNED] = directory_key(path, strlen(path));
+    if (own_listing || !in_stage || hooked != 1 || !(announced & SCANS) || !path || !from_interpreter(from)) return;
+    uint64_t key = directory_key(path, strlen(path));
+    for (unsigned i = 0; i < PROBES; i++) {
+        uint64_t had = 0;
+        if (atomic_compare_exchange_strong(&scanned[(key + i) % SCANNED], &had, key)) {
+            atomic_fetch_add(&scans, 1);
+            return;
+        }
+        if (had == key) return;
+    }
+    atomic_store(&scanned_too_many, 1);
 }
 
 static int in_scanned(int dir, const char *path, const void *from) {
-    unsigned count = atomic_load_explicit(&scans, memory_order_relaxed);
-    if (!count || dir != AT_FDCWD || !path || !in_stage || !from_interpreter(from)) return 0;
+    if (!atomic_load_explicit(&scans, memory_order_relaxed) && !atomic_load_explicit(&scanned_too_many, memory_order_relaxed))
+        return 0;
+    if (dir != AT_FDCWD || !path || !in_stage || !from_interpreter(from)) return 0;
+    if (atomic_load_explicit(&scanned_too_many, memory_order_relaxed)) return 1;
     const char *slash = strrchr(path, '/');
-    uint64_t key = slash ? directory_key(path, (size_t)(slash - path)) : 0;
-    for (unsigned i = 0; slash && i < count && i < SCANNED; i++)
-        if (scanned[i] == key) return 1;
+    if (!slash) return 0;
+    uint64_t key = directory_key(path, (size_t)(slash - path));
+    for (unsigned i = 0; i < PROBES; i++) {
+        uint64_t had = atomic_load_explicit(&scanned[(key + i) % SCANNED], memory_order_relaxed);
+        if (had == key) return 1;
+        if (!had) return 0;
+    }
     return 0;
 }
 
 // A note of a path that was named, made whole, once in a process. `from` is who called, `what` the kind of call for
 // left_out.
 static void note_at(char kind, unsigned what, int dir, const char *path, const void *from) {
-    if (!listening() || !path || !*path || left_out(what, dir, from)) return;
+    if (!listening() || !path || !*path) return;
+    int out = left_out(what, dir, from);
+    if (out == 1) return;
+    const char *more = out == 2 ? "/importlib.metadata" : "";
+    if (out == 2) kind = 'i';
     int before = errno;
     uint64_t hash = 1469598103934665603u ^ (unsigned char)kind;
     char *room = *path == '/' || kind == 'v' ? NULL : take_room();
     long size = !room ? (*path == '/' || kind == 'v' ? (long)strnlen(path, PATH_MAX) : -2) : whole_path(dir, path, room);
     const char *whole = room ? room : path;
-    if (size >= 0 && !seen_before(hash_of(hash, whole, (size_t)size))) put(kind, &(struct part){whole, (size_t)size}, 1);
+    if (size >= 0 && !seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more))))
+        put(kind, (struct part[]){{whole, (size_t)size}, {more, strlen(more)}}, 1 + (out == 2));
     else if (size == -1) lose();
     if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);
     give_room(room);
@@ -584,6 +629,10 @@ static long read_names(int fd, char *into) {
     }
 }
 
+// Memory that one thread gives back and another gets. The kernel puts the two in order, but ThreadSanitizer does not see
+// these calls: without this it reports a race.
+static _Atomic unsigned given_back;
+
 // Notes the names of a directory, where they are those from the stage's begin. /tmp and the like, where everybody may write,
 // are left aside.
 static void note_names(const char *folder, size_t size) {
@@ -597,10 +646,12 @@ static void note_names(const char *folder, size_t size) {
     int fd = (int)K3(SYS_openat, AT_FDCWD, folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
     char *all = (char *)K6(SYS_mmap, 0, NAMES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    atomic_load(&given_back);
     if ((unsigned long)all <= -4096ul) {
         long names = read_names(fd, all);
         if (names >= 0 && !K2(SYS_fstat, fd, &after) && nanoseconds(after.st_mtim) == nanoseconds(s.st_mtim))
             put('n', (struct part[]){{folder, size}, {"", 1}, {all, (size_t)names}}, 3);
+        atomic_fetch_add(&given_back, 1);
         K2(SYS_munmap, all, NAMES);
     }
     K1(SYS_close, fd);
@@ -2076,7 +2127,6 @@ OUT int watch_begin(const char *notes) {
     _Atomic uint64_t *table = atomic_load(&noted);
     if (table) K6(SYS_mmap, table, NOTED * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
     hook_python(1);
-    atomic_store(&scans, 0);
     in_stage = 1;
     atomic_store(&here, p);
     look_at_libraries(1);
@@ -2104,6 +2154,15 @@ OUT void watch_note(char kind, const char *text) {
     if (!seen_before(hash_of(seed ^ (unsigned char)kind, text, size))) put(kind, &(struct part){text, size}, 1);
     forget_the_other_side(seed, kind, text, size);
     errno = before;
+}
+
+/// Between watch_own_listing(1) and watch_own_listing(0), the calls of this thread are the watch's own, made inside one of
+/// Python's audit hooks: a directory that it lists with os.scandir does not make a look there a read, and what Python had
+/// announced before is kept aside for the call that it announced.
+OUT void watch_own_listing(int on) {
+    if (on && !own_listing) announced_before = announced;
+    if (!on && own_listing) announced = announced_before;
+    own_listing = on;
 }
 
 /// Where the answers about programs and libraries are kept from one run to the next. 0, or errno.
