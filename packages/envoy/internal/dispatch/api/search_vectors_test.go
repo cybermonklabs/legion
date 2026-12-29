@@ -32,6 +32,8 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	ctx, identity := t.Context(), (&fakeEmbedder{}).Identity()
+	dropAsOfSyntheticVectorIndexes(t, built.database)
+	setEmbeddingsTriggers(t, ctx, built.database, "disable", cutReadsMirrorTriggers...)
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := built.database.Pool.Exec(ctx, sql, args...); err != nil {
