@@ -746,9 +746,16 @@ _PACK_CONTENT_TOOLS = [
     tool_step_test(
         name = name,
         size = "small",
-        command = ["python3", "-B", "-m", "unittest", "-v", "release_pack_content_test." + case],
-        directory = ".github/scripts",
+        command = [
+            "python3",
+            "-B",
+            "-m",
+            "unittest",
+            "-v",
+            "release_pack_content_test." + case,
+        ],
         data = _PACK_CONTENT_DATA,
+        directory = ".github/scripts",
         tags = ["no-sandbox"],
         tools = _PACK_CONTENT_TOOLS,
     )
