@@ -117,6 +117,8 @@ type campaignConfig struct {
 	DispatchImage       string            `json:"dispatch_image"`
 	BaseCommit          string            `json:"base_commit"`
 	JobDeadline         campaignDuration  `json:"job_deadline"`
+	CopyLife            campaignDuration  `json:"copy_life,omitempty"`
+	RunLife             campaignDuration  `json:"run_life,omitempty"`
 	UpArgs              []string          `json:"up_args"`
 	ReplayArgs          []string          `json:"replay_args"`
 	PrepareArgs         []string          `json:"prepare_args"`
@@ -1371,6 +1373,9 @@ func (c *campaign) check(ctx context.Context) error {
 		c.st.Checks = &checks
 		return c.save()
 	}
+	if err := c.refuseShortLife(); err != nil {
+		return err
+	}
 	help, err := c.tools.HarnessHelp(ctx, cfg.HarnessLoadgen)
 	if err != nil {
 		return fmt.Errorf("the harness loadgen %s's stub-embed -h: %w", cfg.HarnessLoadgen, err)
@@ -1541,7 +1546,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		hours := campaignDeleteAfter.Hours()
+		hours := cfg.copyLife().Hours()
 		if cp.Role == campaignRolePrepare {
 			hours += campaignCloneLife.Hours()
 		}
@@ -1597,7 +1602,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 		USD           float64    `json:"usd"`
 		Basis         string     `json:"basis"`
 	}{Plan: c.path("estimate-plan.json"), ShapesMonthly: monthly, Copies: copies,
-		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy until the sweeper deletes it, %s after its create, and prepare's 1x clone for its %s", campaignDeleteAfter, campaignCloneLife)}
+		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy until the sweeper deletes it, %s after its create, and prepare's 1x clone for its %s", cfg.copyLife(), campaignCloneLife)}
 	est.Runs.InstanceHours, est.Runs.USD = plan.InstanceHours, plan.InstanceUSD
 	if plan.InstanceUSD == nil {
 		return errors.New("campaign-plan priced no instance-hours, though -price named every run")
@@ -2339,7 +2344,7 @@ func (c *campaign) storePlan(r campaignPlannedRun) (campaignRunStore, error) {
 	}
 	s := campaignRunStore{BeforeStep4S: before}
 	if p := c.prewarmPlan(shape, r); len(p.items) > 0 {
-		life := (campaignDeleteAfter - campaignLifeMargin).Seconds() - wall
+		life := (c.st.Config.runLife() - campaignLifeMargin).Seconds() - wall
 		s.LeastS = time.Hour.Seconds()
 		s.FullS = s.LeastS * float64(len(p.items))
 		if p.step4 != nil {
@@ -2725,8 +2730,17 @@ func (c *campaign) scratchToolArgs() []string {
 	return args
 }
 
-func (c *campaign) deleteAfter() string {
-	return stampUTC(c.now().Add(campaignDeleteAfter).Truncate(time.Second))
+// copyLife and runLife are how long after its create the instance of a copy and of a run is deleted.
+func (cfg campaignConfig) copyLife() time.Duration {
+	return cmp.Or(time.Duration(cfg.CopyLife), campaignDeleteAfter)
+}
+
+func (cfg campaignConfig) runLife() time.Duration {
+	return cmp.Or(time.Duration(cfg.RunLife), campaignDeleteAfter)
+}
+
+func (c *campaign) deleteAfter(life time.Duration) string {
+	return stampUTC(c.now().Add(life).Truncate(time.Second))
 }
 
 func diskArgs(disk string, iops, throughput int64) []string {
@@ -2745,14 +2759,14 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		}
 		first, _ := c.table.shape(cp.Shapes[0])
 		args := []string{campaignRoleDerive, "--namespace", cfg.Namespace, "--prepared", prepared.Instance, "--instance-part", cp.Job,
-			"--delete-after", c.deleteAfter(), "--tier", first.Derive.Tier, "--storage-type", first.Derive.DiskType}
+			"--delete-after", c.deleteAfter(cfg.copyLife()), "--tier", first.Derive.Tier, "--storage-type", first.Derive.DiskType}
 		args = append(args, diskArgs(first.Derive.DiskType, first.Derive.IOPS, first.Derive.ThroughputMiBps)...)
 		args = append(args, c.toolArgs()...)
 		args = append(args, "--shapes", strings.Join(cp.Shapes, ","), "--dispatch-commit", cfg.ServerCommit, "--dispatch-image", cfg.DispatchImage)
 		args = append(args, c.searchIndexArgs(d, prepared)...)
 		return append(args, cfg.UpArgs...), nil
 	}
-	args := []string{campaignRolePrepare, "--namespace", cfg.Namespace, "--instance-part", cp.Job, "--delete-after", c.deleteAfter(),
+	args := []string{campaignRolePrepare, "--namespace", cfg.Namespace, "--instance-part", cp.Job, "--delete-after", c.deleteAfter(cfg.copyLife()),
 		"--tier", cp.Tier, "--edition", tableEditionEnterprise, "--zonal", "--storage-type", cp.DiskType,
 		"--storage-gb", strconv.FormatInt(cfg.CopyStorageGB, 10)}
 	args = append(args, diskArgs(cp.DiskType, c.copyIOPS(cp), c.copyThroughput(cp))...)
@@ -3149,7 +3163,7 @@ func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
 	for _, s := range c.table.Shapes {
 		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
 			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready, the %s to stop the check and confirm its sessions ended and the %s private collection, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
-				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), c.recallCollection(), campaignRecallStart, need, life, s.Name, campaignDeleteAfter, campaignLifeMargin)
+				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), c.recallCollection(), campaignRecallStart, need, life, s.Name, c.st.Config.runLife(), campaignLifeMargin)
 		}
 	}
 	return nil
@@ -3468,9 +3482,21 @@ func (c *campaign) laterSteps(shape tableShape, r campaignPlannedRun) time.Durat
 	return d
 }
 
+// refuseShortLife refuses a -run-life that ends before a shape's first run has taken its planned steps.
+func (c *campaign) refuseShortLife() error {
+	life := c.st.Config.runLife()
+	for _, s := range c.table.Shapes {
+		if left := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); left <= 0 {
+			return fmt.Errorf("-run-life %s is too short for %s's first run: its clone, warm-up, window and later steps take %s as planned, and %s stays free at an instance's end",
+				life, s.Name, life-campaignLifeMargin-left, campaignLifeMargin)
+		}
+	}
+	return nil
+}
+
 func (c *campaign) checkLife(shape tableShape, r campaignPlannedRun) time.Duration {
 	cfg := c.st.Config
-	life := campaignDeleteAfter - campaignLifeMargin - time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) - c.laterSteps(shape, r)
+	life := cfg.runLife() - campaignLifeMargin - time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) - c.laterSteps(shape, r)
 	if shape.DataCacheGB > 0 {
 		life -= max(0, 2*time.Hour-time.Duration(cfg.Warmup))
 	}
@@ -6462,7 +6488,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		return nil, nil, nil, fmt.Errorf("dump %d's copy %s is not ready for %s's run", d.Index, serving.Key, shape.Name)
 	}
 	args := []string{campaignRoleShape, "--namespace", cfg.Namespace, "--prepared", serving.Instance, "--instance-part", r.Job,
-		"--delete-after", c.deleteAfter(), "--tier", shape.Tier, "--edition", shape.Edition, "--storage-gb", strconv.FormatInt(shape.StorageGB, 10)}
+		"--delete-after", c.deleteAfter(cfg.runLife()), "--tier", shape.Tier, "--edition", shape.Edition, "--storage-gb", strconv.FormatInt(shape.StorageGB, 10)}
 	args = append(args, diskArgs(shape.DiskType, shape.IOPS, shape.ThroughputMiBps)...)
 	if shape.Edition == tableEditionEnterprisePlus {
 		args = append(args, map[bool]string{true: "--data-cache", false: "--no-data-cache"}[shape.DataCacheGB > 0])
@@ -6558,7 +6584,7 @@ func (c *campaign) sizeArgs(shape tableShape, r campaignPlannedRun, store *campa
 	case store != nil:
 		args = append(args, "--hub-claim-bytes", strconv.FormatInt(store.ClaimBytes, 10))
 	case p.step4 != nil:
-		full := min(max(time.Hour.Seconds(), 2*p.step4.PlannedEndS), (campaignDeleteAfter - campaignLifeMargin).Seconds())
+		full := min(max(time.Hour.Seconds(), 2*p.step4.PlannedEndS), (cfg.runLife() - campaignLifeMargin).Seconds())
 		size := max(time.Duration(full)*time.Second, time.Duration(cfg.PrewarmDuration))
 		args = append(args, "--prewarm-past-60-size", clusterSeconds(campaignDuration(size)))
 	}
@@ -7620,7 +7646,9 @@ check, or beside a server-code fix, with the version flags of the check their co
 	image := fs.String("image", "", "the loadtest image the Jobs run, REF@sha256:<digest> (required)")
 	dispatchImage := fs.String("dispatch-image", "", "the head's Dispatch build every run but the base's control serves, REF@sha256:<digest> (required)")
 	baseCommit := fs.String("base-commit", "", "the main commit the head's build merged, as the storage change's post names it, whose image the base's control serves: the full commit, which must be git merge-base -server-commit origin/main in -repo (required)")
-	jobDeadline := fs.Duration("job-deadline", 36*time.Hour, "each Job's activeDeadlineSeconds, which every pod of a copy's or a run's Job takes and which must outlast an instance's life (35h)")
+	jobDeadline := fs.Duration("job-deadline", 36*time.Hour, "each Job's activeDeadlineSeconds, which every pod of a copy's or a run's Job takes and which must outlast an instance's life (-copy-life, -run-life)")
+	copyLife := fs.Duration("copy-life", campaignDeleteAfter, "how long after its create a copy's instance is deleted: what a copy costs at most is this time at its price; its runs must have cloned it by then")
+	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required)")
 	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as --private-projects and copy's --multiple; none the campaign sets (required)")
@@ -8114,7 +8142,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
 				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
-				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
+				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline), CopyLife: campaignDuration(*copyLife), RunLife: campaignDuration(*runLife),
 				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
 				HeadroomDuration: campaignDuration(*headroomDuration), MemorySplit: *memorySplit, PrewarmDuration: campaignDuration(*prewarmDuration),
@@ -8301,8 +8329,16 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if cfg.Window <= 0 || cfg.JobDeadline <= 0 {
 		return fmt.Errorf("-window %s and -job-deadline %s must be above 0", time.Duration(cfg.Window), time.Duration(cfg.JobDeadline))
 	}
-	if cfg.JobDeadline <= campaignDuration(campaignDeleteAfter) {
-		return fmt.Errorf("-job-deadline %s does not outlast an instance's life of %s: every pod of a copy's or a run's Job, its runner among them, takes the Job's deadline and must outlive the instance it makes", time.Duration(cfg.JobDeadline), campaignDeleteAfter)
+	for _, d := range []struct {
+		flag string
+		life time.Duration
+	}{{"copy-life", cfg.copyLife()}, {"run-life", cfg.runLife()}} {
+		if d.life <= campaignLifeMargin || d.life > campaignDeleteAfter {
+			return fmt.Errorf("-%s %s is not over %s, which the campaign leaves free at an instance's end, and at most %s, which the scratch-instance tool takes", d.flag, d.life, campaignLifeMargin, campaignDeleteAfter)
+		}
+	}
+	if life := max(cfg.copyLife(), cfg.runLife()); cfg.JobDeadline <= campaignDuration(life) {
+		return fmt.Errorf("-job-deadline %s does not outlast an instance's life of %s: every pod of a copy's or a run's Job, its runner among them, takes the Job's deadline and must outlive the instance it makes", time.Duration(cfg.JobDeadline), life)
 	}
 	if cfg.Warmup < campaignMinWarmup {
 		return fmt.Errorf("-warmup %s is under the %s a run warms up at the ten-times rate at least", time.Duration(cfg.Warmup), time.Duration(campaignMinWarmup))
@@ -8812,9 +8848,45 @@ func (k kubeCampaignCluster) Create(ctx context.Context, name string, args []str
 	if args[0] == campaignRoleRecall {
 		return k.startRecall(ctx, name, args)
 	}
-	cmd := exec.CommandContext(ctx, k.cfg.ClusterSh, append([]string{"run-job", "--create", "--own-names", "--name", name,
+	if err := k.createEndRun(ctx, name, args); err != nil {
+		return err
+	}
+	return k.runJob(ctx, name, time.Duration(k.cfg.JobDeadline), []string{"--own-names"}, args)
+}
+
+// campaignEndRunAfter is how long a copy's or a run's pods may outlast its instance's --delete-after,
+// by which the deployment's sweeper, which runs every 15 minutes, has deleted the instance.
+const (
+	campaignEndRunAfter   = 20 * time.Minute
+	campaignEndRunSpare   = time.Hour
+	campaignEndRunRetries = 5
+)
+
+// createEndRun makes the Job that ends what is left of name's run once its instance's life is over.
+// It comes before the run's own Job, and a create that follows a crash between the two finds it made.
+func (k kubeCampaignCluster) createEndRun(ctx context.Context, name string, args []string) error {
+	deleteAfter := argAfterFlag(args, "--delete-after")
+	if deleteAfter == "" {
+		return nil
+	}
+	life, err := time.Parse(time.RFC3339, deleteAfter)
+	if err != nil {
+		return fmt.Errorf("the Job %s's --delete-after: %w", name, err)
+	}
+	end := name + "-end"
+	s, err := k.jobStatus(ctx, end)
+	if err != nil || s.State != jobAbsent {
+		return err
+	}
+	at := life.Add(campaignEndRunAfter)
+	return k.runJob(ctx, end, time.Until(at)+campaignEndRunSpare, []string{"--retries", strconv.Itoa(campaignEndRunRetries)},
+		[]string{"end-run", "--namespace", k.cfg.Namespace, "--job", name, "--at", stampUTC(at)})
+}
+
+func (k kubeCampaignCluster) runJob(ctx context.Context, name string, deadline time.Duration, flags, args []string) error {
+	cmd := exec.CommandContext(ctx, k.cfg.ClusterSh, slices.Concat([]string{"run-job", "--create", "--name", name,
 		"--namespace", k.cfg.Namespace, "--image", k.cfg.Image,
-		"--active-deadline-seconds", strconv.FormatInt(int64(time.Duration(k.cfg.JobDeadline).Seconds()), 10), "--"}, args...)...)
+		"--active-deadline-seconds", strconv.FormatInt(int64(deadline.Seconds()), 10)}, flags, []string{"--"}, args)...)
 	cmd.Env = append(os.Environ(), "LOADTEST_CLUSTER_LOADGEN="+k.cfg.HarnessLoadgen)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

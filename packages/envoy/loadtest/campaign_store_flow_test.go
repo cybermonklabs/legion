@@ -102,6 +102,10 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/bash\nprintf '%s\\n' \"$LOADTEST_CLUSTER_LOADGEN\" \"$@\" >\"$0.args\"\nwhile [ $# -gt 0 ] && [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/bash\necho 'Error from server (NotFound): jobs.batch not found' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	cfg := st.Config
 	cfg.ClusterSh = script
 	if err := (kubeCampaignCluster{cfg: cfg, dir: dir}).Create(context.Background(), run, tc.cluster.jobs[run].args); err != nil {
@@ -117,6 +121,45 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 	if err := short.run(short.start...); err == nil || !strings.Contains(err.Error(), "-job-deadline") || len(short.cluster.creates) != 0 {
 		t.Errorf("a campaign with -job-deadline %s, shorter than an instance's life, ended with %v and made %v, want it refused naming -job-deadline before any create",
 			campaignDeleteAfter-time.Hour, err, short.cluster.creates)
+	}
+}
+
+// Seen failing first: every instance took 35 hours, so no cap on a run's cost could be kept by its life.
+func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
+	}
+	if err := tc.run(append(tc.start, "-copy-life", "11h", "-run-life", "20h", "-job-deadline", "21h")...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the crash at its first run's create; it printed:\n%s", err, &tc.out)
+	}
+	lives := map[string]time.Duration{}
+	for name, j := range tc.cluster.jobs {
+		after, err := time.Parse(time.RFC3339, argAfter(j.args, "--delete-after"))
+		if err != nil {
+			continue
+		}
+		life := after.Sub(j.createdAt).Round(time.Minute)
+		if before, ok := lives[j.role]; ok && before != life {
+			t.Errorf("the %s Job %s has the life %s and another one %s", j.role, name, life, before)
+		}
+		lives[j.role] = life
+	}
+	if lives[campaignRolePrepare] != 11*time.Hour || lives[campaignRoleShape] != 20*time.Hour {
+		t.Errorf("the instances' lives by role are %v, want a copy's 11h and a run's 20h", lives)
+	}
+	for _, bad := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-run-life", "3h", "-job-deadline", "36h"}, "-run-life 3h0m0s"},
+		{[]string{"-copy-life", "36h"}, "-copy-life 36h0m0s"},
+		{[]string{"-run-life", "20h", "-copy-life", "11h", "-job-deadline", "19h"}, "-job-deadline 19h0m0s"},
+	} {
+		tc := newTestCampaign(t, nil)
+		if err := tc.run(append(tc.start, bad.args...)...); err == nil || !strings.Contains(err.Error(), bad.want) || len(tc.cluster.creates) != 0 {
+			t.Errorf("a campaign with %q ended with %v and made %v, want it refused naming %q before any create", bad.args, err, tc.cluster.creates, bad.want)
+		}
 	}
 }
 

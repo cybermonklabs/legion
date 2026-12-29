@@ -286,3 +286,88 @@ exit 1
 		}
 	}
 }
+
+// TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob holds that a copy or a run whose Job is lost
+// leaves no pod standing: its end-run Job is made first, for 20 minutes past its instance's life, and
+// the real run-job takes it. Seen failing first: Create made the run's Job alone.
+func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
+	bin := t.TempDir()
+	kubectl, cluster := filepath.Join(bin, "kubectl"), filepath.Join(bin, "cluster.sh")
+	for file, text := range map[string]string{
+		kubectl: "#!/usr/bin/env bash\nif [ -e \"$0.made\" ]; then echo '{\"status\": {}}'; exit 0; fi\necho 'Error from server (NotFound): jobs.batch not found' >&2\nexit 1\n",
+		cluster: "#!/usr/bin/env bash\n(IFS=$'\\t'; printf '%s\\n' \"$*\" >>\"$0.calls\")\nwhile [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n",
+	} {
+		if err := os.WriteFile(file, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	k := kubeCampaignCluster{cfg: campaignConfig{ClusterSh: cluster, Namespace: "example-ns", Image: "example.invalid/loadtest" + testDigest, JobDeadline: campaignDuration(36 * time.Hour)}, dir: bin}
+	create := func(args ...string) [][]string {
+		t.Helper()
+		_ = os.Remove(cluster + ".calls")
+		if err := k.Create(t.Context(), "c1-d1-w1-r1", args); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(cluster + ".calls")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls [][]string
+		for line := range strings.Lines(string(b)) {
+			calls = append(calls, strings.Split(strings.TrimSuffix(line, "\n"), "\t"))
+		}
+		return calls
+	}
+	life := time.Now().Add(35 * time.Hour).UTC().Truncate(time.Second)
+	run := []string{campaignRoleShape, "--namespace", "example-ns", "--delete-after", stampUTC(life)}
+
+	calls := create(run...)
+	if len(calls) != 2 || argAfterFlag(calls[0], "--name") != "c1-d1-w1-r1-end" || argAfterFlag(calls[1], "--name") != "c1-d1-w1-r1" {
+		t.Fatalf("a run's create made %q, want its end-run Job and then its own", calls)
+	}
+	if got := calls[1][slices.Index(calls[1], "--")+1:]; !slices.Equal(got, run) {
+		t.Errorf("the run's Job runs %q, want %q", got, run)
+	}
+	cmd := exec.Command("bash", append([]string{"cluster/cluster.sh"}, slices.DeleteFunc(slices.Clone(calls[0]), func(a string) bool { return a == "--create" })...)...)
+	cmd.Env = append(os.Environ(), "LEGION_ISSUE=EXAMPLE-2", "LOADTEST_CLUSTER_ROOT="+t.TempDir())
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("run-job refused the campaign's end-run Job %q: %v", calls[0], err)
+	}
+	var list struct {
+		Items []struct {
+			Spec struct {
+				BackoffLimit int `json:"backoffLimit"`
+				Template     struct {
+					Spec struct {
+						Containers []struct {
+							Args []string `json:"args"`
+						} `json:"containers"`
+					} `json:"spec"`
+				} `json:"template"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil || len(list.Items) != 1 {
+		t.Fatalf("run-job printed %d objects (%v), want the end-run Job alone:\n%s", len(list.Items), err, out)
+	}
+	job := list.Items[0].Spec
+	want := []string{"end-run", "--namespace", "example-ns", "--job", "c1-d1-w1-r1", "--at", stampUTC(life.Add(20 * time.Minute))}
+	if job.BackoffLimit != 5 || !slices.Equal(job.Template.Spec.Containers[0].Args, want) {
+		t.Errorf("the end-run Job starts %d further pods and runs %q, want 5 and %q", job.BackoffLimit, job.Template.Spec.Containers[0].Args, want)
+	}
+
+	if err := os.WriteFile(kubectl+".made", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if calls := create(run...); len(calls) != 1 || argAfterFlag(calls[0], "--name") != "c1-d1-w1-r1" {
+		t.Errorf("a create after one that was cut off between the two Jobs made %q, want the run's Job alone", calls)
+	}
+	if err := os.Remove(kubectl + ".made"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := create("instance", "--namespace", "example-ns", "delete", "example-instance"); len(calls) != 1 {
+		t.Errorf("the delete of an instance made %q, want no end-run Job: it brings no pods up", calls)
+	}
+}

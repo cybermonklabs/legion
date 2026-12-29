@@ -191,6 +191,14 @@ The campaign therefore starts a run only when each run before it that cloned the
 `prepare`, `derive` and `shape` delete an instance that a clone left `FAILED`, and ask for a clone three times, five minutes apart, before they fail.
 
 `loadgen campaign` runs the whole campaign from the issue pod: each dump's copies and shape runs as Jobs of `cluster.sh run-job --create`, keeping every Job in its `-state` directory and off its pod before its create, so that `-resume` after a replaced or lost pod makes none twice ([The campaign's records](#the-campaigns-records-off-its-pod)).
+No deadline ends the pods that a run brings up: its Dispatch, listeners, hub and stand-ins stand until something deletes them, which is the run's own end while its Job lives.
+So the campaign makes a second Job for each copy and each run, `<name>-end`, before the first (`cluster.sh end-run`): at a time fixed at its create, 20 minutes after the instance's `--delete-after`, it deletes the run's Job where that still runs, and then what is left of the run.
+It fails, naming them, where parts named as the run's carry no run label, and ends early once the run has ended and cleared itself.
+It never deletes recall evidence, the campaign's records or a part of another run.
+A copy's and a run's instance is deleted `-copy-life` and `-run-life` after its create, 35 hours where they are not given, so each at its price is the most that a copy or a run costs.
+A run reads its own clone, and so does the recall check that it hosts, so a copy needs to live only until its last run has cloned it.
+The campaign refuses a `-run-life` that ends before a shape's planned steps do.
+For a run that `run-job` starts by hand, start its `end-run` Job with it.
 With `run-job --own-names`, output-file frames use the Job's name, which `job-files-fetch -run` takes; the generated run ID still labels the workloads for teardown.
 `run-job` labels its pod with the caller's session and gives the session to the copy's pods, so the run's compute is charged to it.
 The campaign gives every copy and head run its server's commit and the base's control the base's (`--dispatch-commit`), and refuses at its start a run whose files, such as the mix, the schedule and the neighbour profile, do not fit the Job's one ConfigMap.
@@ -362,7 +370,7 @@ A run that waits for room counts as one that waits for a place.
 So a run under way ends its prewarm step early and skips its later ones for it, and a run of n4-48-inrow refuses the index swap while one waits.
 A dry run whose table has n4-48-inrow fails where no run did the swap's first commands: give it the quota and the `places` that no run still waits when n4-48-inrow reaches its swap.
 
-What a run asks for comes from the manifests that it applies: `cluster.sh shape --print-requests` renders them at the run's flags and adds up their requests, with no call to the cluster.
+What a run asks for comes from the manifests that it applies: `cluster.sh shape --print-requests` renders them at the run's flags and adds up their requests, with no call to the cluster, and counts the run's `end-run` Job with them.
 It counts a run's most: every standing pod, the Job that runs `cluster.sh`, one more Dispatch pod with its proxy, which a roll or a killed pod's replacement starts, and one pod of each Job that comes and goes (the migrate probe, the SQL pod and the scratch-instance tool).
 A pod below 500m of CPU or 512Mi of memory counts as that much, to which Autopilot raises it.
 The host's recall check runs in the pause after the measured step, when no roll is under way, so its pod fits in the place of that one more Dispatch pod; its claim is counted apart.

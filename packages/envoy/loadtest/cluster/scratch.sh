@@ -1478,7 +1478,8 @@ asks && $1 == "storage:" { storage += number($2); claims++ }
 END { flush(); exit bad }'
 
 # What a run asks at its most of each line of the namespace's ResourceQuota, as one JSON object by the
-# line's name: the standing pods, the Job that runs cluster.sh, one more Dispatch pod, which a roll
+# line's name: the standing pods, the Job that runs cluster.sh, the end-run Job that the campaign makes
+# with it, one more Dispatch pod, which a roll
 # (dispatch.yaml's maxSurge) or a killed pod's replacement starts, and one pod of each Job that comes and
 # goes. Those overlap: the index swap's SQL pod is up while its replay kills a server.
 run_requests() {
@@ -1523,7 +1524,8 @@ run_requests() {
     def raised: .cpu = ([.cpu, 0.5] | max) | .memory = ([.memory, 536870912] | max);
     def sum(f): map(f) | add // 0;
     ($servers == "servers") as $up
-    | {cpu: ($jc | rtrimstr("m") | tonumber / 1000), memory: ($jm | rtrimstr("Mi") | tonumber * 1048576), ephemeral: ($je | rtrimstr("Gi") | tonumber * 1073741824)} as $job
+    | 2 as $jobs
+    | {cpu: ($jobs * ($jc | rtrimstr("m") | tonumber / 1000)), memory: ($jobs * ($jm | rtrimstr("Mi") | tonumber * 1048576)), ephemeral: ($jobs * ($je | rtrimstr("Gi") | tonumber * 1073741824))} as $job
     | [.[] | select(.kind != "Service") | raised
         | if .manifest == "listener" or .manifest == "dispatch-listener" then .replicas = (if $up then 1 else 0 end) elif .manifest == "dispatch" and ($up | not) then .replicas = 0 else . end] as $work
     | [$work[] | select($up and .manifest == "dispatch")] as $rolled
@@ -1531,7 +1533,7 @@ run_requests() {
        "requests.memory": ($job.memory + ($work | sum(.memory * .replicas)) + ($rolled | map(.memory) | max // 0)),
        "requests.ephemeral-storage": ($job.ephemeral + ($work | sum(.ephemeral * .replicas)) + ($rolled | map(.ephemeral) | max // 0)),
        "requests.storage": ($work | sum(.storage * .replicas)), persistentvolumeclaims: ($work | sum(.claims * .replicas)),
-       pods: (1 + ($work | sum(.replicas)) + (if $up then 1 else 0 end)), services: ([.[] | select(.kind == "Service") | .name] | unique | length)}
+       pods: ($jobs + ($work | sum(.replicas)) + (if $up then 1 else 0 end)), services: ([.[] | select(.kind == "Service") | .name] | unique | length)}
     | .["requests.cpu"] |= (. * 1000 | round / 1000)' "$dir/docs.jsonl" || die "$CMD: adding up the run's requests failed"
 }
 
