@@ -3242,6 +3242,72 @@ describe("a request a Dispatch process answers with no route", () => {
   });
 });
 
+describe("an /api/v2 refusal typed application/problem+json", () => {
+  const route = "/api/v2/merge-bot/shadow";
+  const problemOf = (
+    members: { readonly code: string; readonly error: string },
+    status: number
+  ) => ({
+    type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${members.code.toLowerCase()}`,
+    title: status === 404 ? "Not Found" : "Bad Request",
+    status,
+    detail: members.error,
+    ...members,
+  });
+  const answer = (type: string, body: unknown, status: number) =>
+    new Response(`${JSON.stringify(body)}\n`, { status, headers: { "Content-Type": type } });
+  const invalidDay = {
+    code: "INVALID_QUERY",
+    error: 'day must be a UTC date, YYYY-MM-DD (got "20-12-2026")',
+  };
+  const noRoute = {
+    code: "NO_ROUTE",
+    error: `no route for GET ${route}`,
+    hint: "GET /api/v2 lists every route",
+  };
+
+  test.each([
+    ["application/problem+json", problemOf(invalidDay, 400)],
+    ["application/json", invalidDay],
+  ])("is Dispatch's refusal under %s, with its code and error", async (type, body) => {
+    const { fetchImpl, requests } = fakeFetch([answer(type, body, 400)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    const error = await client
+      .mergeBotShadow("acme/web", "20-12-2026")
+      .catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({
+      fromDispatch: true,
+      status: 400,
+      code: invalidDay.code,
+      message: invalidDay.error,
+    });
+    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route]);
+  });
+
+  test.each([
+    ["application/problem+json", problemOf(noRoute, 404)],
+    ["application/json", noRoute],
+  ])("is sent again when it is a no-route answer under %s", async (type, body) => {
+    const shadow = { repo: "acme/web", day: "2026-12-20", groups: [] };
+    const { fetchImpl, requests } = fakeFetch([answer(type, body, 404), jsonResponse(shadow)]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      { sleep: noWait }
+    );
+
+    expect(await client.mergeBotShadow("acme/web", "2026-12-20")).toEqual(shadow as never);
+    expect(requests.map((request) => new URL(request.url).pathname)).toEqual([route, route]);
+  });
+});
+
 describe("a broker token Dispatch says is not live", () => {
   const notLive = () =>
     jsonResponse(

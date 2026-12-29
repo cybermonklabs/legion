@@ -505,7 +505,11 @@ func issueRowFixture(t *testing.T, status int, name string) issueRowAnswer {
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
-	return issueRowAnswer{status: status, contentType: "application/json", body: string(body)}
+	contentType := "application/json"
+	if strings.HasSuffix(name, "-problem.json") {
+		contentType = "application/problem+json"
+	}
+	return issueRowAnswer{status: status, contentType: contentType, body: string(body)}
 }
 
 type loggedLine struct {
@@ -571,6 +575,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	detailV1Body := issueRowFixture(t, http.StatusOK, "detail-v1.json")
 	queryKeyUnknown := issueRowFixture(t, http.StatusBadRequest, "query-key-unknown.json")
 	issueNotFound := issueRowFixture(t, http.StatusNotFound, "issue-not-found.json")
+	issueNotFoundProblem := issueRowFixture(t, http.StatusNotFound, "issue-not-found-problem.json")
 	noRouteV1 := issueRowFixture(t, http.StatusNotFound, "no-route-v1.json")
 	noRouteV2 := issueRowFixture(t, http.StatusNotFound, "no-route-v2.json")
 	notFoundV1 := issueRowFixture(t, http.StatusNotFound, "not-found-v1.json")
@@ -614,6 +619,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			requests: []madeRead{row}, fails: refused(http.StatusTooManyRequests, "RATE_LIMITED")},
 		{name: "l. a read that outlives its context", answers: []issueRowAnswer{{held: true}}, requests: []madeRead{row},
 			fails: func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }, deadline: 50 * time.Millisecond},
+		{name: "m. an issue that does not exist, answered as an RFC 9457 problem", answers: []issueRowAnswer{issueNotFoundProblem},
+			requests: []madeRead{row}, fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -691,6 +698,46 @@ type issueRowOverride struct{ *HTTPClient }
 
 func (issueRowOverride) IssueRow(_ context.Context, key string) (Issue, error) {
 	return Issue{Key: key}, nil
+}
+
+func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		file    string
+		code    string
+		message string
+		noRoute bool
+	}{
+		{file: "no-route-v2.json", code: "NO_ROUTE",
+			message: "no route for GET /api/v2/issues/ACME-1/row", noRoute: true},
+		{file: "no-route-v2-problem.json", code: "NO_ROUTE",
+			message: "no route for GET /api/v2/issues/ACME-1/row", noRoute: true},
+		{file: "issue-not-found.json", code: "ISSUE_NOT_FOUND", message: "no issue ACME-1"},
+		{file: "issue-not-found-problem.json", code: "ISSUE_NOT_FOUND", message: "no issue ACME-1"},
+		{file: "not-found-v1.json", code: "NOT_FOUND", message: "not found"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			t.Parallel()
+			answer := issueRowFixture(t, http.StatusNotFound, tc.file)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", answer.contentType)
+				w.WriteHeader(answer.status)
+				_, _ = io.WriteString(w, answer.body)
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+			_, err := client.WorkflowSnapshot(t.Context(), "ACME-1")
+			var refusal *Error
+			if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound ||
+				refusal.Code != tc.code || refusal.Message != tc.message {
+				t.Fatalf("the workflow read answered %s = %v, want 404 %s: %s", tc.file, err, tc.code, tc.message)
+			}
+			if got := NoRouteAtV2(err); got != tc.noRoute {
+				t.Fatalf("NoRouteAtV2 of the answer %s (%v) = %v, want %v", tc.file, err, got, tc.noRoute)
+			}
+		})
+	}
 }
 
 func TestTheClientNamesItself(t *testing.T) {
