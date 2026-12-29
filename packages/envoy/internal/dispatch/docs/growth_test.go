@@ -220,7 +220,7 @@ func titlesOf(tree *pmdoc.Node) []string {
 			titles = append(titles, image.Title.Value())
 		}
 		for _, mark := range node.Marks {
-			if link, ok := mark.Attrs.Core.(pmdoc.LinkAttrs); ok {
+			if link, ok := mark.Attrs.Core.(pmdoc.LinkAttrs); ok && link.Title.Value() != "" {
 				titles = append(titles, link.Title.Value())
 			}
 		}
@@ -321,82 +321,74 @@ func TestATitlesLineFeedIsStoredOnEveryWritePath(t *testing.T) {
 
 func TestADocumentOverTheBoundWithItsTitlesReferencesIsStoredWithoutThem(t *testing.T) {
 	t.Parallel()
-	prose := strings.Repeat("word ", (pmdoc.MaxDocumentBytes-300)/len("word "))
-	replace := func(find, with string) func(*testing.T, *Service, string, string) {
+	edit := func(find, with string) func(*testing.T, *Service, string, string) {
 		return func(t *testing.T, service *Service, artifactID, _ string) {
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, editingSession, nil); err != nil {
 				t.Fatalf("the edit = %v, want it taken", err)
 			}
 		}
 	}
-	type path struct {
-		name  string
-		write func(t *testing.T, service *Service, artifactID, over string)
-	}
-	paths := []path{
-		{"an edit", replace("The end.", "The end..")},
-		{"a browser's edit", func(t *testing.T, service *Service, artifactID, _ string) {
-			editLiveTree(t, service, artifactID, replaceRun("The end.", "The end.."))
-		}},
-	}
-	whole := append([]path{
-		{"an upload", func(t *testing.T, service *Service, artifactID, over string) {
+	for _, row := range []struct {
+		name, head, title string
+		readsBack         bool
+		write             func(t *testing.T, service *Service, artifactID, over string)
+	}{
+		{"one line feed in a paragraph, an upload", "[x](https://u.test \"a&#10;b\")\n\n", "a\nb", true, func(t *testing.T, service *Service, artifactID, over string) {
 			if _, err := joinedReplaceText(service, artifactID, over, editingSession); err != nil {
 				t.Fatalf("the upload = %v, want it taken", err)
 			}
 		}},
-		{"a rebuild", func(t *testing.T, service *Service, artifactID, over string) {
+		{"one line feed in a paragraph, a rebuild", "[x](https://u.test \"a&#10;b\")\n\n", "a\nb", true, func(t *testing.T, service *Service, artifactID, over string) {
 			rebuildFrom(t, service, artifactID, over)
 		}},
-	}, paths...)
-	for _, shape := range []struct {
-		name, head, title string
-		readsBack         bool
-		paths             []path
-	}{
-		{"one line feed in a paragraph", "[x](https://u.test \"a&#10;b\")\n\n", "a\nb", true, whole},
-		{"a blank line in a paragraph", "[x](https://u.test \"a&#10;&#10;b\")\n\n", "a\n\nb", false, paths},
-		{"a heading", "# [x](https://u.test \"a&#10;b\")\n\n", "a\nb", false, paths},
-		{"a table cell", "| h |\n| --- |\n| [x](https://u.test \"a&#10;b\") |\n\n", "a\nb", false, paths},
+		{"a blank line in a paragraph, an edit", "[x](https://u.test \"a&#10;&#10;b\")\n\n", "a\n\nb", false, edit("The end.", "The end..")},
+		{"a heading above an address with the same words, an edit", "# [x](u \"a&#10;b\")\n\n[y](<v \"a&#10;b\">)\n\n", "a\nb", false, edit("The end.", "The end..")},
+		{"a table cell, a browser's edit", "| h |\n| --- |\n| [x](https://u.test \"a&#10;b\") |\n\n", "a\nb", false, func(t *testing.T, service *Service, artifactID, _ string) {
+			editLiveTree(t, service, artifactID, replaceRun("The end.", "The end.."))
+		}},
 	} {
-		filler := strings.Repeat("w", pmdoc.MaxDocumentBytes-len(shape.head+prose+"\n\nThe end.\n"))
-		within, over := shape.head+prose+filler+"\n\nThe end.\n", shape.head+prose+filler+"\n\nThe end..\n"
-		raw := strings.ReplaceAll(over, "&#10;", "\n")
-		for _, path := range shape.paths {
-			t.Run(shape.name+", "+path.name, func(t *testing.T) {
-				t.Parallel()
-				logs, logger := testLogger(slog.LevelWarn)
-				database := storetest.Open(t)
-				artifactID := createDocument(t, database, within)
-				service := newTestServiceOnTo(t, database, logger)
-				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, within)
-				path.write(t, service, artifactID, over)
-				settleCurrentGeneration(t, service, artifactID)
-				stored := latestVersionMarkdown(t, service, artifactID)
-				if stored != raw {
-					t.Errorf("the stored version is %d bytes opening %.60q, want %d opening %.60q", len(stored), stored, len(raw), raw)
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			within := row.head + "```\n%s\n```\n\nThe end.\n"
+			within = fmt.Sprintf(within, strings.Repeat("w", pmdoc.MaxDocumentBytes-len(within)+len("%s")))
+			over := strings.TrimSuffix(within, "\n") + ".\n"
+			raw := strings.Replace(over, "&#10;", "\n", strings.Count(row.title, "\n"))
+			logs, logger := testLogger(slog.LevelWarn)
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "First.\n")
+			service := newTestServiceOnTo(t, database, logger)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, within)
+			row.write(t, service, artifactID, over)
+			settleCurrentGeneration(t, service, artifactID)
+			stored := latestVersionMarkdown(t, service, artifactID)
+			if stored != raw {
+				t.Errorf("the stored version is %d bytes opening %.60q, want %d opening %.60q", len(stored), stored, len(raw), raw)
+			}
+			if row.readsBack {
+				if read, err := pmdoc.ParseRendering(stored); err != nil || !slices.Equal(titlesOf(read), []string{row.title}) {
+					t.Errorf("the stored version reads with the titles %q (%v), want %q", titlesOf(read), err, row.title)
 				}
-				if read, err := pmdoc.ParseRendering(stored); shape.readsBack && (err != nil || !slices.Equal(titlesOf(read), []string{shape.title})) {
-					t.Errorf("the stored version reads with the titles %q (%v), want %q", titlesOf(read), err, shape.title)
-				}
-				lines := logs.Lines(rawTitlesMessage)
-				if strings.Count(lines, rawTitlesMessage) != 1 || !strings.Contains(lines, "artifact="+artifactID+" titles=1") || strings.Contains(lines, "u.test") {
-					t.Errorf("the log holds %q, want one line with the document and its one title", lines)
-				}
-				if held := titlesOf(liveTree(t, service, artifactID)); !slices.Equal(held, []string{shape.title}) {
-					t.Errorf("the document holds the titles %q, want %q", held, shape.title)
-				}
-				replace("The end..", "The end.")(t, service, artifactID, "")
-				settleCurrentGeneration(t, service, artifactID)
-				if stored := latestVersionMarkdown(t, service, artifactID); stored != within {
-					t.Errorf("the shorter document is stored as %d bytes opening %.60q, want %d opening %.60q", len(stored), stored, len(within), within)
-				}
-				if again := logs.Lines(rawTitlesMessage); again != lines {
-					t.Errorf("the shorter document's version logs %q", strings.TrimPrefix(again, lines))
-				}
-			})
-		}
+			}
+			lines := logs.Lines(rawTitlesMessage)
+			if strings.Count(lines, rawTitlesMessage) != 1 || !strings.Contains(lines, "artifact="+artifactID+" titles=1") || strings.Contains(lines, "u.test") {
+				t.Errorf("the log holds %q, want one line with the document and its one title", lines)
+			}
+			if held := titlesOf(liveTree(t, service, artifactID)); !slices.Equal(held, []string{row.title}) {
+				t.Errorf("the document holds the titles %q, want %q", held, row.title)
+			}
+			if row.readsBack {
+				return
+			}
+			edit("The end..", "The end.")(t, service, artifactID, "")
+			settleCurrentGeneration(t, service, artifactID)
+			if stored := latestVersionMarkdown(t, service, artifactID); stored != within {
+				t.Errorf("the shorter document is stored as %d bytes opening %.60q, want %d opening %.60q", len(stored), stored, len(within), within)
+			}
+			if again := logs.Lines(rawTitlesMessage); again != lines {
+				t.Errorf("the shorter document's version logs %q", strings.TrimPrefix(again, lines))
+			}
+		})
 	}
 }
 
@@ -471,23 +463,33 @@ func TestAnEditPastTheElementLimitIsWeighedAsItsTitlesStandWithoutReferences(t *
 	}
 }
 
-func TestAnEditBesideATitlePastTwiceTheBoundWithItsReferencesIsStored(t *testing.T) {
+func TestAnEditBesideTitlesPastTwiceTheBoundWithTheirReferencesIsStored(t *testing.T) {
 	t.Parallel()
-	title := strings.TrimSuffix(strings.Repeat("a\n", 400_000), "\n")
+	const titles, lines = 300, 1_200
+	title := strings.TrimSuffix(strings.Repeat("a\n", lines), "\n")
+	links := strings.Repeat("[x](https://u.test \""+title+"\")\n\n", titles)
+	if referenced := len(strings.ReplaceAll(links, "a\n", "a&#10;")); len(links) > pmdoc.MaxDocumentBytes || referenced <= 2*pmdoc.MaxDocumentBytes {
+		t.Fatalf("the titles make %d bytes, and %d with references, want them within the bound and past twice the bound", len(links), referenced)
+	}
 	logs, logger := testLogger(slog.LevelWarn)
 	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "First.\n\nThe end..\n")
+	artifactID := createDocument(t, database, "The end..\n")
 	service := newTestServiceOnTo(t, database, logger)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nThe end..\n")
+	seedServiceText(t, service, artifactID, "The end..\n")
 	editLiveTree(t, service, artifactID, func(live *pmdoc.Node) *pmdoc.Node {
-		live.Children[0].Children = []*pmdoc.Node{{Type: "text", Text: "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some(title)}}}}}}
+		link := pmdoc.Mark{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some(title)}}}
+		blocks := make([]*pmdoc.Node, titles, titles+1)
+		for index := range blocks {
+			blocks[index] = &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x", Marks: []pmdoc.Mark{link}}}}
+		}
+		live.Children = append(blocks, live.Children...)
 		return live
 	})
 	requireStored := func(end string) {
 		t.Helper()
 		settleCurrentGeneration(t, service, artifactID)
-		if stored, want := latestVersionMarkdown(t, service, artifactID), "[x](https://u.test \""+title+"\")\n\n"+end+"\n"; stored != want {
+		if stored, want := latestVersionMarkdown(t, service, artifactID), links+end+"\n"; stored != want {
 			t.Errorf("the stored version is %d bytes ending %q, want %d ending %q", len(stored), stored[max(0, len(stored)-20):], len(want), end)
 		}
 	}
@@ -496,7 +498,33 @@ func TestAnEditBesideATitlePastTwiceTheBoundWithItsReferencesIsStored(t *testing
 		t.Fatalf("the edit = %.300v, want it taken", err)
 	}
 	requireStored("The end.")
-	if lines := logs.Lines(rawTitlesMessage); strings.Count(lines, "artifact="+artifactID+" titles=1") != 2 {
-		t.Errorf("the log holds %q, want one line for each of the two versions", lines)
+	if held := logs.Lines(rawTitlesMessage); strings.Count(held, fmt.Sprintf("artifact=%s titles=%d", artifactID, titles)) != 2 {
+		t.Errorf("the log holds %q, want one line for each of the two versions", held)
+	}
+}
+
+func TestEachUploadPastTheBoundLogsItsRawTitles(t *testing.T) {
+	t.Parallel()
+	const head = "[x](https://u.test \"a\nb\")\n\n"
+	text := head + strings.Repeat("w", pmdoc.MaxDocumentBytes-len(head)-len("\n")) + "\n"
+	logs, logger := testLogger(slog.LevelWarn)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "First.\n")
+	service := newTestServiceOnTo(t, database, logger)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n")
+	for upload := 1; upload <= 2; upload++ {
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			_, err := WriteDocumentText(ctx, service, artifactID, text, editingSession, nil, false, nil)
+			return err
+		}); err != nil {
+			t.Fatalf("upload %d of the text = %v, want it taken", upload, err)
+		}
+		if stored := latestVersionMarkdown(t, service, artifactID); stored != text {
+			t.Errorf("upload %d is stored as %d bytes opening %.60q, want the %d sent", upload, len(stored), stored, len(text))
+		}
+		if lines := strings.Count(logs.Lines(rawTitlesMessage), "artifact="+artifactID+" titles=1"); lines != upload {
+			t.Errorf("after %d uploads the log holds %d lines on the document's title, want one for each version", upload, lines)
+		}
 	}
 }

@@ -80,11 +80,35 @@ func TestATitlesLineFeedsAreReferencesOnlyWhereTheDocumentHoldsThem(t *testing.T
 				if err != nil || markdown != want {
 					t.Fatalf("RenderWithLayout() is %d bytes opening %.90q (%v), want %d opening %.90q", len(markdown), markdown, err, len(want), want)
 				}
-				if held := RawTitles(doc, markdown); held != titles {
-					t.Errorf("RawTitles() = %d, want %d", held, titles)
+				if held, err := RawTitles(doc, markdown); err != nil || held != titles {
+					t.Errorf("RawTitles() = %d, %v, want %d", held, err, titles)
 				}
 				if layout.incremental == (over > 0) {
 					t.Errorf("a splice may start from this layout: %v", layout.incremental)
+				}
+			})
+		}
+	}
+}
+
+func TestRawTitlesAreToldFromTheSameWordsElsewhere(t *testing.T) {
+	t.Parallel()
+	for _, head := range []struct{ name, text string }{
+		{"in an address", "# [x](u \"a&#10;b\")\n\n[y](<v \"a&#10;b\">)\n\n"},
+		{"with a reference in a block of code", "[x](u \"a&#10;b\")\n\n```\n \"a&#10;b\"\n```\n\n"},
+		{"with a line feed in a block of code", "[x](u \"a&#10;b\")\n\n```\n \"a\nb\"\n```\n\n"},
+		{"nowhere, where the references change the spelling beside them too", "\\_[x](u \"a&#10;&#10;b\")\\_\n\n"},
+	} {
+		for over, titles := range map[int]int{0: 0, 1: 1, 100: 1} {
+			t.Run(fmt.Sprintf("%s, %d bytes over", head.name, over), func(t *testing.T) {
+				t.Parallel()
+				doc := grownTo(t, head.text, MaxDocumentBytes+over)
+				markdown := mustRender(t, doc)
+				if raw := strings.Contains(markdown, "[x](u \"a\n"); raw != (titles > 0) {
+					t.Fatalf("Render() opens %.60q, want its title with a raw line feed: %v", markdown, titles > 0)
+				}
+				if held, err := RawTitles(doc, markdown); err != nil || held != titles {
+					t.Errorf("RawTitles() = %d, %v, want %d", held, err, titles)
 				}
 			})
 		}
