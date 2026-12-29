@@ -3,6 +3,7 @@ package cipherclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/url"
@@ -306,7 +307,7 @@ func checkPublicJWK(t *testing.T, embedded any) {
 
 func checkToken(t *testing.T, exchange corpusExchange, token *Token) {
 	t.Helper()
-	got := tokenAsCorpus(token)
+	got := tokenAsCorpus(t, token)
 	checkNames(t, "the token the client took", keysOf(exchange.Expect.Token), keysOf(got))
 	for name, want := range exchange.Expect.Token {
 		value, read := got[name]
@@ -319,7 +320,8 @@ func checkToken(t *testing.T, exchange corpusExchange, token *Token) {
 	}
 }
 
-func tokenAsCorpus(token *Token) map[string]any {
+func tokenAsCorpus(t *testing.T, token *Token) map[string]any {
+	t.Helper()
 	read := map[string]any{
 		"acc" + "ess_token": token.AccessToken,
 		"token_type":        token.TokenType,
@@ -344,6 +346,19 @@ func tokenAsCorpus(token *Token) map[string]any {
 			fields["verification_uri"] = request.VerificationURI
 		}
 		read["approve_request"] = fields
+	}
+	if authority, err := token.Authority(); err == nil {
+		raw, err := json.Marshal(authority)
+		if err != nil {
+			t.Fatalf("write the authority the client read: %v", err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatalf("read the authority the client read: %v", err)
+		}
+		read["authority"] = fields
+	} else if !errors.Is(err, ErrNoAuthority) {
+		t.Errorf("the client refuses the authority of the answer: %v", err)
 	}
 	return read
 }

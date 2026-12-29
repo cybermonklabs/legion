@@ -38,6 +38,15 @@ func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 	}
 }
 
+func TestNoSubjectOfTheListenersDurableOrStreamReachesAList(t *testing.T) {
+	t.Parallel()
+	for _, subject := range slices.Concat(StreamSubjects(), StreamCarriedSubjects()) {
+		if subjectsOverlap(subject, ListTopicPrefix+">") {
+			t.Errorf("%s reaches the lists under %s, which only the read service and fan-out read", subject, ListTopicPrefix)
+		}
+	}
+}
+
 func TestReadStreamSubjectsReadsASubjectAddedAtRuntime(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))

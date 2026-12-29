@@ -1,7 +1,9 @@
 package contracts
 
 import (
+	"bytes"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -45,22 +47,70 @@ func ProjectableDispatchEvent(kind string) DispatchEventProjection {
 func (projection DispatchEventProjection) Needed() bool { return projection != "" }
 
 // Apply returns a replacement only when the event has details outside the reader's projects.
-// It may change the decoded fields, not the stored JSON.
-func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
+// It may change the decoded fields, not stored, the JSON they were decoded from, whose member
+// order the replacement keeps.
+func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
 	if !projection.Needed() {
 		return nil, nil
 	}
 	if IsDispatchIssueEvent(string(projection)) {
-		return redactDispatchIssueEvent(string(projection), payload, sees)
+		return redactDispatchIssueEvent(string(projection), stored, payload, sees)
 	}
 	if isDispatchResultEvent(string(projection)) {
 		if !hiddenDispatchIssueKey(payload["issue"], sees) {
 			return nil, nil
 		}
 		delete(payload, "issue")
-		return json.Marshal(payload)
+		return EncodeInStoredOrder(stored, payload)
 	}
-	return projectDispatchCommentEvent(payload, sees, seesUnknownReplySource)
+	return projectDispatchCommentEvent(stored, payload, sees, seesUnknownReplySource)
+}
+
+// EncodeInStoredOrder encodes members in the order of stored, the object they were decoded from,
+// so that a redacted object has the shape of one with nothing to redact. A name that stored repeats
+// is written once, where it first stands. A member that stored does not hold comes last.
+func EncodeInStoredOrder(stored []byte, members map[string]json.RawMessage) (json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(stored))
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(members))
+	listed := make(map[string]bool, len(members))
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		if name := name.(string); !listed[name] {
+			listed[name] = true
+			names = append(names, name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		if !listed[name] {
+			names = append(names, name)
+		}
+	}
+	encoded := append(make([]byte, 0, len(stored)), '{')
+	for _, name := range names {
+		value, kept := members[name]
+		if !kept {
+			continue
+		}
+		if len(encoded) > 1 {
+			encoded = append(encoded, ',')
+		}
+		text, err := json.Marshal(name)
+		if err != nil {
+			return nil, err
+		}
+		encoded = append(append(append(encoded, text...), ':'), value...)
+	}
+	return append(encoded, '}'), nil
 }
 
 func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) bool) bool {
@@ -72,7 +122,7 @@ func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) boo
 	return ok && !sees(project)
 }
 
-func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, sees func(project string) bool) (json.RawMessage, error) {
+func redactDispatchIssueEvent(kind string, stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool) (json.RawMessage, error) {
 	hidden := func(key string) bool {
 		project, ok := IssueProject(key)
 		return ok && !sees(project)
@@ -106,7 +156,7 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	if raw := payload["forced"]; len(raw) != 0 {
 		var forced map[string]json.RawMessage
 		if json.Unmarshal(raw, &forced) == nil && redactIssueEventList(forced, "past", hiddenKey) {
-			encoded, err := json.Marshal(forced)
+			encoded, err := EncodeInStoredOrder(raw, forced)
 			if err != nil {
 				return nil, err
 			}
@@ -117,7 +167,7 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	if !changed {
 		return nil, nil
 	}
-	return json.Marshal(payload)
+	return EncodeInStoredOrder(stored, payload)
 }
 
 func redactEventReferences(payload map[string]json.RawMessage, sees func(string) bool) bool {
@@ -125,7 +175,7 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 		project, ok := IssueProject(key)
 		return ok && !sees(project)
 	}
-	return redactIssueEventList(payload, "references_changed", func(value json.RawMessage) bool {
+	redacted := redactIssueEventList(payload, "references_changed", func(value json.RawMessage) bool {
 		var reference struct {
 			Kind     string `json:"kind"`
 			ID       string `json:"id"`
@@ -144,6 +194,10 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 		}
 		return reference.Kind == "block" && hiddenDispatchAddress(reference.ID, sees)
 	})
+	if redacted && string(payload["references_changed"]) == "[]" {
+		delete(payload, "references_changed")
+	}
+	return redacted
 }
 
 func hiddenDispatchAddress(address string, sees func(string) bool) bool {

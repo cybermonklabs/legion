@@ -25,6 +25,7 @@ import quality_set_test
 from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
 from quality_judge_test import PROMPT
+from quality_output import OutputRefused
 from quality_run import MODES, run_set, write_saved_run
 from quality_set import REFERENCE_SET_ISSUE, Diagnostic, with_diagnostics
 from quality_score import ScoreRefused
@@ -1962,7 +1963,8 @@ class ScoringJoinTest(CommandTest):
                                     "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T00:04:00Z",
                                     "limit": 50, "pace_s": 1.0}
         self.runner.saved_answers = {
-            "P003": {"requests": [{"status": 200, "degraded": "meaning_timeout", "error": diagnostic}],
+            "P003": {"requests": [{"status": 200, "degraded": "meaning_timeout", "rerank_fallback": "timed_out",
+                                   "error": diagnostic}],
                      "results": [hit("issue", "ACME-1") | {"snippet": diagnostic}]},
         }
         self.runner.score_status = [(0, f"{diagnostic}\nGate verdict: pass\n")]
@@ -2015,7 +2017,8 @@ class ScoringJoinTest(CommandTest):
                 })
                 self.assertEqual(len(answers), 301)
                 [person] = [row for row in answers if row["id"] == "P003"]
-                self.assertEqual(person["requests"], [{"status": 200, "degraded": "meaning_timeout"}])
+                self.assertEqual(person["requests"], [{"status": 200, "degraded": "meaning_timeout",
+                                                       "rerank_fallback": "timed_out"}])
                 self.assertEqual(person["results"], [hit("issue", "ACME-1")])
         [scorer] = self.runner.scores
         for flag, name in (("--main-full", "build-2-full"), ("--change-full", "build-1-full")):
@@ -2024,6 +2027,21 @@ class ScoringJoinTest(CommandTest):
         [restore] = [json.loads(data) for _, name, data in self.uploads if name == "copy-run-times.json"]
         self.assertEqual(restore["restore_seconds"], 825)
         self.assertEqual(restore["tool_commit"], HEAD)
+
+    def test_a_saved_answer_keeps_a_known_rerank_fallback_and_refuses_any_other(self):
+        def kept(value):
+            saved = copy_run._evaluation_answer(
+                {"id": "P003", "requests": [{"status": 200, "rerank_fallback": value}], "results": []})
+            return saved["requests"][0]
+
+        for value in ("timed_out", "failed", True):
+            with self.subTest(value=value):
+                self.assertEqual(kept(value), {"status": 200, "rerank_fallback": value})
+        self.assertEqual(kept(None), {"status": 200})
+        wording = "synthetic private wording"
+        with self.assertRaises(OutputRefused) as refused:
+            kept(wording)
+        self.assertNotIn(wording, str(refused.exception))
 
     def test_every_scored_run_uploads_the_answers_named_in_its_run_record(self):
         comparison = {"issue": "ACME-9", "aim": ["short"]}

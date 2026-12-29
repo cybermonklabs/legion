@@ -380,7 +380,19 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 		t.Fatalf("read back role %s's expiry notice: %v", unread, err)
 	}
 	keptLanes{client: client}.keep(t, "expiry-after", "1")
-	server.FlipStored(t, bus.Stream, notice.Data)
+	flipAndReconnect := func() {
+		t.Helper()
+		previous := client.Connection()
+		before := previous.Stats().Reconnects
+		server.FlipStored(t, bus.Stream, notice.Data)
+		testwait.Until(t, "the outbox client to reconnect after the broker restart", func() (uint64, bool) {
+			connected := client.ConnectedConn()
+			reconnects := previous.Stats().Reconnects
+			return reconnects, connected != nil && connected.IsConnected() &&
+				(connected != previous || reconnects > before)
+		})
+	}
+	flipAndReconnect()
 
 	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); !failed {
 		t.Error("the read that could not read the newest notice did not fail, so nothing says that a notice is unread")
@@ -388,7 +400,7 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	if rows := expiryRows(t, rig.database, older.ID, role); len(rows) != 1 {
 		t.Fatalf("with the newest notice unreadable role %s's older one left %+v, want its one record", role, rows)
 	}
-	server.FlipStored(t, bus.Stream, notice.Data)
+	flipAndReconnect()
 	if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); full || failed {
 		t.Fatalf("the read of the notice that is whole again answered full %t, failed %t; want it to reach the notices' end", full, failed)
 	}

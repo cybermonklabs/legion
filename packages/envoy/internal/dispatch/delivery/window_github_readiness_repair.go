@@ -113,7 +113,11 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 				numbers[i] = p.number
 			}
 			scope := windowReadinessRepo{windowRepo: repo, trunk: batch[0].trunk}
-			if err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[:len(batch)], &cost); err != nil {
+			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[:len(batch)], nil, &cost)
+			if err == nil {
+				err = readinessCoverageError(uncovered)
+			}
+			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", full, err))
 				if errors.Is(err, errReadinessIncomplete) {
 					more = more || batch[0].landing

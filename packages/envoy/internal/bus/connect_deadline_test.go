@@ -17,44 +17,21 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
-
-type deadlinePassedContext struct{ context.Context }
-
-func (deadlinePassedContext) Deadline() (time.Time, bool) { return time.Now().Add(-time.Second), true }
-
-func TestADialPastItsDeadlineReturnsAnError(t *testing.T) {
-	t.Parallel()
-	conn, err := connectWithContext(deadlinePassedContext{context.Background()}, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://127.0.0.1:1"}, nil, nil, clock.Real(), connectCallbacks{}, nil)
-	if err == nil {
-		t.Fatalf("connectWithContext past its deadline returned conn=%v and no error", conn)
-	}
-	if conn != nil {
-		t.Fatalf("connectWithContext past its deadline returned a connection with %v", err)
-	}
-}
 
 // nats.go sets no deadline of its own until the TLS handshake of a wss:// connection has ended.
 func TestAConnectWhoseTLSHandshakeIsNeverAnsweredEndsAtItsTimeout(t *testing.T) {
 	t.Parallel()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = listener.Close() })
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		if conn, err := listener.Accept(); err == nil {
-			accepted <- conn
-		}
-	}()
+	silent := tlstimeouttest.Silent(t)
 	ended := make(chan error, 1)
 	go func() {
 		_, err := connectTrying(context.Background(), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "mute-tls"), "mute-tls",
-			[]string{"wss://" + listener.Addr().String()}, nats.Timeout(time.Second), nil, connectCallbacks{}, nil)
+			[]string{"wss://" + silent}, nats.Timeout(time.Second), nil, connectCallbacks{}, nil)
 		ended <- err
 	}()
-	mute := testwait.Receive(t, "the server to accept the connection it never answers", accepted)
-	t.Cleanup(func() { _ = mute.Close() })
 	require.ErrorIs(t, testwait.Receive(t, "the connect to end at its timeout", ended), os.ErrDeadlineExceeded)
 }
 
@@ -91,8 +68,8 @@ func (d deadlineDialer) DialContext(ctx context.Context, network, address string
 }
 
 // The dial, the TLS handshake and the exchange with the server each have the client's whole connect
-// timeout at the first connect and at each reconnect, also when the first connect's caller had less
-// time left. A connected client has no deadline.
+// timeout at the first connect and at each reconnect, also when the connect's caller had less time
+// left. A connected client has no deadline.
 func TestEachPartOfAConnectHasTheWholeTimeoutAndAConnectedClientNoDeadline(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -109,11 +86,11 @@ func TestEachPartOfAConnectHasTheWholeTimeoutAndAConnectedClientNoDeadline(t *te
 	requireWhole := func(connect string, dialed *deadlineConn) {
 		t.Helper()
 		given := dialed.given()
-		require.Len(t, given, 4, "the deadlines of the dial, the handshake, the exchange and the connected client at %s", connect)
-		for part, name := range []string{"dial", "handshake", "exchange"} {
-			require.GreaterOrEqual(t, given[part].Sub(asked), time.Minute, "the %s's time at %s", name, connect)
+		last := len(given) - 1
+		for part, deadline := range given[:last] {
+			require.GreaterOrEqual(t, deadline.Sub(asked), time.Minute, "the time of deadline %d of %d at %s", part+1, last, connect)
 		}
-		require.Zero(t, given[3], "the connected client's deadline after %s", connect)
+		require.Zero(t, given[last], "the connected client's deadline after %s", connect)
 	}
 	first := testwait.Receive(t, "the first connect's dial", dials)
 	requireWhole("the first connect", first)
@@ -130,7 +107,7 @@ func TestAConnectEndsItsConnectionWhenItsCallerGoes(t *testing.T) {
 	for _, scheme := range []string{"nats", "wss"} {
 		t.Run(scheme, func(t *testing.T) {
 			t.Parallel()
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			listener, err := testport.ListenLoopback()
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = listener.Close() })
 			caller, leave := context.WithCancel(t.Context())

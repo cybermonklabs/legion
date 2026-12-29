@@ -22,11 +22,10 @@ type SignInRule interface {
 	RefusalLogFields(claims oidc.Claims) []any
 	Subject(claims oidc.Claims) string
 	BootLog(issuer, clientID string)
+	EndLog(email, reason string)
 	CanRefresh(stored string) bool
-	ConfirmSubject(claims oidc.Claims, stored string) (string, error)
-	End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error
+	ConfirmSubject(claims oidc.Claims, stored string) error
 	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error
 	WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error)
-	WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error
 	ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error
 }

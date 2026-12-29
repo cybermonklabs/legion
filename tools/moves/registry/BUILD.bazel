@@ -33,6 +33,7 @@ registry_gazelle_cache(
     name = "gazelle_cache",
     bazel = "@registry_head_bazel//:bazel",
     modules = ":head_modules",
+    packages = ":head_packages",
     repository_cache = "@registry_head_bazel//:repository_cache",
     repository_cache_listing = "@registry_head_bazel//:repository-cache.txt",
     tree = "@registry_head_bazel//:tree.tar",

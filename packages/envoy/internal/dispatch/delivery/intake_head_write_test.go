@@ -249,7 +249,7 @@ func TestADeliveryWhoseHoldHasLapsedAnswersNothingOfItsOwn(t *testing.T) {
 	if hold == nil {
 		t.Fatal("the hold this row lapses is held by another process, though the test's database is its own")
 	}
-	delivery := &intakeDelivery{hold: hold, holdClock: held, subject: natsgo.NewInbox()}
+	delivery := &intakeDelivery{hold: hold, holdClock: held, handling: ctx, subject: natsgo.NewInbox()}
 	if !delivery.mayAnswer() {
 		t.Fatal("a delivery under a live hold, with nothing stopped, reports that it may not answer the durable itself")
 	}

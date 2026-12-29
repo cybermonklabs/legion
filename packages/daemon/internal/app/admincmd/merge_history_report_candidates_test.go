@@ -507,16 +507,18 @@ func TestMergeHistoryCensusRefusesAnInsecureGitHubAPI(t *testing.T) {
 	standIns := newCensusStandIns(t)
 	config := candidateConfig(t, dsn, standIns.dispatch.URL)
 	progressFile := filepath.Join(t.TempDir(), "census-progress.json")
-	code, stdout, stderr := legionRun(t, "merge-history-report", "--config", config, "--project", "ACME", "--read-candidates",
-		"--progress", progressFile, "--github-api", "http://github.example.com")
-	if code != 1 {
-		t.Fatalf("the census of an http --github-api exited %d, want 1:\n%s\n%s", code, stdout, stderr)
-	}
-	if !strings.Contains(stderr, "--github-api") || !strings.Contains(stderr, `its scheme is "http"`) {
-		t.Fatalf("the refusal did not name the flag and the scheme: %s", stderr)
-	}
-	if n := standIns.count(rowPath("ACME-1")); n != 0 {
-		t.Fatalf("the census read Dispatch %d times, want never: an insecure --github-api is refused before any read", n)
+	for _, api := range []string{"http://github.example.com", "http://LOCALHOST:1"} {
+		code, stdout, stderr := legionRun(t, "merge-history-report", "--config", config, "--project", "ACME", "--read-candidates",
+			"--progress", progressFile, "--github-api", api)
+		if code != 1 {
+			t.Fatalf("the census of --github-api %s exited %d, want 1:\n%s\n%s", api, code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "--github-api") || !strings.Contains(stderr, `its scheme is "http"`) {
+			t.Fatalf("the refusal of %s did not name the flag and the scheme: %s", api, stderr)
+		}
+		if n := standIns.count(rowPath("ACME-1")); n != 0 {
+			t.Fatalf("the census read Dispatch %d times, want never: --github-api %s is refused before any read", n, api)
+		}
 	}
 }
 

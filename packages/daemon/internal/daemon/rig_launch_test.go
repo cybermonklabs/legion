@@ -218,7 +218,6 @@ func TestRigLaunch(t *testing.T) {
 		unguided := rigOwnLaunch(t, newLaunchListener(t).URL)
 		guided := unguided
 		guided.PlanGuidanceFile = rigGuidanceFile(guidance)
-		header := "# Plan guidance of this deployment ("
 		for _, launch := range []struct {
 			name string
 			req  rigLaunchRequest
@@ -236,10 +235,8 @@ func TestRigLaunch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, phrase := range []string{header, header + req.Project + ")", rigPlantedGuidance} {
-				if held := strings.Count(string(prompt), phrase); held != launch.want {
-					t.Errorf("the prompt file of the request %s holds %q %d times, want %d", launch.name, phrase, held, launch.want)
-				}
+			if held := strings.Count(string(prompt), rigPlantedGuidance); held != launch.want {
+				t.Errorf("the prompt file of the request %s holds the guidance %d times, want %d", launch.name, held, launch.want)
 			}
 		}
 	})

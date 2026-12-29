@@ -153,17 +153,17 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	}
 }
 
-// The daemon's STREAM.INFO read stays behind one function, so a later server-derived read
-// replaces one call.
-func TestTheIntakeReadsTheStreamOnlyThroughReadNotificationStream(t *testing.T) {
+// The daemon's STREAM.INFO reads stay behind two functions, one for the stream and one for the count of a
+// filter's messages, so a later server-derived read replaces one call.
+func TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)
 	sites := streamReadSites(t, dir, nil)
-	if len(sites.inside) != 1 {
-		t.Fatalf("UNKNOWN: the walk found %v in readNotificationStream, want its one stream read", sites.inside)
+	if len(sites.inside) != len(streamInfoReaders) {
+		t.Fatalf("UNKNOWN: the walk found %v in %v, want one stream read in each", sites.inside, streamInfoReaders)
 	}
 	if len(sites.outside) != 0 {
-		t.Fatalf("intake code reads stream info outside readNotificationStream: %v", sites.outside)
+		t.Fatalf("intake code reads stream info outside %v: %v", streamInfoReaders, sites.outside)
 	}
 	planted := filepath.Join(dir, "planted_stream_read.go")
 	source := []byte(`package intake
@@ -195,6 +195,8 @@ var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
 	}
 }
 
+var streamInfoReaders = []string{"readNotificationStream", "holdsNone"}
+
 type streamReads struct{ inside, outside []string }
 
 func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) streamReads {
@@ -215,7 +217,7 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 	for _, file := range pkg.Syntax {
 		for _, decl := range file.Decls {
 			fn, isFunc := decl.(*ast.FuncDecl)
-			inside := isFunc && fn.Recv == nil && fn.Name.Name == "readNotificationStream"
+			inside := isFunc && fn.Recv == nil && slices.Contains(streamInfoReaders, fn.Name.Name)
 			ast.Inspect(decl, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)
 				if !ok {

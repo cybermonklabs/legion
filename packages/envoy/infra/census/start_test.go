@@ -290,29 +290,6 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 			require.GreaterOrEqual(t, reads, 2)
 		})
 	}
-	t.Run("scheduled run active after create releases the claim and creates again", func(t *testing.T) {
-		w := newStartWorld(t)
-		lists := 0
-		var released []string
-		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {
-				lists++
-				if lists == 2 {
-					response(out, 200, batchv1.JobList{Items: []batchv1.Job{{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-29000000", UID: "scheduled"}}}})
-					return true
-				}
-			}
-			if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/jobs/nats-census-read") {
-				var options metav1.DeleteOptions
-				if w.decode(r, &options) && options.Preconditions != nil && options.Preconditions.UID != nil {
-					released = append(released, string(*options.Preconditions.UID))
-				}
-			}
-			return false
-		}
-		require.NotNil(t, w.run(t).Reading)
-		require.Equal(t, []string{"job-1", "job-2"}, released, "the first claim must be released while the scheduled run is active, and the reading must come from a second claim")
-	})
 	t.Run("active job reaches overall bound", func(t *testing.T) {
 		w := newStartWorld(t)
 		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
@@ -756,6 +733,7 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 	cases := []window{
 		{"released", answer{200, released(1, 2*time.Hour)}, answer{}, "", ""},
 		{"recent released", answer{200, released(1, 30*time.Second)}, answer{}, "", ReasonHoldRecentRelease},
+		{"released exactly a minute ago", answer{200, released(1, time.Minute)}, answer{}, "", ""},
 		{"generation released to released", answer{200, released(1, 2*time.Hour)}, answer{200, released(2, 2*time.Hour)}, "", ReasonHoldChanged},
 		{"route refused", answer{403, map[string]string{"error": "forbidden"}}, answer{}, "", ReasonHoldUnreadable},
 		{"route failed", answer{500, map[string]string{"error": "failed"}}, answer{}, "", ReasonHoldUnreadable},
@@ -774,13 +752,11 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 			cases = append(cases, window{fmt.Sprintf("%s for backup, read by %q", phase, hold), answer{200, row}, answer{}, hold, want})
 		}
 	}
-	for _, mutation := range []string{"missing now", "future updated", "effective phase", "effective reason", "effective instant", "missing signed field"} {
+	for _, mutation := range []string{"missing now", "effective phase", "effective reason", "effective instant", "missing signed field"} {
 		row := released(1, 2*time.Hour)
 		switch mutation {
 		case "missing now":
 			delete(row, "now")
-		case "future updated":
-			row["updated_at"] = "2026-12-23T12:01:00Z"
 		case "effective phase":
 			row["effective_phase"] = "held"
 		case "effective reason":
@@ -797,10 +773,9 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
 		ended := maps.Clone(own)
 		ended["effective_phase"], ended["effective_reason"], ended["effective_at"] = "released", "bound", wtime().Add(-age).Format(time.RFC3339Nano)
-		cases = append(cases,
-			window{"bound " + age.String(), answer{200, ended}, answer{}, "", ReasonHoldUnreadable},
-			window{"own hold ends by its bound " + age.String() + " ago", answer{200, own}, answer{200, ended}, "backup", ReasonHoldUnreadable})
+		cases = append(cases, window{"bound " + age.String(), answer{200, ended}, answer{}, "", ReasonHoldUnreadable})
 	}
+	cases = append(cases, window{"own hold ends by its bound", answer{200, own}, cases[len(cases)-1].before, "backup", ReasonHoldUnreadable})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)

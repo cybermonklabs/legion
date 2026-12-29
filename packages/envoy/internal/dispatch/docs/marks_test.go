@@ -41,8 +41,8 @@ func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 		t.Fatalf("FindMark = %v %q %v", r, got, ok)
 	}
 	attrs, _ := pmdoc.FindMarkAttrs(tree, "dispatchAsk", "ask-1")
-	if by := attrs.By().Value(); by != "session:s1" {
-		t.Fatalf("by = %q", by)
+	if by := attrs.By().Value(); by != "unknown" {
+		t.Fatalf("by = %q, want no agent named", by)
 	}
 	if text, _ := service.Text(context.Background(), artifactID); text != "The quick brown fox\n" {
 		t.Fatalf("marks must not render: %q", text)
@@ -54,6 +54,21 @@ func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 	}
 	if _, err := joinedMarkQuote(service, artifactID, spec, "purple", nil); !errors.Is(err, pmdoc.ErrTargetNotFound) {
 		t.Fatalf("missing quote err = %v", err)
+	}
+}
+
+func TestAMarkNamesAPersonAndNoAgent(t *testing.T) {
+	t.Parallel()
+	for writer, want := range map[model.Actor]string{
+		{Kind: "user", ID: "alice"}: "user:alice",
+		{Kind: "session", ID: "s1"}: "unknown",
+	} {
+		for _, kind := range []MarkKind{MarkAsk, MarkComment, MarkSuggestion} {
+			mark := MarkSpec{Kind: kind, ID: "m1", By: writer}.pmMark()
+			if by := mark.Attrs.By().Value(); by != want {
+				t.Errorf("the %s of %s %s is by %q, want %q", kind, writer.Kind, writer.ID, by, want)
+			}
+		}
 	}
 }
 

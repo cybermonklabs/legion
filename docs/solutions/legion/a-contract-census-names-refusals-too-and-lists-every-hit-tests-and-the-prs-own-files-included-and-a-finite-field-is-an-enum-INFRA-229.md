@@ -8,7 +8,7 @@ tags:
   - pr-body
   - refusal
 date: 2026-10-25
-status: superseded in part by sjawhar/legion#2423 — a pull request no longer rebuilds the claude-envoy bundle or runs `check-dist`, since main's Rebuild Claude Envoy plugin workflow commits it after each merge; the census rules and the finite field as an enum stand
+status: superseded in part by sjawhar/legion#2423 — a pull request no longer rebuilds the claude-envoy bundle or runs `check-dist`, since main's Rebuild Claude Envoy plugin workflow commits it after each merge (cybermonklabs/legion#2816, 8683e788a7a, has since removed that workflow and the tracked `packages/claude-envoy/dist/` and `legion/`, which the release now builds); the census rules and the finite field as an enum stand
 module: packages/contracts
 related_issues:
   - "INFRA-229"

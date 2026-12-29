@@ -400,7 +400,7 @@ func (s *StoreSource) PlanWords(ctx context.Context, nodes []displaymodel.IssueT
 	}
 	rows, err := s.q.Query(ctx, `select d.node_id,coalesce(t.text,d.excerpt)
 		from document_blocks d left join lateral (
-			select text from document_block_texts where artifact_id=d.artifact_id and block_id=d.block_id order by version desc limit 1
+			select text from document_block_history where artifact_id=d.artifact_id and block_id=d.block_id order by version desc limit 1
 		) t on true where d.node_id=any($1)`, ids)
 	if err != nil {
 		return fmt.Errorf("read the selected Plan rows' words: %w", err)

@@ -632,15 +632,11 @@ each unit not merged yet it:
    second, so a head, state or base that changes while the change lists are read stops the unit. A
    change list that cannot be read makes the landing wait for the next step before a new merge; a
    merge GitHub already applied is still counted.
-2. Before the step's first merge, rereads readiness, with linked issue acceptance, `before_merge`
-   results and the design gate, for every member not merged yet, so no merge lands part of a group
-   whose rest cannot follow. The step reads it once, not again before each later merge: the window
-   evaluation it judges by holds for the whole step. A pull request whose `before_merge` results
-   rest on continuous integration (CI) is the exception. The evaluation does not change when CI
-   becomes unreadable, so the step rereads that pull request before its own merge, and a failed
-   read stops the unit. A later member whose head, state or base
-   changed before step 1's read of its pull request is stopped there, before any post; one whose
-   head moves after that read is stopped by GitHub's refusal of the merge pinned to its tested head.
+2. Before the step's first merge, rereads readiness for every unmerged member so that no merge lands part of a group whose rest cannot follow.
+   Before each later merge, it rereads that unit's linked issue acceptance, `before_merge` results, design gate and own `ci` (R16). It judges their other checks from the window read the step started with, which must still be the window's latest input.
+   A read that fails or stays unread stops the unit, for example the CI evidence that `before_merge` results rest on, or the own `ci` fact.
+   Step 1 stops a unit if it reads a different head, state or base.
+   The squash request pins the tested head so GitHub refuses a head that moves after that read.
    If only conflict-worker answers are missing, or only another pull request's facts are missing
    within the read bound, the passed staging stays intact for the next judgment. The bot posts
    no success and starts no merge for that unit while it waits.

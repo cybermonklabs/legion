@@ -148,7 +148,6 @@
 ["TestLoadRunsTheShippedHookWithoutTheKey"]	300
 ["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300
 ["TestLoadingAnswersReadsNoProviderKey"]	300
-["TestLoopbackBrokerMayBePlainHTTP"]	300
 ["TestMaterializeInstructionsRefusesAnUnusableFile"]	300
 ["TestMaterializeInstructionsWritesTheHeadedCopy"]	300
 ["TestMaterializeProviderKeysHandsThePaneTheAirlockProxyAsAFile"]	300

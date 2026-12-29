@@ -224,6 +224,7 @@ type chainSend struct {
 	// its owner is settled at the batch's end and not before (settleOwner, in publishBatch).
 	turn          *model.SendTurn
 	launchedAhead bool
+	published     string
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -599,7 +600,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			send.answer = publishCopy(sender, routed)
+			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -741,7 +742,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// if it was launched ahead.
 	received := func(index int, err error) {
 		c := inflight[index]
-		c.sends[c.next].launchedAhead = false
+		send := c.sends[c.next]
+		send.launchedAhead = false
+		if err == nil && send.published != "" {
+			deps.observeSend(send.published, eventCreatedAt(send.event.item), deps.now())
+		}
 		settle(index, err)
 	}
 	for _, c := range chains {

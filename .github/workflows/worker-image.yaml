@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
-      group: release-production
+      group: release-publish-worker
       cancel-in-progress: false
       queue: max
     environment:
@@ -34,14 +34,13 @@ jobs:
       PI_LEGION: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.version }}
       PI_DISPATCH: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.version }}
       CLAUDE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.version }}
-      LEGION: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version }}
       PI_ENVOY_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state }}
       PI_LEGION_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state }}
       PI_DISPATCH_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state }}
       CLAUDE_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state }}
       LEGION_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state }}
-      WORKER_IMAGE: ${{ fromJSON(inputs.builds).worker_image.outputs.image }}
-      WORKER_DIGEST: ${{ fromJSON(inputs.builds).worker_image.outputs.digest }}
+    outputs:
+      worker: ${{ steps.worker_ready.outputs.ready }}
     steps:
       - name: Check the caller
         run: |
@@ -300,7 +299,10 @@ jobs:
           notes="$RUNNER_TEMP/notes/claude-envoy-notes/release-notes.md"
           touch "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "claude-envoy-v$CLAUDE" "$notes" "$RUNNER_TEMP"/packages/claude-envoy-tarball/*.tgz
-      - id: worker_registry
+      # The worker image embeds the plugins above, so it is published only once each new one is.
+      # The unlocked publish_worker job pushes it.
+      - name: Allow the worker image
+        id: worker_ready
         if: >-
           !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' &&
           steps.source.outputs.current == 'true' && steps.source.outputs.pi_envoy == 'true' &&
@@ -311,6 +313,68 @@ jobs:
           (env.PI_ENVOY_STATE == 'skipped' || (env.PI_ENVOY_STATE == 'reserved' && steps.pi_envoy.outcome == 'success')) &&
           (env.PI_LEGION_STATE == 'skipped' || (env.PI_LEGION_STATE == 'reserved' && steps.pi_legion.outcome == 'success')) &&
           (env.CLAUDE_STATE == 'skipped' || (env.CLAUDE_STATE == 'reserved' && steps.claude_names.outcome == 'success'))
+        run: echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+  # The worker image and the Legion archives are written once per commit and per version, so
+  # they need no queue: two runs never write the same name with different bytes. The source
+  # guard is read again before the Legion version tag and release.
+  publish_worker:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.outputs.worker == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: release
+      deployment: false
+    cache-mode: none
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      LEGION: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version }}
+      LEGION_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state }}
+      WORKER_IMAGE: ${{ fromJSON(inputs.builds).worker_image.outputs.image }}
+      WORKER_DIGEST: ${{ fromJSON(inputs.builds).worker_image.outputs.digest }}
+    steps:
+      - name: Check the caller
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Check the Legion release source before publishing the worker
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ fromJSON(inputs.builds).plan_and_reserve.outputs.plan }}
+        run: |
+          check() {
+            local family=$1 prefix=$2 output=$3 state tag result value=false
+            state=$(jq -er --arg family "$family" '.[$family].state' <<< "$PLAN")
+            case "$state" in
+              reserved)
+                tag=$(jq -er --arg family "$family" '.[$family].tag' <<< "$PLAN")
+                result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" "$prefix" --tag "$tag")
+                case "$result" in
+                  current=true|current=false) value=${result#current=} ;;
+                  *) exit 1 ;;
+                esac ;;
+              skipped) value=true ;;
+              superseded|deferred) ;;
+              *) exit 1 ;;
+            esac
+            printf '%s=%s\n' "$output" "$value" >> "$GITHUB_OUTPUT"
+          }
+          check legion legion-v current
+      - id: worker_registry
+        if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -319,7 +383,8 @@ jobs:
       - name: Read the worker commit tag
         id: held
         if: ${{ !cancelled() && steps.worker_registry.outcome == 'success' }}
-        env: *release_token
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$WORKER_IMAGE:sha-${GITHUB_SHA::12}" worker-image.yaml "$WORKER_DIGEST")
           if [ -n "$held" ]; then
@@ -396,9 +461,22 @@ jobs:
               exit 1
             fi
           done <<< "$targets"
+      - name: Check the Legion release source again before its version tag
+        id: legion_source
+        if: ${{ !cancelled() && steps.legion_assets.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ fromJSON(inputs.builds).plan_and_reserve.outputs.plan }}
+        run: |
+          tag=$(jq -er '.legion.tag' <<< "$PLAN")
+          result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --tag "$tag")
+          case "$result" in
+            current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
       - name: Tag the verified worker image with the Legion version
         id: worker_version
-        if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.legion_assets.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.legion_assets.outcome == 'success' && steps.legion_source.outputs.current == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PRESENT: ${{ steps.held.outputs.present }}
@@ -412,13 +490,14 @@ jobs:
             skopeo copy --all --preserve-digests "$source" "docker://$WORKER_IMAGE:$LEGION"
           fi
       - id: legion_attest
-        if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.worker_version.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.worker_version.outcome == 'success' && steps.legion_source.outputs.current == 'true' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: assets/*.tar.gz
       - name: Publish Legion
-        if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.legion_attest.outcome == 'success' }}
-        env: *release_token
+        if: ${{ !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.current == 'true' && steps.legion_attest.outcome == 'success' && steps.legion_source.outputs.current == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           (cd assets && sha256sum -- *.tar.gz > SHA256SUMS)
           mkdir -p "$RUNNER_TEMP/notes/legion-notes"

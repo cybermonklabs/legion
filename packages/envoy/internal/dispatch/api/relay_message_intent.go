@@ -115,7 +115,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := supersededByModeChangeText
+		failure := replacedInAnotherModeText(m.intent.FirstTriedAt == nil)
 		return resolvedDelivery{}, &relaySettle{
 			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
@@ -173,6 +173,7 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 			m.pending = renewed
 			outcome, answer.cutoff = m.s.queueForUnknownSession(
 				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+			answer.secondarySend = true
 		}
 		answer.handOn = held
 	}

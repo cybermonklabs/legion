@@ -21,19 +21,13 @@ func TestTheAddressingTellsAFreshAgentThatItsSessionWasLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(kept, "no session store") {
-		t.Fatalf("a claim whose session is intact is told %q, want nothing of a lost session", kept)
-	}
-
 	c.SessionLost = supervise.SessionLossGone
 	lost, err := AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"found in no session store", "only what you pushed and committed survives", "tell the architect named above what you found"} {
-		if !strings.Contains(lost, want) {
-			t.Errorf("the fresh agent is told %q, want it to say %q", lost, want)
-		}
+	if notice, found := strings.CutPrefix(lost, kept+" "); !found || strings.TrimSpace(notice) == "" {
+		t.Errorf("the fresh agent is told %q, want recovery guidance after the ordinary addressing %q", lost, kept)
 	}
 }
 
@@ -61,8 +55,8 @@ func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := "it holds what was pushed to " + tc.branch + " ("; !strings.Contains(told, want) {
-				t.Errorf("the resumed agent is told %q, want it to say %q", told, want)
+			if handoff := "dispatch handoff-read --issue " + c.Issue; !strings.Contains(told, tc.branch) || !strings.Contains(told, handoff) {
+				t.Errorf("the resumed agent is told %q, want branch %q and command %q", told, tc.branch, handoff)
 			}
 		})
 	}

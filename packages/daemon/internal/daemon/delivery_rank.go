@@ -122,7 +122,7 @@ func waitForRank(ctx context.Context, clock legionclock.Clock, wake <-chan struc
 	}
 	var fire <-chan time.Time
 	if !next.IsZero() {
-		timer := clock.NewTimer(next.Sub(clock.Now()))
+		timer := clock.NewTimerAt(next)
 		defer timer.Stop()
 		fire = timer.C()
 	}

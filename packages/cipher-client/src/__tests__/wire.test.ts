@@ -37,6 +37,7 @@ const TOKEN_FIELD_NAMES = {
   credentialExpiresAt: "credential_expires_at",
   scope: "scope",
   approveRequest: "approve_request",
+  authority: "authority",
 } as const satisfies Record<keyof BrokerToken, string>;
 
 interface CorpusToken {
@@ -310,7 +311,7 @@ function tokenAsCorpus(token: BrokerToken): Record<string, unknown> {
     } else if (name === "credential_expires_at") {
       if (value === null) continue;
       read[name] = (value as Date).toISOString().replace(/\.\d{3}Z$/, "Z");
-    } else if (name === "scope" && value === "") {
+    } else if ((name === "scope" && value === "") || (name === "authority" && value === null)) {
     } else if (name === "approve_request") {
       const request = token.approveRequest;
       if (request === null) continue;

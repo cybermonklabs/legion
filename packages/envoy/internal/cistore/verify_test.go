@@ -568,7 +568,7 @@ func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
 
 func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Conn, *summarizer, *recPub, *Store) {
 	t.Helper()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	writerConn := testnats.Connect(t, url)
 	t.Cleanup(writerConn.Close)
 	storeConn := bustest.Connect(t, url)

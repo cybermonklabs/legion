@@ -99,6 +99,34 @@ func testCleanupCutoffRetainsTheShutdownAndStore(t *testing.T, inMemory bool, st
 	}
 }
 
+func TestAServerThatOutlivesItsTestKeepsItsStoreUntilItIsDown(t *testing.T) {
+	t.Parallel()
+	owner := &lifecycleOwner{errorRecorder: &errorRecorder{TB: t}}
+	server, stop := StartUnbound(owner)
+	t.Cleanup(func() { _ = stop() })
+	marker := filepath.Join(server.StoreDir(), "owned")
+	if err := os.WriteFile(marker, []byte("still owned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hold, returned := holdInstanceShutdown(t, server, "stop", "wait")
+
+	owner.deadline = time.Now().Add(time.Second)
+	if err := stop(); err == nil || !strings.Contains(err.Error(), server.URL()) {
+		t.Fatalf("the stop of %s while its shutdown is held returned %v, want an error that names the server", server.URL(), err)
+	}
+	wantOwnedStore(t, marker)
+	wantStartRefused(t, server)
+
+	hold.release()
+	testwait.Receive(t, "the held shutdown to return", returned)
+	owner.deadline = time.Time{}
+	_ = stop()
+	if _, err := os.Stat(filepath.Dir(server.StoreDir())); !os.IsNotExist(err) {
+		t.Fatalf("the directory of the server that is down remains: %v", err)
+	}
+	hold.wantBegunOnce(t, "stop")
+}
+
 func TestACompletedShutdownAllowsRestartOnTheSameStore(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"stop", "lame-duck"} {
