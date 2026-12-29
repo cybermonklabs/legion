@@ -38,6 +38,7 @@ type roomLoad struct {
 	instance *roomInstance
 	size     int
 	rendered admissionRendering
+	readForLoadDoc bool
 }
 
 func (s *Service) beginRoomLoad(room string) *roomLoad {
@@ -84,6 +85,20 @@ func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
 	size, rendered = load.size, load.rendered
 	load.rendered = admissionRendering{}
 	return size, rendered
+}
+
+func (load *roomLoad) markReadForLoadDoc() {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	load.readForLoadDoc = true
+}
+
+func (load *roomLoad) takeReadForLoadDoc() bool {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	read := load.readForLoadDoc
+	load.readForLoadDoc = false
+	return read
 }
 
 func (s *Service) takeLoadedState(room string) []byte {

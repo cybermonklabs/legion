@@ -78,11 +78,18 @@ The three share one module, which pins their dependency versions, and one image;
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
+  A cold socket's admission hands its decoded document to the room load; an earlier load's retained accounting does not establish that a document is still resident.
 
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
+
+- A committed document write's shadow retains its stored prefix and updates, not a document copy.
+  Each measurement batch rebuilds that prefix once and reuses adjacent classifications' renderings.
+  A caller that already holds a transaction reads the prefix on that connection, inside a savepoint whose timeout covers the entire read and whose rollback restores the caller's timeout.
+  A shadow whose prefix was folded or released keeps the class the room observed; it cannot reconstruct a classification from newer rows.
+  A write's loss check excludes authored text removed by its own later operations, and stages that exclusion until the operation's schema check succeeds.
 
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.

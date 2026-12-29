@@ -12,6 +12,7 @@ type Layout struct {
 	flags       []blockFlags
 	spanCells   int
 	incremental bool
+	partial     *partialRecords
 }
 
 type blockFlags uint8
