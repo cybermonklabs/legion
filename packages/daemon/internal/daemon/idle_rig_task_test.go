@@ -222,10 +222,14 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 	if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
 		t.Fatalf("record the take of the %s task of %s: %v", role, issue, err)
 	}
+	agent := string(role)
+	if role == claim.RoleArchitect {
+		agent = "owner"
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision,
-		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: string(role)}})
+		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: agent}})
 	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
 }
 

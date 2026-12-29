@@ -503,9 +503,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
-		if role != claim.RoleArchitect {
-			r.tasks.give(ctx, st, key, role, revision)
-		}
+		r.tasks.give(ctx, st, key, role, revision)
 		if seed.plan != nil {
 			r.agents.setPlan(key, string(role), *seed.plan)
 		}
