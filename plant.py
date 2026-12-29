@@ -27,7 +27,7 @@ planted = topped = kept = 0
 for (query, project, kinds, want, mode), some in groups.items():
     have = [count[r['n']]['total_by_words'] or 0 for r in some]; held = state.get(some[0]['n'], {}).get('word'); size = some[0]['words']
     if held: extra = max(0, want - min(have)); extra += extra // 10
-    elif min(have) < want or max(have) > (max(1.5 * want, want + 20) if want else 0): extra = want
+    elif min(have) < want or max(have) > (max(1.5 * want, want + 20) if want else 0) or ' OR ' in query or len(query.split()) != size: extra = want
     else:
         for r in some: state[r['n']] = dict(query=query, found=min(have), word=None)
         kept += 1; continue
@@ -35,9 +35,9 @@ for (query, project, kinds, want, mode), some in groups.items():
     word = held or f"q{int(sys.argv[5])}z{int(some[0]['n']):04d}"; words = [w for w in query.split() if w != 'OR']; common = [w for w in words[:-1] if w != word] if ' OR ' not in query else []
     if not held:
         while common and int(sql(f"select count(*) from ({texts(some, ' '.join(dict.fromkeys(common)), None)}) t")[0][0]) < want: common.pop()
-        query = ' '.join(common + [word] * (len(words) - len(common)))
+        common = common[:size - 1]; query = ' '.join(common + [word] * (size - len(common)))
     parsed = int(sql(f"select count(*) from ts_parse('default', {quote(query)}) where tokid <> 12")[0][0])
-    if parsed != size and ' OR ' not in query: sys.exit(f"PROVES NOTHING: PostgreSQL reads {parsed} words in the query of row {some[0]['n']} and not {size}")
+    if parsed != size: sys.exit(f"PROVES NOTHING: PostgreSQL reads {parsed} words in the query of row {some[0]['n']} and not {size}")
     if len(query.split()) != size: sys.exit(f"PROVES NOTHING: row {some[0]['n']} would have {len(query.split())} words and not {size}")
     got = {}
     if extra:
