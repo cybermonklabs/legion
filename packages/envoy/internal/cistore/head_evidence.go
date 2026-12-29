@@ -43,7 +43,10 @@ func (w *Writer) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, 
 			if !evidenceOfHead(head, suite.Owner, suite.Repo, suite.Number, suite.SHA) {
 				continue
 			}
-			if identified(suite.Repository, s.marked(byRead, func(st *State) bool { return s.applySuite(st, suite) }))(st) {
+			if identified(suite.Repository, s.marked(byRead, func(st *State) bool {
+				applied, _ := s.applySuite(st, suite)
+				return applied
+			}))(st) {
 				changed = true
 			}
 		}

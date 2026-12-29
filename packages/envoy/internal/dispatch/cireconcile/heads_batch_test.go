@@ -421,7 +421,7 @@ func TestHeadEvidenceBatchReappliesAfterWebhookWinsCompareAndSwap(t *testing.T) 
 		if call != 1 {
 			return nil
 		}
-		webhookErr = h.listener.RecordSuite(t.Context(), contracts.CIObservation{
+		_, webhookErr = h.listener.RecordSuite(t.Context(), contracts.CIObservation{
 			Owner: h.head.owner, Repo: h.head.repo, Number: h.head.number, SHA: headSHA,
 			SuiteID: "100", AppID: contracts.GithubActionsAppID, Status: "in_progress", ObservedAt: headBatchTime.Add(time.Minute).Format(time.RFC3339),
 			Repository: contracts.RepositoryIDs{ID: "42", NodeID: "repository-node"},
