@@ -681,6 +681,7 @@ export default function ConversationTreeTab({
     const id = event.target.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE);
     if (id != null) lastFocus.current = { id };
     if (id != null && id !== selected) setSelected(id);
+    if (id != null && event.target.closest("[data-tree-answering]") !== null) setAnswering(id);
   };
 
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {

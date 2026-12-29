@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { render, waitFor, within } from "@testing-library/react";
+
 import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
@@ -8,7 +9,7 @@ import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { assembleTree, rowIdOf } from "./assemble";
 import { type RowHands, TreeRowItem } from "./TreeRow";
-import { AGENT, answered, IDS, treeNode } from "./tree-fixtures";
+import { AGENT, answered, IDS, sampleAsks, treeNode } from "./tree-fixtures";
 
 const HANDS: RowHands = {
   act: () => undefined,
@@ -21,7 +22,8 @@ const HANDS: RowHands = {
 function drawn(
   node: ReturnType<typeof treeNode>,
   wrap: (node: ReactNode) => ReactNode,
-  field: string
+  field: string | ((container: HTMLElement) => string),
+  answering = false
 ): Promise<string> {
   const tree = assembleTree([node]);
   const row = tree.rows.get(rowIdOf("ask", node.id));
@@ -31,7 +33,7 @@ function drawn(
     <QueryClientProvider client={client}>
       {wrap(
         <TreeRowItem
-          answering={false}
+          answering={answering}
           draft=""
           editing={false}
           folded={false}
@@ -55,7 +57,10 @@ function drawn(
     </QueryClientProvider>
   );
   return waitFor(() => {
-    const text = view.container.querySelector(field)?.textContent ?? "";
+    const text =
+      typeof field === "string"
+        ? (view.container.querySelector(field)?.textContent ?? "")
+        : field(view.container);
     expect(text).not.toBe("");
     return text;
   }).finally(() => view.unmount());
@@ -80,6 +85,36 @@ test("a decided question's margin says only that it is decided, never the chosen
       "[data-tree-margin]"
     );
     expect(margin).toBe("decided");
+  } finally {
+    asks.mockRestore();
+  }
+});
+
+test("an option's description stands on its line after its label, and the option's accessible name holds both, as the ask card's does", async () => {
+  const node = treeNode({ author: [AGENT], id: IDS.q1, kind: "ask", text: "When do we meet?" });
+  const [ask] = sampleAsks([node]);
+  if (ask === undefined) throw new Error("the fixture made no ask");
+  const asks = spyOn(api, "listIssueAsks").mockResolvedValue([
+    {
+      ...ask,
+      options: [{ description: "09:00 in my time zone", label: "Morning" }, { label: "Evening" }],
+    },
+  ]);
+  try {
+    const found = await drawn(
+      node,
+      (row) => <NoTooltips>{row}</NoTooltips>,
+      (container) => {
+        const radios = within(container);
+        if (radios.queryAllByRole("radio").length === 0) return "";
+        const morning = radios.queryAllByRole("radio", { name: "Morning 09:00 in my time zone" });
+        const evening = radios.queryAllByRole("radio", { name: "Evening" });
+        const line = morning[0]?.querySelector("[data-tree-option-description]")?.textContent;
+        return `${morning.length},${evening.length},${line ?? ""}`;
+      },
+      true
+    );
+    expect(found).toBe("1,1, 09:00 in my time zone");
   } finally {
     asks.mockRestore();
   }

@@ -191,6 +191,53 @@ test("tree-answer-focus: after Answer the focus stays on the answer row, and the
   await expect(proposal, "Accept by mouse leaves the focus on its row").toBeFocused();
 });
 
+// SLOW(>=2s): one page load; a person presses an option, then sends the answer, while every frame is measured.
+test("tree-answer-still: an open question draws its answer field at load, so pressing an option moves nothing, and the answer row takes the field's place at the same height", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+  const key = await newIssue("An answer that keeps its place");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const id = await ask(key, `dispatch://${key}/comment/${post}`, "Which way first?", OPTIONS);
+  const after = await comment(key, `dispatch://${key}`, "A post after the question.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const question = rowOf(page, `ask/${id}`);
+  const below = rowOf(page, `comment/${after}`);
+  const field = question.locator("[data-ask-answer]");
+  await expect(field, "the field is drawn before any press").toBeVisible();
+  await expect(field, "the field takes no focus at load").not.toBeFocused();
+  const before = await topOf(below);
+  await page.evaluate((selector) => {
+    const row = document.querySelector(selector);
+    const tops: number[] = [];
+    const read = () => {
+      if (row !== null) tops.push(row.getBoundingClientRect().top);
+      requestAnimationFrame(read);
+    };
+    read();
+    Object.assign(window, { belowTops: tops });
+  }, `[data-tree-row="comment/${after}"]`);
+  await question.locator("[data-tree-options] li").filter({ hasText: OPTIONS[1] }).click();
+  await expect(question.getByRole("radio", { name: OPTIONS[1] })).toHaveAttribute(
+    "aria-checked",
+    "true"
+  );
+  await expect(field).toBeFocused();
+  await page.waitForTimeout(200);
+  expect(Math.abs((await topOf(below)) - before), "pressing an option moved nothing").toBeLessThan(
+    1
+  );
+  await field.fill("The second, for now.");
+  await field.press("Control+Enter");
+  await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await page.waitForTimeout(300);
+  const tops = await page.evaluate(() => (window as unknown as { belowTops: number[] }).belowTops);
+  const moved = tops.filter((top) => Math.abs(top - before) >= 1);
+  expect(moved, "no frame drew the row below anywhere else").toEqual([]);
+});
+
 // SLOW(>=2s): one page load, answered with keys only.
 test("tree-keys-option: keys alone open the answer, choose the first of three options and send it, and the views in tree mode carry no margin", async ({
   page,

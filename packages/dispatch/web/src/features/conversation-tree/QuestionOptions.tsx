@@ -79,7 +79,7 @@ export function QuestionOptions({
         const picked = chosen.has(option.label);
         return (
           <li
-            className={`${picked ? "font-semibold text-page-decision" : ""} ${pickable || choosing ? "cursor-pointer hover:text-page-ink" : ""}`}
+            className={`flex items-start ${pickable || choosing ? "cursor-pointer" : ""}`}
             data-tree-option={picked ? "chosen" : ""}
             key={option.label}
             {...(choosing
@@ -99,11 +99,26 @@ export function QuestionOptions({
           >
             <span
               aria-hidden
-              className={`mr-2 ${picked ? "text-page-decision" : "text-page-quiet"}`}
+              className={`mr-2 shrink-0 ${picked ? "text-page-decision" : "text-page-quiet"}`}
             >
               {picked ? "●" : "○"}
             </span>
-            {option.label}
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              <span className="inline-grid">
+                <span aria-hidden className="invisible col-start-1 row-start-1 font-semibold">
+                  {option.label}
+                </span>
+                <span
+                  className={`col-start-1 row-start-1 ${picked ? "font-semibold text-page-decision" : "text-page-ink"}`}
+                  data-tree-option-label=""
+                >
+                  {option.label}
+                </span>
+              </span>
+              {option.description === undefined || option.description === "" ? null : (
+                <span data-tree-option-description="">{` ${option.description}`}</span>
+              )}
+            </span>
           </li>
         );
       })}

@@ -631,6 +631,7 @@ function TreeRowView({
   const personLine = (row.kind === "answer" || row.kind === "post") && row.person;
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
+  const mayAnswer = !decided && !isRemoved(row.state) && mayWrite;
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
@@ -680,11 +681,12 @@ function TreeRowView({
             answering={answering}
             askId={row.node.id}
             issueKey={issueKey}
-            pickable={!decided && !isRemoved(row.state) && mayWrite}
+            pickable={mayAnswer}
           />
         ) : null}
-        {answering && closed === undefined ? (
+        {row.kind === "question" && closed === undefined && !decided && (mayAnswer || answering) ? (
           <TreeAnswer
+            answering={answering}
             askId={row.node.id}
             issueKey={issueKey}
             onClose={() => hands.stopAnswer(row.id)}

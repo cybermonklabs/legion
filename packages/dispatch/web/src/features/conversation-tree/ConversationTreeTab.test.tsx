@@ -245,7 +245,7 @@ test("a question closed with no answer draws closed: Declined by who and when in
     await user.click(within(q2).getByText(page.nodes.find((n) => n.id === IDS.q2)?.text ?? ""));
     await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("{Enter}");
-    expect(document.querySelector("[data-tree-answering]")).toBeNull();
+    expect(q2.querySelector("[data-tree-answering]")).toBeNull();
   });
 });
 
