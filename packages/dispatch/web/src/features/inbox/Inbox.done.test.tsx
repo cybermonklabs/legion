@@ -293,7 +293,7 @@ test("Done offers and filters by the stable token on a dismissal-only row", asyn
     );
     expect(row("reply:proxy").textContent).toContain("dismissed through your token");
     expect(row("reply:owner").textContent).not.toContain("dismissed through your token");
-    await user.click(screen.getByRole("button", { name: "Filter", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Filter" }));
     await user.click(screen.getByRole("button", { name: "Filter by answered by" }));
     await user.click(screen.getByRole("option", { name: "Same name · token xy-token, 1 rows" }));
     await waitFor(() => expect(rowIds()).toEqual(["reply:proxy"]));
@@ -329,7 +329,7 @@ test("Done shows and filters the delegated dismissal of an ask the owner answere
     expect(attribution).toHaveTextContent("Owner proxy");
     expect(attribution).toHaveTextContent("dismissed through your token");
     expect(within(marked).getByRole("button", { name: "Agree" })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Filter", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Filter" }));
     await user.click(screen.getByRole("button", { name: "Filter by answered by" }));
     await user.click(
       screen.getByRole("option", { name: "Owner proxy · token xy-token, 1 rows" })
