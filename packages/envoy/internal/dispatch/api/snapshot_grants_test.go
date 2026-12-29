@@ -148,7 +148,7 @@ func makeProjectPrivateTo(t *testing.T, database *store.Store, broker *events.Br
 		if _, _, err := access.SetOwner(ctx, tx, broker, project, owner, by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by, noWaitRestriction)
+		_, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by)
 		return err
 	})
 }

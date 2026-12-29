@@ -48,7 +48,6 @@ type answersFixture struct {
 	served   *server
 	issue    string
 	title    string
-	receiver func(context.Context, string) (model.Actor, error)
 }
 
 func newAnswersFixture(t *testing.T) *answersFixture {
@@ -230,12 +229,12 @@ func (f *answersFixture) publishOutboxItself(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		outbox.New(withRecipientAccess(outbox.Deps{
+		outbox.New(outbox.Deps{
 			Store: f.database, Publisher: acceptingPublisher{}, Broker: f.deps.Events,
 			Listen:     f.database.Pool.Listener,
 			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
-			Intents: f.served.background().RelayIntent, RecipientCredential: f.receiver,
-		})).Run(ctx)
+			Intents: f.served.background().RelayIntent,
+		}).Run(ctx)
 	}()
 	defer func() {
 		cancel()

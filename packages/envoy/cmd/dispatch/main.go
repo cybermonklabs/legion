@@ -1,7 +1,5 @@
 package main
 
-import "sync"
-
 func main() {
 	runDispatch(prepareStartup())
 }
@@ -11,13 +9,7 @@ func runDispatch(startup *startupState) {
 	defer startup.cancel()
 	closeStream, closeNATS := startup.connectMessageBus()
 	defer closeNATS()
-	closePrivacyAnswer := startup.connectPrivacyAnswer()
-	defer func() {
-		var closing sync.WaitGroup
-		closing.Go(closePrivacyAnswer)
-		closeStream()
-		closing.Wait()
-	}()
+	defer closeStream()
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
@@ -28,8 +20,6 @@ func runDispatch(startup *startupState) {
 	if !startup.buildAppContext() {
 		return
 	}
-	startup.stopListenerAccess = startup.startListenerSessionAccess()
-	defer startup.stopListenerAccess()
 	if !startup.registerBeforeLoops() {
 		return
 	}

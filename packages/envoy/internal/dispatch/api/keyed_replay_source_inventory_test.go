@@ -72,6 +72,8 @@ func keyedReplayInventoryExceptions() map[string]keyedReplayInventoryException {
 		"POST /api/v2/priorities":                               {sight: sightOpenOnly, reason: "The route refuses a limited member before the key is looked up; the shared layer projects the saved answer."},
 		"PATCH /api/v2/priorities/{id}":                         {sight: sightOpenOnly, reason: "The route refuses a limited member before the key is looked up; the shared layer projects the saved answer."},
 		"DELETE /api/v2/priorities/{id}":                        {sight: sightOpenOnly, reason: "The route refuses a limited member before the key is looked up; its saved receipt contains no project content."},
+		"POST /api/v1/agents/{session_id}/interrupts":           {sight: sightUntilPrivate, reason: "The route closes while any project is private; it has no session-specific saved-answer authorization.", knownGap: true},
+		"POST /api/v2/agents/{session_id}/interrupts":           {sight: sightUntilPrivate, reason: "The route closes while any project is private; it has no session-specific saved-answer authorization.", knownGap: true},
 	}
 }
 

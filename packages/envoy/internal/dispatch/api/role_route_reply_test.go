@@ -19,23 +19,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type roleRouteListener struct {
-	mu                   sync.Mutex
-	holders              map[string]string
-	lapsed               map[string]bool
-	successors, projects map[string][]string
-	principals           map[string]string
-	silent               bool
-	pending              bool
-	server               *httptest.Server
+	mu         sync.Mutex
+	holders    map[string]string
+	lapsed     map[string]bool
+	successors map[string][]string
+	principals map[string]string
+	silent     bool
+	pending    bool
+	server     *httptest.Server
 }
 
 func newRoleRouteListener(t *testing.T) *roleRouteListener {
 	t.Helper()
-	listener := &roleRouteListener{holders: map[string]string{}, lapsed: map[string]bool{}, successors: map[string][]string{}, projects: map[string][]string{}, principals: map[string]string{}}
+	listener := &roleRouteListener{holders: map[string]string{}, lapsed: map[string]bool{}, successors: map[string][]string{}, principals: map[string]string{}}
 	listener.server = httptest.NewServer(http.HandlerFunc(listener.serve))
 	testcleanup.Add(t, listener.server.Close)
 	return listener
@@ -46,13 +45,6 @@ func (l *roleRouteListener) claim(role, session string, live bool) {
 	defer l.mu.Unlock()
 	l.holders[role] = session
 	l.lapsed[session] = !live
-}
-
-// holdTo registers session under a credential that names projects. One that it is not called for names none.
-func (l *roleRouteListener) holdTo(session string, projects ...string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.projects[session] = projects
 }
 
 func (l *roleRouteListener) replace(previous, successor string) {
@@ -92,8 +84,7 @@ func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 		if l.lapsed[session] {
 			state = "unresponsive"
 		}
-		return map[string]any{"session_id": session, "title": session, "capabilities": []string{"btw", "steer", "aside"}, "state": state,
-			"registration": "current", "credential": listenerwire.SessionCredential{Person: brokerTestPerson, Projects: slices.Clone(l.projects[session]), Broker: true}}
+		return map[string]any{"session_id": session, "title": session, "capabilities": []string{"btw", "steer", "aside"}, "state": state}
 	}
 	successorsOf, readsSuccessors := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/successors")
 	readsSuccessors = readsSuccessors && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sessions/")

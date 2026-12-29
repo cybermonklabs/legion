@@ -41,7 +41,7 @@ func TestNoReadFailsForACallerWhoLostEveryProject(t *testing.T) {
 	drives := maps.Clone(readRowDrives)
 	maps.Copy(drives, getWriteDrives)
 	routes := statementHeldRoutes(t, served.served, true, func(name string) bool { _, driven := drives[name]; return driven },
-		sightOpenOnly)
+		sightUntilPrivate, sightOpenOnly)
 	seedExec(t, world.raw, "admit the projects' new holder", `insert into people (email, member_kind) values ($1, 'full')`, everyProjectsHolder)
 	var projects []string
 	if err := world.raw.Pool.QueryRow(t.Context(), `select array_agg(key order by key) from projects`).Scan(&projects); err != nil {
@@ -68,6 +68,36 @@ func TestNoReadFailsForACallerWhoLostEveryProject(t *testing.T) {
 		t.Error("no read was answered, so the sweep reached no statement")
 	}
 	t.Logf("%d reads by two callers, %d of them answered", len(routes), answered)
+}
+
+func TestNoWriteFailsForACallerWhoLostItsTarget(t *testing.T) {
+	t.Parallel()
+	world := newCompatibilityWorld(t, true)
+	drives := map[string][]compatibilityDrive{}
+	for _, family := range compatibilityDrives(t) {
+		for _, drive := range family {
+			name := drive.route.Method + " " + drive.route.Pattern
+			drives[name] = append(drives[name], drive)
+		}
+	}
+	routes := statementHeldRoutes(t, world.tour.served, false, func(name string) bool { return len(drives[name]) > 0 }, sightUntilPrivate)
+	seedMember(t, world.tour.database, world.tour.served.deps, everyProjectsHolder, string(model.MemberFull), "")
+	reached := 0
+	for _, name := range slices.Sorted(maps.Keys(routes)) {
+		for _, drive := range drives[name] {
+			sent := drive.setup(t, world.tour)
+			world.server.awaitWork(t)
+			restore := world.loseEveryProject(t)
+			answer := world.serve(t, drive.route, sent)
+			world.server.awaitWork(t)
+			restore()
+			if answer.Code >= http.StatusInternalServerError {
+				t.Errorf("%s answers %d %s", drive.name, answer.Code, cutBody(answer.Body.String()))
+			}
+			reached++
+		}
+	}
+	t.Logf("%d writes of %d routes, each with its target hidden just before it was sent", reached, len(routes))
 }
 
 func (world *compatibilityWorld) loseEveryProject(t *testing.T) func() {

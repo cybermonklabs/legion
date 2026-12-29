@@ -10,15 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAPublicRecordedSessionAddsNoStatementWithoutATupleMark(t *testing.T) {
@@ -48,7 +45,7 @@ func TestAPublicRecordedSessionAddsNoStatementWithoutATupleMark(t *testing.T) {
 			viewers++
 		}
 		if strings.Contains(statement.sql, "session_tuple_marks") && statement.sql != access.VisibleProjectsSQL ||
-			strings.Contains(statement.sql, accessrule.PrivacyRequiredSQL) {
+			strings.Contains(statement.sql, privacyanswer.RequiredSQL) {
 			additional++
 		}
 	}
@@ -161,54 +158,5 @@ func TestANamedBusySessionRetriesItsUnrememberedMarkBeforeContent(t *testing.T) 
 	rig.wantMarked(t, busySession, false, "after the resumed named use")
 	if !rig.served.sessionRecords.recorded(store.SessionUse{Session: busySession, Person: "alice"}) {
 		t.Fatal("the completed named use was not remembered")
-	}
-}
-
-func TestAListenerReportOfABusySessionSettlesOnlyOnceItsTuplesFollow(t *testing.T) {
-	t.Parallel()
-	for _, restricted := range []bool{false, true} {
-		t.Run(map[bool]string{false: "public", true: "restricted"}[restricted], func(t *testing.T) {
-			t.Parallel()
-			rig := newBusySessionRig(t, busySessionFilled(t), testServerOptions{})
-			if restricted {
-				rig.makePrivate(t, busySealedProject)
-			}
-			steps := 0
-			report := func(ctx context.Context, observe func(store.SessionTuplesState) error) envoybus.SessionAccessAnswer {
-				t.Helper()
-				steps = 0
-				answer, err := listenerSessionAccess(withBusySessionSteps(ctx, func(state store.SessionTuplesState) error {
-					steps++
-					return observe(state)
-				}), rig.database, nil, envoybus.SessionAccessRequest{
-					Session: busySession,
-					Credential: &listenerwire.SessionCredential{
-						Person: brokerTestPerson, Projects: []string{brokerTestProject}, Broker: true, HeldTo: brokerTestProject,
-					},
-				})
-				if err != nil || !answer.Allowed {
-					t.Fatalf("report the busy session: %+v, %v", answer, err)
-				}
-				return answer
-			}
-			ended, end := context.WithCancel(testwait.Context(t))
-			defer end()
-			first := report(ended, func(store.SessionTuplesState) error {
-				end()
-				return nil
-			})
-			wantSessionUse(t, rig.database, busySession, brokerTestProject, "broker", brokerTestPerson, brokerTestProject)
-			if first.Settled || (steps != 0) != restricted {
-				t.Fatalf("the first report settled=%t after %d steps, want false and a step only while restricted", first.Settled, steps)
-			}
-			rig.wantMarked(t, busySession, true, "after a report whose time ended")
-			if !restricted {
-				drainBusySession(t, rig.database, goOnStepping)
-			}
-			if later := report(testwait.Context(t), goOnStepping); !later.Settled || (steps != 0) != restricted {
-				t.Fatalf("the later report settled=%t after %d steps, want true and steps only while restricted", later.Settled, steps)
-			}
-			rig.wantMarked(t, busySession, false, "after the settled report")
-		})
 	}
 }

@@ -243,12 +243,8 @@ func namesVault(names []string) bool {
 
 func setVaultVisibility(t *testing.T, f projectAccessFixture, visibility string) {
 	t.Helper()
-	var restrict func(context.Context, pgx.Tx) error
-	if visibility == model.ProjectPrivate {
-		restrict = noWaitRestriction
-	}
 	accessWrite(t, f.database, "change VAULT's visibility", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, f.served.deps.Events, "VAULT", visibility, model.Actor{Kind: "user", ID: "alice"}, restrict)
+		_, _, err := access.SetVisibility(context.Background(), tx, f.served.deps.Events, "VAULT", visibility, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 }
@@ -506,7 +502,7 @@ func TestHiddenNumericIssueKeysChangeNoPublishedRank(t *testing.T) {
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "ALPHA", "alice", by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "ALPHA", model.ProjectPrivate, by, noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "ALPHA", model.ProjectPrivate, by)
 		return err
 	})
 	awaitBackgroundWrites(t, served)
@@ -544,7 +540,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "ZULU2", "alice", by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "ZULU2", model.ProjectPrivate, by, noWaitRestriction)
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "ZULU2", model.ProjectPrivate, by)
 		return err
 	})
 	awaitBackgroundWrites(t, served)

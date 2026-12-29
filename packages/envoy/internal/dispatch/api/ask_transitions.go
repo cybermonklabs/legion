@@ -210,10 +210,6 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil && !approveOnly {
 		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
 	}
-	if err := s.refuseOutsidersNamed(r.Context(), r.PathValue("id"), named.targets); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
