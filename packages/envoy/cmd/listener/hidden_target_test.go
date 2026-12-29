@@ -707,8 +707,6 @@ func TestAStaleCopyOfTheBucketShowsNoHiddenSession(t *testing.T) {
 	}
 }
 
-// readACopyBehind has rig's listener read the session bucket through stale, once its own copy holds stale's
-// session as now, past the revision older.
 func readACopyBehind(t *testing.T, rig *privateRig, stale *staleSessionReads, now session.State, older uint64) *session.SessionRegistry {
 	t.Helper()
 	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(rig.harness.client.Conn), session.WithSessionReplicas(1), session.WithSessionClock(rig.harness.sessionClock.Now),
