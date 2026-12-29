@@ -680,10 +680,11 @@ function PaletteDialog({
   onClose: () => void;
 }): ReactNode {
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
-    hits: "",
-    id: null,
-  });
+  const [active, setActive] = useState<{
+    readonly hits: string;
+    readonly id: string | null;
+    readonly picked: boolean;
+  }>({ hits: "", id: null, picked: false });
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -725,10 +726,11 @@ function PaletteDialog({
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
-  const groups = groupResults(results);
-  const keyOrTitle =
-    /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
-    results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
+  const titled = results.find((result) => searchResultTitle(result)?.toLowerCase() === needle);
+  const groups = groupResults(
+    titled === undefined ? results : [titled, ...results.filter((result) => result !== titled)]
+  );
+  const keyOrTitle = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) || titled !== undefined;
   const [answerCard] = useAnswerCardPreview();
   const login = whoAmI.data?.login;
   const capability = useQuery({
@@ -736,27 +738,6 @@ function PaletteDialog({
     enabled: answerCard || login !== undefined,
   }).data;
   const configured = capability?.answer.configured;
-  const changeBar = usePlanBar({
-    asks: capability?.can_change === true && configured === true && login !== undefined,
-    canChange: capability?.can_change === true,
-    context: scope.context,
-    inputRef,
-    keyOrTitle,
-    login,
-    onReturn: setQuery,
-    typed: query,
-    words: searchText,
-  });
-  const listed = changeBar.view === undefined;
-  const lead = changeBar.lead;
-  const leadRows = lead === undefined ? [] : [lead];
-  const footDoRows = changeBar.foot === undefined ? [] : [changeBar.foot];
-  const answerAllowed = answerCard && queryEnabled && !keyOrTitle && listed && lead?.line !== "do";
-  const project = filters.project ?? "";
-  const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
-  cardInput.current.context = scope.context;
-  cardInput.current.words = searchText;
-  const stopAnswer = useRef<() => boolean>(undefined);
   const actionOptions = actions
     .filter((action) => action.label.toLowerCase().includes(needle))
     .map((action) => {
@@ -772,6 +753,28 @@ function PaletteDialog({
         row,
       };
     });
+  const actionNamed = actionOptions.some((option) => option.leads);
+  const changeBar = usePlanBar({
+    asks: capability?.can_change === true && configured === true && login !== undefined,
+    canChange: capability?.can_change === true,
+    context: scope.context,
+    inputRef,
+    keyOrTitle: keyOrTitle || actionNamed,
+    login,
+    onReturn: setQuery,
+    typed: query,
+    words: searchText,
+  });
+  const listed = changeBar.view === undefined;
+  const lead = changeBar.lead;
+  const leadRows = lead === undefined ? [] : [lead];
+  const footDoRows = changeBar.foot === undefined ? [] : [changeBar.foot];
+  const answerAllowed = answerCard && queryEnabled && !keyOrTitle && listed && lead?.line !== "do";
+  const project = filters.project ?? "";
+  const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
+  cardInput.current.context = scope.context;
+  cardInput.current.words = searchText;
+  const stopAnswer = useRef<() => boolean>(undefined);
   const projectRows: ProjectRow[] =
     needle === ""
       ? []
@@ -895,14 +898,34 @@ function PaletteDialog({
   const listedQuery = showHits ? asked : "";
   const chosen = rows.findIndex((row) => row.id === active.id);
   const reranked = listedQuery !== "" && listedQuery === active.hits;
+  const exact =
+    titled === undefined
+      ? -1
+      : rows.findIndex((row) => row.kind === "result" && row.result === titled);
   const firstPick =
-    lead === undefined || changeBar.marked ? 0 : rows.length - footRows > 1 ? 1 : -1;
-  const activeIndex = chosen === -1 && !reranked && rows.length > footRows ? firstPick : chosen;
+    exact !== -1
+      ? exact
+      : lead === undefined || changeBar.marked
+        ? 0
+        : rows.length - footRows > 1
+          ? 1
+          : -1;
+  const outranked =
+    !active.picked &&
+    chosen !== -1 &&
+    chosen !== exact &&
+    (exact !== -1 || rows[chosen]?.id === changeBar.foot?.id);
+  const activeIndex =
+    (chosen === -1 && !reranked) || outranked ? (rows.length > footRows ? firstPick : -1) : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
   const highlightedQuery = !answerCard || shownId !== null || reranked ? listedQuery : "";
   if (shownId !== active.id || highlightedQuery !== active.hits) {
-    setActive({ hits: highlightedQuery, id: shownId });
+    setActive({
+      hits: highlightedQuery,
+      id: shownId,
+      picked: active.picked && shownId === active.id,
+    });
   }
   useLayoutEffect(() => {
     if (shownId === null) {
@@ -958,7 +981,8 @@ function PaletteDialog({
     if (inputMethodKey(event)) {
       return;
     }
-    if (changeBar.onKeyDown(event)) {
+    const opensRow = listed && event.key === "Enter" && (event.metaKey || event.ctrlKey);
+    if (!opensRow && changeBar.onKeyDown(event)) {
       return;
     }
     if (event.key === "Escape" && stopAnswer.current?.()) {
@@ -985,7 +1009,7 @@ function PaletteDialog({
             ? 0
             : walkable - 1
           : stepActive(activeIndex, delta, walkable);
-      setActive({ hits: listedQuery, id: rows[next]?.id ?? null });
+      setActive({ hits: listedQuery, id: rows[next]?.id ?? null, picked: true });
     } else if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       if (activeRow !== undefined) selectRow(activeRow);
@@ -1072,7 +1096,7 @@ function PaletteDialog({
                 changeBar.box?.onChange ??
                 ((value) => {
                   setQuery(value);
-                  setActive({ hits: "", id: null });
+                  setActive({ hits: "", id: null, picked: false });
                 })
               }
               onKeyDown={handleKeyDown}

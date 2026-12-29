@@ -14,6 +14,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { appKeymap } from "../../shell/keymap";
 import { changePlan, changeRun, planRow } from "./plan-fixture";
 import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
@@ -336,29 +337,113 @@ test("other words put the Do row at the foot, where Enter opens the first hit", 
   }
 });
 
-test("Mod+Enter runs the words from anywhere in the list", async () => {
+test("Mod+Enter opens the highlighted row, as Enter does", async () => {
   const bar = openBar({ hits: [astrolabe] });
   try {
-    await typeWords(bar, "astrolabe history");
+    await typeWords(bar, ASKED);
+    expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
+    await bar.user.keyboard("{ArrowDown}");
+    expect(screen.getAllByRole("option")[1]?.getAttribute("aria-selected")).toBe("true");
     await bar.user.keyboard("{Control>}{Enter}{/Control}");
     await flush();
-    expect(writes(bar, "POST", "/api/v2/going-runs").map(wordsOf)).toEqual(["astrolabe history"]);
+    expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
+    expect(bar.onClose).toHaveBeenCalled();
   } finally {
     bar.restore();
   }
 });
 
-test("an exact issue title keeps its place above the Do row", async () => {
-  const drawer: SearchResult = {
-    ...astrolabe,
-    owner: { key: "DEMO-3", kind: "issue", status: "todo", title: "Close the sextant drawer" },
-  };
-  const bar = openBar({ hits: [drawer] });
+const drawer: SearchResult = {
+  ...astrolabe,
+  href: "/issues/DEMO-4",
+  id: "DEMO-4",
+  owner: { key: "DEMO-4", kind: "issue", status: "todo", title: "Close the sextant drawer" },
+  snippet: "Close the sextant drawer",
+};
+
+async function pasteWords(bar: Bar, words: string): Promise<void> {
+  await bar.user.click(box());
+  await bar.user.paste(words);
+}
+
+test("an issue whose title is the words leads the hits and is chosen", async () => {
+  const bar = openBar({ hits: [astrolabe, drawer] });
   try {
     await typeWords(bar, "close the sextant drawer");
-    expect(screen.getAllByRole("option").at(-1)?.id).toBe(DO_ROW);
+    const options = screen.getAllByRole("option");
+    expect(options[0]?.textContent).toContain("DEMO-4");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.at(-1)?.id).toBe(DO_ROW);
   } finally {
     bar.restore();
+  }
+});
+
+test("an exact issue title arriving after the Do row led takes the choice, and Enter opens it", async () => {
+  const bar = openBar({ hits: [drawer] });
+  try {
+    await pasteWords(bar, "close the sextant drawer");
+    expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
+    expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
+    await tick(600, 50);
+    const options = screen.getAllByRole("option");
+    expect(options[0]?.textContent).toContain("DEMO-4");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.at(-1)?.id).toBe(DO_ROW);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
+    expect(bar.onClose).toHaveBeenCalled();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a Do row picked with an arrow key stays picked while hits arrive", async () => {
+  const bar = openBar({ hits: [drawer] });
+  try {
+    await pasteWords(bar, "close the sextant drawer");
+    await bar.user.keyboard("{ArrowDown}{ArrowUp}");
+    expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
+    expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
+    await tick(600, 50);
+    const options = screen.getAllByRole("option");
+    expect(options.at(-1)?.id).toBe(DO_ROW);
+    expect(options.at(-1)?.getAttribute("aria-selected")).toBe("true");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(writes(bar, "POST", "/api/v2/going-runs").map(wordsOf)).toEqual([
+      "close the sextant drawer",
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an action whose name starts with the words leads over the Do row, and Enter picks it", async () => {
+  const unregister = appKeymap.register("global", [
+    {
+      effect: "moves nothing",
+      id: "focus-pane",
+      keys: [],
+      label: "Move the focus into the reading pane",
+      run: () => {},
+    },
+  ]);
+  const bar = openBar({ hits: [astrolabe] });
+  try {
+    await typeWords(bar, "move the focus");
+    const options = screen.getAllByRole("option");
+    expect(options[0]?.id).toBe("search-option-action-global-focus-pane");
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options.at(-1)?.id).toBe(DO_ROW);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
+    expect(bar.onClose).toHaveBeenCalled();
+  } finally {
+    bar.restore();
+    unregister();
   }
 });
 
