@@ -409,13 +409,6 @@ export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] a
 
 export type DeliveryAttemptState = (typeof DELIVERY_ATTEMPT_STATES)[number];
 
-/**
- * How long after a delivery attempt opens Dispatch takes a session's accept of it as fresh. A
- * later accept is refused (409 `ACCEPT_STALE`) for a connected-only message or a session switch,
- * and otherwise unless the session proves it was handed the message within the last minute, so a
- * session can still take a message as its own turn after this window. `scripts/gen-go.ts` emits
- * this as `contracts.DeliveryAcceptWindowInterval`, which the server's accept reads.
- */
 export const DELIVERY_ACCEPT_WINDOW_MS = 60_000;
 
 /** What a delivery receipt in the event log carries: an attempt that settled, never `pending`,
