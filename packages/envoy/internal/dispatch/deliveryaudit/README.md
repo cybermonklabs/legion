@@ -107,8 +107,11 @@ that claims its issue, that session has one row with `owed_reasons` `claimant;me
 mention and a session target are different rows, also when the role resolved to that session.
 
 A target's subject is the subject the outbox's `addRoute` uses for it: `session:<id>` is
-`notifications.agent.<id>`, and `role:<token>` is `notifications.role.<token>`. A delivery a
-release records on `notifications.agent.<project>.<id>`, or on Dispatch's form,
+`notifications.agent.<id>`, and `role:<token>` is `notifications.role.<project>.<token>`, with the
+role's own project, or `_` where its name holds none. An event stored with the old form,
+`notifications.role.<token>`, addresses the same `role:<token>` target. A copy's publication id and
+order key are made of the old form, whichever form the event records. A delivery a release records
+on `notifications.agent.<project>.<id>`, or on Dispatch's form,
 `notifications.dispatch.agent.<project>.<id>`, addresses the same `session:<id>` target.
 `comments.sql` is a script `psql` runs, so it writes the rules of `internal/dispatch/subjectnames`
 a second time. Both are held to one table of names,

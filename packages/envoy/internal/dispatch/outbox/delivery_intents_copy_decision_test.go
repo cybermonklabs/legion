@@ -84,10 +84,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			event := model.Event{
 				ID: eventID, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: map[string]any{
-					"id":       comment,
-					"mentions": []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
-					// What the writer records for a mention of the route's own target
-					// (api/comment_create.go): the base's batch leaves the route out on it.
+					"id":               comment,
+					"mentions":         []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
 					"suppress_route":   row.target == roleTarget,
 					"suppressed_route": roleTarget,
 				},
@@ -115,7 +113,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			var route *destination
 			for index := range to.list {
-				if to.list[index].subject == contracts.RoleTopicPrefix+role {
+				if to.list[index].subject == roleTopicOf(role) {
 					route = &to.list[index]
 				}
 			}
@@ -186,7 +184,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			seedIntents(t, database, event, comment)
 			decide := func() (sendState, *chainSend) {
 				t.Helper()
-				send := &chainSend{dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,
+				send := &chainSend{dest: destination{subject: roleTopicOf(role), role: role,
 					postIntentComment: comment, postIntentTargets: targets, forward: &roleForward{keptFor: role}}}
 				state, err := decideIntentCopy(t.Context(), Deps{Store: database}, send)
 				if err != nil {
@@ -367,7 +365,6 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 	})
 }
 
-// commentAttemptSession is the session the comment mention attempt names, nil while it names none.
 func commentAttemptSession(t *testing.T, database *store.Store, comment, target string, attempt int) *string {
 	t.Helper()
 	var session *string

@@ -588,7 +588,7 @@ readonly message_event="$answer"
 pass G10 "posted message $message (event $message_event) on $message_key, routed by event $route_event"
 settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
-                            and 'notifications.role.$message_role' = any(published_destinations))::text
+                            and 'notifications.role._.$message_role' = any(published_destinations))::text
                      from events where id = $message_event), 'none')"
 want_value G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
   "select count(*) from graph_nodes
@@ -741,7 +741,7 @@ readonly run_nodes="((t.from_kind = 'comment'
 
 first_naming() {
   printf '%s' "(select min(n.id) from events n
-     where 'notifications.role.' || $1 = any(n.published_destinations)
+     where 'notifications.role._.' || $1 = any(n.published_destinations)
         or (n.type in ('issue.created', 'issue.updated', 'issue.closed')
             and n.payload->>'route' = 'role:' || $1)
         or (n.type in ('message.created', 'message.answered') and n.payload->>'target' = 'role:' || $1)
@@ -749,10 +749,10 @@ first_naming() {
             and n.payload->'mentions' @> jsonb_build_array(jsonb_build_object('target', 'role:' || $1))))"
 }
 first_routed() {
-  printf '%s' "('notifications.role.' || $2 = any($1.published_destinations)
+  printf '%s' "('notifications.role._.' || $2 = any($1.published_destinations)
      and not exists (select 1 from events n
                      where n.id < $1.id and n.published_at = $1.published_at
-                       and 'notifications.role.' || $2 = any(n.published_destinations)))"
+                       and 'notifications.role._.' || $2 = any(n.published_destinations)))"
 }
 taken_receipt() {
   printf '%s' "($1.type = 'comment.delivery' and btrim($1.payload->>'session_id') = $2
@@ -786,7 +786,7 @@ tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writ
    left join events e on e.id = t.source_event
    cross join lateral (select
      (e.type like 'comment.%' and e.payload->>'id' = t.from_id
-      and case t.to_kind when 'session' then 'notifications.agent.' when 'role' then 'notifications.role.' end
+      and case t.to_kind when 'session' then 'notifications.agent.' when 'role' then 'notifications.role._.' end
           || t.to_id = any(e.published_destinations))
      or (t.to_kind = 'session' and e.payload->>'comment_id' = t.from_id and $(taken_receipt e t.to_id))
        as outbox,

@@ -16,6 +16,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// RoleTopic builds the topic from the role's own claim, never an event's project.
+// A name whose claim is refused stays unchanged.
+func RoleTopic(role string) string {
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		return contracts.RoleTopicPrefix + role
+	}
+	return contracts.RoleSubject(claim.Project, claim.Role)
+}
+
 // OldForm is the name subject's destination has in the old form, which a copy's publication id
 // and its order key are made of: for a session's agent subject, its legacy twin
 // (contracts.LegacyTwin) where it has one; for Dispatch's form of a session's copy, that session's
@@ -116,10 +126,6 @@ func afterPrefix(expr, prefix string) string {
 	return `substr(` + expr + `, ` + strconv.Itoa(len(prefix)+1) + `)`
 }
 
-// dispatchFormSessionSQL is the SQL expression of the session that expr, a SQL expression of a
-// subject, names as Dispatch's form of a session's copy: the session of a subject
-// native.ParseDispatchAgentSubject accepts, and null for every other subject. deliveryaudit's
-// comments.sql, a script psql runs, holds its text for d.subject.
 func dispatchFormSessionSQL(expr string) string {
 	session := `split_part(` + expr + `, '.', -1)`
 	return `(case when ` + expr + ` ~ '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
