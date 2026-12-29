@@ -11,7 +11,7 @@ import {
   workerStoppedResult,
 } from "./http";
 import { ProblemError } from "./problem";
-import { enumList, hourWindow, listPage, text } from "./v2-query";
+import { enumList, exactWindow, hourInWindow, listPage, text } from "./v2-query";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const probePath = "/api/v2/projects/ACME/probes/experiment%3Aexp-a";
@@ -21,7 +21,7 @@ const probe = defineV2Route({
   path: "/api/v2/projects/{key}/probes/{label}",
   summary: "Read a probe of a project's label.",
   query: {
-    window: hourWindow(),
+    window: exactWindow(),
     page: listPage(),
     include: enumList(["sessions"]),
     // A key that the old routes' selection refuses on a route without `experiments`.
@@ -167,6 +167,31 @@ test.each([
     { from: "2026-12-20T01:00:00Z" },
     { from: Date.parse("2026-12-20T01:00:00Z") },
   ],
+  [
+    "a bound at a minute inside the hour, which Dispatch also reads (plan decision 7)",
+    { from: "2026-12-26T19:42:13Z" },
+    { from: Date.parse("2026-12-26T19:42:13Z") },
+  ],
+  [
+    "a bound with a millisecond fraction, which the window keeps",
+    { from: "2026-12-26T19:00:00.250Z" },
+    { from: Date.parse("2026-12-26T19:00:00Z") + 250 },
+  ],
+  [
+    "a bound with a one-digit fraction, which names 100 milliseconds",
+    { to: "2026-12-27T00:59:59.1Z" },
+    { to: Date.parse("2026-12-27T00:59:59Z") + 100 },
+  ],
+  [
+    "a bound to the nanosecond, whose whole milliseconds the answer gives",
+    { from: "2026-12-26T19:59:59.999999999Z" },
+    { from: Date.parse("2026-12-26T19:59:59Z") + 999 },
+  ],
+  [
+    "RFC 3339's lower-case t and z",
+    { from: "2026-12-26t19:00:00z" },
+    { from: Date.parse("2026-12-26T19:00:00Z") },
+  ],
   ["the least limit", { limit: "1" }, { limit: 1 }],
   ["the largest limit", { limit: "200" }, { limit: 200 }],
   ["an offset", { offset: "1000" }, { offset: 1000 }],
@@ -200,11 +225,29 @@ test.each([
   expect((await handle(request(probePath, window))).status).toBe(200);
 });
 
+test("an hour row counts when it overlaps the exact window, decided before any rounding", () => {
+  const hours = (from: string, to: string) => {
+    const decoded = exactWindow().decode("window", new URLSearchParams({ from, to }));
+    return [Date.parse("2026-12-26T19:00:00Z"), Date.parse("2026-12-26T20:00:00Z")].filter((hour) =>
+      hourInWindow(hour, decoded)
+    ).length;
+  };
+  // The last nanosecond of 19:59:59 lies in the 19:00 hour, so a window that starts there holds
+  // both hours; a bound rounded up to the next millisecond would drop one.
+  expect(hours("2026-12-26T19:59:59.999999999Z", "2026-12-26T20:30:00Z")).toBe(2);
+  // One nanosecond into the 20:00 hour already reads that hour. Rounded down to a whole
+  // millisecond, the window would end at 20:00 exactly and the hour would be lost.
+  expect(hours("2026-12-26T19:30:00Z", "2026-12-26T20:00:00.000000001Z")).toBe(2);
+  expect(hours("2026-12-26T20:00:00Z", "2026-12-26T20:30:00Z")).toBe(1);
+  expect(hours("2026-12-26T18:00:00Z", "2026-12-26T19:00:00Z")).toBe(0);
+});
+
 const repeated = (key: string) => `${key} is given 2 times; it takes one value`;
 const notTime = (key: string) =>
-  `${key} must be an RFC 3339 time with an offset (Z or ±hh:mm), such as 2026-12-26T19:00:00Z`;
-const notHour = (key: string) =>
-  `${key} must be a whole UTC hour, such as 2026-12-26T19:00:00Z: this route reads whole hours`;
+  `${key} must be an RFC 3339 time with an offset (Z or ±hh:mm), such as 2026-12-26T19:30:00Z`;
+const notNanosecond = (key: string) =>
+  `${key} must name a whole nanosecond: a finer time cannot be served`;
+const leapSecond = (key: string) => `${key} is not a time: leap seconds are not supported`;
 const limitBound = "limit must be one integer from 1 to 200";
 const offsetBound = "offset must be one integer from 0 to 9007199254740991";
 
@@ -212,23 +255,24 @@ test.each([
   [
     "from missing",
     { from: undefined },
-    "from is required: give from and to, each a whole UTC hour",
+    "from is required: give from and to, each an RFC 3339 time",
   ],
-  ["to missing", { to: undefined }, "to is required: give from and to, each a whole UTC hour"],
+  ["to missing", { to: undefined }, "to is required: give from and to, each an RFC 3339 time"],
   ["from given twice", { from: [window.from, window.from] }, repeated("from")],
   ["from with a space for T", { from: "2026-12-26 19:00:00Z" }, notTime("from")],
   ["from without an offset", { from: "2026-12-26T19:00:00" }, notTime("from")],
   ["from as a date", { from: "2026-12-26" }, notTime("from")],
   ["from on a day that does not exist", { from: "2026-02-30T19:00:00Z" }, notTime("from")],
-  ["from at a half hour", { from: "2026-12-26T19:30:00Z" }, notHour("from")],
-  ["from at a second past the hour", { from: "2026-12-26T19:00:01Z" }, notHour("from")],
-  ["from with a fraction", { from: "2026-12-26T19:00:00.5Z" }, notHour("from")],
   [
-    "from whose offset leaves a half hour in UTC",
-    { from: "2026-12-26T19:00:00+05:30" },
-    notHour("from"),
+    "from with a fraction finer than a nanosecond",
+    { from: "2026-12-26T19:00:00.0000000005Z" },
+    notNanosecond("from"),
   ],
-  ["to at a half hour", { to: "2026-12-27T00:30:00Z" }, notHour("to")],
+  ["from with a one-digit hour", { from: "2026-12-26T9:00:00Z" }, notTime("from")],
+  ["from with an offset of +24:00", { from: "2026-12-26T19:00:00+24:00" }, notTime("from")],
+  ["from with an offset minute of 60", { from: "2026-12-26T19:00:00+00:60" }, notTime("from")],
+  ["from at a leap second", { from: "2026-12-26T23:59:60Z" }, leapSecond("from")],
+  ["to at a leap second", { to: "2026-12-27T00:59:60Z" }, leapSecond("to")],
   [
     "from equal to to",
     { to: window.from },

@@ -41,23 +41,28 @@ function single(given: URLSearchParams, key: string): string | undefined {
 }
 
 const hourMs = 3_600_000;
+const nsPerMs = 1_000_000n;
+export const hourNs = BigInt(hourMs) * nsPerMs;
 const longestWindowMs = 7 * 24 * hourMs;
-const exampleHour = "2026-12-26T19:00:00Z";
-// RFC 3339's date-time with its offset, as Go's time.RFC3339 reads it: an upper-case T and Z, so
-// a time Dispatch refuses is refused here too.
+const exampleTime = "2026-12-26T19:30:00Z";
+// RFC 3339 §5.6's date-time: its grammar lets `T` and `Z` be lower case, and it has no other
+// spelling, so a time outside this shape is refused before it is read (the architect, 29 December).
 const rfc3339 =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 
-/** The instant `raw` names, in epoch milliseconds, which must be a whole UTC hour. */
-function wholeHour(key: string, raw: string): number {
+/** The instant `raw` names, in epoch nanoseconds. */
+function instant(key: string, raw: string): bigint {
   const notTime = () =>
-    invalid(`${key} must be an RFC 3339 time with an offset (Z or ±hh:mm), such as ${exampleHour}`);
+    invalid(`${key} must be an RFC 3339 time with an offset (Z or ±hh:mm), such as ${exampleTime}`);
   const match = rfc3339.exec(raw);
   if (!match) throw notTime();
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = match
     .slice(1, 7)
     .map(Number);
   const [fraction = "", sign, offsetHours = "0", offsetMinutes = "0"] = match.slice(7);
+  // RFC 3339 writes a leap second as :60. No store row and no clock here can hold one, and a date
+  // holding one rolls into the next day, so it is refused before the date is read.
+  if (second > 59) throw invalid(`${key} is not a time: leap seconds are not supported`);
   // Date.UTC reads a year below 100 as 19xx; setUTCFullYear takes it as given.
   const local = new Date(0);
   local.setUTCFullYear(year, month - 1, day);
@@ -69,44 +74,66 @@ function wholeHour(key: string, raw: string): number {
     local.getUTCDate() !== day ||
     hour > 23 ||
     minute > 59 ||
-    second > 59 ||
     Number(offsetHours) > 23 ||
     Number(offsetMinutes) > 59
   )
     throw notTime();
+  if (/[^0]/.test(fraction.slice(9)))
+    throw invalid(`${key} must name a whole nanosecond: a finer time cannot be served`);
   const at = local.getTime() - (sign === "-" ? -offset : offset) * 60_000;
-  if (at % hourMs !== 0 || /[^0]/.test(fraction))
-    throw invalid(
-      `${key} must be a whole UTC hour, such as ${exampleHour}: this route reads whole hours`
-    );
-  return at;
+  return BigInt(at) * nsPerMs + BigInt(fraction.slice(0, 9).padEnd(9, "0"));
+}
+
+export interface ExactWindow {
+  /** The exact bounds, in epoch nanoseconds. Every edge decision uses these. */
+  fromNs: bigint;
+  toNs: bigint;
+  /** The same bounds in whole milliseconds, rounded down: for reads that take no finer time. */
+  from: number;
+  to: number;
 }
 
 /**
- * A window of whole UTC hours under `<prefix>from` and `<prefix>to`, both required: half-open,
- * `from` before `to`, and 7 days or less (plan decision 7). Decoded as epoch milliseconds.
+ * Whether the store's hour row that starts at `hourMs` milliseconds overlaps the window. An hour
+ * `[h, h + 1h)` counts when `h < to` and `h + 1h > from`, decided on the exact bounds: a bound
+ * rounded to a millisecond first can drop an hour the reader asked for (the architect, 29
+ * December).
  */
-export function hourWindow(prefix = ""): QueryField<{ from: number; to: number }> {
+export function hourInWindow(hourStart: number, window: ExactWindow): boolean {
+  const start = BigInt(hourStart) * nsPerMs;
+  return start < window.toNs && start + hourNs > window.fromNs;
+}
+
+/**
+ * A window under `<prefix>from` and `<prefix>to`, both required: the exact times the reader sends,
+ * half-open, `from` before `to`, and 7 days or less (plan decision 7).
+ */
+export function exactWindow(prefix = ""): QueryField<ExactWindow> {
   const [fromKey, toKey] = [`${prefix}from`, `${prefix}to`];
   const bound = (given: URLSearchParams, key: string) => {
     const raw = single(given, key);
     if (raw === undefined)
-      throw invalid(`${key} is required: give ${fromKey} and ${toKey}, each a whole UTC hour`);
-    return wholeHour(key, raw);
+      throw invalid(`${key} is required: give ${fromKey} and ${toKey}, each an RFC 3339 time`);
+    return instant(key, raw);
   };
   return {
     keys: () => [fromKey, toKey],
     decode(_, given) {
-      const [from, to] = [bound(given, fromKey), bound(given, toKey)];
-      if (from >= to)
+      const [fromNs, toNs] = [bound(given, fromKey), bound(given, toKey)];
+      if (fromNs >= toNs)
         throw invalid(
           `${fromKey} must be before ${toKey}: the window [${fromKey}, ${toKey}) is half-open`
         );
-      if (to - from > longestWindowMs)
+      if (toNs - fromNs > BigInt(longestWindowMs) * nsPerMs)
         throw invalid(
           `${toKey} must be at most 7 days after ${fromKey}: the window is 7 days or less`
         );
-      return { from, to };
+      return {
+        fromNs,
+        toNs,
+        from: Number(fromNs / nsPerMs),
+        to: Number(toNs / nsPerMs),
+      };
     },
     parameters: () =>
       [
@@ -116,7 +143,7 @@ export function hourWindow(prefix = ""): QueryField<{ from: number; to: number }
         name,
         in: "query",
         required: true,
-        description: `${what}: an RFC 3339 time with an offset that is a whole UTC hour, such as ${exampleHour}. The window [${fromKey}, ${toKey}) is 7 days or less.`,
+        description: `${what}: an RFC 3339 time with an offset, to the millisecond, such as ${exampleTime}. The window [${fromKey}, ${toKey}) is 7 days or less.`,
         schema: { type: "string", format: "date-time" },
       })),
   };
