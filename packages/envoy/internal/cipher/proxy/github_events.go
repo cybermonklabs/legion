@@ -149,13 +149,13 @@ func (app boundGitHubApp) onlyInstallation() (githubAccount, bool) {
 }
 
 // A written record has authority over caller hints. The zero account with no refusal means
-// no record exists; callers can then use the ordinary explicit or single-slot binding.
-func (s *Server) recordedSubscriptionAccount(r *http.Request, id string, app boundGitHubApp) (githubAccount, *accountRefusal) {
+// no record exists; callers can then use the ordinary explicit or single-slot binding. The record
+// is read on ctx, the call's context.
+func (s *Server) recordedSubscriptionAccount(ctx context.Context, r *http.Request, id string, app boundGitHubApp) (githubAccount, *accountRefusal) {
 	recorder, ok := s.grants.(eventSubscriptionRecorder)
 	if !ok {
 		return githubAccount{}, nil
 	}
-	ctx := r.Context()
 	record, found, err := recorder.EventSubscriptionOf(ctx, id)
 	if err != nil {
 		status, code, why := s.grantRefusal(ctx, "event subscription", err)

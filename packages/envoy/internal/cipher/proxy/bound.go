@@ -480,7 +480,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
-		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
+		// The questions the binding asks run on the call's context, which the watch's cut ends.
+		picked, refusal := s.bindGitHubAccount(carried, r, info.host, graphqlCall, app, owners)
 		if refusal != nil {
 			refuse(refusal.status, refusal.code, refusal.why)
 			return
@@ -500,8 +501,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	value, held := secret.Slots[chosen.slot]
 	if !held {
 		// An access token of an exchange some pod made: the broker holds no value for such a
-		// slot, and this pod either holds the token already or exchanges for itself to get it.
-		value, err = s.azureAccess(r.Context(), info, chosen, secret)
+		// slot, and this pod either holds the token already or exchanges for itself to get it,
+		// on the call's context, which the watch's cut ends.
+		value, err = s.azureAccess(carried, info, chosen, secret)
 		if err != nil {
 			refuse(http.StatusForbidden, codeAccessToken, err.Error())
 			return
