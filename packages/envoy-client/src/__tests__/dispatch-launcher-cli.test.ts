@@ -1292,7 +1292,7 @@ describe("startTask typed public API", () => {
       attempt: string;
       launch: number;
       binding_id: string;
-    }>,
+    }>
   ) {
     return mockLauncherSocket(dir, (kind) => {
       if (kind === "start-task") {
@@ -1315,10 +1315,9 @@ describe("startTask typed public API", () => {
     const { socketPath } = mayStartSocket(dir);
 
     const fetchImpl = async () =>
-      new Response(
-        JSON.stringify({ text: "do the work", read_at: "2026-12-29T10:00:00Z" }),
-        { status: 200 },
-      );
+      new Response(JSON.stringify({ text: "do the work", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
 
     const result = await startTask(
       {
@@ -1326,7 +1325,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("saved");
@@ -1346,10 +1345,9 @@ describe("startTask typed public API", () => {
     const oldWayMessage = "The daemon sends this task as a message.\n";
 
     const fetchImpl = async () =>
-      new Response(
-        JSON.stringify({ text: oldWayMessage, read_at: "2026-12-29T10:00:00Z" }),
-        { status: 200 },
-      );
+      new Response(JSON.stringify({ text: oldWayMessage, read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
 
     const result = await startTask(
       {
@@ -1357,7 +1355,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("saved");
@@ -1377,10 +1375,9 @@ describe("startTask typed public API", () => {
     });
 
     const fetchImpl = async () =>
-      new Response(
-        JSON.stringify({ code: "TASK_TEXT_NOT_FOUND", error: "no saved text" }),
-        { status: 404 },
-      );
+      new Response(JSON.stringify({ code: "TASK_TEXT_NOT_FOUND", error: "no saved text" }), {
+        status: 404,
+      });
 
     const result = await startTask(
       {
@@ -1388,7 +1385,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("legacy");
@@ -1447,7 +1444,7 @@ describe("startTask typed public API", () => {
           code: "RUN_REPORT_FORBIDDEN",
           error: `token ${secretToken} is invalid`,
         }),
-        { status: 403 },
+        { status: 403 }
       );
 
     const result = await startTask(
@@ -1456,7 +1453,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: secretToken,
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("refused");
@@ -1471,10 +1468,9 @@ describe("startTask typed public API", () => {
     const { socketPath } = mayStartSocket(dir);
 
     const fetchImpl = async () =>
-      new Response(
-        JSON.stringify({ code: "RUN_REPORT_CONFLICT", error: "launch is stale" }),
-        { status: 409 },
-      );
+      new Response(JSON.stringify({ code: "RUN_REPORT_CONFLICT", error: "launch is stale" }), {
+        status: 409,
+      });
 
     const result = await startTask(
       {
@@ -1482,7 +1478,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("refused");
@@ -1509,10 +1505,7 @@ describe("startTask typed public API", () => {
     const { socketPath } = mayStartSocket(dir);
 
     const fetchImpl = async () =>
-      new Response(
-        JSON.stringify({ code: "NOT_FOUND", error: "gone" }),
-        { status: 404 },
-      );
+      new Response(JSON.stringify({ code: "NOT_FOUND", error: "gone" }), { status: 404 });
 
     const result = await startTask(
       {
@@ -1520,7 +1513,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: "tok",
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("refused");
@@ -1595,10 +1588,9 @@ describe("startTask typed public API", () => {
     const { socketPath } = mayStartSocket(dir);
 
     const fetchImpl = async () =>
-      new Response(
-        JSON.stringify({ text: secretToken, read_at: "2026-12-29T10:00:00Z" }),
-        { status: 200 },
-      );
+      new Response(JSON.stringify({ text: secretToken, read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
 
     const result = await startTask(
       {
@@ -1606,7 +1598,7 @@ describe("startTask typed public API", () => {
         DISPATCH_URL: "http://localhost:9999",
         DISPATCH_TOKEN: secretToken,
       },
-      { fetchImpl },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("saved");

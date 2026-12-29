@@ -210,9 +210,7 @@ export type StartTaskResult =
   | { readonly state: "refused"; readonly reason: string };
 
 export interface StartTaskOptions {
-  readonly fetchImpl?: (
-    ...args: Parameters<typeof fetch>
-  ) => ReturnType<typeof fetch>;
+  readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
 }
 
 export async function startTask(

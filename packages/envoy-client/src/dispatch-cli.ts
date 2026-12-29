@@ -63,9 +63,9 @@ import {
   runFirstSendCommand,
   runResendCommand,
   runStartTaskCommand,
-  startTask,
   type StartTaskOptions,
   type StartTaskResult,
+  startTask,
 } from "./dispatch-launcher-cli";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
@@ -96,7 +96,7 @@ import { sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
 
-export { startTask, type StartTaskOptions, type StartTaskResult };
+export { type StartTaskOptions, type StartTaskResult, startTask };
 
 export interface DispatchCliIo {
   stdout(text: string): void;
