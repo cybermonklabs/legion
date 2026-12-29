@@ -24,7 +24,7 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
   if (latest?.id !== entry.id && !["judging", "verdict_before"].includes(latest?.type ?? "")) {
     throw new Error("The item has no current judgement claim for this verdict");
   }
-  return ledger.append(entry, { ifLatest: latest?.id ?? null });
+  return ledger.append(entry, { ifLatest: latest?.id ?? null, ifRunning: true });
 }
 
 export async function recordCommand(args: string[], configPath?: string) {

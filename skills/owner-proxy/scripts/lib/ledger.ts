@@ -32,7 +32,10 @@ export interface LedgerBackend {
 }
 
 export interface Ledger {
-  append(entry: ProxyEntry, options?: { ifLatest?: string | null }): Promise<ProxyEntry>;
+  append(
+    entry: ProxyEntry,
+    options?: { ifLatest?: string | null; ifRunning?: boolean }
+  ): Promise<ProxyEntry>;
   readDays(from?: string, to?: string): Promise<ProxyEntry[]>;
   openEntries(now?: Date | string): Promise<ProxyEntry[]>;
 }
@@ -73,6 +76,12 @@ function ordered(entries: ProxyEntry[]): ProxyEntry[] {
   return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
 }
 
+export function stopIsCurrent(entries: readonly ProxyEntry[]): boolean {
+  return (
+    entries.findLast((entry) => entry.type === "start" || entry.type === "stop")?.type === "stop"
+  );
+}
+
 export function createLedger(backend: LedgerBackend): Ledger {
   async function readDays(from?: string, to?: string): Promise<ProxyEntry[]> {
     const days = (await backend.days(from, to)).filter(
@@ -93,6 +102,9 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const day = (entry.arrived ?? first?.arrived ?? first?.at ?? entry.at).slice(0, 10);
       for (let attempt = 0; attempt < 5; attempt++) {
         const snapshot = await backend.read(day);
+        if (options?.ifRunning && stopIsCurrent(await readDays())) {
+          throw new LedgerConflictError("The proxy stopped before recording the judgement");
+        }
         const records = entriesOf(backend, snapshot, day);
         const existing = records.find((record) => record.id === entry.id);
         if (existing) {
