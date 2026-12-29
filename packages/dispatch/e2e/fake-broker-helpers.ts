@@ -1,4 +1,3 @@
-import { newDpopKey } from "@legion/cipher-client/dpop";
 import { test } from "@playwright/test";
 
 import type { RecordResponse } from "../web/src/api/types";
@@ -10,7 +9,6 @@ import type {
   FakePendingRequest,
   FakeSignIn,
 } from "./fake-broker";
-import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
 
@@ -27,6 +25,8 @@ export async function fakeLegionSessionHeaders(
   ) {
     throw new Error("Legion fixture credentials require the local fake broker");
   }
+  const { newDpopKey } = await import("@legion/cipher-client/dpop");
+  const { fakeBrokerToken, jwkThumbprint } = await import("./fake-broker-token");
   const key = await newDpopKey();
   const token = fakeBrokerToken({
     active: true,
