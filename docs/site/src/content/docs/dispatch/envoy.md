@@ -1861,7 +1861,7 @@ the claimant's own session id is refused with a `409` naming that session rather
 `envoy_role_claim_repair_took_out`, with no sample before the first read completes, so an alert can
 watch the timestamp's age. No setting changes the minute or the 2-minute bound.
 
-The webhooks open once NATS is connected, every required copied key-value bucket exists, and the start has opened the spent-proof bucket, the delivery lease's bucket (an edge listener does not use it, and a listener whose NATS grant refuses it goes on without a lease) and the CI store.
+The webhooks open once NATS is connected, every required copied key-value bucket exists, and the start has opened the spent-proof bucket, the delivery lease's bucket (an edge listener does not use it, and a listener whose NATS grant refuses it goes on without a lease) and, with GitHub webhooks, the CI store.
 With `ENVOY_CI_LANE=on` they also wait for the CI events stream.
 With `ENVOY_GITHUB_CI_COPIES=on` they also wait for the interest copy's warm-up and a read of the CI copies stream's identity.
 `/v1` opens after cache warm-up, even if a 30-second cache wait ends before its read completes.
@@ -1894,7 +1894,7 @@ seconds may still succeed, and no try begins after it on a refusal: when the las
 then is refused, the listener exits `1`, its last line naming its credential (an nkey user by its
 public key) and the last refusal. A connect made after the 180 seconds tries ten times, a second
 apart, before it counts as refused.
-The delivery lease's connection shares the 180 seconds, but its wait doubles up to 30 seconds.
+The delivery lease's connection shares the 180 seconds, but each of its tries is ten dials, a second apart, and the wait between tries doubles up to 30 seconds.
 
 After most other failures of its start the listener stays up, not ready, and tries again. Its README
 has the whole rule:
