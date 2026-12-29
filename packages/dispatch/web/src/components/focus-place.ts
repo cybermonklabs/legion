@@ -1201,11 +1201,25 @@ export function endPressOnLeaving(): void {
 }
 
 let pressedPath = "";
+let landedSincePress = false;
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     if (window.location.pathname !== pressedPath) armed?.end();
   });
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (!event.repeat) {
+        landedSincePress = false;
+      } else if (landedSincePress) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true
+  );
 }
 
 function armPress(
@@ -1659,7 +1673,9 @@ export function controlsLikeRow(row: Element, control: Element, from: Element): 
 
 export function focusNoScroll(target: HTMLElement): boolean {
   target.focus({ preventScroll: true });
-  return document.activeElement === target;
+  const landed = document.activeElement === target;
+  if (landed) landedSincePress = true;
+  return landed;
 }
 
 export function ownStopOf(region: HTMLElement): HTMLElement {
