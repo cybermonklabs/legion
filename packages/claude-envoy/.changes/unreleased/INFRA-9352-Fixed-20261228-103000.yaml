@@ -18,14 +18,20 @@ body: |-
   An `envoy_unsubscribe` refused that way answers its topics as `refused`, keeps them followed, and
   is sent again only when it is called again: no heartbeat sends it. A heartbeat's release of a
   registered topic the session does not follow, or a Dispatch subscription removal's, that is
-  refused that way follows the topic, and stderr says so. A refused unsubscribe that named a short
+  refused that way follows the topic again unless a newer follow or unsubscribe of the session
+  supersedes it, and stderr says so. A refused unsubscribe that named a short
   registry key of a canonical topic follows that topic again. A refusal follows again only the
-  topics whose newest removal is the refused one, judged by the listener's identity of the
-  interest, so a refused release of one spelling of a Dispatch issue topic never undoes an
-  unsubscribe of its legacy twin still queued behind it. Until a removal is settled the relay keeps
-  the follow time of each topic it followed, so a refused removal still shows a message stored
-  during the original follow. An unsubscribe that waits behind a `/clear` handoff sends nothing for
-  the session the handoff adopted; the session that asked for it still owes the removal.
+  topics sent by the refused call whose removal has not been superseded by a newer removal or
+  follow, judged by the listener's identity of the interest, so a refused release of one spelling
+  of a Dispatch issue topic never undoes an unsubscribe of its legacy twin still queued behind it,
+  or adds a spelling beside a newer follow. Until a removal is settled the relay keeps the follow
+  time of each topic it followed, so a refused removal still shows a message stored during the
+  original follow. An accepted removal ends that interval before a newer follow begins its own,
+  so a Dispatch removal stored before that follow cannot close it. An unsubscribe removes a role
+  topic only in the session; when the listener refuses public topics sent beside it, the role
+  stays removed and is reported as removed, never refused. An unsubscribe that waits behind a
+  `/clear` handoff sends nothing for the session the handoff adopted; the session that asked for
+  it still owes the removal.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

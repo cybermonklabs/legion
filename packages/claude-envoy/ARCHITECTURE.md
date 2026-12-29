@@ -90,9 +90,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
-  A removal refused as `interest_order_superseded` follows again only the topics, and the canonical topics of the short registry keys, that the refused call removed and that no newer removal of this process holds, so a heartbeat's or an older unsubscribe's refusal never undoes a newer unsubscribe still waiting in the chain.
-  A newer removal holds a topic by the listener's identity of the interest, so one spelling of a Dispatch issue topic holds its legacy twin as well.
+  A removal refused as `interest_order_superseded` follows again only the topics, and the canonical topics of the short registry keys, that the refused call sent and that no newer removal or follow of this process holds, so a heartbeat's or an older unsubscribe's refusal never undoes a newer unsubscribe still waiting in the chain, and never adds a spelling beside a newer follow.
+  A newer removal or follow holds a topic by the listener's identity of the interest, so one spelling of a Dispatch issue topic holds its legacy twin as well.
+  A role's topic, which an unsubscribe removes only in the session, stays removed when the listener refuses the topics sent beside it, and the answer names it as removed.
   Until a removal is settled, the relay keeps the follow time of each topic it followed when the removal began, so a refusal restores the topic's original follow and a message stored during it is still shown.
+  An accepted removal ends that follow, so a topic followed again while the removal waited starts a new follow time, and a Dispatch removal stored before the new follow does not end it.
   A removal that waits in the chain while a handoff changes the identity sends nothing: the session that asked for it keeps it owed, and the adopted session's interests stay as they were.
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.

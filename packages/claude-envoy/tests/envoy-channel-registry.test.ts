@@ -43,11 +43,18 @@ import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], seq = 1): void {
+function relayRemoval(
+  nats: FakeNats,
+  event: string,
+  topics: readonly string[],
+  seq = 1,
+  storedAt?: string,
+): void {
   nats.emitRelay("ses_claude", {
     subject: directSubject,
     seq,
     reply: `_INBOX.${event}`,
+    ...(storedAt === undefined ? {} : { storedAt }),
     raw: JSON.stringify({
       event_id: event,
       source: "dispatch",
@@ -1408,6 +1415,30 @@ function supersededRemoval(): EnvoyApiError {
   })
 }
 
+function supersededAnswer(): Response {
+  return Response.json(
+    {
+      error: "envoy: this session's interest record stores a newer interest order",
+      reason: "interest_order_superseded",
+    },
+    { status: 409 },
+  )
+}
+
+function listenerRemovals(
+  answer: (topics: readonly string[]) => Promise<Response>,
+): EnvoyClient["unsubscribe"] {
+  return createEnvoyClient({
+    baseUrl: "http://listener",
+    fetch: async (url, init) => {
+      const request =
+        url instanceof Request ? new Request(url, init) : new Request(String(url), init)
+      const body = (await request.json()) as { topics: string[] }
+      return answer(body.topics)
+    },
+  }).unsubscribe
+}
+
 function refusingOnceListener() {
   const entry = new Set([directSubject])
   const removals: (readonly string[])[] = []
@@ -1692,6 +1723,79 @@ test("a heartbeat's refused qualified-topic removal does not restore an interest
   }
 })
 
+test("a heartbeat's refused release of a qualified topic adds no spelling beside a newer follow of its legacy twin, so an accepted unsubscribe of the twin leaves neither registered", async () => {
+  const legacy = "notifications.dispatch.issue.INFRA-13"
+  const qualified = "notifications.dispatch.issue.INFRA.INFRA-13"
+  const entry = new Set([directSubject])
+  const removals: (readonly string[])[] = []
+  const registrations: (readonly string[])[] = []
+  const answer = Promise.withResolvers<void>()
+  let held = false
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: [...entry] }),
+    subscribe: async (input) => {
+      registrations.push([...input.topics])
+      for (const topic of input.topics) entry.add(topic)
+      return { ...noInterest(input.sessionID), topics: [...entry] }
+    },
+    unsubscribe: listenerRemovals(async (topics) => {
+      removals.push(topics)
+      if (removals.length === 1) {
+        held = true
+        await answer.promise
+        return supersededAnswer()
+      }
+      for (const topic of topics) {
+        entry.delete(topic)
+        if (topic === legacy || topic === qualified) {
+          entry.delete(legacy)
+          entry.delete(qualified)
+        }
+      }
+      return Response.json({ removed: topics })
+    }),
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const session = await startChannelSession(
+    sessionOptions(identity, scratchState(), { client, heartbeatMs: 20 }),
+  )
+  try {
+    entry.add(qualified)
+    await waitFor(async () => held, "the heartbeat's release of the qualified topic")
+    const following = session.follow([legacy])
+    answer.resolve()
+    await following
+    const unsubscribed = await executeEnvoyTool(
+      toolRuntime(identity, client, session),
+      "envoy_unsubscribe",
+      { topics: [legacy] },
+    )
+    const before = registrations.length
+    await waitFor(
+      async () => registrations.length >= before + 2,
+      "two registrations after the unsubscribe",
+    )
+    expect({
+      heldRelease: removals[0],
+      unsubscribed,
+      followedLegacy: session.topics().includes(legacy),
+      followedQualified: session.topics().includes(qualified),
+      registeredLegacy: entry.has(legacy),
+      registeredQualified: entry.has(qualified),
+    }).toEqual({
+      heldRelease: [qualified],
+      unsubscribed: { removed: [legacy], kept: [] },
+      followedLegacy: false,
+      followedQualified: false,
+      registeredLegacy: false,
+      registeredQualified: false,
+    })
+  } finally {
+    answer.resolve()
+    await session.shutdown()
+  }
+})
+
 test.each(["unsubscribe", "subscription removal", "ordinary failure"] as const)(
   "a refused removal keeps the relay interval of a message stored during its original follow (%s)",
   async (kind) => {
@@ -1764,6 +1868,213 @@ test.each(["unsubscribe", "subscription removal", "ordinary failure"] as const)(
     } finally {
       setSystemTime()
       answer.resolve()
+      await session.shutdown()
+    }
+  },
+)
+
+interface RefollowListener {
+  readonly entry: Set<string>
+  readonly removals: (readonly string[])[]
+  readonly client: FakeClient
+  readonly answer: PromiseWithResolvers<void>
+  held(): boolean
+}
+
+function refollowListener(refusesFirstRemoval: boolean): RefollowListener {
+  const entry = new Set([directSubject])
+  const removals: (readonly string[])[] = []
+  const answer = Promise.withResolvers<void>()
+  let held = false
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: [...entry] }),
+    subscribe: async (input) => {
+      for (const followed of input.topics) entry.add(followed)
+      return { ...noInterest(input.sessionID), topics: [...entry] }
+    },
+    unsubscribe: listenerRemovals(async (topics) => {
+      removals.push(topics)
+      if (removals.length === 1) {
+        held = true
+        await answer.promise
+        if (refusesFirstRemoval) return supersededAnswer()
+      }
+      for (const removed of topics) entry.delete(removed)
+      return Response.json({ removed: topics })
+    }),
+  })
+  return { entry, removals, client, answer, held: () => held }
+}
+
+async function followAgainWhileRemovalWaits(
+  session: ChannelSession,
+  listener: RefollowListener,
+  topic: string,
+) {
+  const followedAt = Date.now()
+  await session.follow([topic])
+  setSystemTime(new Date(followedAt + 10 * 60_000))
+  const removing = session.unfollow([topic])
+  await waitFor(async () => listener.held(), "the held unsubscribe")
+  setSystemTime(new Date(followedAt + 20 * 60_000))
+  const following = session.follow([topic])
+  listener.answer.resolve()
+  const removal = await removing
+  await following
+  return { followedAt, removal }
+}
+
+test("an unsubscribe the listener accepts after its topic was followed again ends the old follow, so a Dispatch removal stored before the new follow leaves the topic followed", async () => {
+  const topic = "notifications.team.claude-refollowed-accepted"
+  const listener = refollowListener(false)
+  const nats = new FakeNats()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+      client: listener.client,
+      connection: nats,
+    }),
+  )
+  try {
+    const { followedAt, removal } = await followAgainWhileRemovalWaits(session, listener, topic)
+    const storedAt = new Date(followedAt + 15 * 60_000).toISOString()
+    relayRemoval(nats, "remove-before-refollow", [topic], 1, storedAt)
+    await waitFor(
+      async () => nats.repliesOn("_INBOX.remove-before-refollow").includes("done"),
+      "the stored removal's done",
+    )
+    await session.follow(["notifications.team.claude-unrelated-refollow"])
+    expect({
+      removal,
+      wire: listener.removals,
+      followed: session.topics().includes(topic),
+      registered: listener.entry.has(topic),
+    }).toEqual({
+      removal: { removed: [topic] },
+      wire: [[topic]],
+      followed: true,
+      registered: true,
+    })
+  } finally {
+    setSystemTime()
+    listener.answer.resolve()
+    await session.shutdown()
+  }
+})
+
+test("an unsubscribe the listener refuses after its topic was followed again keeps the original follow, so a message stored during it is shown", async () => {
+  const topic = "notifications.team.claude-refollowed-refused"
+  const listener = refollowListener(true)
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+      client: listener.client,
+      connection: nats,
+      notifier,
+    }),
+  )
+  try {
+    const { followedAt, removal } = await followAgainWhileRemovalWaits(session, listener, topic)
+    const label = "claude-refollowed-original-interval"
+    const reply = `_INBOX.${label}`
+    nats.emitRelay("ses_claude", {
+      subject: topic,
+      seq: 1,
+      reply,
+      storedAt: new Date(followedAt + 5 * 60_000).toISOString(),
+      raw: JSON.stringify({
+        event_id: label,
+        source: "agent",
+        source_session: "ses_peer",
+        topic,
+        dedupe_key: `delivery-${label}`,
+        issued_at: 1,
+        payload_summary: label,
+      }),
+    })
+    await waitFor(async () => nats.repliesOn(reply).includes("done"), "the stored frame's answer")
+    expect({
+      removal,
+      wire: listener.removals,
+      shown: notifier.notifications.some(({ content }) => content.includes(label)),
+      followed: session.topics().includes(topic),
+      registered: listener.entry.has(topic),
+    }).toEqual({
+      removal: {
+        removed: [],
+        refused: [topic],
+        registrationError: expect.stringContaining("interest_order_superseded"),
+      },
+      wire: [[topic]],
+      shown: true,
+      followed: true,
+      registered: true,
+    })
+  } finally {
+    setSystemTime()
+    listener.answer.resolve()
+    await session.shutdown()
+  }
+})
+
+test.each(["accepted", "superseded"] as const)(
+  "an unsubscribe of a role's topic and a public topic sends the listener only the public topic, and the role's topic stays removed (%s)",
+  async (outcome) => {
+    const roleTopic = "notifications.role.reviewer"
+    const issueTopic = "notifications.dispatch.issue.DSP-17"
+    const entry = new Set([directSubject])
+    const removals: (readonly string[])[] = []
+    const client = recordingClient([], {
+      getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: [...entry] }),
+      subscribe: async (input) => {
+        for (const followed of input.topics) entry.add(followed)
+        return { ...noInterest(input.sessionID), topics: [...entry] }
+      },
+      unsubscribe: listenerRemovals(async (topics) => {
+        removals.push(topics)
+        if (outcome === "superseded") return supersededAnswer()
+        for (const removed of topics) entry.delete(removed)
+        return Response.json({ removed: topics })
+      }),
+    })
+    const identity = new SessionIdentity("ses_claude", "/tmp")
+    const session = await startChannelSession(sessionOptions(identity, scratchState(), { client }))
+    try {
+      await session.follow([roleTopic, issueTopic])
+      const answer = await executeEnvoyTool(
+        toolRuntime(identity, client, session),
+        "envoy_unsubscribe",
+        { topics: [roleTopic, issueTopic] },
+      )
+      expect({
+        removals,
+        answer,
+        followedRole: session.topics().includes(roleTopic),
+        followedIssue: session.topics().includes(issueTopic),
+        registeredIssue: entry.has(issueTopic),
+      }).toEqual(
+        outcome === "accepted"
+          ? {
+              removals: [[issueTopic]],
+              answer: { removed: [roleTopic, issueTopic], kept: [] },
+              followedRole: false,
+              followedIssue: false,
+              registeredIssue: false,
+            }
+          : {
+              removals: [[issueTopic]],
+              answer: {
+                removed: [roleTopic],
+                kept: [],
+                refused: [issueTopic],
+                registrationError: expect.stringContaining("interest_order_superseded"),
+              },
+              followedRole: false,
+              followedIssue: true,
+              registeredIssue: true,
+            },
+      )
+    } finally {
       await session.shutdown()
     }
   },

@@ -29,9 +29,15 @@ body: |-
   sends that removal again on no later return or restart. That refusal is applied when the host
   comes back to its session, before anything newer runs there, and its record is deleted only once
   that session's ledger has written it; a refusal answered after a newer removal of the same topic
-  by that session leaves the newer removal owed. A removal made while a session's return is still
-  opening is written as owed before it is sent, without dropping the topics that session follows,
-  so a restart before the opening finishes sends it again.
+  by that session leaves the newer removal owed, even once that newer call has answered. A
+  removal made while a session's return is still opening is written as owed before it is sent,
+  without dropping unrelated saved follows. Its same-visit refusal restores only its original
+  saved ownership, including a controller's own topics, even after a failed ledger write and a
+  restart before opening finishes. Recovery records its own refusal against the originating
+  session before rejecting an answer from an old visit. Frames received during a pending parent
+  or child removal are redelivered after settlement instead of being acknowledged without an
+  owner. Refusal protection covers both qualified and legacy spellings and configured role-row
+  cleanup, while exact short registry keys stay separate.
   A task subagent's topic kept after a
   refused removal is neither released nor followed by the parent's next resume, nor retired by a
   controller's, and a later unsubscribe of it is recorded as owed before it is sent, so a restart

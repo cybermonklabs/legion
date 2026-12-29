@@ -3010,6 +3010,15 @@ function installRelay(
   const unfollowing = new Map<string, symbol>()
   const keptForRelay = new Map<string, { readonly intent: symbol; readonly sessionID: string }>()
   const interestOf = (topic: string): string => legacyTwin(topic) ?? topic
+  const lastFollowed = new Map<string, number>()
+  let follows = 0
+  const followMark = (): number => follows
+
+  function noteFollowed(topics: readonly string[]): void {
+    if (topics.length === 0) return
+    follows += 1
+    for (const topic of topics) lastFollowed.set(interestOf(topic), follows)
+  }
 
   function withKeptFollows(topics: Iterable<string>, sessionID: string): string[] {
     const kept = [...keptForRelay].flatMap(([subject, removal]) =>
@@ -3022,7 +3031,7 @@ function installRelay(
     dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
       sessionStderr(
         isInterestOrderSuperseded(error)
-          ? `envoy-channel: the listener refused to drop a removed subscription from the registry, as a newer call of this session stands — ${messageFor(error)}; this session follows it again\n`
+          ? `envoy-channel: the listener refused to drop a removed subscription from the registry, as a newer call of this session stands — ${messageFor(error)}; this session follows it again unless a newer follow or unsubscribe of this session supersedes it\n`
           : isBusUnanswered(error)
             ? `envoy-channel: the listener's message bus did not answer a request to drop a removed subscription from the registry — ${messageFor(error)}; the registry may already be without it, and the next heartbeat reconciles the registry and sets the consumer's filter to the topics it holds\n`
             : `envoy-channel: could not drop a removed subscription from the registry — ${messageFor(error)}; the next heartbeat reconciles it\n`,
@@ -3047,14 +3056,14 @@ function installRelay(
   ): Promise<void> {
     const sessionID = identity.id
     const sends = unregistered.length > 0 || exactShortKeys.length > 0
-    const subjects =
-      exactShortKeys.length === 0
-        ? topics
-        : [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)]
+    const shortSubjects = exactShortKeys.map(normalizeSubscriptionTopic)
+    const subjects = [...topics, ...shortSubjects]
+    const sent = [...unregistered, ...shortSubjects]
     const intent = Symbol()
+    const followedBefore = followMark()
     if (sends && vars.relay?.sessionID === sessionID) {
       const relayed = vars.relay.delivery.snapshot().follows
-      for (const subject of expandSubscriptionTopics(subjects)) {
+      for (const subject of expandSubscriptionTopics(sent)) {
         if (Object.hasOwn(relayed, subject)) keptForRelay.set(subject, { intent, sessionID })
       }
     }
@@ -3064,6 +3073,11 @@ function installRelay(
     }
     if (!sends) return Promise.resolve()
     for (const topic of subjects) unfollowing.set(interestOf(topic), intent)
+    const unfence = (): void => {
+      for (const topic of subjects) {
+        if (unfollowing.get(interestOf(topic)) === intent) unfollowing.delete(interestOf(topic))
+      }
+    }
     const settled = (): void => {
       for (const [subject, removal] of keptForRelay) {
         if (removal.intent === intent) keptForRelay.delete(subject)
@@ -3077,16 +3091,22 @@ function installRelay(
         }
         await releaseAtListener(unregistered, exactShortKeys)
       } catch (error) {
-        const restored = subjects.filter((topic) => unfollowing.get(interestOf(topic)) === intent)
-        for (const topic of restored) unfollowing.delete(interestOf(topic))
+        const restored = sent.filter((topic) => unfollowing.get(interestOf(topic)) === intent)
+        unfence()
         if (isInterestOrderSuperseded(error) && identity.id === sessionID) {
-          await followAgain(restored, exactShortKeys)
+          await followAgain(restored, exactShortKeys, followedBefore)
         }
         settled()
         throw error
       }
-      for (const topic of subjects) {
-        if (unfollowing.get(interestOf(topic)) === intent) unfollowing.delete(interestOf(topic))
+      unfence()
+      const relay = vars.relay
+      if (identity.id === sessionID && relay?.sessionID === sessionID) {
+        const followed = new Set(followedTopics.topics())
+        const followedAgain = [...keptForRelay].flatMap(([subject, removal]) =>
+          removal.intent === intent && followed.has(subject) ? [subject] : [],
+        )
+        if (followedAgain.length > 0) relay.delivery.unfollow(followedAgain)
       }
       settled()
     })
@@ -3094,9 +3114,14 @@ function installRelay(
 
   async function followAgain(
     topics: readonly string[],
-    shortKeys: readonly string[] = [],
+    shortKeys: readonly string[],
+    followedBefore: number,
   ): Promise<void> {
-    const restored = topics.filter((topic) => !unfollowing.has(interestOf(topic)))
+    const restored = topics.filter(
+      (topic) =>
+        !unfollowing.has(interestOf(topic)) &&
+        (lastFollowed.get(interestOf(topic)) ?? 0) <= followedBefore,
+    )
     const settled = shortKeys.filter(
       (key) => !unfollowing.has(interestOf(normalizeSubscriptionTopic(key))),
     )
@@ -3278,6 +3303,8 @@ function installRelay(
     followedTopics,
     dropFromTopicsAndRegistry,
     followAgain,
+    followMark,
+    noteFollowed,
     releaseAtListener,
     inboundOutage,
     registrations,
@@ -3676,6 +3703,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     followedTopics,
     dropFromTopicsAndRegistry,
     followAgain,
+    followMark,
+    noteFollowed,
     releaseAtListener,
     inboundOutage,
     registrations,
@@ -3702,7 +3731,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     const { topics, shortKeys } = registrySubscriptionTopics(registry?.topics)
     vars.shortRegistryKeys = shortKeys
     const state = ledger.state()
-    const pendingShortKeys = state.unreleasedShortKeys
+    const pendingShortKeys = state.unreleasedShortKeys ?? []
     const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys)
     const shortReleases =
       shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])
@@ -3721,13 +3750,14 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         followedTopics.follow(topic)
       }
       interestsRead = true
+      const followedBefore = followMark()
       try {
         await releaseAtListener(released, exactShortKeys, pendingShortKeys)
       } catch (error) {
         if (isInterestOrderSuperseded(error)) {
-          await followAgain(released, pendingShortKeys)
+          await followAgain(released, pendingShortKeys, followedBefore)
           process.stderr.write(
-            `envoy-channel: the listener refused to release the topics this session unfollowed, as a newer call of this session stands (${messageFor(error)}); this session follows them again\n`,
+            `envoy-channel: the listener refused to release the topics this session unfollowed, as a newer call of this session stands (${messageFor(error)}); this session follows again only those that no newer follow or unsubscribe of this session supersedes\n`,
           )
         } else {
           process.stderr.write(
@@ -3745,13 +3775,14 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         !followed.has(topic),
     )
     const releasing = [...drifted, ...releasedOnResume(shortReleases, state, userTopics)]
+    const followedBefore = followMark()
     try {
       await releaseAtListener(releasing, exactShortKeys, pendingShortKeys)
     } catch (error) {
       if (!isInterestOrderSuperseded(error)) throw error
-      await followAgain(releasing, pendingShortKeys)
+      await followAgain(releasing, pendingShortKeys, followedBefore)
       sessionStderr(
-        `envoy-channel: the listener refused to release ${releasing.join(", ")}, as a newer call of this session stands — ${messageFor(error)}; this session follows them again\n`,
+        `envoy-channel: the listener refused to release ${releasing.join(", ")}, as a newer call of this session stands — ${messageFor(error)}; this session follows again only those that no newer follow or unsubscribe of this session supersedes\n`,
       )
     }
   }
@@ -3967,6 +3998,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         followedTopics.follow(topic)
         fresh.push(topic)
       }
+      noteFollowed(fresh)
       let warnings: readonly string[] = []
       let registrationError: string | undefined
       try {
@@ -3993,6 +4025,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         vars.shortRegistryKeys,
       )
       if (removed.length === 0 && registryOnly === undefined) return { removed }
+      const localOnly = removed.filter((topic) => topic.startsWith(ROLE_TOPIC_PREFIX))
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
       const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
       const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
@@ -4004,7 +4037,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const named = registryOnly === undefined ? removed : [...removed, ...registryOnly.keys()]
       if (failure === undefined) return { removed: named }
       if (isInterestOrderSuperseded(failure)) {
-        return { removed: [], refused: named, registrationError: messageFor(failure) }
+        const refused =
+          registryOnly === undefined ? unregistered : [...unregistered, ...registryOnly.keys()]
+        return { removed: localOnly, refused, registrationError: messageFor(failure) }
       }
       return { removed, registrationError: messageFor(failure) }
     },

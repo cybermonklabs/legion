@@ -35,3 +35,39 @@ test("a removal refused while a resume settled the earlier ones outlives that se
     other: undefined,
   });
 });
+
+test("restored refusal records preserve saved ownership separately from refused-only topics", () => {
+  const env = { DISPATCH_STATE_DIR: root };
+  const session = "ses_restored";
+  recordRefusedRemovals(env, session, {
+    topics: ["notifications.team.away"],
+    shortKeys: ["team.away"],
+  });
+  recordRefusedRemovals(env, session, {
+    topics: ["notifications.team.owned", "notifications.team.opening"],
+    shortKeys: ["team.owned"],
+    restoredTopics: ["notifications.team.owned", "notifications.team.opening"],
+    ownedTopics: ["notifications.team.owned"],
+  });
+  const read = readRefusedRemovals(env, session);
+  if (read === undefined) throw new Error("the restored refusal was not recorded");
+  expect({
+    topics: [...read.topics].sort(),
+    shortKeys: [...read.shortKeys].sort(),
+    restoredTopics: read.restoredTopics,
+    ownedTopics: read.ownedTopics,
+  }).toEqual({
+    topics: ["notifications.team.away", "notifications.team.opening", "notifications.team.owned"],
+    shortKeys: ["team.away", "team.owned"],
+    restoredTopics: ["notifications.team.owned", "notifications.team.opening"],
+    ownedTopics: ["notifications.team.owned"],
+  });
+  recordRefusedRemovals(env, session, {
+    topics: ["notifications.team.later"],
+    shortKeys: [],
+  });
+  forgetRefusedRemovals(env, session, read);
+  expect(readRefusedRemovals(env, session)).toEqual(
+    expect.objectContaining({ topics: ["notifications.team.later"], shortKeys: [] })
+  );
+});

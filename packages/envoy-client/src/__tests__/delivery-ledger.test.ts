@@ -403,6 +403,90 @@ describe("the person's unfollows the ledger persists", () => {
       unbound: false,
     });
   });
+
+  test.each([
+    [
+      "notifications.dispatch.issue.INFRA-12.comment.created",
+      "notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
+    ],
+    [
+      "notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
+      "notifications.dispatch.issue.INFRA-12.comment.created",
+    ],
+  ])("settle the logical removal of %s when its twin is refused", async (owed, refused) => {
+    const exact = "dispatch.issue.INFRA-12.comment.created";
+    const otherExact = "dispatch.issue.INFRA.INFRA-12.comment.created";
+    ledger.restore({
+      state: {
+        topics: [AGENT],
+        unfollowed: [owed],
+        unreleasedShortKeys: [exact, otherExact],
+      },
+      ledger: [],
+    });
+    expect(await ledger.released([refused], [otherExact], [refused])).toBe(true);
+    const saved = host.writes.at(-1);
+    if (saved === undefined) throw new Error("the refused removal was not written");
+    ledger.restore(saved.snapshot());
+    expect(releasedOnResume([owed, refused], ledger.state())).toEqual([]);
+    expect(ledger.state().unreleasedShortKeys).toEqual([exact]);
+
+    await ledger.owed([owed]);
+    expect(releasedOnResume([owed], ledger.state())).toEqual([owed]);
+    expect(releasedOnResume([refused], ledger.state())).toEqual([refused]);
+    expect(ledger.state().unreleasedShortKeys).toEqual([exact]);
+  });
+
+  test("restore only captured saved ownership when an opening removal is refused", async () => {
+    ledger.restore({ state: { topics: [AGENT, ISSUE, TEAM] }, ledger: [] });
+    host.followed = [AGENT, ROLE];
+    await ledger.owed([TEAM], ["team.deploys", "team.other"]);
+    await ledger.owed(["notifications.team.opening-only"]);
+    expect(
+      await ledger.released([TEAM, "notifications.team.opening-only"], ["team.deploys"], [], [TEAM])
+    ).toBe(true);
+    const saved = host.writes.at(-1);
+    if (saved === undefined) throw new Error("the restored removal was not written");
+    ledger.restore(saved.snapshot());
+    expect(ledger.state()).toEqual({
+      topics: [AGENT, ISSUE, TEAM],
+      unreleasedShortKeys: ["team.other"],
+    });
+    expect(releasedOnResume([TEAM, "notifications.team.opening-only"], ledger.state())).toEqual([]);
+  });
+
+  test("retain restored ownership after a failed bound write without writing a new session", async () => {
+    ledger.restore({ state: { topics: [AGENT, ISSUE], unfollowed: [TEAM] }, ledger: [] });
+    host.writeWith = () => {
+      throw new Error("the session file is not writable");
+    };
+    expect(await ledger.released([TEAM], [], [], [TEAM])).toBe(false);
+    host.writeWith = () => undefined;
+    expect(await ledger.released([TEAM], [], [], [TEAM])).toBe(true);
+    expect(host.writes.at(-1)?.snapshot().state).toEqual({ topics: [AGENT, ISSUE, TEAM] });
+
+    const held = Promise.withResolvers<void>();
+    host.writeWith = () => held.promise;
+    const earlier = ledger.followedChanged([ISSUE]);
+    const restoring = ledger.released([TEAM], [], [], [TEAM]);
+    host.session = "ses-2";
+    held.resolve();
+    await earlier;
+    expect(await restoring).toBe(false);
+  });
+
+  test("do not resume an older spelling's debt after its logical interest was refused", () => {
+    const legacy = "notifications.dispatch.issue.INFRA-12.comment.created";
+    const qualified = "notifications.dispatch.issue.INFRA.INFRA-12.comment.created";
+    const other = "notifications.dispatch.issue.INFRA-13.comment.created";
+    expect(
+      releasedOnResume([legacy, qualified, other], {
+        topics: [AGENT],
+        unfollowed: [legacy, other],
+        refusedRemovals: [qualified],
+      })
+    ).toEqual([other]);
+  });
 });
 
 describe("a resume", () => {

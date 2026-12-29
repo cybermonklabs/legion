@@ -37,7 +37,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - The delivery ledger keeps refused removals apart from ordinary removal debt, so a restart neither follows nor resends a removal the listener refused.
   A later explicit removal owes the topic again.
+  Debt matching and refusal settlement use the listener's logical interest identity for qualified and legacy spellings, while exact short registry keys remain separate.
+  Saved follows and debt markers retain their spellings, so a parent's own follow cannot erase or adopt its child's twin spelling on resume.
   During session opening, `owed(topics, shortKeys)` records removal debt without replacing unrelated restored follows and reports whether the bound state write succeeded.
+  `released(topics, shortKeys, refused, ownedTopics)` can restore the captured saved-owned subset without replacing other saved follows.
+  Omitting that subset keeps ordinary accepted-release semantics.
   A host retains its own refusal record until a successful write of the same ledger binding includes it.
 
 - A frame that tells of a gap or a replaced stream moves the session's saved place at once only where the host answers that it stored the notice.

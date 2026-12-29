@@ -28,12 +28,18 @@ body: |-
   it names, never a removal the listener refused. `EnvoyApiError.storedOrder` names the stored
   number. `registerWithRelay` drops no topic and tells no outage for a registration refused that
   way. The delivery ledger's state keeps a removal the listener refused in an optional
-  `refusedRemovals` list, which `released(topics, shortKeys, refused)` records and a follow or a
-  new owed removal of the topic clears; `released` now answers whether the host wrote the state.
-  `owed(topics, shortKeys)` records removals and exact short keys as owed without taking the
-  host's followed subjects, so a host that has not followed its restored topics again keeps them,
-  and answers whether the host wrote the state. `releasedOnResume` never releases a refused topic,
-  and the host records' follow lists carry the same list.
+  `refusedRemovals` list, which `released(topics, shortKeys, refused, ownedTopics)` records and a
+  follow or a new owed removal of the topic clears. Public debt matching and refusal settlement
+  share the listener's logical identity across qualified and legacy spellings, while short registry
+  keys remain exact. Saved follows and debt markers retain their spellings, so a parent does not
+  adopt its child's twin spelling on resume. `released` answers whether the host wrote the state
+  and restores only the optional captured saved-owned subset without replacing unrelated follows.
+  Existing three-argument calls keep their accepted-release behavior. `owed(topics, shortKeys)`
+  records removals and exact short keys as owed without taking the host's followed subjects, so a
+  host that has not followed its restored topics again keeps them, and answers whether the host
+  wrote the state.
+  `releasedOnResume` never releases a refused logical interest, and the host records' follow lists
+  carry the same list.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

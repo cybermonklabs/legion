@@ -1,6 +1,7 @@
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   dedupeKeyNamesItsEvent,
+  legacyTwin,
   normalizeSubscriptionTopic,
 } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
@@ -37,16 +38,25 @@ export const LedgerStateSchema = z.object({
 
 export type LedgerState = z.infer<typeof LedgerStateSchema>;
 
+const removalInterest = (topic: string): string => {
+  const normalized = normalizeSubscriptionTopic(topic);
+  return legacyTwin(normalized) ?? normalized;
+};
+
 export function releasedOnResume(
   entry: readonly string[],
   state: LedgerState | undefined,
   followedNow: Iterable<string> = []
 ): string[] {
   if (state?.unfollowed === undefined) return [];
-  const unfollowed = new Set(state.unfollowed.map(normalizeSubscriptionTopic));
+  const unfollowed = new Set(state.unfollowed.map(removalInterest));
   const followed = new Set([...state.topics, ...followedNow].map(normalizeSubscriptionTopic));
+  const refused = new Set(state.refusedRemovals?.map(removalInterest));
   return [...new Set(rememberedTopics(entry).map(normalizeSubscriptionTopic))].filter(
-    (topic) => unfollowed.has(topic) && !followed.has(topic)
+    (topic) =>
+      unfollowed.has(removalInterest(topic)) &&
+      !followed.has(topic) &&
+      !refused.has(removalInterest(topic))
   );
 }
 
@@ -114,7 +124,8 @@ export interface DeliveryLedger {
   released(
     topics: readonly string[],
     shortKeys?: readonly string[],
-    refused?: readonly string[]
+    refused?: readonly string[],
+    ownedTopics?: readonly string[]
   ): Promise<boolean>;
   state(): LedgerState;
   delivered(frame: DedupeIdentity): boolean;
@@ -227,12 +238,12 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     for (const topic of rememberedTopics(unfollowedNow)) {
       const owed = normalizeSubscriptionTopic(topic);
       unfollowed.add(owed);
-      refusedRemovals.delete(owed);
+      refusedRemovals.delete(removalInterest(owed));
     }
     for (const topic of topics) {
       const followed = normalizeSubscriptionTopic(topic);
       unfollowed.delete(followed);
-      refusedRemovals.delete(followed);
+      refusedRemovals.delete(removalInterest(followed));
     }
   };
 
@@ -283,21 +294,27 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       topics = topics.filter((topic) => !owed.has(normalizeSubscriptionTopic(topic)));
       for (const topic of owed) {
         unfollowed.add(topic);
-        refusedRemovals.delete(topic);
+        refusedRemovals.delete(removalInterest(topic));
       }
       for (const key of shortKeys) unreleasedShortKeys.add(key);
       return await flush(alive);
     },
-    async released(topics, shortKeys = [], refused = []) {
+    async released(settledTopics, shortKeys = [], refused = [], ownedTopics = []) {
       const alive = bind()?.alive;
       if (alive === undefined) return false;
-      for (const topic of topics) {
-        const settled = normalizeSubscriptionTopic(topic);
-        unfollowed.delete(settled);
+      for (const topic of settledTopics) {
+        const settled = removalInterest(topic);
+        for (const owed of unfollowed) {
+          if (removalInterest(owed) === settled) unfollowed.delete(owed);
+        }
         refusedRemovals.delete(settled);
       }
-      for (const topic of refused) refusedRemovals.add(normalizeSubscriptionTopic(topic));
+      for (const topic of refused) refusedRemovals.add(removalInterest(topic));
       for (const key of shortKeys) unreleasedShortKeys.delete(key);
+      for (const topic of ownedTopics) {
+        const normalized = normalizeSubscriptionTopic(topic);
+        if (!topics.includes(normalized)) topics.push(normalized);
+      }
       return await flush(alive);
     },
     state: currentState,
@@ -339,7 +356,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       topics = [...new Set(snapshot.state?.topics.map(normalizeSubscriptionTopic))];
       unfollowed = new Set(snapshot.state?.unfollowed?.map(normalizeSubscriptionTopic));
       unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
-      refusedRemovals = new Set(snapshot.state?.refusedRemovals?.map(normalizeSubscriptionTopic));
+      refusedRemovals = new Set(snapshot.state?.refusedRemovals?.map(removalInterest));
       writtenState = snapshot.state === undefined ? undefined : stateJSON();
       unwritten = [];
     },

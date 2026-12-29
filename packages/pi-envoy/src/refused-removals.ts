@@ -10,11 +10,15 @@ const RECORD_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 const RefusedRemovalSchema = z.object({
   topics: z.array(z.string()),
   short_keys: z.array(z.string()),
+  restored_topics: z.array(z.string()).optional(),
+  owned_topics: z.array(z.string()).optional(),
 });
 
 export interface RefusedRemovals {
   readonly topics: readonly string[];
   readonly shortKeys: readonly string[];
+  readonly restoredTopics?: readonly string[];
+  readonly ownedTopics?: readonly string[];
 }
 
 export interface RecordedRefusedRemovals extends RefusedRemovals {
@@ -31,7 +35,12 @@ export function recordRefusedRemovals(
   refused: RefusedRemovals
 ): string {
   const directory = refusedRemovalsDirectory(env, sessionID);
-  const record = `${JSON.stringify({ topics: refused.topics, short_keys: refused.shortKeys })}\n`;
+  const record = `${JSON.stringify({
+    topics: refused.topics,
+    short_keys: refused.shortKeys,
+    ...(refused.restoredTopics === undefined ? {} : { restored_topics: refused.restoredTopics }),
+    ...(refused.ownedTopics === undefined ? {} : { owned_topics: refused.ownedTopics }),
+  })}\n`;
   const name = randomUUID();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   writeAtomically(join(directory, name), record);
@@ -52,6 +61,8 @@ export function readRefusedRemovals(
   }
   const topics = new Set<string>();
   const shortKeys = new Set<string>();
+  const restoredTopics = new Set<string>();
+  const ownedTopics = new Set<string>();
   const records: string[] = [];
   for (const name of names.filter((entry) => RECORD_NAME.test(entry)).sort()) {
     let text: string;
@@ -64,11 +75,19 @@ export function readRefusedRemovals(
     const record = RefusedRemovalSchema.parse(JSON.parse(text));
     for (const topic of record.topics) topics.add(topic);
     for (const key of record.short_keys) shortKeys.add(key);
+    for (const topic of record.restored_topics ?? []) restoredTopics.add(topic);
+    for (const topic of record.owned_topics ?? []) ownedTopics.add(topic);
     records.push(name);
   }
   return records.length === 0
     ? undefined
-    : { topics: [...topics], shortKeys: [...shortKeys], records };
+    : {
+        topics: [...topics],
+        shortKeys: [...shortKeys],
+        ...(restoredTopics.size === 0 ? {} : { restoredTopics: [...restoredTopics] }),
+        ...(ownedTopics.size === 0 ? {} : { ownedTopics: [...ownedTopics] }),
+        records,
+      };
 }
 
 export function forgetRefusedRemovals(
