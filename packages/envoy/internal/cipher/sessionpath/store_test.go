@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/testpool"
@@ -198,6 +200,7 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 	type program struct {
 		runs  []Path
 		actor bool
+		away  bool
 	}
 	programs := map[string]program{
 		"released":        {},
@@ -205,6 +208,8 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 		"both":            {runs: both},
 		"an-unknown-word": {runs: []Path{"example-later", Native}},
 		"actor":           {actor: true},
+		"away":            {runs: both, away: true},
+		"actor-away":      {actor: true, away: true},
 	}
 	settings := map[string]Rules{
 		"unset":                {},
@@ -221,6 +226,9 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 		"offered-new-unset/actor":            true,
 		"offered-new-legacy/actor":           true,
 		"offered-new-native/actor":           true,
+		"offered-new-unset/actor-away":       true,
+		"offered-new-legacy/actor-away":      true,
+		"offered-new-native/actor-away":      true,
 	}
 	for setting, rules := range settings {
 		t.Run(setting, func(t *testing.T) {
@@ -234,7 +242,7 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 					if name == "released" {
 						wantTold = Told{}
 					}
-					request := TokenRequest{Session: row, Holder: owner, Programs: p.runs, Actor: p.actor}
+					request := TokenRequest{Session: row, Holder: owner, Programs: p.runs, Actor: p.actor, AwayFromHub: p.away}
 					told := tell(t, s, rules, request)
 					if told != wantTold {
 						t.Fatalf("Tell = %+v, want %+v", told, wantTold)
@@ -660,6 +668,46 @@ func shownPlace(place *int64) string {
 		return "not known"
 	}
 	return strconv.FormatInt(*place, 10)
+}
+
+func inAZoneWhoseSummerTimeEndedTenDaysAgo(t *testing.T, s Store) Store {
+	t.Helper()
+	dayWithoutLeapDay := func(ago time.Duration) int {
+		at := time.Now().Add(-ago)
+		return time.Date(2001, at.Month(), min(at.Day(), 28), 0, 0, 0, 0, time.UTC).YearDay()
+	}
+	config := s.Pool.Config()
+	config.ConnConfig.RuntimeParams["timezone"] = fmt.Sprintf("WWW0SSS,J%d,J%d", dayWithoutLeapDay(120*24*time.Hour), dayWithoutLeapDay(10*24*time.Hour))
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	there := Store{Pool: pool, Schema: s.Schema}
+	var longer bool
+	scan(t, there, &longer, `select now() - interval '33 days' = now() - interval '793 hours'`)
+	if !longer {
+		t.Fatal("33 days are 792 hours in this zone, so this run shows nothing")
+	}
+	return there
+}
+
+func TestAnOldPathLapsesAfterTheSameTimeInEachTimeZone(t *testing.T) {
+	const session = "example-session"
+	s := fixture(t)
+	link := connect(t, s, session, Legacy).Link
+	there := inAZoneWhoseSummerTimeEndedTenDaysAgo(t, s)
+	for span, want := range map[string]string{"791:30:00": string(Legacy), "792:30:00": StoredNone} {
+		away(t, s, session, span)
+		if got := read(t, there, session); got.Path != want {
+			t.Errorf("%s after its last use the path is read as %q, want %q", span, got.Path, want)
+		}
+		if got, err := there.Stored(t.Context(), offered, Login{Session: session}); err != nil || got.Path != want {
+			t.Errorf("%s after its last use the path is told as %q (%v), want %q", span, got.Path, err, want)
+		}
+	}
+	away(t, s, session, "792:30:00")
+	refuseExactly(t, there, offered, forANewLink(session, Legacy, link), RefusedNoPath)
 }
 
 func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {

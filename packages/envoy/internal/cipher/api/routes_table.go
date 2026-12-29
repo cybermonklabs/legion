@@ -310,10 +310,12 @@ func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request
 // introspectorAuth is accountAuth for the routes whose answer depends on which listed account
 // calls: scalar and batch introspection, which answer a token BROKER_EXCHANGE_INTROSPECTORS binds
 // to other accounts not live (oauth.Provider.IntrospectAs, oauth.Provider.IntrospectBatch). Its
-// handler is given the whole caller in place of its name: the account that the caller's token
-// proved, as BROKER_API_ACCOUNTS lists it, and what that caller may do.
-func introspectorAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, caller)) routeHandler {
-	return routeHandler{auth: authAccount, power: needs, serve: h}
+// handler is given the caller's entry, as BROKER_API_ACCOUNTS lists it, and the account that the
+// caller's token proved.
+func introspectorAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, Account, identity.Account)) routeHandler {
+	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
+		h(s, w, r, who.account, who.proved)
+	}}
 }
 
 // accountScopedAuth is accountAuth for a handler that reads the caller's whole entry and not its
