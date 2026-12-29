@@ -499,7 +499,7 @@ test("the question and its first option stay where they are first drawn while th
 });
 
 // SLOW(>=2s): one approval request seeded, its document reads held while the card is drawn, then let go.
-test("an approval's request, conversation and Approve stay where they are drawn while its document lands", async ({
+test("an approval's request, conversation line and Approve stay where they are drawn while its document lands", async ({
   page,
 }) => {
   const { id } = await seedApproval();
@@ -511,7 +511,7 @@ test("an approval's request, conversation and Approve stay where they are drawn 
   const card = await openCard(page, 1440, id);
   const parts = [
     card.locator("[data-ask-question]"),
-    card.getByText(ALICE_ASKS),
+    card.locator("[data-held-foot] [data-foot-line]"),
     card.locator("[data-approval-request-approve]"),
   ];
   const drawn: number[] = [];
@@ -571,7 +571,7 @@ for (const width of [1440, 390]) {
 
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): one approval request with two replies seeded, then read at one width.
-  test(`at ${width} px an approval reads its request, its conversation, then its document, with Approve, Request changes, Reply and the note inside the card`, async ({
+  test(`at ${width} px an approval reads its request, then its document, with its conversation above the box in the foot, and Approve, Request changes, Reply and the note inside the card`, async ({
     page,
   }) => {
     const { id } = await seedApproval();
@@ -579,10 +579,16 @@ for (const width of [1440, 1024, 390]) {
     const documents = card.locator("[data-ask-documents]");
     await expect(documents.getByRole("heading", { name: SPEC_HEADING })).toBeVisible();
     const request = await boxOf(card.locator("[data-ask-question]"), "the request");
-    const reply = await boxOf(card.getByText(ALICE_ASKS), "the conversation");
     const document = await boxOf(documents, "the document");
-    expect(reply.top, "the conversation under the request").toBeGreaterThan(request.bottom);
-    expect(document.top, "the document under the conversation").toBeGreaterThan(reply.bottom);
+    expect(document.top, "the document under the request").toBeGreaterThan(request.bottom);
+    const foot = card.locator("[data-held-foot]");
+    const line = await boxOf(foot.locator("[data-foot-line]"), "the conversation's line");
+    const scroller = await boxOf(card.getByTestId("inbox-pane-scroller"), "the scroller");
+    const note = await boxOf(foot.getByRole("textbox", { name: "Note (optional)" }), "the note");
+    expect(line.top, "the conversation under the scroller").toBeGreaterThanOrEqual(
+      scroller.bottom - 1
+    );
+    expect(note.top, "the box under the conversation").toBeGreaterThanOrEqual(line.bottom);
 
     const frame = await boxOf(card, "the card");
     const controls = [
@@ -1385,13 +1391,6 @@ async function openType(page: Page, width: number, seeded: Seeded): Promise<Loca
   return card;
 }
 
-async function setOrder(card: Locator, order: "oldest" | "newest"): Promise<void> {
-  if (order === "oldest") return;
-  const toggle = card.getByRole("button", { name: /^Thread order/ }).first();
-  await toggle.click();
-  await expect(toggle).toHaveAccessibleName("Thread order: Newest first");
-}
-
 async function scrollTo(page: Page, part: number): Promise<number> {
   return scroller(page).evaluate((column, at) => {
     column.scrollTop = Math.round((column.scrollHeight - column.clientHeight) * at);
@@ -1401,53 +1400,52 @@ async function scrollTo(page: Page, part: number): Promise<number> {
 
 for (const type of CARD_TYPES) {
   for (const width of [1440, 1024, 390]) {
-    for (const order of ["oldest", "newest"] as const) {
-      // SLOW(>=2s): one card with six replies seeded, then read at three scroll places.
-      test(`a ${type} at ${width} px, ${order} first, holds its box and buttons at the pane's bottom at the start, the middle and the end`, async ({
-        page,
-      }) => {
-        const seeded = await seedType(type);
-        const card = await openType(page, width, seeded);
-        await setOrder(card, order);
-        const overflow = await scroller(page).evaluate(
-          (column) => column.scrollHeight - column.clientHeight
-        );
-        expect(overflow, "the card is longer than the column").toBeGreaterThan(200);
-        const footTops: number[] = [];
-        for (const [where, part] of [
+    // SLOW(>=2s): one card with six replies seeded, then read at three scroll places.
+    test(`a ${type} at ${width} px holds its conversation, box and buttons at the pane's bottom at the start, the middle and the end`, async ({
+      page,
+    }) => {
+      const seeded = await seedType(type);
+      const card = await openType(page, width, seeded);
+      const overflow = await scroller(page).evaluate(
+        (column) => column.scrollHeight - column.clientHeight
+      );
+      const places = (
+        [
           ["start", 0],
           ["middle", 0.5],
           ["end", 1],
-        ] as const) {
-          await scrollTo(page, part);
-          await expect
-            .poll(async () => footGap(page, card), {
-              message: `${where}: the foot stands at the column's bottom`,
-            })
-            .toBeLessThanOrEqual(2);
-          footTops.push((await boxOf(heldFoot(card), "the held foot")).top);
-        }
-        expect(
-          footTops.map((top) => Math.round(top - (footTops[0] ?? 0))),
-          "the foot stands at one place at the start, the middle and the end"
-        ).toEqual([0, 0, 0]);
+        ] as const
+      ).filter(([, part]) => part === 0 || overflow > 0);
+      const footTops: number[] = [];
+      for (const [where, part] of places) {
+        await scrollTo(page, part);
         await expect
-          .poll(
-            async () => {
-              await scrollTo(page, 1);
-              return card.evaluate((frame) => {
-                const content = frame.querySelector("[data-inbox-pane-content]");
-                const foot = [...frame.querySelectorAll("[data-held-foot]")].at(-1);
-                return content === null || foot === undefined
-                  ? Number.NaN
-                  : content.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
-              });
-            },
-            { message: "at the end the text stands above the foot" }
-          )
-          .toBeLessThanOrEqual(1);
-      });
-    }
+          .poll(async () => footGap(page, card), {
+            message: `${where}: the foot stands at the column's bottom`,
+          })
+          .toBeLessThanOrEqual(2);
+        footTops.push((await boxOf(heldFoot(card), "the held foot")).top);
+      }
+      expect(
+        footTops.map((top) => Math.round(top - (footTops[0] ?? 0))),
+        "the foot stands at one place at the start, the middle and the end"
+      ).toEqual(places.map(() => 0));
+      await expect
+        .poll(
+          async () => {
+            await scrollTo(page, 1);
+            return card.evaluate((frame) => {
+              const content = frame.querySelector("[data-inbox-pane-content]");
+              const foot = [...frame.querySelectorAll("[data-held-foot]")].at(-1);
+              return content === null || foot === undefined
+                ? Number.NaN
+                : content.getBoundingClientRect().bottom - foot.getBoundingClientRect().top;
+            });
+          },
+          { message: "at the end the text stands above the foot" }
+        )
+        .toBeLessThanOrEqual(1);
+    });
   }
 }
 
@@ -1511,16 +1509,19 @@ async function placeAt(page: Page, selector: string, below: number): Promise<voi
 }
 
 async function footRow(foot: Locator): Promise<{ box: number; buttons: number[] }> {
-  return foot.evaluate((held) => ({
-    box: held.querySelector("textarea")?.getBoundingClientRect().top ?? Number.NaN,
-    buttons: [
-      ...new Set(
-        [...held.querySelectorAll("button")].map((one) =>
-          Math.round(one.getBoundingClientRect().top)
-        )
-      ),
-    ].sort((a, b) => a - b),
-  }));
+  return foot.evaluate((held) => {
+    const box = held.querySelector("[data-held-foot-box]") ?? held;
+    return {
+      box: box.querySelector("textarea")?.getBoundingClientRect().top ?? Number.NaN,
+      buttons: [
+        ...new Set(
+          [...box.querySelectorAll("button")].map((one) =>
+            Math.round(one.getBoundingClientRect().top)
+          )
+        ),
+      ].sort((a, b) => a - b),
+    };
+  });
 }
 
 const INBOX_READS = /\/api\/v1\/(inbox|me\/replies)(\?|$)/;
@@ -1572,28 +1573,18 @@ async function typeInFoot(page: Page, foot: Locator): Promise<void> {
 
 for (const type of CARD_TYPES) {
   const inDocument = type === "approval" || type === "decision";
-  for (const [width, order] of [
-    [1440, "oldest"],
-    [1440, "newest"],
-    [390, "oldest"],
-    [390, "newest"],
-  ] as const) {
-    const listFirst = !inDocument && order === "newest";
-    const what = listFirst
-      ? "with the list in view shows the reply at its top and moves the older replies down by the reply's height"
-      : inDocument
-        ? "keeps the line the reader reads in the document to the pixel"
-        : "keeps the line the reader reads to the pixel";
+  for (const width of [1440, 390]) {
+    const what = inDocument
+      ? "keeps the line the reader reads in the document to the pixel"
+      : "keeps the line the reader reads to the pixel";
     // SLOW(>=2s): one card with six replies seeded, then a reply typed and sent from the foot.
-    test(`a reply sent from a ${type} at ${width} px, ${order} first, ${what}${inDocument ? "" : ", writes no scroll position"}, and says Reply sent in the foot`, async ({
+    test(`a reply sent from a ${type} at ${width} px ${what}${inDocument ? "" : ", writes no scroll position"}, and says Reply sent in the foot`, async ({
       page,
     }) => {
       await countScrollWrites(page);
       const seeded = await seedType(type);
       const card = await openType(page, width, seeded);
-      await setOrder(card, order);
       const foot = heldFoot(card);
-      const replies = "li[data-reply], [data-inbox-thread] > div > [data-inbox-reply]";
       if (inDocument) {
         await expect(
           card
@@ -1604,90 +1595,55 @@ for (const type of CARD_TYPES) {
         ).toBeVisible();
         await page.waitForLoadState("networkidle");
         await placeAt(page, "[data-ask-documents]", -300);
-      } else if (listFirst) {
-        await card.locator(replies).nth(1).waitFor();
-        await card.evaluate((frame, all) => {
-          const [newest, next] = frame.querySelectorAll(all);
-          newest?.setAttribute("data-test-newest", "");
-          next?.setAttribute("data-test-next", "");
-        }, replies);
-        await placeAt(page, "[data-test-newest]", 160);
       } else {
         await scrollTo(page, 0.5);
       }
       await twoFrames(page);
       expect(await scrollWrites(page, true), "the test's own scroll").not.toHaveLength(0);
       const row = await footRow(foot);
-      if (listFirst) {
-        const newest = card.locator("[data-test-newest]");
-        await expect(newest).toHaveCount(1);
-        const before = await boxOf(newest, "the newest reply");
-        const gap =
-          (await boxOf(card.locator("[data-test-next]"), "the next reply")).top - before.bottom;
-        await typeInFoot(page, foot);
+      const read = async () => {
         await twoFrames(page);
-        expect((await boxOf(newest, "the newest reply")).top, "while they type").toBe(before.top);
-        await sendFromFoot(page, foot, async () => {
-          expect(
-            await footRow(foot),
-            "the box and its buttons while the Inbox's read is held"
-          ).toEqual(row);
-        });
-        const sent = card.locator(replies).filter({ hasText: SENT });
-        await expect(sent, "the reply sent").toHaveCount(1);
-        await twoFrames(page);
-        const mine = await boxOf(sent, "the reply sent");
-        expect(mine.top, "the reply sent stands where the newest reply stood").toBe(before.top);
-        expect(
-          (await boxOf(newest, "the newest reply")).top - before.top,
-          "the older replies move down by the sent reply's height and the list's gap"
-        ).toBeCloseTo(mine.bottom - mine.top + gap, 1);
-      } else {
-        const read = async () => {
-          await twoFrames(page);
-          return scroller(page).evaluate(
-            (column, within) => {
-              let at = column.querySelector<HTMLElement>("[data-reader-place]");
-              if (at === null) {
-                const line = column.getBoundingClientRect().top + 120;
-                at =
-                  [...column.querySelectorAll<HTMLElement>(`${within} *`)].find(
-                    (one) =>
-                      one.childElementCount === 0 &&
-                      (one.textContent ?? "").trim().length >= 20 &&
-                      one.getBoundingClientRect().top >= line
-                  ) ?? null;
-                at?.setAttribute("data-reader-place", "");
-              }
-              return at === null
-                ? null
-                : {
-                    text: (at.textContent ?? "").trim().slice(0, 120),
-                    top: at.getBoundingClientRect().top,
-                  };
-            },
-            inDocument ? "[data-ask-documents]" : "[data-inbox-pane-content]"
-          );
-        };
-        const place = await read();
-        expect(place?.text, "a line of text under the reader").toBeTruthy();
-        await typeInFoot(page, foot);
-        expect(await read(), "the reader's line while they type").toEqual(place);
-        const box = foot.getByRole("textbox").first();
-        await box.evaluate((node) => (node as HTMLElement).blur());
-        await box.evaluate((node) => (node as HTMLElement).focus());
-        expect(await read(), "the reader's line once the box takes the focus again").toEqual(place);
-        await sendFromFoot(page, foot, async () => {
-          expect(
-            await footRow(foot),
-            "the box and its buttons while the Inbox's read is held"
-          ).toEqual(row);
-          expect(await read(), "the reader's line while the Inbox's read is held").toEqual(place);
-        });
-        expect(await read(), "the reader's line once the reply is sent and the reads land").toEqual(
-          place
+        return scroller(page).evaluate(
+          (column, within) => {
+            let at = column.querySelector<HTMLElement>("[data-reader-place]");
+            if (at === null) {
+              const line = column.getBoundingClientRect().top + 120;
+              at =
+                [...column.querySelectorAll<HTMLElement>(`${within} *`)].find(
+                  (one) =>
+                    one.childElementCount === 0 &&
+                    (one.textContent ?? "").trim().length >= 20 &&
+                    one.getBoundingClientRect().top >= line
+                ) ?? null;
+              at?.setAttribute("data-reader-place", "");
+            }
+            return at === null
+              ? null
+              : {
+                  text: (at.textContent ?? "").trim().slice(0, 120),
+                  top: at.getBoundingClientRect().top,
+                };
+          },
+          inDocument ? "[data-ask-documents]" : "[data-inbox-pane-content]"
         );
-      }
+      };
+      const place = await read();
+      expect(place?.text, "a line of text under the reader").toBeTruthy();
+      await typeInFoot(page, foot);
+      expect(await read(), "the reader's line while they type").toEqual(place);
+      const box = foot.getByRole("textbox").first();
+      await box.evaluate((node) => (node as HTMLElement).blur());
+      await box.evaluate((node) => (node as HTMLElement).focus());
+      expect(await read(), "the reader's line once the box takes the focus again").toEqual(place);
+      await sendFromFoot(page, foot, async () => {
+        expect(await footRow(foot), "the box and its buttons while the Inbox's read is held").toEqual(
+          row
+        );
+        expect(await read(), "the reader's line while the Inbox's read is held").toEqual(place);
+      });
+      expect(await read(), "the reader's line once the reply is sent and the reads land").toEqual(
+        place
+      );
       expect(await footRow(foot), "the box and its buttons stay where they were").toEqual(row);
       if (!inDocument) {
         expect(await scrollWrites(page), "scroll positions the app wrote").toEqual([]);

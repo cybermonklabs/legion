@@ -83,7 +83,8 @@ import { EarlierReplies } from "../threads/EarlierReplies";
 import { quoteInto } from "../threads/quote-reply";
 import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
-import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
+import { FootConversation } from "../threads/FootConversation";
+import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard, type AskCardHead } from "./AskCard";
@@ -302,15 +303,17 @@ function ThreadTurns({
   const held = usePaneHoldsFoot() && (framed || columnThread);
   const [order, setOrder] = useThreadOrder();
   const firstUnread = useRef<HTMLDivElement>(null);
-  const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
+  // In the pane's foot the newest reply is last, next to the box, for every reader.
+  const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
-    order,
+    order: held ? "oldest" : order,
     replies,
     unread,
   });
   const openedIn = useRef({ order, threadId });
   if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
-  const openAt = openAtFirstUnread && openedIn.current.order === "oldest" ? threadId : undefined;
+  const openAt =
+    openAtFirstUnread && !held && openedIn.current.order === "oldest" ? threadId : undefined;
   useEffect(() => {
     if (openAt === undefined) return;
     const unreadFrom = firstUnread.current;
@@ -340,19 +343,49 @@ function ThreadTurns({
   const fold = (
     <ThreadEarlierReplies folded={folded} key={`earlier-replies:${threadId}`} turnView={turnView} />
   );
-  const inFlow = held ? null : composer;
+  if (held) {
+    const newest = replies.at(-1);
+    return (
+      <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
+        {root === undefined ? null : turnView(root)}
+        <HeldFoot
+          conversation={
+            newest === undefined ? null : (
+              <FootConversation
+                count={replies.length}
+                key={threadId}
+                newest={{
+                  author: newest.author,
+                  body: newest.body,
+                  created_at: newest.created_at,
+                  id: newest.id,
+                  tree: newest.tree,
+                }}
+                unread={unread.has(newest.id)}
+              >
+                {fold}
+                {shown.length === 0 ? null : <div className="space-y-4">{shown.map(turnView)}</div>}
+              </FootConversation>
+            )
+          }
+          held
+        >
+          {composer}
+        </HeldFoot>
+      </div>
+    );
+  }
   return (
     <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
       {framed ? (
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
       ) : null}
       {root === undefined ? null : turnView(root)}
-      {composerFirst ? inFlow : fold}
+      {composerFirst ? composer : fold}
       {shown.length === 0 ? null : (
         <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
       )}
-      {composerFirst ? fold : inFlow}
-      {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
+      {composerFirst ? fold : composer}
     </div>
   );
 }

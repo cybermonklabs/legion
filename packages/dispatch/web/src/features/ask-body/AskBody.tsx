@@ -1018,15 +1018,17 @@ export function AskBody({
       )}
     </form>
   );
+  // In the pane the item's conversation stands in the foot, above the box (`HeldFoot`).
+  const footThread = framed && holdsFoot ? thread : undefined;
   const heldForm = framed ? (
-    <HeldFoot held={holdsFoot} key="answer">
+    <HeldFoot conversation={footThread} held={holdsFoot} key="answer">
       {answerForm}
     </HeldFoot>
   ) : (
     answerForm
   );
   const threadBlock =
-    thread === undefined ? null : (
+    thread === undefined || footThread !== undefined ? null : (
       <div
         className="mt-3 [&:not(:has(:not(:empty)))]:hidden"
         data-ask-answer-thread=""

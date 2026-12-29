@@ -55,8 +55,9 @@ import {
   useQuoteIntake,
   useQuotePlacement,
 } from "../threads/quote-reply";
+import { FootConversation } from "../threads/FootConversation";
 import { RepliesHead } from "../threads/RepliesHead";
-import { useSteadyThreadLayout } from "../threads/thread-layout";
+import { threadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -524,11 +525,13 @@ export function AskThread({
 }: AskThreadProps): ReactNode {
   const [, setOrder] = useThreadOrder();
   const held = usePaneHoldsFoot() && framed;
+  const inFoot = useInHeldFoot();
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
-  const { composerFirst, folded, shown } = useSteadyThreadLayout(held, ask.id, {
+  // In the pane's foot the newest reply is last, next to the box, for every reader.
+  const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
-    order,
+    order: held ? "oldest" : order,
     replies,
     unread,
   });
@@ -586,8 +589,46 @@ export function AskThread({
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
   );
-  const bare = replies.length === 0 && (held || composer === null);
-  const inFlow = held ? null : composer;
+
+  if (held) {
+    const conversation = (
+      <section
+        aria-label="Replies"
+        data-ask-thread=""
+        data-testid={`thread-${ask.id}`}
+        ref={quote?.ref}
+      >
+        {newestReply === undefined ? null : (
+          <FootConversation
+            count={replies.length}
+            key={ask.id}
+            newest={{
+              author: newestReply.author,
+              body: newestReply.body,
+              created_at: newestReply.created_at,
+              id: newestReply.id,
+              tree: newestReply.body_tree,
+            }}
+            unread={unread?.has(newestReply.id) === true}
+          >
+            {fold}
+            {replyList}
+          </FootConversation>
+        )}
+        {inFoot ? composer : null}
+      </section>
+    );
+    // An open ask's foot is its answer form's (`AskBody`), which draws this conversation above
+    // its box; a settled ask's foot is its reply composer's.
+    return inFoot ? (
+      conversation
+    ) : (
+      <HeldFoot conversation={conversation} held>
+        {composer}
+      </HeldFoot>
+    );
+  }
+  const bare = replies.length === 0 && composer === null;
 
   return (
     <section
@@ -604,10 +645,9 @@ export function AskThread({
       {framed ? (
         <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
       ) : null}
-      {composerFirst ? inFlow : fold}
+      {composerFirst ? composer : fold}
       {replyList}
-      {composerFirst ? fold : inFlow}
-      {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
+      {composerFirst ? fold : composer}
     </section>
   );
 }

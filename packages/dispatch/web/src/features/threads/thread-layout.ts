@@ -1,5 +1,4 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { useState } from "react";
 import type { MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ThreadOrder } from "./thread-order";
@@ -54,21 +53,6 @@ export function threadLayout<Reply extends { readonly id: string }>({
     folded: newestFirst ? [...folded].reverse() : folded,
     shown: newestFirst ? [...shown].reverse() : shown,
   };
-}
-
-export function useSteadyThreadLayout<Reply extends { readonly id: string }>(
-  steady: boolean,
-  threadId: string,
-  options: ThreadLayoutOptions<Reply>
-): ThreadLayout<Reply> {
-  const [kept, setKept] = useState<{ readonly from: string; readonly threadId: string } | null>(
-    null
-  );
-  const keepFrom = steady && kept?.threadId === threadId ? kept.from : undefined;
-  const layout = threadLayout({ ...options, keepFrom });
-  const from = options.replies[layout.folded.length]?.id;
-  if (steady && from !== undefined && kept?.threadId !== threadId) setKept({ from, threadId });
-  return layout;
 }
 
 const NOTHING_UNREAD: ReadonlySet<string> = new Set();

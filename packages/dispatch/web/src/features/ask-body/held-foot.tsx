@@ -32,7 +32,18 @@ export function ReplySent({ className }: { className: string }): ReactNode {
   );
 }
 
-export function HeldFoot({ children, held }: { children: ReactNode; held: boolean }): ReactNode {
+/** The part of a framed item that stands under its scroller in the Inbox's pane: the item's
+ *  conversation (`conversation`, edge to edge, newest reply last) and under it the box and its
+ *  buttons (`children`). Outside the pane, or with `held` false, both stand in place. */
+export function HeldFoot({
+  children,
+  conversation,
+  held,
+}: {
+  children: ReactNode;
+  conversation?: ReactNode;
+  held: boolean;
+}): ReactNode {
   const slot = useContext(HeldFootSlot);
   const holds = held && slot !== null;
   const [foot, setFoot] = useState<HTMLDivElement | null>(null);
@@ -41,17 +52,26 @@ export function HeldFoot({ children, held }: { children: ReactNode; held: boolea
   if (!holds) {
     return (
       <div>
-        <InHeldFoot value={false}>{children}</InHeldFoot>
+        <InHeldFoot value={false}>
+          {conversation}
+          {children}
+        </InHeldFoot>
       </div>
     );
   }
   const footBox = (
-    <div
-      className="border-page-hair border-t bg-page-pane px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)]"
-      data-held-foot=""
-      ref={setFoot}
-    >
-      <InHeldFoot value={true}>{children}</InHeldFoot>
+    <div className="border-page-hair border-t bg-page-pane" data-held-foot="" ref={setFoot}>
+      <InHeldFoot value={true}>
+        {conversation}
+        {children === null || children === undefined ? null : (
+          <div
+            className="px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)]"
+            data-held-foot-box=""
+          >
+            {children}
+          </div>
+        )}
+      </InHeldFoot>
     </div>
   );
   return createPortal(footBox, slot);
