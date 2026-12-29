@@ -1,0 +1,176 @@
+name: Tester schedules
+run-name: 'Tester schedules of INFRA-8612 · 31596cb761d0b800e05563645f71286530e9ec72'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-tester-c-b409-probe-pause-fixed'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  relay:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'file-takeover-person-file', ref: '31596cb761d0b800e05563645f71286530e9ec72', host: pi, base: 'e513b78e3ce5e4e8634d380a7c1c4c6afdd88197', version: '', extra: 'HOST_RECORDS_PI_STORAGE=file', cases: 'upgrade/agent-person-key-second-takeover-file', bridge: '' }
+          - { name: 'sql-takeover-person-sql', ref: '31596cb761d0b800e05563645f71286530e9ec72', host: pi, base: 'e513b78e3ce5e4e8634d380a7c1c4c6afdd88197', version: '', extra: 'HOST_RECORDS_PI_STORAGE=sql', cases: 'upgrade/agent-person-key-second-takeover-sql', bridge: '' }
+    env:
+      BASE: ${{ matrix.base }}
+      VERSION: ${{ matrix.version }}
+      EXTRA: ${{ matrix.extra }}
+      CASES: ${{ matrix.cases }}
+      HOST_KIND: ${{ matrix.host }}
+      TESTED_REF: ${{ matrix.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Install missing prerequisites
+        run: |
+          packages=()
+          command -v tmux >/dev/null 2>&1 || packages+=(tmux)
+          command -v socat >/dev/null 2>&1 || packages+=(socat)
+          command -v psql >/dev/null 2>&1 || packages+=(postgresql-client)
+          if [ "${#packages[@]}" -ne 0 ]; then
+            sudo apt-get update >/dev/null
+            sudo apt-get install -y --no-install-recommends "${packages[@]}" >/dev/null
+          fi
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - run: bun install --frozen-lockfile --ignore-scripts >/dev/null
+      - run: bun packages/contracts/scripts/gen-api.ts >/dev/null
+      - name: Qualify this exact driver before any host starts
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          root=$PWD
+          out=$RUNNER_TEMP/resume-driver-qualification
+          mkdir -p "$out"
+          : "${HOST_KIND:?}" "${CASES:?}"
+          for e in ${EXTRA:-}; do export "${e?}"; done
+          bun build --target=bun --packages=external --outdir="$out/bundle" scripts/e2e/host-records-relay.ts > "$out/bundle.log" 2>&1 || { cat "$out/bundle.log"; exit 1; }
+          printf '%s|%s|%s|%s|%s|%s|\n' this-job "$HOST_KIND" "${BASE:-}" "${VERSION:-}" "${EXTRA:-}" "$CASES" > "$out/matrix.txt"
+          bun scripts/e2e/lib/host-records-validate-selections.ts "$out/matrix.txt" > "$out/selections.log" 2>&1 || { cat "$out/selections.log"; exit 1; }
+          read -ra wanted <<< "$CASES"
+          grep -qE "^${#wanted[@]} schedules selected " "$out/selections.log" || { cat "$out/selections.log"; echo "Expected ${#wanted[@]} selected schedules"; exit 1; }
+          entries=(e2e/host-records-relay.ts)
+          for extra in agent pi-agent codex-hub row-freeze pi-older-build codex-container-stage codex-container-orchestrator codex-container-cuts pi-old-pod-stage pi-old-pod-controller pi-child-save-hold; do
+            [ ! -f "scripts/e2e/lib/host-records-$extra.ts" ] || entries+=("e2e/lib/host-records-$extra.ts")
+          done
+          rc=0
+          (cd scripts && node --max-old-space-size=2048 ../node_modules/typescript/bin/tsc --noEmit --skipLibCheck --strict --exactOptionalPropertyTypes false --target esnext --module preserve --moduleResolution bundler --types bun --allowImportingTsExtensions "${entries[@]}") > "$out/types.log" 2>&1 || rc=$?
+          [ "$rc" -eq 0 ] || { cat "$out/types.log"; exit 1; }
+          python3 - "$out/types.log" <<'PY'
+          from pathlib import Path
+          import sys
+          rows = [line for line in Path(sys.argv[1]).read_text().splitlines() if line.startswith(('e2e/lib/host-records', 'e2e/host-records'))]
+          if rows:
+              print('\n'.join(rows))
+              raise SystemExit('Driver has type diagnostics')
+          print('driver types: no diagnostics')
+          PY
+          control=$(mktemp "$root/scripts/e2e/lib/host-records-driver-type-control.XXXXXX.ts")
+          printf '%s\n' 'export const wrong: number = "not a number";' > "$control"
+          control_rc=0
+          (cd scripts && node --max-old-space-size=256 ../node_modules/typescript/bin/tsc --noEmit --skipLibCheck --target esnext --module preserve --moduleResolution bundler --types bun "e2e/lib/${control##*/}") > "$out/type-control.log" 2>&1 || control_rc=$?
+          rm -f "$control"
+          [ "$control_rc" -eq 2 ] || { cat "$out/type-control.log"; exit 1; }
+          grep -q 'host-records-driver-type-control.*TS2322' "$out/type-control.log" || { cat "$out/type-control.log"; exit 1; }
+          echo 'type negative control: expected incompatible assignment rejected'
+          [ -z "$(git status --porcelain -- scripts packages)" ] || { git status --porcelain -- scripts packages; echo 'Qualification changed the tested tree'; exit 1; }
+          python3 - "$out" "${#wanted[@]}" "${entries[@]}" <<'PY'
+          import hashlib, json, subprocess, sys
+          from pathlib import Path
+          out, selectors, entries = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
+          paths = ['scripts/e2e/host-records-relay.ts', *sorted(map(str, Path('scripts/e2e/lib').glob('host-records*')))]
+          hooks = Path('packages/claude-envoy/codex/hooks/hooks.json')
+          if hooks.is_file():
+              paths.append(str(hooks))
+          (out / 'qualification.json').write_text(json.dumps({
+              'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+              'bundle': 'pass', 'selectors': selectors, 'typeEntries': entries, 'driverTypeDiagnostics': 0,
+              'typeNegativeControl': 'TS2322',
+              'sources': {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths if Path(p).is_file()},
+          }, indent=2) + '\n')
+          PY
+          cat "$out/selections.log"
+      - name: Build the named listener beside the current programs
+        if: matrix.bridge != ''
+        run: |
+          b=$RUNNER_TEMP/bins; mkdir -p "$b"
+          go -C packages/envoy build -o "$b/natsd" ./internal/testnats/cmd/natsd
+          go -C packages/envoy build -o "$b/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+          go -C packages/envoy build -o "$b/calloutd" ./internal/testnats/cmd/calloutd
+          go -C packages/envoy build -tags testhooks -o "$b/envoy-dispatch" ./cmd/dispatch
+          go -C packages/envoy build -o "$b/dev-oidc-issuer" ./cmd/dev-oidc-issuer
+          git fetch -q --filter=blob:none origin '${{ matrix.bridge }}'
+          git worktree add --detach "$RUNNER_TEMP/bridge" '${{ matrix.bridge }}'
+          test "$(git -C "$RUNNER_TEMP/bridge" rev-parse HEAD)" = '${{ matrix.bridge }}'
+          go -C "$RUNNER_TEMP/bridge/packages/envoy" build -ldflags '-X main.presenceIntervalBuild=2s' -o "$b/envoy-listener" ./cmd/listener
+          go -C "$RUNNER_TEMP/bridge/packages/daemon" build -o "$b/legion" ./cmd/legion
+          sha256sum "$b"/*
+      - name: Drive the packed hosts
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_REF"
+          docker run -d --name tester-pg --cpus 2 --memory 2g --shm-size 1g -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=host-records-private \
+            ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 postgres -c max_connections=400 >/dev/null
+          for _ in $(seq 180); do docker exec tester-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 0.5; done
+          port=$(docker port tester-pg 5432/tcp)
+          export LEGION_TEST_PG_DSN="postgres://postgres:host-records-private@127.0.0.1:${port##*:}/postgres?sslmode=disable"
+          for e in $EXTRA; do export "$e"; done
+          out=$RUNNER_TEMP/tester status=0
+          mkdir -p "$out" "$RUNNER_TEMP/bins"
+          for c in $CASES; do
+            d=$RUNNER_TEMP/evidence/${c//\//-} base=
+            mkdir -p "$RUNNER_TEMP/evidence"
+            base=$BASE
+            HOST_RECORDS_PREBUILT_DIR=$([ -x "$RUNNER_TEMP/bins/legion" ] && echo "$RUNNER_TEMP/bins") \
+              bash scripts/e2e/host-records-relay.sh --host "$HOST_KIND" ${VERSION:+--claude-version "$VERSION"} --case "${c%%/*}" --schedule "${c#*/}" ${base:+--base "$base"} --evidence-dir "$d" > "$out/${c//\//-}.log" 2>&1 || status=1
+            [ -x "$RUNNER_TEMP/bins/legion" ] || cp "$d"/stack/bin/* "$RUNNER_TEMP/bins/" 2>/dev/null || true
+            grep -E '^(PASS|FAIL|REFUSED|LIST) ' "$out/${c//\//-}.log" | cut -c1-3000 || tail -n 40 "$out/${c//\//-}.log"
+            if [ "$HOST_KIND" = pi ] && [ -f "$d/stack/pi/pi-rig.json" ]; then
+              mkdir -p "$d/packed-digests"
+              cp "$d/stack/pi/pi-rig.json" "$d/stack/pi/omp-version.txt" "$d/stack/pi/head/plugin.sha256" "$d/stack/binaries.sha256" "$d/packed-digests/" || status=1
+              sha256sum "$d/stack/pi/head/plugin/dist/envoy.js" "$d/stack/pi/omp/bin/omp" > "$d/packed-digests/loaded.sha256" || status=1
+            fi
+            rm -rf -- "$d/stack"
+          done
+          cp -r "$RUNNER_TEMP/evidence" "$out/evidence" || true
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tester-${{ matrix.name }}
+          path: ${{ runner.temp }}/tester/
+          include-hidden-files: true
+          retention-days: 7
+
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: qualification-${{ matrix.name }}
+          path: ${{ runner.temp }}/resume-driver-qualification/
+          retention-days: 7
