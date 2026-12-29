@@ -1,6 +1,7 @@
 import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
+import { nextFrames } from "./frames";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { sqlLiteral } from "./seed";
@@ -281,6 +282,7 @@ async function threadsHoldTheLargestIssue(
     while ((await more.count()) > 0) {
       const drawn = await list(page).locator("[data-inbox-row]").count();
       await more.scrollIntoViewIfNeeded();
+      await nextFrames(page);
       const before = await oldestTop(page);
       const oldest = list(page)
         .locator("[data-inbox-row]")
@@ -302,6 +304,9 @@ async function threadsHoldTheLargestIssue(
     await page.keyboard.press("End");
     await expect.poll(async () => (await fromEnds(page)).end).toBe(0);
     const end = (await fromEnds(page)).end;
+    const full = await list(page)
+      .locator("[data-inbox-row]:not([data-issue-threads-held])")
+      .count();
     const heldFrames = await page.evaluate(() => window.__threadsHeldFrames ?? -1);
     const movedFrames = await page.evaluate(() => window.__threadsMovedFrames ?? -1);
     const pages = await watch.pages();
@@ -321,9 +326,6 @@ async function threadsHoldTheLargestIssue(
       .toBeGreaterThanOrEqual(largest.replies);
     const opened = Date.now() - openedAt;
     const tasks = await longTasks(page, pressedAt);
-    const full = await list(page)
-      .locator("[data-inbox-row]:not([data-issue-threads-held])")
-      .count();
 
     const longest = tasks.reduce((most, task) => Math.max(most, task.duration), 0);
     const firstPages = Object.fromEntries(

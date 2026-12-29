@@ -27,6 +27,7 @@ import {
   rowControls,
   shutDisplayMenu,
 } from "./filters";
+import { nextFrames } from "./frames";
 import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -470,6 +471,7 @@ test("on a phone Back returns to the list's place and to the row that was opened
     const more = list(page).getByRole("button", { name: "Show more threads" });
     await expect(more).toBeVisible();
     await more.scrollIntoViewIfNeeded();
+    await nextFrames(page);
     const lastRow = ids[2] ?? "";
     const lastTop = await rowTop(page, lastRow);
     const nextPage = (url: URL) =>
