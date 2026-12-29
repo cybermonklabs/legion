@@ -101,7 +101,7 @@ func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
 // TestCollectionsSkipsALogLineInsideATraceLine cuts a collection's trace line, as the runtime
 // wrote it under GODEBUG=gctrace=1, with a captured line of the server in each form its log
 // takes, which landed between the runtime's writes of it: collections reads that collection, and
-// the whole one after it, each with its live heap.
+// the whole one after it, each with its live heap, and none in a request line that quotes a trace.
 func TestCollectionsSkipsALogLineInsideATraceLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -131,6 +131,17 @@ func TestCollectionsSkipsALogLineInsideATraceLine(t *testing.T) {
 			want := []collection{{number: 52, live: 9 << 20}, {number: 53, live: 8 << 20}}
 			if err != nil || !slices.Equal(got, want) {
 				t.Errorf("collections of a trace line cut by a log line = %+v, %v; want %+v\n%s", got, err, want, output)
+			}
+		})
+	}
+	for _, row := range []struct{ form, line string }{
+		{"slog's text", `time=2026-12-04T09:00:00.000Z level=INFO msg="dispatch: request" user_agent="gc 99 @1s 10->12->3 MB, 4 MB goal"`},
+		{"logging.NewCloudHandler's JSON", `{"time":"2026-12-04T09:00:00Z","severity":"INFO","message":"dispatch: request","user_agent":"gc 99 @1s 10->12->3 MB, 4 MB goal"}`},
+	} {
+		t.Run("a trace quoted in a request line in "+row.form, func(t *testing.T) {
+			t.Parallel()
+			if got, err := collections(row.line + "\n"); err != nil || len(got) != 0 {
+				t.Errorf("collections of a request line whose user agent quotes a trace = %+v, %v; want none", got, err)
 			}
 		})
 	}
