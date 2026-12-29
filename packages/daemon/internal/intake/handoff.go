@@ -140,7 +140,7 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 	}
 	logical := handoffConsumerName(token)
 	remade := &remadeFailures{}
-	stream, names, err := openConsumerNaming(ctx, js, pool, spec, remade, logical)
+	names, err := openConsumerNaming(ctx, js, pool, spec, remade, logical)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +154,7 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 		names.close()
 		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)
 	}
-	run := consumerRun{spec: spec, pool: pool, maxAge: stream.CachedInfo().Config.MaxAge, names: &issueNames{}, remade: remade}
+	run := consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: remade}
 	return &Handoffs{token: token, names: names, consumer: consumer, run: run}, nil
 }
 

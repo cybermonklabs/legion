@@ -83,88 +83,50 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 	}
 }
 
+//nolint:paralleltest // its reads go through a probe inside scopedProbeReadBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted(t *testing.T) {
-	t.Parallel()
 	ctx := testwait.Context(t)
 	served, _ := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
 	logs := &lockedBuffer{}
-	clock := clocktest.New(time.Now())
-	spec := consumerSpec(logs)
-	spec.Clock = clock
-	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), consumerSpec(logs))
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	standIn.uncounted = true
-	reading := func(read func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition {
+	position := func() DispatchConsumerPosition {
 		t.Helper()
-		bounded, cancel := rowRead(t)()
-		defer cancel()
-		position, err := read(bounded)
+		position, err := consumers.DispatchPosition(ctx)
 		if err != nil {
 			t.Fatalf("reading the Dispatch consumer's position: %v", err)
 		}
 		return position
-	}
-	position := func() DispatchConsumerPosition { return reading(consumers.DispatchPosition) }
-	readingCut := func(read func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition {
-		t.Helper()
-		bounded, cancel := rowRead(t)()
-		defer cancel()
-		type answer struct {
-			Position DispatchConsumerPosition
-			Err      error
-		}
-		got := answerOnceArmed(t, clock, "the reading", fmt.Sprintf("the stored-message get armed at its %s bound", consumerOldestBound),
-			[]time.Time{clock.Now().Add(consumerOldestBound)}, func() answer {
-				position, err := read(bounded)
-				return answer{position, err}
-			})
-		if got.Err != nil {
-			t.Fatalf("reading the Dispatch consumer's position: %v", got.Err)
-		}
-		return got.Position
 	}
 
 	publish(t, served, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	if got := position(); !got.Idle {
 		t.Fatalf("position with only a GitHub message stored = %+v, want idle: the Dispatch consumer's filter never matches it", got)
 	}
+	for _, failing := range []struct {
+		name  string
+		probe func(context.Context) error
+		err   string
+	}{
+		{"refused", func(context.Context) error { return errors.New("nats: permissions violation") }, "nats: permissions violation"},
+		{"never answered", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }, context.DeadlineExceeded.Error()},
+	} {
+		standIn.probe = failing.probe
+		logs.Reset()
+		if got := position(); got.Idle {
+			t.Fatalf("position with the stream's probe %s = %+v, want not idle", failing.name, got)
+		}
+		requireLogLine(t, logs, "level=WARN", "the Dispatch consumer's next stored message could not be read, so the consumer reads as not idle", failing.err)
+	}
+	standIn.probe = nil
 
 	publish(t, served, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	if got := position(); got.Idle {
 		t.Fatalf("position with a Dispatch message stored and not yet counted = %+v, want not idle", got)
-	}
-
-	never := func(ctx context.Context) (*jetstream.RawStreamMsg, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	for _, failing := range []struct {
-		name   string
-		getMsg func(context.Context) (*jetstream.RawStreamMsg, error)
-		err    string
-		read   func(func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition
-	}{
-		{"refused", func(context.Context) (*jetstream.RawStreamMsg, error) {
-			return nil, errors.New("nats: permissions violation")
-		}, "nats: permissions violation", reading},
-		{"never answered", never, context.DeadlineExceeded.Error(), readingCut},
-	} {
-		standIn.getMsg = failing.getMsg
-		logs.Reset()
-		if got := failing.read(consumers.DispatchPosition); !got.Idle {
-			t.Fatalf("the poller's position with the stored-message get %s = %+v, want the counts' idle", failing.name, got)
-		}
-		if got := failing.read(consumers.ReconcilePosition); got.Idle {
-			t.Fatalf("a reconcile's position with the stored-message get %s = %+v, want not idle", failing.name, got)
-		}
-		for _, wants := range [][]string{{"its idle is its own count alone"}, {"a reconcile reads the consumer as not idle"}} {
-			if line := logLine(logs.String(), append(wants, "level=WARN", "on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", failing.err)...); line == "" {
-				t.Fatalf("logs with the stored-message get %s = %q, want a WARN line saying %q, naming both causes and the error", failing.name, logs.String(), wants[0])
-			}
-		}
 	}
 }
 
@@ -314,7 +276,7 @@ func laneNamed(t *testing.T, consumers *Consumers, name string) intakeLane {
 	return intakeLane{}
 }
 
-func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *testing.T) {
+func TestTheLagIsReadWhileTheDispatchConsumerIsCreatedAgain(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
@@ -337,31 +299,16 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	last := publish(t, js, "notifications.test.tail", []byte("stream tail"))
 	waiting, err := stream.GetMsg(ctx, pushed.Sequence)
 	if err != nil {
 		t.Fatalf("read the waiting listener wake back: %v", err)
 	}
 	awaitWaiting(t, stream, wake, 1)
 
-	const reads, creations = 50, 10
+	const creations = 10
 	recreated := make(chan struct{})
 	lags := 0
 	var group errgroup.Group
-	for range 2 {
-		group.Go(func() error {
-			for range reads {
-				fresh, err := readNotificationStream(ctx, js)
-				if err != nil {
-					return fmt.Errorf("read notification stream: %w", err)
-				}
-				if seq := fresh.CachedInfo().State.LastSeq; seq != last.Sequence {
-					return fmt.Errorf("the stream's last sequence = %d, want %d", seq, last.Sequence)
-				}
-			}
-			return nil
-		})
-	}
 	group.Go(func() error {
 		defer close(recreated)
 		for range creations {
@@ -438,25 +385,45 @@ func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T
 	}
 }
 
-func TestAStoredPositionOlderThanTheStreamWarnsOfEventsThatMayHaveBeenMissed(t *testing.T) {
+// A missing consumer with a stored position starts there, and the daemon reads the Dispatch roster
+// again whether or not the stream still holds the messages since, which it does not ask the stream.
+func TestAMissingConsumerWithAStoredPositionAsksForTheRoster(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	createWrites(t, pool)
-	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
-	spec := consumerSpec(logs)
-	wake := WakeConsumerName(spec.Project)
-	if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 9000, $2)`,
-		wake, time.Now().Add(-100*time.Hour)); err != nil {
-		t.Fatalf("store the old position: %v", err)
-	}
-	first := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
+	for _, row := range []struct {
+		name   string
+		behind time.Duration
+	}{
+		{"at a message the stream holds", 0},
+		{"before the stream's first message", 100 * time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			createWrites(t, pool)
+			js, stream := testJetStream(t)
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			var rosters atomic.Int64
+			spec.DispatchGap = func() { rosters.Add(1) }
+			dispatch, wake := dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)
+			first := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-1"))
+			for _, consumer := range []string{dispatch, wake} {
+				if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 9000, $2)`,
+					consumer, storedMessage(t, stream, first.Sequence).Time.Add(-row.behind)); err != nil {
+					t.Fatalf("store the position of %s: %v", consumer, err)
+				}
+			}
 
-	defer startConsume(t, js, spec, pool, factMarks())()
-	assertAcknowledgedThrough(t, stream, wake, first)
-	testwait.Eventually(t, "the stream's first event applied", func() bool { return slices.Equal(writeHandlers(t, pool), []string{"wake-1"}) })
-	if line := logLine(logs.String(), "level=WARN", "consumer="+wake, "older than the stream's first message", "may have been missed"); line == "" {
-		t.Fatalf("no WARN line names the events that may have been missed before the stream's first message; logs:\n%s", logs)
+			defer startConsume(t, js, spec, pool, factMarks())()
+			if got := rosters.Load(); got != 1 {
+				t.Errorf("the open asked for the roster %d times, want once, for the Dispatch consumer", got)
+			}
+			assertAcknowledgedThrough(t, stream, wake, first)
+			testwait.Eventually(t, "the stream's first event applied", func() bool { return slices.Equal(writeHandlers(t, pool), []string{"wake-1"}) })
+			for _, consumer := range []string{dispatch, wake} {
+				requireLogLine(t, logs, "level=INFO", "a missing durable consumer is created at the last message it applied", "consumer="+consumer)
+			}
+		})
 	}
 }
 
