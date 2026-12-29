@@ -430,10 +430,11 @@ func (g *rulesGitHub) serveSuites(w http.ResponseWriter, r *http.Request, repo, 
 		id := fmt.Sprint(listed["id"])
 		suite, held := byID[id]
 		if !held {
-			suite = map[string]any{"id": listed["id"], "head_sha": head, "status": "completed", "conclusion": "success", "app": run["app"]}
+			suite = map[string]any{"id": listed["id"], "head_sha": head, "status": "completed", "conclusion": "success", "app": run["app"], "latest_check_runs_count": 0}
 			byID[id] = suite
 			suites = append(suites, suite)
 		}
+		suite["latest_check_runs_count"] = suite["latest_check_runs_count"].(int) + 1
 		switch {
 		case run["status"] != "completed":
 			suite["status"], suite["conclusion"] = "in_progress", nil

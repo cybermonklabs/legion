@@ -66,6 +66,7 @@ var v87NoWayBackAdded = []string{
 	`["column", "public.project_releases_id_seq", "is_called", "boolean", true, "", "", null, null]`,
 	`["column", "public.project_releases_id_seq", "last_value", "bigint", true, "", "", null, null]`,
 	`["column", "public.project_releases_id_seq", "log_cnt", "bigint", true, "", "", null, null]`,
+	`["column", "public.pull_requests", "check_run_report", "jsonb", false, "", "", null, null]`,
 	`["column", "public.pull_requests", "direct_review", "jsonb", false, "", "", null, null]`,
 	`["column", "public.pull_requests", "dismissed_review_ids", "bigint[]", true, "", "", null, "'{}'::bigint[]"]`,
 	`["column", "public.pull_requests", "review_applied", "bigint", true, "", "", null, "0"]`,

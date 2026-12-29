@@ -208,7 +208,7 @@ func (h head) check(name string, runID uint64, status, conclusion, observedAt st
 func (h head) suite(id, status, conclusion, observedAt string) contracts.CIObservation {
 	return contracts.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		SuiteID: id, AppID: "15368", Status: status, Conclusion: conclusion, ObservedAt: observedAt,
+		SuiteID: id, AppID: "15368", Status: status, Conclusion: conclusion, ObservedAt: observedAt, SuiteNoRuns: status == "completed",
 	}
 }
 

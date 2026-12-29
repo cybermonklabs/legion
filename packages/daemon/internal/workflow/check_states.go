@@ -123,7 +123,7 @@ func (e *Engine) markCheckFailureDelivery(ctx context.Context, tx pgx.Tx, key st
 }
 
 func deliveredCheckFailures(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (map[string]map[int64]bool, error) {
-	if len(pr.Failing) == 0 || pr.CheckedHead != pr.HeadSHA {
+	if len(pr.Failing) == 0 || pr.CheckedHead != pr.HeadSHA || pr.CurrentReport() != nil {
 		return nil, nil
 	}
 	prefix := checkFailureHead(pr)
