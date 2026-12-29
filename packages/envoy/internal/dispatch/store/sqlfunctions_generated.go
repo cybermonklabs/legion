@@ -120,6 +120,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"issue_folds_truncate":                                 {},
 	"issue_folds_write":                                    {},
 	"issue_resolved_recompute":                             {},
+	"issues_issue_list_times":                              {},
 	"issues_issue_resolved":                                {},
 	"issues_never_appended_truncate":                       {},
 	"issues_never_appended_write":                          {},
