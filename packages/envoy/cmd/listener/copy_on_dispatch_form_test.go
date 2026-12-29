@@ -121,26 +121,25 @@ func TestADrainGoesPastAForwardThatDispatchStoredOnItsForm(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
 	const holder, role = "ses_form_drained", "form-drained"
+	rig.gone(holder)
+	rig.claim(rig.mux, holder, role)
+	rig.idle(rig.cfg(), role)
 	first, second := rig.dispatchKeeps(role, "Dispatch forwarded this one itself"), rig.dispatchKeeps(role, "this one waits behind it")
 	rig.dispatchForwards(holder, first)
-	standIn := rig.relayed(holder, answerDone)
 
-	rig.claim(rig.mux, holder, role)
+	startHandover(rig.cfg(), role, runKeptRoleDrain)
 	rig.idle(rig.cfg(), role)
 
 	if got := rig.events(contracts.LegacyAgentSubject(holder)); !slices.Equal(got, []string{second.EventID}) {
 		t.Errorf("after the drain the holder's agent subject holds %q, want the second message alone, %s", got, second.EventID)
 	}
-	heardOnce(t, standIn, holder, first.PayloadSummary, first.EventID)
-	heardOnce(t, standIn, holder, second.PayloadSummary, second.EventID)
-
 	rig.clock.advance(2 * time.Hour)
 	rig.sweep(rig.cfg(), role)
 	if notices := rig.events(bus.KeptExpiredSubject(role)); len(notices) != 0 {
-		t.Errorf("after the keep time Dispatch reads that %d messages expired, want none: the holder has both", len(notices))
+		t.Errorf("after the keep time Dispatch reads that %d messages expired, want none: the stream holds both for the holder", len(notices))
 	}
 	if letters := rig.events(contracts.LegacyAgentSubject(crashSender)); len(letters) != 0 {
-		t.Errorf("the sender has %d letters, want none: the holder has both messages", len(letters))
+		t.Errorf("the sender has %d letters, want none: the stream holds both messages for the holder", len(letters))
 	}
 }
 
