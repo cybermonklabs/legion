@@ -95,8 +95,9 @@ do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --
 do_lanes() { local k; twice $CAND $CPORT || return 1; for k in 2 4; do lane $k $T-$CAND-at$k ${PASSES:-3} $CAND=$(ports $CPORT); done; down; }
 do_slow() { decided $CAND $CPORT $T-$CAND-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }
-do_five() { decide5 $CAND $CPORT $T-$CAND; }
-decide5() { twice $1 $2 || return 1; lane 5 $3-at5 3 $1=$(ports $2); judge $1 $3-at5 5:$O/$3-at5.jsonl; q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$T-five-records.tsv; down; true; }
+do_five() { local miss=0; decide5 rank 18203 $T-rank || return 1; [ -z "$P" ] || decide5 par 18202 $T-par || return 1; grep -q 'DECIDES' $O/$T-rank-verdict5.txt && grep -q '^VERDICT pass' $O/$T-*-verdict5.txt || miss=1; [ $miss = 0 ] || inner; }  # the head, then the other form, on one database
+inner() { python3 $L/inner.py $RP > $O/inner.sql && psql "$(dsn)" -XAtq -v ON_ERROR_STOP=1 -f $O/inner.sql > $O/$T-inner.txt 2>&1; grep -aoE 'Workers (Planned|Launched): [0-9]+|"Workers (Planned|Launched)": [0-9]+|duration: [0-9.]+ ms' $O/$T-inner.txt | paste -sd' ' | cut -c1-600 | sed "s/^/NAMED $T INNER /"; emit $O/$T-inner.txt; true; }
+decide5() { twice $1 $2 || return 1; lane 5 $3-at5 3 $1=$(ports $2); judge $1 $3-at5 5:$O/$3-at5.jsonl; python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl $1 5:$O/$3-at5.jsonl > $O/$3-verdict5.txt 2>&1; q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$3-five-records.tsv; down; true; }
 do_hand() { plans
   python3 $L/aggregates.py $RP $MIX $L/ages.txt $L/aggregates.sql > $O/aggregates.sql && psql "$(dsn)" -XAtq -F ' ' -v ON_ERROR_STOP=1 -f $O/aggregates.sql 2>&1 | sed "s/^/NAMED OF $N /"
   tr '\n' ' ' < $O/cpu-stat.txt | cut -c1-300 | sed 's/^/NAMED CPU COUNTER: /'; echo
