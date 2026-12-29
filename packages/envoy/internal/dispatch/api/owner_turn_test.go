@@ -628,6 +628,18 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
+		{"a repository's deploys", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
+			created(t, "create the issue that names the repository", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": "TEST", "title": "Deployed", "spec": "alpha\n", "repo": "acme/widgets", "force": true}, "alice"))
+			deploy := func(program string) turnRequest {
+				return turnRequest{name: "the deploy of " + program, method: http.MethodPost, target: "/api/v2/deploys", body: deployBody(program, afterMergeC2)}
+			}
+			return turnScene{
+				holds: deploy("holder"),
+				wait:  turnRequests(turnWriters, func(i int) turnRequest { return deploy(fmt.Sprintf("program-%d", i)) }),
+			}
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
