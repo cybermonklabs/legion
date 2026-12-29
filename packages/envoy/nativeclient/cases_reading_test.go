@@ -1307,3 +1307,47 @@ func TestAMessageThatIsGoneIsNotWaitedFor(t *testing.T) {
 		})
 	}
 }
+
+func TestARoleThatIsGoneDoesNotWaitForTheHost(t *testing.T) {
+	t.Parallel()
+	lose := func(r *rig) {
+		r.svc.take(reviewer)
+		_ = r.Claim(reviewer, false)
+		after(time.Second)
+	}
+	for _, run := range []struct {
+		name string
+		gone func(*rig)
+	}{
+		{"it is lost after the not now", func(r *rig) {
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+			lose(r)
+		}},
+		{"it is lost before the not now", func(r *rig) {
+			lose(r)
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+		}},
+		{"the host gives it up", func(r *rig) {
+			r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+			r.svc.lose(errors.New("the server is not there"))
+			r.Release(reviewer)
+		}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(time.Second)
+				run.gone(r)
+				after(10 * time.Minute)
+				for _, l := range logOf(t, r, reviewer) {
+					if strings.Contains(l.WaitsFor, "host") {
+						t.Errorf("the library waits for the host with a message of a role that is gone: %+v", l)
+					}
+				}
+			})
+		})
+	}
+}
