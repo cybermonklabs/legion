@@ -338,14 +338,20 @@ func newSuggestionRead(suggestion *model.Suggestion, reader *displayTreeReader) 
 
 type shapedComment struct {
 	model.Comment
-	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	Suggestion *suggestionRead          `json:"suggestion"`
+	CreatedAt  time.Time                `json:"created_at"`
+	Mentions   []model.Mention          `json:"mentions"`
+	Deliveries []model.CommentDelivery  `json:"deliveries"`
+	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
 	model.NamedDocument
 }
 
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.Suggestion = newSuggestionRead(c.Comment.Suggestion, reader)
+	c.CreatedAt = c.Comment.CreatedAt
+	c.Mentions = c.Comment.Mentions
+	c.Deliveries = c.Comment.Deliveries
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
 	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.body(&c.BodyTree, c.Comment.Body)

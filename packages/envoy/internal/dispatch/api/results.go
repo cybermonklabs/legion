@@ -659,6 +659,11 @@ type resultsView struct {
 	noComparisons bool
 }
 
+type preparedIssueChecks struct {
+	issueCheckResults
+	ciAtCut []bool
+}
+
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees bool, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
 	if reader != nil {
@@ -700,18 +705,23 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			<-s.resultsReads
 		}
 	}()
-	prepared, _, prepareErr := prepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (issueCheckResults, error) {
+	prepared, _, prepareErr := prepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (preparedIssueChecks, error) {
 		return s.prepareIssueChecksView(attempt, issueKey, at, readOnly, gate, trees, view, artifact, repo, atCut, &reader, &readTaken)
 	})
 	if errors.Is(prepareErr, pmdoc.ErrSchemaChangedTwice) {
 		return issueCheckResults{}, nil, prepareErr
 	}
-	return prepared, reader, prepareErr
+	if prepareErr == nil && atCut {
+		for index := range prepared.Checks {
+			checkAtTheCut(ctx, &prepared.Checks[index], index, prepared.ciAtCut[index])
+		}
+	}
+	return prepared.issueCheckResults, reader, prepareErr
 }
 
-func (s *server) prepareIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, wantsTrees bool, view resultsView, artifact model.Artifact, repo repositoryAnswer, atCut bool, retained **comparisonReader, readTaken *bool) (issueCheckResults, error) {
+func (s *server) prepareIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, wantsTrees bool, view resultsView, artifact model.Artifact, repo repositoryAnswer, atCut bool, retained **comparisonReader, readTaken *bool) (preparedIssueChecks, error) {
 	trees := s.readDisplayTrees(ctx, wantsTrees)
-	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
+	body := preparedIssueChecks{issueCheckResults: issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}}
 	reader := *retained
 	if gate != nil {
 		clear(gate.ciOKAbsent)
@@ -735,15 +745,15 @@ func (s *server) prepareIssueChecksView(ctx context.Context, issueKey, at string
 		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, err
+		return preparedIssueChecks{}, err
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, err
+		return preparedIssueChecks{}, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, err
+		return preparedIssueChecks{}, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -761,7 +771,7 @@ func (s *server) prepareIssueChecksView(ctx context.Context, issueKey, at string
 		if reader == nil {
 			if s.deps.resultsGitHub() != nil {
 				if err := s.takeResultsRead(ctx); err != nil {
-					return issueCheckResults{}, err
+					return preparedIssueChecks{}, err
 				}
 				*readTaken = true
 			}
@@ -774,14 +784,14 @@ func (s *server) prepareIssueChecksView(ctx context.Context, issueKey, at string
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
-			return issueCheckResults{}, err
+			return preparedIssueChecks{}, err
 		}
 		reader.headCI = headCI
 	}
 	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return issueCheckResults{}, err
+				return preparedIssueChecks{}, err
 			}
 		}
 	}
@@ -793,17 +803,18 @@ func (s *server) prepareIssueChecksView(ctx context.Context, issueKey, at string
 			checks = checks[index : index+1]
 		}
 	}
+	if atCut {
+		body.ciAtCut = make([]bool, len(checks))
+	}
 	for index := range checks {
 		check := &checks[index]
-		ciAtCut := atCut && validCICheck(*check, hasOrdinaryResult(check.Results))
+		if atCut {
+			body.ciAtCut[index] = validCICheck(*check, hasOrdinaryResult(check.Results))
+		}
 		if view.standing && atCut {
 			keepResultsThatMayStand(check)
 		} else if view.standing {
 			keepStandingResults(check)
-		}
-		if atCut {
-			index := index
-			keepDisplayAnswer(ctx, func() { checkAtTheCut(ctx, check, index, ciAtCut) })
 		}
 		if view.noComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
