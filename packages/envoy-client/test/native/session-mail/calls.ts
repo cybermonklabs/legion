@@ -122,8 +122,9 @@ export class Calls {
       return fail({ code: "unavailable", retry_after_ms: 1_000 });
     if (request.mailbox_id !== undefined && request.mailbox_id !== this.ledger.state.mailboxes.id)
       return fail({ code: "other_mailbox", mailbox_id: this.ledger.state.mailboxes.id });
-    const current = this.ledger.current(connection.session);
+    const { current, isOutOfPlace } = this.ledger.view(connection.session);
     if (current === undefined || current.ended) return fail({ code: "no_list" });
+    if (isOutOfPlace) return fail({ code: "unavailable", retry_after_ms: 1_000 });
     return encodeSessionMailAnswer({
       request_id,
       result: this.mailbox.page(
@@ -201,14 +202,14 @@ export class Calls {
     const { session } = connection;
     if (unknown !== undefined || !this.ledger.settle(session) || !this.lists.takeOff(session))
       return { state: "unknown", retry_after_ms: unknown ?? 1_000 };
-    const { record, current, isMissing, takenOff } = this.ledger.view(session);
+    const { record, current, isOutOfPlace, takenOff } = this.ledger.view(session);
     const { state } = this.ledger;
     return {
       state: "known",
       mailbox_id: state.mailboxes.id,
       log_id: state.log.id,
       list_seq: current === undefined || current.ended ? null : current.list.list_seq,
-      list_read: current !== undefined && !current.ended && !isMissing,
+      list_read: current !== undefined && !current.ended && !isOutOfPlace,
       newest: new Map([[session, this.ledger.newest(session)?.seq ?? 0n]]),
       taken_off: takenOff,
       gaps: record.gaps.length > 0,

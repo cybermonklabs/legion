@@ -71,7 +71,9 @@ export class Lists {
       if (left.length === 0) taken.delete(reason);
       else taken.set(reason, left);
     }
-    const waiting = new Map(current?.waiting);
+    const waiting = new Map(
+      [...(current?.waiting ?? [])].filter(([topic]) => !change.whole || change.add.includes(topic))
+    );
     for (const topic of change.remove) waiting.delete(topic);
     const result: Topics = { topics, taken, waiting, refused: [], later: [], gaps: [], wait: 0 };
     for (const topic of change.add) {
@@ -92,9 +94,8 @@ export class Lists {
         continue;
       }
       if (!topics.includes(topic)) {
-        const size = bytes.encode(
-          JSON.stringify([...topics, topic]) + JSON.stringify(Object.fromEntries(taken))
-        ).length;
+        const names = [...topics, topic, ...[...taken.values()].flat()];
+        const size = bytes.encode(JSON.stringify(names)).length;
         if (size > 64_000) {
           if (!change.whole) return { code: "list_too_large" };
           result.refused.push({ topic, reason: "list_full" });
@@ -178,10 +179,10 @@ export class Lists {
     };
   }
 
-  /** @internal False where the list without the closed topics could not be written now. */
+  /** @internal False where the service has to try again. While the log is short a closed topic stays, and nothing waits. */
   takeOff(session: string): boolean {
-    const entry = this.ledger.current(session);
-    if (entry === undefined || entry.ended) return true;
+    const { current: entry, isLogShort } = this.ledger.view(session);
+    if (entry === undefined || entry.ended || isLogShort) return true;
     const taken_off = new Map(entry.list.taken_off);
     const topics = entry.list.topics.filter((topic) => {
       const rule = this.ledger.state.topicRules.get(topic);

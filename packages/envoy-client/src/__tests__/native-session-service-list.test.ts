@@ -138,6 +138,21 @@ describe("the list", () => {
     expect(new Set(refused.map(({ reason }) => reason))).toEqual(new Set(["list_full"]));
   });
 
+  test("the topics of a list and those taken off it have 64,000 bytes together, and nothing else counts", async () => {
+    const { service, program } = bench();
+    const long = (length: number) => "notifications.dispatch.".padEnd(length, "x");
+    const base = await program.signIn();
+    service.topic(A, { refused: "a_word_of_the_service" });
+    await program.known();
+    const change = { start: false, base: { ...base, list_seq: 2n } };
+    const free = 64_000 - JSON.stringify([A, ""]).length;
+    expect(await program.list({ ...change, add: [long(free + 1)] })).toEqual({
+      code: "list_too_large",
+    });
+    const { list } = await program.stored({ ...change, add: [long(free)] });
+    expect(list.topics).toEqual([long(free)]);
+  });
+
   test.each(["add", "remove", "saved"] as const)(
     "one oversized %s array refuses a non-whole call without a write",
     async (field) => {
@@ -231,7 +246,7 @@ describe("the list's implausible base", () => {
     await program.signIn();
     expect(
       await program.list({ start: false, base: { log_id: "log-1", list_seq: 1_000_001n } })
-    ).toEqual(TRY_AGAIN);
+    ).toEqual({ status: "no_list" });
     const other = bench();
     await other.program.signIn();
     expect(
@@ -240,7 +255,7 @@ describe("the list's implausible base", () => {
       status: "changed",
       list: { log_id: "log-1", list_seq: 1n, topics: [A] },
     });
-    expect(service.gaps(SESSION)).toEqual([]);
+    expect(service.gaps(SESSION)).toEqual([openLost(0)]);
     expect(other.service.gaps(SESSION)).toEqual([]);
   });
 
