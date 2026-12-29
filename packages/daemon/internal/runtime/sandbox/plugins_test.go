@@ -28,6 +28,11 @@ func testPlugins() *runtime.PluginInstall {
 	return &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 }
 
+// bunInstallFixture is the shell fragment a fake successful bun add writes into the
+// generation directory. It creates the pi-envoy dist/dispatch.js the production guard
+// checks (plugins.go installBlock lines 93-97).
+const bunInstallFixture = "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n"
+
 func TestAnInstallingLaunchWrapsTheAgentArgvInTheInstallScript(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -959,10 +964,7 @@ func TestAnInstallRunsBeforeTheSetupCommandAndLeavesTheStartDirectory(t *testing
 	}
 	order := filepath.Join(dir, "order")
 	logLine := "echo \"$(basename \"$0\") $(pwd)\" >>" + shellQuote(order) + "\n"
-	bunStub := "#!/bin/sh\n" + logLine +
-		"mkdir -p node_modules/@sjawhar/pi-dispatch/bin\n" +
-		"printf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\n" +
-		"chmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n"
+	bunStub := "#!/bin/sh\n" + logLine + bunInstallFixture
 	nodeStub := "#!/bin/sh\n" + logLine
 	for name, body := range map[string]string{"bun": bunStub, "node": nodeStub} {
 		if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
@@ -1000,8 +1002,8 @@ func TestAFailingInstallNeverRunsTheSetupCommandOrTheAgent(t *testing.T) {
 		exit int
 		ran  bool
 	}{
-		"an install that fails": {"#!/bin/sh\necho 'bun: boom' >&2\nexit 1\n", 1, false},
-		"an install that succeeds": {"#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n", 0, true},
+		"an install that fails":    {"#!/bin/sh\necho 'bun: boom' >&2\nexit 1\n", 1, false},
+		"an install that succeeds": {"#!/bin/sh\n" + bunInstallFixture, 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -1076,8 +1078,7 @@ func TestAnInstallRemakesAPoisonedCacheAndSparesARealOne(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			bunBody := "#!/bin/sh\nmkdir -p node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n"
-			for name, body := range map[string]string{"bun": bunBody, "node": "#!/bin/sh\nexit 0\n"} {
+			for name, body := range map[string]string{"bun": "#!/bin/sh\n" + bunInstallFixture, "node": "#!/bin/sh\nexit 0\n"} {
 				if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
 					t.Fatal(err)
 				}
