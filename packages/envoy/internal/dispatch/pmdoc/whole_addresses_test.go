@@ -192,6 +192,15 @@ func TestATypedAddressBesideABlankOrALineBreakKeepsBoth(t *testing.T) {
 	typedRow{"a link, a tilde and a blank right behind an address", paragraph, []*Node{typedText("see https://x.test/b"), linked, typedText("~ ")}, "see <https://x.test/b>" + address + "~&#32;\n", nil}.stores(t)
 	typedRow{"a link, a tilde and a blank right behind an address in struck text", paragraph,
 		[]*Node{typedText("see https://x.test/b", typedStruck), typedLink(address, address, typedStruck), typedText("~ ", typedStruck)}, "~~see <https://x.test/b>" + address + "\\~&#32;~~\n", nil}.stores(t)
+	for _, row := range []typedRow{
+		{"an exclamation mark right before an address in brackets", paragraph, []*Node{typedText("wow!https://x.test/a> ")}, `wow\![https://x.test/a>](https://x.test/a>)&#32;` + "\n", nil},
+		{"an exclamation mark and a pipe in a table cell", "| h |\n| --- |\n| x |\n", []*Node{typedText("!https://x.test/a|b ")},
+			"| h |\n| --- |\n| " + `\![https://x.test/a\|b](https://x.test/a\|b)&#32;` + " |\n", nil},
+		{"an exclamation mark behind a backslash", paragraph, []*Node{typedText(`\!https://x.test/a> `)}, `\\\![https://x.test/a>](https://x.test/a>)&#32;` + "\n", nil},
+		{"an exclamation mark before an address in angle brackets", paragraph, []*Node{typedText("wow!https://x.test/a ")}, "wow!<https://x.test/a>&#32;\n", nil},
+	} {
+		row.stores(t)
+	}
 	typedRow{"a blank at the end of italic text before a word", paragraph, []*Node{typedText(address+" ", typedItalic), typedText("next")}, "*<" + address + ">&#32;*next\n", nil}.stores(t)
 }
 

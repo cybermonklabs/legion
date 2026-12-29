@@ -675,7 +675,12 @@ func (r *renderer) linkAddressesThatTakeAnEscape(from int, tableCell bool) bool 
 		if escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
 			r.b.WriteByte('\\')
 		}
+		at := r.b.Len()
 		r.writeInlineNodes([]*Node{address.link}, "", inlineContext{tableCell: tableCell}, runSpelling{angleURLs: true, escapes: delimitersAll})
+		if link := string(r.b.Bytes()[at:]); strings.HasPrefix(link, "[") && strings.HasSuffix(written[:start], "!") {
+			r.b.Truncate(at - len("!"))
+			r.b.WriteString(escaped('!') + link)
+		}
 		copied = end
 	}
 	r.b.WriteString(written[copied:])
