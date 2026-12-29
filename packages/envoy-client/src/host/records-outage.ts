@@ -47,7 +47,6 @@ export function recordsOutage({
     began ??= at;
     if (isTold || heldSince === undefined || stopping()) return;
     if (at - Math.max(began, heldSince) <= TOLD_AFTER_MS) return;
-    isTold = true;
     show(outageText(answer, place));
   };
   return {
