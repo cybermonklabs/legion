@@ -1,15 +1,16 @@
 kind: Added
 body: |-
-  A Legion daemon's role publish under its own session gets a receipt once the holder's session
-  took the message: a message from Envoy that names the message and the session, sent when the
-  session answers the frame done to the listener that relays it, not when the stream stored it. A
-  holder that loses the role before its session answers the message sends none, and the message
-  goes on to the role's next holder or to its dead letter. The receipt and the daemon's dead letters
-  go on `notifications.legion.<project>.reports`, which a shared listener may publish for every
-  project, an edge listener for the projects it serves alone, and no session; the publish route
-  refuses it. Every other sender's dead letter stays on its agent subject. No
-  other sender gets a receipt, and a receipt wakes nobody. The dead letter and the receipt of a
-  daemon's message both carry the key the daemon gave it in `source_dedupe_key`.
+  A kept anonymous role message with a reserved `legion-outbox:` key owes a take receipt on its
+  first live forward when a proved Legion daemon publishes it to a role in its project. The holder's
+  frame keeps its empty `source_session`. Onward takeover of that frame owes no receipt. Role
+  messages sent under the proved daemon's own session still owe a receipt on each eligible
+  forward, including after takeover, and send a dead letter when a kept copy ends without a take.
+  Envoy stores the receipt when the holder's session answers `done`. The receipt names the original
+  event, the sender's key and the session that took the message. Receipts and explicitly sourced
+  daemon dead letters carry `source_dedupe_key` and go on `notifications.legion.<project>.reports`.
+  A shared listener may publish there for every project, an edge listener for the projects it
+  serves alone, and a session for none. The publish route refuses writes to those subjects.
+  Other dead letters addressed to a sender stay on its agent subject. A receipt wakes nobody.
   `envoy_role_receipts_total{result}` counts the receipts. An edge's relay socket answers a frame it
   withholds `done` with `Envoy-Relay-Withheld: true`, which sends no receipt; during a roll, an older
   socket's withheld frame still sends one. An edge relay still sends every frame on its session's
