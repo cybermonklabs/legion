@@ -1,0 +1,506 @@
+[
+  {
+    "measure": "part_share:waiting",
+    "form": "before_after",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 4,
+      "total": 19
+    },
+    "detection": {
+      "events": 20,
+      "total": 64
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "before_after",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 3,
+      "total": 14
+    },
+    "detection": {
+      "events": 7,
+      "total": 44
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "before_after",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 17,
+      "total": 17
+    },
+    "detection": {
+      "events": 17,
+      "total": 23
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "before_after",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "before_after",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "two_selections",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 42,
+      "total": 190
+    },
+    "detection": {
+      "events": 131,
+      "total": 822
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "two_selections",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 25,
+      "total": 105
+    },
+    "detection": {
+      "events": 84,
+      "total": 439
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "two_selections",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 153,
+      "total": 153
+    },
+    "detection": {
+      "events": 153,
+      "total": 174
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "two_selections",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "part_share:waiting",
+    "form": "two_selections",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 4,
+      "total": 19
+    },
+    "detection": {
+      "events": 17,
+      "total": 64
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 3,
+      "total": 14
+    },
+    "detection": {
+      "events": 11,
+      "total": 44
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 17,
+      "total": 17
+    },
+    "detection": {
+      "events": 18,
+      "total": 23
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "before_after",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 53,
+      "total": 190
+    },
+    "detection": {
+      "events": 87,
+      "total": 822
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 38,
+      "total": 105
+    },
+    "detection": {
+      "events": 42,
+      "total": 439
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 153,
+      "total": 153
+    },
+    "detection": {
+      "events": 126,
+      "total": 174
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "part_share:work",
+    "form": "two_selections",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 4,
+      "total": 19
+    },
+    "detection": {
+      "events": 22,
+      "total": 64
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 3,
+      "total": 14
+    },
+    "detection": {
+      "events": 14,
+      "total": 44
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 6,
+      "total": 6
+    },
+    "detection": {
+      "events": 6,
+      "total": 23
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "before_after",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 78,
+      "total": 190
+    },
+    "detection": {
+      "events": 190,
+      "total": 822
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 72,
+      "total": 105
+    },
+    "detection": {
+      "events": 105,
+      "total": 439
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 17,
+      "total": 21
+    },
+    "detection": {
+      "events": 21,
+      "total": 174
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "role_share:implementer",
+    "form": "two_selections",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 2,
+      "total": 19
+    },
+    "detection": {
+      "events": 13,
+      "total": 64
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 3,
+      "total": 14
+    },
+    "detection": {
+      "events": 3,
+      "total": 44
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 14,
+      "total": 17
+    },
+    "detection": {
+      "events": 17,
+      "total": 23
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "before_after",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "two_selections",
+    "hours": 4,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 37,
+      "total": 190
+    },
+    "detection": {
+      "events": 54,
+      "total": 822
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "two_selections",
+    "hours": 8,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 39,
+      "total": 105
+    },
+    "detection": {
+      "events": 27,
+      "total": 439
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "two_selections",
+    "hours": 12,
+    "multiplier": null,
+    "false_alarm": {
+      "events": 137,
+      "total": 153
+    },
+    "detection": {
+      "events": 153,
+      "total": 174
+    },
+    "reason": "A held-out experiment exceeded the 5% false-alarm limit."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "two_selections",
+    "hours": 16,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  },
+  {
+    "measure": "tool_share:tool:eval",
+    "form": "two_selections",
+    "hours": 20,
+    "multiplier": null,
+    "false_alarm": null,
+    "detection": null,
+    "reason": "Too few observed period pairs could be judged across all held-out experiments."
+  }
+]
