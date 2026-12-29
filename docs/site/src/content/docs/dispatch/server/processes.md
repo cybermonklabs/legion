@@ -186,7 +186,9 @@ The kubelet runs the hook before sending SIGTERM, but spends both the hook and t
   This build writes none, but a later build writes a post to one session as such a comment, and copies each message into a comment under the message's id, one with no issue where the message has none, so this build can meet them beside that build or after a rollback from it.
   This build holds no rule of who may read one, so a route whose id names one answers `403 THREAD_FORBIDDEN`, and the reference reads and a short id find nothing of it.
   The event log and the live socket still carry up to its first 32,000 characters, as they do for a direct message.
-  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE`: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
+  A repeat of a message or broadcast that the later build recorded only as a comment answers `503 RECOVERY_UNREADABLE` and closes its connection, so that the next try can reach another process: send it again under the same key until a process of that build answers, because a new key would send the post a second time.
+  A session that takes or answers a direct post of that build at a message route gets the same answer, kept under no key, so that its next try can reach that build; with no process of that build left, the session's tries end without it.
+  Once a project is private, a session that only the shared token names gets `404 MESSAGE_NOT_FOUND` there instead, as it does for a direct message that this build holds.
 
 - **Stored documents.**
 

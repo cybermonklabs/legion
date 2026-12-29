@@ -71,9 +71,9 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 				MigrateStep:        row.step,
 			})
 			require.NoError(t, err)
-			terms := slices.Collect(dispatchRoleConnectionTerms(s))
-			require.Len(t, terms, 1)
-			require.Equal(t, row.want, terms[0].MigrateJobConnections)
+			workloads := slices.Collect(dispatchWorkloads(s, nil))
+			require.Len(t, workloads, 1)
+			require.Equal(t, row.want, workloads[0].term.MigrateJobConnections)
 		})
 	}
 }
