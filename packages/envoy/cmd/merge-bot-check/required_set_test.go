@@ -35,6 +35,21 @@ const (
 	stagingOn                = "on:\n  pull_request:\n" + stagingPush
 )
 
+// ci writes its own check, so a report job named ci describes a run that lists ci twice. The audit
+// refuses the name rather than reading a workflow against it.
+func TestRequiredSetRefusesAReportJobNamedCI(t *testing.T) {
+	t.Parallel()
+	r := readFixture[requiredSetRecord](t, "required-set", "cutover")
+	r.Target = &requiredSetTarget{
+		RulesetID: 12331919, Branch: "main", Workflow: ".github/workflows/ci.yaml", ReportJob: "ci",
+		CIAppID: githubActionsAppID, MergeBotAppID: legionAppID,
+	}
+	code, text := replayRequiredSet(t, r, nil)
+	if code != 3 || !strings.Contains(text, "--report-job cannot name the job ci") {
+		t.Fatalf("exit=%d %s, want exit 3 refusing a report job named ci", code, text)
+	}
+}
+
 func legionRequiredSetFlags() []string {
 	return []string{"--ruleset-id", "12331919", "--branch", "main", "--workflow", ".github/workflows/ci.yaml", "--ci-app-id", "15368", "--merge-bot-app-id", "5341240"}
 }
@@ -385,6 +400,9 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		{"missing staging push", strings.Replace(workflow, stagingPush, "", 1), nil, 1, "has no push trigger for automation/merge-bot/**"},
 		{"old queue trigger", strings.Replace(workflow, "  pull_request:\n", "  pull_request:\n  merge_group:\n", 1), nil, 1, "has a merge_group trigger"},
 		{"the configured job beside ci", workflow + "  report: {runs-on: ubuntu-24.04}\n", nil, 0, ""},
+		{"the configured job under its display name", workflow + "  publish:\n    name: report\n    runs-on: ubuntu-24.04\n", nil, 0, ""},
+		{"the configured key under another display name", workflow + "  report:\n    name: Unrelated gate\n    runs-on: ubuntu-24.04\n", nil, 1, `has the job "Unrelated gate"; a staging push's run lists ci, and may list "report", and no other job`},
+		{"a matrix of the configured job", workflow + "  report:\n    strategy:\n      matrix:\n        part: [1, 2]\n    runs-on: ubuntu-24.04\n", nil, 1, `job "report" takes a strategy, so its run lists one job for each entry of the matrix`},
 		{"a second pull-request job beside ci", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 1, `has the job "other"; a staging push's run lists ci, and may list "report", and no other job`},
 		{"renaming the pull-request check fails", strings.Replace(workflow, "  ci:\n", "  ci:\n    name: other\n", 1), nil, 1, `job "ci" must keep the check name "ci"`},
 	} {
@@ -440,6 +458,9 @@ jobs:
 		{"staging pushes beside an exclusion of other branches", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!release/private/**']", 1), 0, ""},
 		{"staging pushes taken back and given again", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/**', 'automation/**']", 1), 0, ""},
 		{"staging pushes given and taken back by a wider exclusion", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/**']", 1), 1, noStaging},
+		{"a later push of each staging excluded", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/**/2']", 1), 1, noStaging},
+		{"an exclusion whose last character is optional", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bott?/**']", 1), 1, noStaging},
+		{"an exclusion this check cannot read", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/[a-f]*/**']", 1), 1, noStaging},
 		{"pushes to every automation branch", strings.Replace(workflow, "automation/merge-bot/**", "automation/**", 1), 1, noStaging},
 		{"pushes to one level of staging branches", strings.Replace(workflow, "automation/merge-bot/**", "automation/merge-bot/*", 1), 1, noStaging},
 		{"tag pushes", strings.Replace(workflow, push, push+"    tags: ['*']\n", 1), 1, notBranches},
@@ -532,6 +553,8 @@ jobs:
 		fault      string
 	}{
 		{"main's job skips drafts under the draft name", workflow, 0, ""},
+		{"the full check may also call this job", strings.Replace(workflow, "on:\n", "on:\n  workflow_call:\n", 1), 0, ""},
+		{"a call cannot replace a pull request", strings.Replace(workflow, "  pull_request:\n", "  workflow_call:\n", 1), 1, "has no pull_request trigger"},
 		{"the same job without the staging push trigger", strings.Replace(workflow, "  push:\n    branches: ['automation/merge-bot/**']\n", "", 1), 1, "has no push trigger for automation/merge-bot/**"},
 		{"a condition that also skips a ready pull request", strings.Replace(workflow, draftCondition+"\n", draftCondition+" && github.actor != 'dependabot[bot]'\n", 1), 1, needsCondition},
 		{"a condition that skips every pull request", strings.Replace(workflow, "    if: "+draftCondition, "    if: github.event_name == 'push' || github.event_name == 'pull_request' && false", 1), 1, needsCondition},

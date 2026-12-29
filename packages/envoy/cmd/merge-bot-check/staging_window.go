@@ -631,6 +631,10 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 		return c
 	}
 	var besideRed, cancelled, timeout, exemptTimeout *job
+	// The report job publishes the run's results and runs no test of the group, so a run that
+	// failed in that job alone lands the staging (mergebot.StagingConfig.failedOnlyInReport), and
+	// neither its cancellation nor its time limit asks for a new push.
+	var reportRed, otherRed *job
 	lost := func(j *job) bool {
 		return cievidence.Conclusion(j.Conclusion).IsExactFailure() && !slices.ContainsFunc(j.Steps, func(step runStep) bool {
 			return step.Conclusion != nil && cievidence.Conclusion(*step.Conclusion).IsExactFailure()
@@ -640,12 +644,21 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 		j := &r.Jobs[i]
 		c := conclusion(j)
 		exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
+		report := actions.ReportJob != "" && j.Name == actions.ReportJob
+		if c.Class() != cievidence.ClassPass && c.Class() != cievidence.ClassNoResult {
+			if report {
+				reportRed = cmp.Or(reportRed, j)
+			} else {
+				otherRed = cmp.Or(otherRed, j)
+			}
+		}
 		switch {
 		case c.IsExactTimeout() && exempt:
 			exemptTimeout = cmp.Or(exemptTimeout, j)
+		case c.IsExactTimeout() && report:
 		case c.IsExactTimeout():
 			timeout = cmp.Or(timeout, j)
-		case !exempt && (c.Class() == cievidence.ClassCancelled || lost(j)):
+		case !exempt && !report && (c.Class() == cievidence.ClassCancelled || lost(j)):
 			cancelled = cmp.Or(cancelled, j)
 		}
 		if j == ci || exempt {
@@ -661,7 +674,11 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 	class := conclusion(ci).Class()
 	run := cmp.Or(r.Run.Conclusion, r.Run.Status)
 	runClass := cievidence.Conclusion(r.Run.Conclusion).Class()
-	restart := cancelled != nil && timeout == nil && !windowWorkStepFailure(*ci, actions)
+	// The bot runs the group again for a cancelled job that is not the report job, and for a
+	// failure of ci before its work step: a failed setup step, or a failure with no failed step,
+	// the lost runner (mergebot.StagingConfig.recoveryOf).
+	setupFailure := conclusion(ci).IsExactFailure() && len(ci.Steps) > 0
+	restart := (cancelled != nil || setupFailure) && timeout == nil && !windowWorkStepFailure(*ci, actions)
 	judged := ci.Conclusion != "" && class != cievidence.ClassNoResult
 	red := judged && (class != cievidence.ClassPass || besideRed != nil) || ended && runClass == cievidence.ClassFail || timeout != nil || exemptTimeout != nil
 	if mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed {
@@ -677,10 +694,20 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 		}
 		return ""
 	}
+	// Where ci did not pass, the bot has no verdict to land on and leaves the run incomplete, so
+	// the report job's failure decides nothing.
+	reportAlone := reportRed != nil && otherRed == nil && ended && class == cievidence.ClassPass
 	switch {
-	case restart:
+	case reportAlone && mergebot.StagingVerdict(s.Verdict) != mergebot.StagingLands:
+		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d failed in its report job %s alone, which lands the staging on %s's own result",
+			s.ID, s.Verdict, id, reportRed.Name, ci.Name)
+	case reportAlone:
+		return ""
+	case restart && cancelled != nil:
 		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s %s, and the bot restarts such a run", s.ID, s.Verdict, id, cancelled.Name,
 			map[bool]string{true: "lost its runner", false: "was cancelled before its time limit"}[lost(cancelled)])
+	case restart:
+		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job failed before its work step, and the bot runs the group again", s.ID, s.Verdict, id, ci.Name)
 	case !red:
 		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not a failure", s.ID, s.Verdict, id, ci.Name, concluded)
 	}

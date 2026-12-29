@@ -137,6 +137,97 @@ func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 	}
 }
 
+// The report job publishes the run's results and runs no test of the group. A run that failed in
+// that job alone lands the staging, and the failed run is recorded as the staging's run cause.
+func TestStagingPushRunLandsWhenTheReportJobAloneFailed(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	r.b.StagingConfig.ReportJob = "report"
+	d.ended = map[int64]string{100: "failure"}
+	r.g.jobs[100] = []mergebot.RunJob{
+		{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: "private-names", HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: "report", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+	}
+	r.step(t)
+	s := r.first(t)
+	if s.Verdict != mergebot.StagingLands || len(s.Pushes) != 1 || len(s.Cancels) != 0 || len(recoveryLeft(t, r)) != 0 {
+		t.Fatalf("a run failed in its report job alone did not land: %+v; %s", s, r.logs.String())
+	}
+	var verdict string
+	err := r.p.QueryRow(t.Context(), `select verdict from merge_bot_run_causes where repo=$1 and run=100 and attempt=1`, stagingRepo).Scan(&verdict)
+	if err != nil || verdict != "lands" {
+		t.Fatalf("run cause = %q, err=%v; want the failed run recorded as lands", verdict, err)
+	}
+}
+
+// A cancelled report job asks for no new push of the group: the publisher's job runs no test of
+// it. The staging lands on the single job's result.
+func TestStagingPushRunACancelledReportJobDoesNotRunTheGroupAgain(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	r.b.StagingConfig.ReportJob = "report"
+	d.ended = map[int64]string{100: "failure"}
+	r.g.jobs[100] = []mergebot.RunJob{
+		{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: "report", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"},
+	}
+	r.step(t)
+	s := r.first(t)
+	if s.Verdict != mergebot.StagingLands || len(s.Pushes) != 1 || len(s.Cancels) != 0 || len(d.calls) != 1 {
+		t.Fatalf("a cancelled report job did not land the staging: pushes=%+v staging=%+v; %s", d.calls, s, r.logs.String())
+	}
+}
+
+// Only the one configured job is read this way. A second failed job carries evidence about the
+// group's own tests, so the staging stays red with the report job's failure beside it.
+func TestStagingPushRunAThirdFailedJobKeepsTheStagingRed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		job  mergebot.RunJob
+	}{
+		{"another job", mergebot.RunJob{Name: "lint", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}},
+		{"a matrix entry of the report job", mergebot.RunJob{Name: "report (1)", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, d := pushStagingRig(t)
+			r.b.StagingConfig.ReportJob = "report"
+			d.ended = map[int64]string{100: "failure"}
+			r.g.jobs[100] = []mergebot.RunJob{
+				{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+				{Name: "report", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+				tc.job,
+			}
+			r.step(t)
+			s := r.first(t)
+			if s.Verdict == mergebot.StagingLands || s.Verdict == mergebot.StagingPassed || s.Verdict == "" {
+				t.Fatalf("a second failed job landed the staging: %+v; %s", s, r.logs.String())
+			}
+		})
+	}
+}
+
+// The failed report job takes nothing away from the members' own readiness. A member the window
+// holds still ends the staging not_ready, before any verdict reads the run.
+func TestStagingPushRunReportFailureStillHoldsAHeldMember(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	r.b.StagingConfig.ReportJob = "report"
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Reason: mergebot.LeftOutHeld}}
+	r.recordGroup(t)
+	d.ended = map[int64]string{100: "failure"}
+	r.g.jobs[100] = []mergebot.RunJob{
+		{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: "report", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+	}
+	r.step(t)
+	if s := r.first(t); s.Verdict != mergebot.StagingNotReady {
+		t.Fatalf("a member without its own checks was not held: %+v; %s", s, r.logs.String())
+	}
+}
+
 func TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)

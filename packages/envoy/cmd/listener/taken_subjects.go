@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -52,6 +55,7 @@ func listMail(ctx context.Context, client *bus.Client, filters []string) (*formM
 		if err != nil {
 			return nil, fmt.Errorf("list the subjects under %s: %w", filter, err)
 		}
+		ctx = bus.WithStreamReach(ctx, end.Sequence)
 		if end.Sequence < mail.last {
 			mail.last, mail.lastStored = end.Sequence, end.Stored
 		}
@@ -68,9 +72,17 @@ func (m *formMail) subjects(session string) []string {
 	return append([]string{contracts.LegacyAgentSubject(session)}, m.forms[session]...)
 }
 
-func (m *formMail) settledPlace(ctx context.Context, client *bus.Client, age time.Duration) uint64 {
-	first, err := client.FirstSequenceSince(ctx, m.lastStored.Add(-age))
+func (m *formMail) settledPlace(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) uint64 {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverPlaceWindow)
+	defer cancel()
+	first, err := cfg.client.FirstSequenceSince(ctx, m.lastStored.Add(-cmp.Or(cfg.placeAge, takeoverPlaceAge)))
 	if err != nil {
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			cfg.logger.Warn(takeoverPlaceUnreadLine,
+				slog.String("role", record.Role),
+				slog.String("previous_session_id", record.Previous),
+				slog.String("error", err.Error()))
+		}
 		return 0
 	}
 	return min(first, m.last+1)

@@ -223,18 +223,25 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(2)
 		}, 0, "splits 1"},
-		{"split-run-with-ci-passed-beside-a-failed-job", func(t *testing.T, w *stagingWindowRecord) {
+		{"split-run-with-ci-passed-beside-a-failed-report-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure", Steps: reportFailed})
 			r.JobsTotal = new(2)
-		}, 0, "splits 1"},
-		{"split-run-with-ci-passed-beside-a-failed-job-in-a-passed-run", func(t *testing.T, w *stagingWindowRecord) {
+		}, 1, "but run 9003 failed in its report job report alone, which lands the staging on ci's own result"},
+		{"lands-run-with-ci-passed-beside-a-failed-report-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "success"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(2)
+			windowStagingOf(t, w, windowS2).Verdict = "lands"
+		}, 0, "lands 1"},
+		{"split-run-with-ci-passed-beside-a-failed-report-job-in-a-passed-run", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure", Steps: reportFailed})
 			r.JobsTotal, r.Run.Conclusion = new(2), "success"
-		}, 0, "splits 1"},
+		}, 1, "but run 9003 failed in its report job report alone, which lands the staging on ci's own result"},
 		{"split-run-with-the-exempt-job-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
@@ -262,12 +269,14 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
 		}, 3, "run 9003's cancelled job ci reached its time limit; the record holds no check-run annotations"},
+		// The report job's time limit no longer reddens the run, so ci's own cancellation decides,
+		// and without its check-run annotations the verdict is unread.
 		{"split-run-with-ci-cancelled-beside-a-timed-out-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "cancelled"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "timed_out"})
 			r.JobsTotal = new(2)
-		}, 0, "splits 1"},
+		}, 3, "run 9003's cancelled job ci reached its time limit; the record holds no check-run annotations"},
 		{"split-run-after-ci-reached-its-time-limit", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
@@ -293,13 +302,13 @@ func TestStagingWindowFromFile(t *testing.T) {
 			setSteps(r, "failure", map[string]string{"Run actions/checkout": "failure", "Build and test": "skipped"})
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "cancelled", Annotations: new([]string{})})
 			r.JobsTotal = new(2)
-		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's job report was cancelled before its time limit, and the bot restarts such a run"},
+		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's ci job failed before its work step, and the bot runs the group again"},
 		{"split-run-with-ci-passed-beside-a-job-that-lost-its-runner", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
-		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's job report lost its runner, and the bot restarts such a run"},
+		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003 failed in its report job report alone, which lands the staging on ci's own result"},
 		{"split-run-with-ci-skipped-beside-a-failed-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion, r.Run.Conclusion = "skipped", "success"
@@ -459,6 +468,21 @@ func TestStagingWindowArguments(t *testing.T) {
 				t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 2 with %q", code, &stdout, &stderr, tc.fault)
 			}
 		})
+	}
+}
+
+// The report job is the one job a staging run may list beside the single job. A settings file that
+// gives it the name of the single job or the verdict job describes no run GitHub can produce, so
+// the check refuses it rather than reading a run against it.
+func TestStagingRefusesAReportJobThatNamesTheSingleJob(t *testing.T) {
+	t.Parallel()
+	config := writeAuditActions(t, `{"workflow":"verify-group.yml","singleJob":"ci","reportJob":"ci","buildStep":"Build and test"}`)
+	var stdout, stderr bytes.Buffer
+	args := []string{"staging", "--build-step", "Build and test", "--ref-prefix", "automation/merge-bot/", "--github-api", "http://127.0.0.1:1",
+		"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--actions-config", config}
+	code := run(t.Context(), args, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), `reportJob "ci" cannot name the single job or the verdict job`) {
+		t.Fatalf("exit=%d stderr=%q, want exit 3 refusing a report job that names the single job", code, &stderr)
 	}
 }
 

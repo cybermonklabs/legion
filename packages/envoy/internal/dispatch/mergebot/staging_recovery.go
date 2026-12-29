@@ -21,7 +21,9 @@ func (c StagingConfig) recoveryOf(jobs []RunJob, failures []FailedJob) Recovery 
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		if c.ExemptJob != "" && job.Name == c.ExemptJob {
+		// The report job publishes results and runs no test of the group, so neither its
+		// cancellation nor its failure asks for the group to run again.
+		if c.ExemptJob != "" && job.Name == c.ExemptJob || c.reports(job.Name) {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
@@ -66,7 +68,7 @@ func (c StagingConfig) recoveryOf(jobs []RunJob, failures []FailedJob) Recovery 
 	}
 	works := setupWorks
 	for _, job := range jobs {
-		if c.ExemptJob != "" && job.Name == c.ExemptJob {
+		if c.ExemptJob != "" && job.Name == c.ExemptJob || c.reports(job.Name) {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
