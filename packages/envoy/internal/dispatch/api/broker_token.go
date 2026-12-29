@@ -194,6 +194,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		Credential: &model.Credential{
 			Scopes:        scopes,
 			Session:       caller.Session,
+			MarkOwner:     caller.MarkOwner,
 			ReadOnly:      caller.ReadOnly,
 			ApproveOnly:   caller.ApproveOnly,
 			Delegated:     caller.Delegated,

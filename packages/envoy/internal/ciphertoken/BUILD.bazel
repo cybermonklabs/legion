@@ -31,6 +31,7 @@ go_library(
         "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/weborigin",
+        "//packages/envoy/listenerwire/native",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_authelia_provider_oauth2//token/jose",

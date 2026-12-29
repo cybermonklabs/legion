@@ -69,6 +69,9 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
+// Caller is what the broker's introspection answer says of a token. MarkOwner is the owner that
+// the answer's authority names, "" where the authority names none, and nil where the answer holds
+// no authority or one that native.TokenAnswer refuses.
 type Caller struct {
 	Session       string
 	Person        string
@@ -98,6 +101,7 @@ type Caller struct {
 	Cut           time.Time
 	LegionStatus  bool
 	IssueCreate   bool
+	MarkOwner     *string `json:"-"`
 }
 
 type Options struct {
