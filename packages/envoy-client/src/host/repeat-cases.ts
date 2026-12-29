@@ -1,4 +1,4 @@
-import type { HandledIdentity } from "./identity";
+import { digestOfWords, type HandledIdentity } from "./identity";
 
 export type RepeatCase = {
   readonly name: string;
@@ -10,6 +10,10 @@ export type RepeatCase = {
 
 const RECIPIENT = "recipient-a";
 const MINTED_KEY = "publish.0123456789abcdef0123456789abcdef";
+
+/** What the card of each session's message that a case holds says. */
+export const HELD_SUMMARY = "the build is green";
+const summaryDigest = (summary: string): string => digestOfWords(JSON.stringify([summary]));
 
 const EVENT: HandledIdentity = {
   sessionId: RECIPIENT,
@@ -24,7 +28,7 @@ const MAIL: HandledIdentity = {
   eventId: "mail-1",
   dedupeKey: MINTED_KEY,
   sender: "ses_sender",
-  words: "the build is green",
+  wordsDigest: summaryDigest(HELD_SUMMARY),
 };
 const PERSON = {
   resource: "message",
@@ -94,14 +98,14 @@ export const REPEAT_CASES: readonly RepeatCase[] = [
   {
     name: "one session's message with the same key and other words",
     held: MAIL,
-    next: { ...MAIL, eventId: "mail-2", words: "the build is red" },
+    next: { ...MAIL, eventId: "mail-2", wordsDigest: summaryDigest("the build is red") },
     hours: 1,
     repeats: false,
   },
   {
     name: "one session's message with the same event id and other words",
     held: MAIL,
-    next: { ...MAIL, words: "the build is red" },
+    next: { ...MAIL, wordsDigest: summaryDigest("the build is red") },
     hours: 1,
     repeats: false,
   },

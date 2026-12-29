@@ -318,7 +318,7 @@ removes its row from the conversation.
 The projection retains records for the conversation's lifetime without count eviction.
 `repeats` in `host/identity` decides whether a copy is a repeat, from the names that `namesOf` gives.
 Source-bound event ids identify copies across delivery routes. A session publication also
-matches its sender and exact words. A person's exact attempt includes resource id, recipient,
+matches its sender and exact words, of which a record holds the SHA-256 alone. A person's exact attempt includes resource id, recipient,
 attempt and text version; older text does not reappear after a newer version was handled, except
 after a crash between the newer text's line and its record: a line cannot say which text is older. The mode is
 no part of it, since Dispatch can send one attempt again in another mode. It counts only where the

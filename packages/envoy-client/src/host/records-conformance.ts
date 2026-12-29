@@ -9,7 +9,7 @@ import type {
   HostRecord,
   RowReference,
 } from "./records";
-import { REPEAT_CASES } from "./repeat-cases";
+import { HELD_SUMMARY, REPEAT_CASES } from "./repeat-cases";
 
 export type RecordsConformanceHarness = {
   readonly binding: Binding;
@@ -446,7 +446,7 @@ function printedCard(identity: HandledIdentity): string {
   const head = `envoy:\n  id: ${identity.eventId}\n  from: ${identity.sender ?? identity.source}`;
   return identity.source === "dispatch"
     ? `${head}\n  dispatch:\n    type: issue.updated`
-    : `${head}\n  summary: ${identity.words ?? "an event"}`;
+    : `${head}\n  summary: ${identity.source === "agent" ? HELD_SUMMARY : "an event"}`;
 }
 
 /** What the line of a message alone says of its second copy, after a kill between the line and its record. */

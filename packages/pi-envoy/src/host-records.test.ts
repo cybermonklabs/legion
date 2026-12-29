@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
+import { digestOfWords } from "@legion/envoy-client/host/identity";
 import {
   type ConfirmedHostRecords,
   type HostRecord,
@@ -53,7 +54,7 @@ import { inRow } from "../test/listener-stand-in";
 import { attemptsIn, completionsIn, positionsIn, withdrawnIn } from "../test/stored-records";
 import { COMMAND_RECEIPT_ENTRY, commandReceipts } from "./dispatch-command-receipts";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
-import { cardDetails, createEntryRecords, hostRecord, type RecordHost } from "./host-records";
+import { createEntryRecords, hostRecord, type RecordHost } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
 import { createRecordRuntime } from "./record-runtime";
 import { HOST_SHUTDOWN_HANDLER_MS } from "./session-shutdown";
@@ -196,6 +197,18 @@ function shownByEarlierBuild(raw: string, at: number): JournalRow[] {
     ),
   ];
 }
+
+test(
+  "the words of a session's message stand in its card alone, and not in its record",
+  inRow(async () => {
+    const journal = new ConfirmedJournal();
+    const host = await bootRecordedHost("words-once", journal);
+    await settlement(host, host.relay(1, sessionMail("addressed")));
+    expect(completionsIn(journal.rows)).toHaveLength(1);
+    const holding = journal.rows.filter((row) => JSON.stringify(row).includes("words addressed"));
+    expect(holding.map(({ type }) => type)).toEqual(["custom_message"]);
+  })
+);
 
 describe("a delivery is answered after what it did is saved", () => {
   test(
@@ -3366,7 +3379,7 @@ recordsConformance({
           customType: ENVOY_MESSAGE,
           content,
           display: true,
-          details: { envoyIdentity: cardDetails(identity, content) },
+          details: { envoyIdentity: identity },
         });
         if (saved) await save(row);
         else journal.fail(down);
@@ -3424,7 +3437,7 @@ for (const [name, line] of [
                       customType: ENVOY_MESSAGE,
                       content,
                       display: true,
-                      details: { envoyIdentity: cardDetails(identity, content) },
+                      details: { envoyIdentity: identity },
                     },
                     at
                   ),
@@ -3591,7 +3604,7 @@ describe("showCard under confirmed request durability", () => {
         source: "agent",
         sessionMail: true,
         sender: "peer",
-        words: "dropped before write",
+        wordsDigest: digestOfWords("dropped before write"),
         eventId: "ev-withdrawn",
       };
       const outcome = runtime.showCard(
@@ -3600,7 +3613,7 @@ describe("showCard under confirmed request durability", () => {
           customType: ENVOY_MESSAGE,
           content: "envoy:\n  id: ev-withdrawn",
           display: true,
-          details: { envoyIdentity: cardDetails(withdrawn, "envoy:\n  id: ev-withdrawn") },
+          details: { envoyIdentity: withdrawn },
         },
         { deliverAs: "aside", triggerTurn: true }
       );
@@ -3612,7 +3625,7 @@ describe("showCard under confirmed request durability", () => {
         source: "agent",
         sessionMail: true,
         sender: "peer",
-        words: "already appended",
+        wordsDigest: digestOfWords("already appended"),
         eventId: "ev-written",
       };
       const confirmed = await runtime.showCard(
@@ -3621,7 +3634,7 @@ describe("showCard under confirmed request durability", () => {
           customType: ENVOY_MESSAGE,
           content: "envoy:\n  id: ev-written",
           display: true,
-          details: { envoyIdentity: cardDetails(written, "envoy:\n  id: ev-written") },
+          details: { envoyIdentity: written },
         },
         { deliverAs: "aside", triggerTurn: true }
       );

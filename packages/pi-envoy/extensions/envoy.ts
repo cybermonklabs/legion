@@ -349,7 +349,7 @@ import {
   type SubagentTopicTarget,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
-import { cardDetails, cardIdentity, type HandledOutcome } from "../src/host-records";
+import { cardIdentity, type HandledOutcome } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
 import {
@@ -2147,7 +2147,7 @@ function installCards(
         source: identity.source,
         source_event_id: identity.sourceEventId,
       }),
-      envoyIdentity: cardDetails(identity, content),
+      envoyIdentity: identity,
       ...(dispatchMessageId === undefined
         ? {}
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),

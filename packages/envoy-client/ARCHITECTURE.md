@@ -54,9 +54,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides everywhere whether a copy is a message that the host already holds: against the records, a delivery in work, a line whose record a crash lost, a line of an earlier release, and Claude Code's inbox.
   It compares the names of the two copies (`namesOf`), and an index only finds candidates for it.
-  Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and exact words.
+  Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and the SHA-256 of the exact words.
+  The words themselves stand in the card alone: a host's file can hold the record of a message that was meant for another agent.
   The names of a session's message leave its source out, since its card does not print one.
-  A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words, and so hides no event of the source.
+  A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words' digest, and so hides no event of the source.
   An attempt is named as Dispatch's own key names it, by the message, its recipient and the number, so a copy in another mode is the same attempt.
   The mode counts in one case: an attempt that was passed over, such as a late side question, hides only copies in its own mode, since nobody saw it and it started nothing.
   A corrected text of an attempt is a message of its own, also under the same key, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).

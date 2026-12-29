@@ -7,7 +7,7 @@ import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
 import { messageFor } from "@legion/envoy-client/errors";
 import { deliveryTarget } from "@legion/envoy-client/host/frame-identity";
-import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   createDeliveryCoordinator,
   createStoreHold,
@@ -30,7 +30,6 @@ import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { MessageReceipt, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
-  cardDetails,
   createEntryRecords,
   entryReceipt,
   type HandledOutcome,
@@ -64,7 +63,7 @@ const noticeIdentity = (sessionId: string, eventId: string, content: string): Ha
   source: "envoy",
   sessionMail: true,
   sender: "envoy",
-  words: content,
+  wordsDigest: digestOfWords(content),
   eventId,
 });
 
@@ -72,7 +71,7 @@ export const noticeDetails = (sessionId: string, eventId: string, content: strin
   hasLastingId(eventId)
     ? {
         ...LOCAL_ENVOY_NOTICE,
-        envoyIdentity: cardDetails(noticeIdentity(sessionId, eventId, content), content),
+        envoyIdentity: noticeIdentity(sessionId, eventId, content),
       }
     : LOCAL_ENVOY_NOTICE;
 

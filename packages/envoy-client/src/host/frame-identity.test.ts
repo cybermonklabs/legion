@@ -451,15 +451,21 @@ const mention = (): Fields =>
     }),
   });
 
+test("an identity holds no words of a session's message", () => {
+  const { identity } = arrives(mail({ payload_summary: "for my subagent", payload: "alone" }));
+  expect(identity.wordsDigest).toMatch(/^[0-9a-f]{64}$/);
+  expect(JSON.stringify(identity)).not.toMatch(/subagent|alone/);
+});
+
 test("the marks and input UUIDs that a shipped build stored keep their form", () => {
   const cards: readonly [Fields, string][] = [
-    [mail(), "03b9d3424f70abc4693cfd7a 754b9c8ae4f0a58079001639"],
+    [mail(), "20bee104db3358721c188d8d 199b72c66a572549b1cfdf6c"],
     [
       mail({
         payload_summary: "approve",
         payload: JSON.stringify({ ref: 1, checks: { failed: [] } }),
       }),
-      "e5891e2d5705ee1b8c0ccb4a 014d0bfe9ec3d8b8e6d0af64",
+      "fe08b40bdb5cc3300f6557b2 4ecf5c1f42da89a0cc197d30",
     ],
     [github(), "22fa2addd9eb22482a3c6e6c 4e5320f5aa5f15a8d34074c5"],
     [

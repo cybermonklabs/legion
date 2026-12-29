@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { digestOfWords } from "../../../packages/envoy-client/src/host/identity";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import { killedAtTheRow, watchForRow } from "./host-records-kill-at-the-row";
 import type { PiHost } from "./host-records-pi-host";
@@ -229,7 +230,7 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
             sessionMail: true,
             eventId,
             sender: "host-records-load",
-            words: `load ${index}`,
+            wordsDigest: digestOfWords(`load ${index}`),
           },
           confirmation: "confirmed",
           outcome: { kind: "refused", shown: false, reason: "host-records-load" },

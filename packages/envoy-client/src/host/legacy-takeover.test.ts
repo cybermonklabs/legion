@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery, type HandledIdentity, type PersonIdentity } from "./identity";
+import {
+  decideDelivery,
+  digestOfWords,
+  type HandledIdentity,
+  type PersonIdentity,
+} from "./identity";
 import {
   computeLegacyTakeover,
   decideCommand,
@@ -25,7 +30,7 @@ describe("legacy takeover computation", () => {
       sessionMail: true,
       eventId: "printed-a",
       sender: "sender-a",
-      words: JSON.stringify([null, "exact words"]),
+      wordsDigest: digestOfWords(JSON.stringify([null, "exact words"])),
     });
     expect(identityFromCard(BINDING, `someone said:\n${text}`)).toBeUndefined();
     const result = computeLegacyTakeover({
@@ -48,7 +53,7 @@ describe("legacy takeover computation", () => {
           sessionMail: true,
           eventId: "printed-a",
           sender: "sender-a",
-          words: JSON.stringify([null, "exact words"]),
+          wordsDigest: digestOfWords(JSON.stringify([null, "exact words"])),
         },
         undefined,
         T0

@@ -7,14 +7,20 @@ import {
   readCardMarks,
   withoutCardMark,
 } from "./card-correlation";
-import { type HandledIdentity, heldAs, type PersonIdentity, repeats } from "./identity";
+import {
+  digestOfWords,
+  type HandledIdentity,
+  heldAs,
+  type PersonIdentity,
+  repeats,
+} from "./identity";
 
 const identity: HandledIdentity = {
   sessionId: "recipient",
   source: "agent",
   eventId: "mail-a",
   sender: "sender",
-  words: "exact words",
+  wordsDigest: digestOfWords("exact words"),
 };
 
 const CARD = "envoy:\n  id: mail-a\n  message: words\n\nReply here.";
@@ -28,12 +34,12 @@ test("a card's marks follow the names of its message rather than incidental enve
     { ...identity, source: "dispatch" },
     { ...identity, sessionId: "other" },
     { ...identity, sender: "other" },
-    { ...identity, words: "exact words " },
+    { ...identity, wordsDigest: digestOfWords("exact words ") },
     { ...identity, eventId: "mail-b" },
   ])
     expect(marksOf(changed, "secret-a")).not.toEqual(original);
   expect(marksOf(identity, "secret-b")).not.toEqual(original);
-  expect(() => addCardMarks(CARD, { ...identity, words: undefined }, "secret-a")).toThrow();
+  expect(() => addCardMarks(CARD, { ...identity, wordsDigest: undefined }, "secret-a")).toThrow();
 });
 
 test("a card holds one mark for each name on one root line, and quoted or nested cards supply none", () => {

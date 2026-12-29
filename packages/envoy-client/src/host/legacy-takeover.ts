@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readInboundCard } from "../inbound-card";
 import type { HandledIdentity } from "./identity";
-import { commandKey, decideDelivery, namesOf } from "./identity";
+import { commandKey, decideDelivery, digestOfWords, namesOf } from "./identity";
 import type {
   Binding,
   CommandPayload,
@@ -30,7 +30,7 @@ export function identityFromCard(binding: Binding, content: string): HandledIden
     sessionMail: true,
     eventId: card.id,
     sender: card.sessionId ?? card.from,
-    words: card.said,
+    wordsDigest: digestOfWords(card.said),
   };
 }
 

@@ -28,7 +28,6 @@ import {
   type UnconfirmedHostRecords,
   type UnconfirmedOutcome,
 } from "@legion/envoy-client/host/records";
-import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import { cardText } from "@legion/pi-shared/card-content";
 import { customData } from "@legion/pi-shared/custom-entry";
 import {
@@ -127,24 +126,12 @@ function entryTime(entry: unknown): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
-const wordsOf = (content: unknown): string | undefined => readInboundCard(cardText(content))?.said;
-
-export function cardDetails(identity: HandledIdentity, content: unknown): HandledIdentity {
-  if (identity.words === undefined || wordsOf(content) !== identity.words) return identity;
-  const { words: _printed, ...rest } = identity;
-  return rest;
-}
-
 export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
   if (stringField(card, "customType") !== ENVOY_MESSAGE) return undefined;
   const { details } = storedFacts(card);
   const content: unknown = "content" in card ? card.content : undefined;
   const kept = HandledIdentitySchema.safeParse(details?.envoyIdentity);
-  if (kept.success) {
-    const words =
-      kept.data.words ?? (kept.data.sessionMail === true ? wordsOf(content) : undefined);
-    return { ...kept.data, sessionId, ...(words === undefined ? {} : { words }) };
-  }
+  if (kept.success) return { ...kept.data, sessionId };
   if (details?.localNotice !== undefined) return undefined;
   const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content));
   if (printed === undefined) return undefined;
