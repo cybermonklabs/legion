@@ -8,6 +8,9 @@
 -- any old range, including when NULL records a removal. Updates of other columns preserve it.
 -- The shortening writer only changes unmarked rows and fills the range in the same statement.
 --
+-- A shortened text whose version is missing or whose digest differs raises an error. Returning
+-- NULL would make a reader report that the block was removed.
+--
 -- Name a table's columns by its alias: an unqualified text beside another relation can silently
 -- select that relation's text after this rename.
 -- Roll back with scripts/rollback-block-texts.sh before rolling back past the writer view.
@@ -95,7 +98,7 @@ comment on table public.document_block_texts is
 comment on view public.document_block_text_store is
   'Write block texts through kept_text. kept_text omits shortened past texts. Read document_block_history for whole text and removals. Qualify columns by their relation alias.';
 comment on table public.document_block_text_compaction is
-  'Start: UPDATE public.document_block_text_compaction SET paused = false WHERE singleton. Stop: UPDATE public.document_block_text_compaction SET paused = true WHERE singleton. A batch already running may finish.';
+  'The server migration role owns this table and may update paused. dispatch_reader can only read it. Start: UPDATE public.document_block_text_compaction SET paused = false WHERE singleton. Stop: UPDATE public.document_block_text_compaction SET paused = true WHERE singleton. A batch already running may finish.';
 
 do $$
 begin
