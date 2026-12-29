@@ -96,6 +96,8 @@ struct Held {
     standpoint: Option<NoteNo>,
     asks: Asks,
     before: Vec<NoteNo>,
+    /// What earlier runs asked, with the answer of now, where its own run may not ask it ([`Unit::carry_runs`]).
+    carried: Vec<NoteNo>,
     /// What the engine found for the questions of the newest record that it answers itself.
     seen: Map<QuestionNo, Answer>,
     at: Moment,
@@ -988,6 +990,7 @@ impl<'a> Engine<'a> {
                             standpoint,
                             asks,
                             before,
+                            carried: Vec::new(),
                             seen,
                             at,
                             turn,
@@ -1005,10 +1008,48 @@ impl<'a> Engine<'a> {
                 self.held.insert(unit.to_owned(), Held { number, ..held });
                 verdicts.push(verdict);
             }
+            self.carry(units)?;
             if self.store.withdrawn()?.number == withdrawn.number {
                 return Ok(verdicts);
             }
         }
+    }
+
+    /// Finds the answers of now to what the last runs of these units asked, for those that run and carry it into the record
+    /// of that run ([`Unit::carry_runs`]). These are the last N runs of this plug-in and version with a complete record, and
+    /// each question that they asked themselves, once. The plug-in is asked in one request for all.
+    fn carry(&mut self, units: &[Unit]) -> Result<()> {
+        let (facts, maker) = (&self.store.facts, &self.maker);
+        let mut carried = Vec::new();
+        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
+        for unit in units.iter().filter(|unit| unit.carry_runs > 0) {
+            // One that is held again may run already, and has its answers from before it started.
+            let runs = |held: &&Held| held.kept.is_none() && held.carried.is_empty();
+            let Some(held) = self.held.get(&unit.unit).filter(runs) else { continue };
+            let records = self.store.records(&unit.unit).iter().chain(self.store.older(&unit.unit));
+            let counts = |record: &&Rc<Record>| {
+                let is_of_now = (&record.maker.plugin, &record.maker.version) == (&maker.plugin, &maker.version);
+                is_of_now && record.complete == Complete::Yes
+            };
+            let records = records.filter(counts).take(unit.carry_runs);
+            let mut questions: Set<QuestionNo> =
+                held.before.iter().map(|note| facts.notes.get(*note).question).collect();
+            let notes = records.flat_map(|record| record.asked_and_carried().0).flat_map(|list| list.iter());
+            let new = notes.map(|note| facts.notes.get(*note).question).filter(|question| questions.insert(*question));
+            let new: Vec<QuestionNo> = new.collect();
+            of_asker.entry(held.asker).or_default().extend(&new);
+            carried.push((&unit.unit, held.asker, new));
+        }
+        self.find_all(&of_asker)?;
+        for (unit, asker, questions) in carried {
+            let note = |question| {
+                let answer = self.answer(asker, question).clone();
+                self.store.facts.notes.number(Note { question, answer, for_all: None })
+            };
+            let notes = questions.into_iter().map(note).collect();
+            self.held.entry(unit.clone()).and_modify(|held| held.carried = notes);
+        }
+        Ok(())
     }
 
     /// Looks after the directories on the way to what this unit is known to use, while it runs.
@@ -2005,7 +2046,14 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        let notes: Vec<Notes> = std::iter::once(first.into()).chain(shared).collect();
+        let mut notes: Vec<Notes> = std::iter::once(first.into()).chain(shared).collect();
+        // Its run did not ask what it carries, so its result does not rest on that. Where such an answer changed while it ran,
+        // the next decision finds another one than that of before the run, and runs it again.
+        let facts = &self.store.facts;
+        let question_of = |note: &NoteNo| facts.notes.get(*note).question;
+        let itself: Set<QuestionNo> = notes.iter().flat_map(|list| list.iter()).map(question_of).collect();
+        let carried = self.held[&unit].carried.iter().copied();
+        let carried: Vec<NoteNo> = carried.filter(|note| !itself.contains(&question_of(note))).collect();
         let mut complete = match ran.complete {
             Complete::Unsaid if asks_all => Complete::Yes,
             said => said,
@@ -2085,6 +2133,8 @@ impl<'a> Engine<'a> {
         let is_steady =
             |note: &NoteNo| changed.is_some_and(|all| !all.contains_key(&(None, facts.notes.get(*note).question)));
         let standpoint = held.standpoint.filter(is_steady);
+        let is_carried = !carried.is_empty();
+        notes.extend(is_carried.then(|| carried.into()));
         self.held.entry(unit.clone()).and_modify(|held| (held.ended, held.moved) = (true, moved));
         let (maker, id) = (self.maker.clone(), String::new());
         let (took_ms, ended) = (ran.took_ms, ran.ended);
@@ -2102,6 +2152,7 @@ impl<'a> Engine<'a> {
             observed_by: ran.observed_by,
             outputs,
             notes,
+            carried: is_carried,
         })
     }
 
