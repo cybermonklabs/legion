@@ -597,7 +597,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64
 			ask.dues, ask.until = r.readDues, until
 			ask.served(ask.servedAt)
 			ask.nextAt = ask.next()
-		case ask.until != until:
+		case false && ask.until != until:
 			ask.until = until
 			if ask.nextAt == readNever {
 				ask.nextAt = ask.next()
