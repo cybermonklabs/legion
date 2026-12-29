@@ -21,7 +21,9 @@ CASE_TAGS = RETRY_TAGS | {'failure', 'error', 'skipped'}
 MAX_XML_BYTES = 16 << 20
 CAS_KEY = r'([0-9a-f]{64})/([0-9]{1,18})'
 CAS_XML = re.compile(r'bytestream://[^/?#]+/(?:[^?#]+/)?blobs/' + CAS_KEY)
-HOSTED_CAS_XML = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/' + CAS_KEY)
+HOSTED_CACHE_PREFIX = r'bytestream://127\.0\.0\.1:9092/blobs/'
+HOSTED_CAS_XML = re.compile(HOSTED_CACHE_PREFIX + CAS_KEY)
+HOSTED_CACHE_OUTPUT = re.compile(HOSTED_CACHE_PREFIX + r'[0-9a-f]{64}/[0-9]+')
 LOCAL_RUN_SHARD = re.compile(r'shard_(?P<shard>\d+)_of_\d+(?:_run_(?P<run>\d+)_of_\d+)?'
                             r'|run_(?P<run_only>\d+)_of_\d+')
 HOSTED_REPORT_LAYOUT = 'test-report-layout'
@@ -225,6 +227,16 @@ def xml_uris(result):
                  and isinstance(output.get('uri'), str) and output['uri']) if isinstance(outputs, list) else ()
 
 
+def hosted_xml_source(uri):
+    if HOSTED_CACHE_OUTPUT.fullmatch(uri):
+        return True
+    try:
+        parsed = urlsplit(uri)
+    except ValueError:
+        return False
+    return parsed.scheme == 'file' and not parsed.netloc
+
+
 def legacy_report_directory(target, run, shard, attempt):
     if (run, shard, attempt) == (1, 1, 1):
         return target
@@ -305,7 +317,7 @@ def stopped_report_claims(bep, stopped_at, namespaced):
                 if group in seen:
                     repeated_at.setdefault(group, position)
                 seen.add(group)
-                uris = xml_uris(result)
+                uris = tuple(uri for uri in xml_uris(result) if hosted_xml_source(uri))
                 if uris and all(isinstance(n, int) and n >= 1 for n in coordinate):
                     configuration = identity.get('configuration', {}).get('id') or ''
                     attempts.append((position, group, configuration, result.get('status') != 'PASSED', uris))
