@@ -2443,7 +2443,7 @@ own:
   message.
 
 A message that changes nothing by itself has one more step, such as an event that Dispatch does not
-store:
+store, and an issue event that the daemon's issue worker has settled:
 
 - `delete the open failure of a message acknowledged unapplied`: the database did not take the
   delete of the message's recorded failure, which the daemon makes before it acknowledges the message.

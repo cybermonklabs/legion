@@ -1012,7 +1012,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 	return hint, true, nil
 }
 
-func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, progress *consumerProgress) bool {
+func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil {
 		return false
@@ -1026,7 +1026,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if c.spec.DispatchGap != nil {
 			c.spec.DispatchGap()
 		}
-		if ackMessage(c.spec.Logger, message, metadata) {
+		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 		return true
@@ -1041,7 +1041,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
-		if ackMessage(c.spec.Logger, message, metadata) {
+		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 	}
