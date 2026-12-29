@@ -24,6 +24,7 @@ import { createReader, StoreResponseError } from "../../sources/store";
 import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Evidence, RecoverableWorkCut, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
+import { skillHistoryCallsQuery } from "./skills";
 import { effortByKey, storedEffort, targetWork } from "./target-work";
 
 const refresh = timelineRefresh();
@@ -344,6 +345,58 @@ test.each([
       });
     }
     expect(transcriptReads).toBe(expectedReads);
+  } finally {
+    model.close();
+    await incoming.stop(true);
+  }
+});
+
+test("Timeline Skills tells a caller when to retry after replica lag", async () => {
+  let queued = true;
+  const incoming = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      const headers = { "X-ClickHouse-Server-Display-Name": "skills-replica" };
+      if (sql.includes("FROM system.replicas")) {
+        const rows = replicaStatusRows(sql, (table) => ({
+          queue_size: queued && table === "transcripts.resets" ? 1 : 0,
+        }));
+        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+      }
+      if (sql !== skillHistoryCallsQuery) return new Response(null, { status: 422 });
+      return storeAnswer(
+        JSON.stringify({
+          sessionId: "same",
+          callsObserved: 0,
+          candidates: [],
+          changed: 0,
+          payload: '"<skills>\\n- example: An offer.\\n</skills>"',
+        }),
+        { headers }
+      );
+    },
+  });
+  const model = openModel(":memory:", migrations);
+  try {
+    const sources = fixture();
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href });
+    const handle = createHandler(routes({ model, sources, store }));
+    const request = new Request(
+      `http://localhost/api/timeline/skills?root=DEMO-1&issue=DEMO-2&host=good&session=same&generation=${id}&${window}`,
+      { headers: header }
+    );
+    const held = await handle(request.clone());
+    expect(held.status).toBe(503);
+    expect(errorSchema.parse(await held.json()).error.code).toBe("skills_replica_held");
+    expect(Number(held.headers.get("Retry-After"))).toBeGreaterThan(0);
+    queued = false;
+    const ready = await handle(request);
+    expect(ready.status).toBe(200);
+    expect(await ready.json()).toMatchObject({ sessions: [{ offered: ["example"] }] });
   } finally {
     model.close();
     await incoming.stop(true);

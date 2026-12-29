@@ -86,7 +86,8 @@ const lagStates = [
   {
     name: "a reported missing messages part with no pending inserts",
     missing: "transcripts.messages",
-    answer: "empty",
+    answer: "old",
+    existing: true,
     lostPart: true,
   },
   {
@@ -177,7 +178,8 @@ for (const state of lagStates) {
                 log_pointer: behind && logOnly ? "20" : "21",
                 queue_size: behind && queued ? "1" : "0",
                 parts_to_check: behind && "partsToCheck" in state ? "1" : "0",
-                lost_part_count: behind && "lostPart" in state ? "1" : "0",
+                lost_part_count:
+                  phase !== "first" && name === state.missing && "lostPart" in state ? "1" : "0",
               };
             },
             "rawEvents" in state ? ["events.github_deliveries"] : []
@@ -295,6 +297,13 @@ for (const state of lagStates) {
         expect(model.failure()).toMatch(/replica/i);
       }
       phase = "recovered";
+      if ("lostPart" in state) {
+        await expect(model.refresh(sources, recoveredCut, signal)).rejects.toThrow(/lost parts/);
+        expect(model.current()?.id).toBe(first?.id);
+        expect(model.current()?.observedAt).toBe(firstCut.observedAt);
+        expect(members()).toEqual([["original"]]);
+        return;
+      }
       const recovered = await model.refresh(sources, recoveredCut, signal);
       expect(model.current()?.observedAt).toBe(recoveredCut.observedAt);
       expect(recovered.id).not.toBe(first?.id);

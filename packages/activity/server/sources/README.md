@@ -140,6 +140,7 @@ The endpoint can direct separate HTTP statements to different ClickHouse replica
 The commit in `transcripts.loads` can reach a replica before the session, message, tool, reset, usage or classifier data reaches it because the backing tables replicate separately.
 Before reading the cut, the refresh checks the source tables named in `replica.ts` through `system.replicas`.
 It samples the replica log first, then checks for pending replication tasks, parts awaiting a check and reported lost parts.
+The lost-parts counter is cumulative, so a table that has reported a lost part remains held even after its replication queue drains.
 A required table needs one status row per statement from a writable replica with a live Keeper session.
 The reader requires the same backend identity on both checks and on all successful store responses in that refresh, including empty responses.
 Refusal preserves the saved generation, its age and its change window.

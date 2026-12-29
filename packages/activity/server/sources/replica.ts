@@ -178,11 +178,11 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
       if (row.log_pointer > row.log_max_index) return "ready";
       return row.log_pointer === 0n && row.log_max_index === 0n ? "unknown" : "lagging";
     });
-    await check(queueSql, queue, (row) =>
-      row.queue_size === 0n && row.parts_to_check === 0n && row.lost_part_count === 0n
-        ? "ready"
-        : "lagging"
-    );
+    await check(queueSql, queue, (row) => {
+      if (row.lost_part_count !== 0n)
+        throw new ReplicaCutError(`${row.database}.${row.table} has reported lost parts`);
+      return row.queue_size === 0n && row.parts_to_check === 0n ? "ready" : "lagging";
+    });
     if (missingRequired.size > 0)
       throw new ReplicaCutError(`no replication status for ${[...missingRequired].join(", ")}`);
     if (current.backend === undefined) throw new ReplicaCutError("missing backend identity");

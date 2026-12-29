@@ -371,7 +371,8 @@ export async function readSessionSkills(
       throw new HttpError(
         503,
         "skills_replica_held",
-        `The skill evidence read is held. The replica check reported ${error.reason}.`
+        `The skill evidence read is held. The replica check reported ${error.reason}.`,
+        2
       );
     throw error;
   }
