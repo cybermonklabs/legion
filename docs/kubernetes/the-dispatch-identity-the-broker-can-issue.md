@@ -155,8 +155,10 @@ The token a job entry mints names the listed identity as its service and no pers
 `named` and its one project, or `public` and its private projects.
 A request under a job entry may name no project or only projects of the list, and is refused when it names any other, a public project's key under a `public` entry included, since the broker cannot tell a public project's key from a key no project holds.
 The broker asks Dispatch nothing for a job's token: the operator's entry chose the list, and it names no person whose sight of a project there is to check.
+An entry of `BROKER_EXCHANGE_JOB_ACCOUNTS` may fix several sessions, its session field listing them joined by `>`:
+each trade then names one session of the list, and the broker refuses a trade that names any other session or none.
 A job entry that fixes no session takes the session the trade names, and the broker refuses a trade that names none;
-a job pod's entry that fixes no session takes a registration as a person's pod entry does, and one that fixes its session refuses a registration `409 SESSION_FIXED`.
+a job pod's entry that fixes no session takes a registration as a person's pod entry does, and one that fixes its session, or a list of them, refuses a registration `409 SESSION_FIXED`.
 The launcher credential a machine's job trade mints still records the account's `BROKER_VM_SERVICES` service.
 Every machine of a `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` account trades for a job's token and writes to Dispatch as the job, for no person, so list an account there only when every machine that runs as it is the job's.
 The broker refuses to start on an identity that a job setting and the setting of its kind that names a person both list, and on an account that `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_READ_ACCOUNTS` both list, because one identity has one answer.
