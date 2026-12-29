@@ -28,7 +28,7 @@ import (
 
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
 
-const releaseOneRelease = "50ba0a0f589551ccdf72212cca0b64d27c4e01dd"
+const releaseOneRelease = "8f2b802c0c85fd32bffe63ec5bc6d3f63c32b3cb"
 
 var previousBuildParts = []struct {
 	path string
