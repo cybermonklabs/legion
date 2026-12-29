@@ -1,9 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate, setTimeout } from "node:timers/promises";
+import { setImmediate } from "node:timers/promises";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
@@ -60,24 +60,34 @@ async function finishReview(
         },
       })
     );
+    const config = loadConfig(configPath);
+    const reportAt = new Date(Date.parse(config.changed_at) - 1000).toISOString();
     const ledger = openLedger(ledgerPath);
     const common = { kind, at, session, actor: session };
     const round = await ledger.append(
       newEntry({
         ...common,
+        at: reportAt,
         type: "round",
         state: "met",
-        owner_answers: loadConfig(configPath).shadow_minimum_answers[kind],
+        owner_answers: config.shadow_minimum_answers[kind],
       })
     );
     await ledger.append(
-      newEntry({ ...common, type: "shadow_report", round_id: round.id, answered_at: at })
+      newEntry({
+        ...common,
+        at: reportAt,
+        type: "shadow_report",
+        round_id: round.id,
+        answered_at: reportAt,
+      })
     );
     if (otherMode === "decide") {
       const oldSession = randomUUID();
       const old = {
         ...work,
         ...common,
+        at: new Date(Date.parse(at) - 3000).toISOString(),
         session: oldSession,
         judge_session: oldSession,
       };
@@ -92,14 +102,29 @@ async function finishReview(
           type: "verdict_before",
           state: "judging",
           verdict_before: verdict,
-          verdict_before_at: at,
+          verdict_before_at: old.at,
           verdict_before_hash: createHash("sha256").update(JSON.stringify(verdict)).digest("hex"),
         })
       );
       await ledger.append(
-        newEntry({ ...work, ...common, project: "SECOND", type: "found", state: "waiting" })
+        newEntry({
+          ...work,
+          ...common,
+          at: new Date(Date.parse(at) - 2000).toISOString(),
+          project: "SECOND",
+          type: "found",
+          state: "waiting",
+        })
       );
-      await ledger.append(newEntry({ ...work, ...common, type: "found", state: "waiting" }));
+      await ledger.append(
+        newEntry({
+          ...work,
+          ...common,
+          at: new Date(Date.parse(at) - 1000).toISOString(),
+          type: "found",
+          state: "waiting",
+        })
+      );
     }
     const first = { verdict: "hold", hold_reason: "credential", evidence: [] };
     const hash = createHash("sha256").update(JSON.stringify(first)).digest("hex");
@@ -398,6 +423,25 @@ test("a stop persists after a guarded Dispatch write holds the lock past the usu
     },
   });
   await Promise.race([reached.promise, guarded]);
+  const attempted = Promise.withResolvers<void>();
+  const spawn = Bun.spawn;
+  const lock = spyOn(Bun, "spawn").mockImplementation((...args) => {
+    const [command] = args;
+    if (
+      !Array.isArray(command) ||
+      command[0] !== "flock" ||
+      !command.some((argument) => argument.endsWith(`/${project}.lock`))
+    ) {
+      return Reflect.apply(spawn, Bun, args);
+    }
+    const wait = command.indexOf("--wait");
+    // Expire a timed acquisition while the writer still owns the real lock.
+    if (wait !== -1) command[wait + 1] = "0";
+    const child = Reflect.apply(spawn, Bun, args);
+    if (wait === -1) attempted.resolve();
+    else void child.exited.then(() => attempted.resolve());
+    return child;
+  });
   const stopping = stopLifecycle(
     {
       read: () => sibling.readDays(),
@@ -407,12 +451,12 @@ test("a stop persists after a guarded Dispatch write holds the lock past the usu
   );
   const settled = Promise.allSettled([guarded, stopping]);
   try {
-    // The flock subprocess uses the kernel clock, outside Bun's fake timers.
-    await setTimeout(32_000);
+    await Promise.race([attempted.promise, stopping]);
     expect((await ledger.readDays()).map(({ type }) => type)).toEqual(["start"]);
   } finally {
+    lock.mockRestore();
     release.resolve();
   }
   expect(await settled).toMatchObject([{ status: "fulfilled" }, { status: "fulfilled" }]);
   expect((await ledger.readDays()).map(({ type }) => type)).toEqual(["start", "wake", "stop"]);
-}, 45_000);
+});
