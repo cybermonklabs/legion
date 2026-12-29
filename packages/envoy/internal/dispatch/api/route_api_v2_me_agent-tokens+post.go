@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/me/agent-tokens", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Sight:             sightOwn,
+		OwnerRules:        []store.OwnerRule{store.OwnerManagesPersonalTokens},
 		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +
 			"to the caller's own scopes except p0, settings and issue-create; a browser's default remains person and approve. " +

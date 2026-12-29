@@ -1,0 +1,60 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestTheMemberRefusalTellsAnAdministratorNothingOfHiddenProjects(t *testing.T) {
+	t.Parallel()
+	const hidden = "one or more projects you do not see"
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{admins: []string{accessAdmin}})
+	f := accessFixture{handler: handler, database: database, deps: deps}
+	seedMember(t, database, deps, accessAdmin, "full", "")
+	seedMember(t, database, deps, accessOwner, "full", "")
+	refusal := func() string {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin the change of the owner's kind: %v", err)
+		}
+		defer tx.Rollback(t.Context())
+		_, err = access.SetMemberKind(t.Context(), tx, accessOwner, model.MemberRestricted)
+		var owns *access.MemberOwns
+		if !errors.As(err, &owns) {
+			t.Fatalf("make the owner restricted: %v, want the refusal of a member who owns projects", err)
+		}
+		request := admitCaller(httptest.NewRequest(http.MethodPut, "/api/v1/members/"+accessOwner, nil),
+			resolvedCaller{actor: model.BrowserActor(accessAdmin), human: true})
+		response := httptest.NewRecorder()
+		served.writeMemberOwns(response, request, owns)
+		wantAccess(t, "the refusal of a member who owns projects", response, http.StatusConflict, apicode.MemberOwns)
+		return response.Body.String()
+	}
+	f.project(t, "HIDDEN")
+	f.makePrivate(t, "HIDDEN")
+	one := refusal()
+	f.project(t, "SECRET")
+	f.makePrivate(t, "SECRET")
+	two := refusal()
+	f.project(t, "OPEN")
+	beside := refusal()
+	if one != two {
+		t.Errorf("the answer tells one hidden project from two:\n%s\n%s", one, two)
+	}
+	for _, answer := range []string{one, two, beside} {
+		if !strings.Contains(answer, hidden) || strings.Contains(answer, "HIDDEN") || strings.Contains(answer, "SECRET") {
+			t.Errorf("the answer must say of the hidden projects only that there are some: %s", answer)
+		}
+	}
+	if !strings.Contains(beside, "the projects OPEN and "+hidden) {
+		t.Errorf("the answer must name the project that the administrator sees beside the hidden ones: %s", beside)
+	}
+}
