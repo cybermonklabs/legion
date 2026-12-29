@@ -89,6 +89,8 @@ type cutLooks struct {
 	unknown      map[int64]bool
 	unheld       string
 	listsFailing bool
+	begins       chan chan struct{}
+	unbegun      []chan struct{}
 }
 
 func (l *cutLooks) look(ctx context.Context) error {
@@ -107,6 +109,10 @@ func (l *cutLooks) look(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for _, begun := range l.unbegun {
+		close(begun)
+	}
+	l.unbegun = nil
 	var resolved people.Resolution
 	if l.losses != nil {
 		var lossesErr error
@@ -324,11 +330,15 @@ func (c *connectionCut) run(ctx context.Context) {
 		return
 	}
 	c.looks.label, _ = c.login.connectionLabel()
-	on, failing := c.looks.clock, false
+	c.looks.run(ctx)
+}
+
+func (l *cutLooks) run(ctx context.Context) {
+	failing := false
 	for {
-		next := on.Now().Add(lookEvery)
-		looking, cancel := on.WithTimeout(ctx, lookLate)
-		err := c.looks.look(looking)
+		next := l.clock.Now().Add(lookEvery)
+		looking, cancel := l.clock.WithTimeout(ctx, lookLate)
+		err := l.look(looking)
 		cancel()
 		switch {
 		case ctx.Err() != nil:
@@ -339,10 +349,23 @@ func (c *connectionCut) run(ctx context.Context) {
 			slog.Info("broker: the NATS connections of ended rights are cut again")
 		}
 		failing = err != nil
-		if on.Sleep(ctx, next.Sub(on.Now())) != nil {
+		if !l.awaitNext(ctx, next) {
 			return
 		}
 	}
+}
+
+func (l *cutLooks) awaitNext(ctx context.Context, next time.Time) bool {
+	timer := l.clock.NewTimer(next.Sub(l.clock.Now()))
+	defer timer.Stop()
+	select {
+	case begun := <-l.begins:
+		l.unbegun = append(l.unbegun, begun)
+	case <-timer.C():
+	case <-ctx.Done():
+		return false
+	}
+	return true
 }
 
 func endRoutes(cfg config.NATSCallout, login *loginDatabase) api.NATSEnds {

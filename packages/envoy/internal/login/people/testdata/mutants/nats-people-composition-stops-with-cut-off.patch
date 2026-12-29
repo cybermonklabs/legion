@@ -1,0 +1,10 @@
+# nats-people-composition-stops-with-cut-off: a process without closure never follows Dispatch.
+# package: ./cmd/cipherd/
+# must fail: TestTheBinaryFollowsDispatchWithTheCutOffAndOnlyWithKeys
+--- a/packages/envoy/cmd/cipherd/dispatch_follower.go
++++ b/packages/envoy/cmd/cipherd/dispatch_follower.go
+@@ -16,3 +16,3 @@
+-	if cfg.AccessKeys == nil {
++	if cfg.AccessKeys == nil || cut == nil {
+ 		return nil
+ 	}
