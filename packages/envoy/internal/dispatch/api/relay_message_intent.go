@@ -155,7 +155,7 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
-		directSend: directSend, project: project,
+		directSend: directSend, project: project, checked: strings.HasPrefix(m.intent.DedupeID, taskFixFindingIntentPrefix),
 	}, nil, nil
 }
 

@@ -237,6 +237,21 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			mentions: []mention{{other, session, "sent"}, {"session:s-later", "s-later", "pending"}}, want: skipped},
 		{name: "through the role service, the mention of the holder failed", sender: through, holder: session,
 			mentions: []mention{{other, session, "failed"}}, want: unsent, keys: rolesKey},
+		{name: "through the role service, the session target names the holder without a pinned session", sender: through, holder: session,
+			mentions: []mention{{"session:" + session, "", "sent"}}, want: skipped},
+		{name: "through the role service, the session target names a failed mention without a pinned session", sender: through, holder: holder,
+			mentions: []mention{{"session:" + session, "", "failed"}}, want: unsent, keys: sessionsKey},
+		{name: "through the role service, the role's failed mention names no session", sender: through, holder: session,
+			mentions: []mention{{roleTarget, "", "failed"}}, want: unsent,
+			keys: map[string]string{session: "envoy.role.forward.publish." + mentionOf(roleTarget)}},
+		{name: "through the role service, the Retry's stored key names the failed mention", sender: through, holder: session,
+			mentions: []mention{{roleTarget, "", "failed"}, {roleTarget, "", "failed"}}, want: unsent,
+			keys: map[string]string{session: "envoy.role.forward.publish." + mentionOf(roleTarget) + ":2"}},
+		{name: "through the role service, a later release alone sends the mention", sender: through, holder: holder,
+			mentions: []mention{{"session:" + session, session, "pending"}}, want: unsent,
+			arrange: `
+				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+				select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

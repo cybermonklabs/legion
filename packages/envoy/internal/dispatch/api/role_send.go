@@ -9,7 +9,7 @@ import (
 )
 
 func (s *server) throughRoleService(d resolvedDelivery) bool {
-	return s.deps.RoleSender != nil && routeRole(d.route) != ""
+	return s.deps.RoleSender != nil && routeRole(d.route) != "" && !d.checked
 }
 
 func (s *server) sendToRole(ctx context.Context, d preparedDelivery) sendOutcome {

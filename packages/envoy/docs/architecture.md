@@ -3055,6 +3055,13 @@ rules that both sides follow. No production start sets a role sender. Each try o
 same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's
 intent holds, and the event's own dedupe key for an event's copy. A copy that is kept again has a
 publication id of its own (`bus.KeptAttemptMsgID`).
+A Retry of a mention stores a key of its own, so the session can receive it even after an earlier
+attempt reached that same session.
+For a post, the role sender's deadline is the earlier of the current publisher hold and the post's retry limit, converted from the database clock to the remaining process time.
+A send that never leaves clears only the first-try time it wrote, and only while its process still has the publisher hold; it then recomputes that limit.
+A process that lost the hold leaves the time, since the next holder may have sent under it.
+An untried post that crosses its first day keeps its 72-hour window; while the publisher hold remains valid, that wait stops only its lane.
+An event's copy uses the publisher hold's deadline.
 The answer decides:
 
 | Answer | What Dispatch does |

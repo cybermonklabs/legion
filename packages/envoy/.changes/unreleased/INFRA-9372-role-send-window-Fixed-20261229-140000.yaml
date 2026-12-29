@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A role send that never leaves clears only the first-try time that it wrote, and only while its process has the publisher hold, so the delivery keeps its remaining retry window. The role sender stops at the earlier of the publisher hold's deadline and the delivery's limit. A mention Retry and the role's copy use that Retry's stored key, so a session that received the Retry does not see the comment twice.
+time: 2026-12-29T14:00:00Z
+custom:
+  Issue: INFRA-9372

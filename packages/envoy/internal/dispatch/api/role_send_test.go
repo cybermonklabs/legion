@@ -9,11 +9,14 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -109,13 +112,15 @@ type roleSendRig struct {
 	sender   *toldRoleSender
 }
 
-func newRoleSendRig(t *testing.T) *roleSendRig {
+func newRoleSendRig(t *testing.T, options ...func(*testServerOptions)) *roleSendRig {
 	t.Helper()
 	rig := &roleSendRig{reads: newHolderReads(t), sender: &toldRoleSender{}}
+	input := testServerOptions{envoyURL: rig.reads.url, envoyTimeout: pastAnyRun, roleSender: rig.sender}
+	for _, option := range options {
+		option(&input)
+	}
 	var deps Deps
-	rig.handler, rig.database, deps = newTestServer(t, testServerOptions{
-		envoyURL: rig.reads.url, envoyTimeout: pastAnyRun, roleSender: rig.sender,
-	})
+	rig.handler, rig.database, deps = newTestServer(t, input)
 	rig.server = directServer(deps)
 	rig.issue = createInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
 	return rig
@@ -183,8 +188,6 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 	}
 }
 
-// A finding of a failed CI run is for the session of its fix alone. For a role it ends before any
-// send, also where that session holds the role, since the role service would choose the holder itself.
 func TestAFindingForARoleIsRefusedBeforeAnySend(t *testing.T) {
 	t.Parallel()
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("owed"))
@@ -209,25 +212,30 @@ func TestAFindingForARoleIsRefusedBeforeAnySend(t *testing.T) {
 	deps.RoleSender = roles
 	relay := directServer(deps)
 	for _, row := range []struct {
-		target, addressee, state string
-		sends                    int
+		name, target, addressee, state string
+		sends                          int
 	}{
-		{"role:" + servedRole, servedRole, model.IntentRefused, 0},
-		{"session:" + joiner.Token, joiner.Token, model.IntentSent, 1},
+		{"a finding addressed to a role", "role:" + servedRole, servedRole, model.IntentRefused, 0},
+		{"the check passes", "role:" + servedRole, joiner.Token, model.IntentSent, 1},
+		{"the check refuses an unresolved role", "role:unheld", joiner.Token, model.IntentFailed, 0},
+		{"a finding addressed to a session", "session:" + joiner.Token, joiner.Token, model.IntentSent, 1},
 	} {
-		post := seedKeptAttempt(t, relay, f.database, f.issue.Key, listenerwire.DispatchPostMessage, row.target).post
-		if _, err := f.database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2, addressee = $3 where post_id = $1`,
-			post.ID, finding, row.addressee); err != nil {
-			t.Fatalf("make the message for %s the finding: %v", row.target, err)
-		}
-		requireRelayed(t, relay, post.ID)
-		if intent := intentOfPost(t, f.database, post.ID); intent.State != row.state {
-			t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, deref(intent.LastError), row.state)
-		}
-		if asked, sends := roles.requests(), listened.sendsOf("For the role."); len(asked) != 0 || len(sends) != row.sends {
-			t.Errorf("after the finding for %s the role service was asked %+v and the listener took %+v, want no ask and %d sends",
-				row.target, asked, sends, row.sends)
-		}
+		t.Run(row.name, func(t *testing.T) {
+			before := len(listened.sendsOf("For the role."))
+			post := seedKeptAttempt(t, relay, f.database, f.issue.Key, listenerwire.DispatchPostMessage, row.target).post
+			if _, err := f.database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2, addressee = $3 where post_id = $1`,
+				post.ID, finding, row.addressee); err != nil {
+				t.Fatalf("make the message for %s the finding: %v", row.target, err)
+			}
+			requireRelayed(t, relay, post.ID)
+			if intent := intentOfPost(t, f.database, post.ID); intent.State != row.state {
+				t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, deref(intent.LastError), row.state)
+			}
+			if asked, sends := roles.requests(), len(listened.sendsOf("For the role."))-before; len(asked) != 0 || sends != row.sends {
+				t.Errorf("the role service was asked %+v and the listener took %d sends, want no ask and %d sends",
+					asked, sends, row.sends)
+			}
+		})
 	}
 }
 
@@ -287,11 +295,19 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "unclaimed"}, delivered)
 				post := rig.create(t, kind)
 				rig.retry(t, post)
-				var keys []string
-				for _, intent := range intentsOf(t, rig.database, post.ID) {
-					keys = append(keys, "publish."+intent.DedupeID)
+				intents := intentsOf(t, rig.database, post.ID)
+				if len(intents) != 2 {
+					t.Fatalf("the post holds %+v, want both attempts' intents", intents)
 				}
-				requireKeys(t, rig.sender.requests(), post, keys...)
+				firstKey, retryKey := intents[0].DedupeID, intents[0].DedupeID
+				if kind == listenerwire.DispatchPostComment {
+					firstKey = post.ID + ":role:" + servedRole + ":steer"
+					retryKey = firstKey + ":2"
+				}
+				if intents[0].DedupeID != firstKey || intents[1].DedupeID != retryKey {
+					t.Errorf("the intents keep %q and %q, want %q and %q", intents[0].DedupeID, intents[1].DedupeID, firstKey, retryKey)
+				}
+				requireKeys(t, rig.sender.requests(), post, "publish."+firstKey, "publish."+retryKey)
 			})
 		}
 	})
@@ -327,6 +343,26 @@ func TestAnAttemptOfALaterReleaseIsNotSentToTheRoleService(t *testing.T) {
 			}
 		})
 	}
+	t.Run("taken immediately before the send", func(t *testing.T) {
+		stamp := storetest.NewStatementGate()
+		rig := newRoleSendRig(t, func(input *testServerOptions) { input.tracer = stamp })
+		post := rig.seed(t, listenerwire.DispatchPostMessage)
+		intent := intentOfPost(t, rig.database, post.ID)
+		stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+			laterReleaseTakesTheAttempt(t, rig.database, post.ID)
+		})
+		if outcome, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true}) {
+			t.Errorf("the relay answered %+v (%v), want the attempt left to the later release", outcome, err)
+		}
+		if requests := rig.sender.requests(); len(requests) != 0 {
+			t.Errorf("the role service took %d requests, want none", len(requests))
+		}
+		for _, held := range intentsOf(t, rig.database, post.ID) {
+			if held.FirstTriedAt != nil {
+				t.Errorf("the %s intent has first try %v, want none", held.PostKind, held.FirstTriedAt)
+			}
+		}
+	})
 }
 
 const (

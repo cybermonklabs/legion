@@ -103,13 +103,18 @@ type resolvedDelivery struct {
 	directSend     *listenerwire.DirectSend
 	project        string
 	deadline       func() time.Time
+	checked        bool
 }
 
-type preparedDelivery struct{ resolvedDelivery }
+type preparedDelivery struct {
+	resolvedDelivery
+	throughRoleService bool
+}
 
 func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (preparedDelivery, sendOutcome) {
 	target := d.target
-	if target.ResolveError != "" && !s.throughRoleService(d) {
+	throughRoleService := s.throughRoleService(d)
+	if target.ResolveError != "" && !throughRoleService {
 		return preparedDelivery{}, sendOutcome{failure: target.ResolveError}
 	}
 	session := ""
@@ -122,11 +127,11 @@ func (s *server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 		return preparedDelivery{}, sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
-	return preparedDelivery{d}, sendOutcome{}
+	return preparedDelivery{resolvedDelivery: d, throughRoleService: throughRoleService}, sendOutcome{}
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) sendOutcome {
-	if s.throughRoleService(d.resolvedDelivery) {
+	if d.throughRoleService {
 		return s.sendToRole(ctx, d)
 	}
 	target := d.target
