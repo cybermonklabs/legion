@@ -84,6 +84,7 @@ So a reset of `events` must delete the rows of `issue_facts_cursor`, `issue_fact
 The lock is SHARE ROW EXCLUSIVE, because it must conflict with a reset's delete and with another page's write, and not with the read of `CursorAge`.
 The moment at which a page last found two stamped builds serving is a row too, so that a process that starts later judges its own build's records against the same moment.
 Any event of an issue can move its Legion facts, whatever the type, because the session title that an event's actor carries can decide whether the issue has Legion phase work.
+A pass has PostgreSQL plan the probe for an event that no pass has read each time anew: the plan that a prepared statement settles on expects events above any position, so at the end of the log it would scan the whole log.
 
 The Legion facts and filings write their changes to `delivery_changes_pending` and not to the change log, because an insert into the log holds the log's lock to its commit, and a long write of facts would make the delivery intake wait.
 A move of those changes into the log only tries the log's lock, so that a reader or a start never stands behind the open write of another owner.
