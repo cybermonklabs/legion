@@ -501,6 +501,68 @@ test("check.state_changed refreshes the matching pull request and its current ch
   }
 });
 
+test.each([false, true])(
+  "the first checks for a head learned by a held pull read revalidate when the event batch has flushed: %s",
+  async (flushedBeforeReply) => {
+    jest.useFakeTimers();
+    const client = newClient({ staleTime: Infinity });
+    const heldPull = Promise.withResolvers<Response>();
+    const pullPath = "repos/Acme/Widgets/pulls/7";
+    const checkPath = `repos/Acme/Widgets/commits/${NEXT_PULL_HEAD}/check-runs?per_page=100&page=1`;
+    const workflowPath = `repos/Acme/Widgets/actions/runs?head_sha=${NEXT_PULL_HEAD}&per_page=100&page=1`;
+    const pull = { head: { sha: NEXT_PULL_HEAD }, state: "open", title: "Ship the header" };
+    const githubRest = spyOn(api, "githubRest")
+      .mockReturnValueOnce(heldPull.promise)
+      .mockImplementation(async (path, init) => {
+        if (path === pullPath) return Response.json(pull);
+        if (path === checkPath) {
+          return Response.json({
+            check_runs: [
+              {
+                id: 1,
+                name: "build",
+                status: "completed",
+                conclusion: init?.headers?.["Cache-Control"] === "no-cache" ? "success" : "failure",
+              },
+            ],
+          });
+        }
+        if (path === workflowPath) return Response.json({ total_count: 0, workflow_runs: [] });
+        throw new Error(`Unexpected GitHub read: ${path}`);
+      });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <GitHubFeed>
+          <GitHubLink link={{ kind: "github_pr", url: PULL_URL }} />
+        </GitHubFeed>
+      </QueryClientProvider>
+    );
+    try {
+      expect(githubRest.mock.calls).toEqual([[pullPath]]);
+      const { socket, sub } = openFeed();
+      receive(socket, eventFrame(sub, checkChanged(1, "acme/widgets", NEXT_PULL_HEAD, 7)));
+      if (flushedBeforeReply) await advance(1_200);
+      expect(githubRest.mock.calls).toEqual([[pullPath]]);
+
+      await act(async () => {
+        heldPull.resolve(Response.json(pull));
+      });
+      await advance(1_200);
+      const firstReadHeader = (path: string) =>
+        githubRest.mock.calls.find(([read]) => read === path)?.[1]?.headers?.["Cache-Control"];
+      expect([firstReadHeader(checkPath), firstReadHeader(workflowPath)]).toEqual([
+        "no-cache",
+        "no-cache",
+      ]);
+      expect(within(view.container).getByText("checks: success")).toBeDefined();
+    } finally {
+      view.unmount();
+      githubRest.mockRestore();
+      realClock();
+    }
+  }
+);
+
 test("a fork check event refreshes both parent pull requests and leaves the fork's same-number card alone", async () => {
   jest.useFakeTimers();
   const client = newClient({ staleTime: Infinity });
