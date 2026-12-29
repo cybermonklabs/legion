@@ -1,0 +1,12 @@
+"""A package that loads //tools/moves/registry:inputs.bzl and what every package loads, so the files Bazel loads for it hold the ones inputs.bzl loads, directly or through others. //tools/moves/registry:inputs_loads_test leaves out what every package loads."""
+
+load("//bazel/go:defs.bzl", "all_files")
+load("//tools/moves/registry:inputs.bzl", "registry_test_files")
+
+all_files()
+
+registry_test_files(
+    name = "registryloads",
+    packages = [],
+    visibility = ["//tools/moves/registry:__pkg__"],
+)
