@@ -325,6 +325,17 @@ if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *" exec "*"$FAKE_EXEC_DROPPED"* ]
   exit 0
 fi
 printf . >>"$FAKE_DIR/kubectl-count"
+# A fake stage lasts a second, less than a busy machine takes to start or end the follower of the
+# Postgres pod's log. So a runner's job starts once the run's own follower follows or, under
+# FAKE_PG_LOG_FOLLOW_DIES, has let go of its log.
+if [[ $* == *" sh -c name="* ]] && [ ! -f "$FAKE_DIR/livelog.postgres-0" ]; then
+  until=$((SECONDS + 60))
+  while ((SECONDS < until)) && find /proc/[0-9]*/fd -maxdepth 1 -lname "${FAKE_DIR%/*}/*/postgres*.log" 2>/dev/null | grep -q .; do
+    [ -n "${FAKE_PG_LOG_FOLLOW_DIES:-}" ] ||
+      ! awk '$1 == "start" { up[$2] } $1 == "stop" { delete up[$2] } END { for (p in up) exit 0; exit 1 }' "$FAKE_DIR/pg-log-follows" 2>/dev/null || break
+    sleep 0.2
+  done
+fi
 printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
 # kubectl-calls.log: one line per call, tagged with the caller's session, so a check can pair two
 # calls of one cluster.sh command whatever the run's daemons (each a session of its own, setsid)
@@ -1213,14 +1224,8 @@ case $verb in
       # starts is credential_reader, in place of the loadgen command the start line names.
       # FAKE_RUNNER_EXEC_FAIL_AT_START: the pod goes away once the job runs in it, so the start is
       # the last exec of the runner that answers, and a step has nothing left but its wait.
-      # Under FAKE_PG_LOG_FOLLOW_DIES a job starts once the run's follower has let go of its log:
-      # a fake stage lasts a second, less than a busy machine takes to end one.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
-        if [ -n "${FAKE_PG_LOG_FOLLOW_DIES:-}" ]; then
-          until=$((SECONDS + 60))
-          while ((SECONDS < until)) && find /proc/[0-9]*/fd -maxdepth 1 \( -lname '*/postgres.log' -o -lname '*/postgres-seed.log' -o -lname '*/postgres-copy.log' \) 2>/dev/null | grep -q .; do sleep 0.2; done
-        fi
         if [ "${cmd[4]}" = restore-finish ] && [ "${FAKE_RC_FAIL_JOB:-}" != restore-finish ]; then
           mv -- "$FAKE_DIR/restore-loaded" "$FAKE_DIR/restore-source"
         fi
