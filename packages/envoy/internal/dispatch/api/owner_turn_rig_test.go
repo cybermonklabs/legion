@@ -333,6 +333,11 @@ func (p *turnProcess) awaitPlaces(t *testing.T, what string, calls ...*turnCall)
 	t.Helper()
 	return testwait.Until(t, what, func() (turnCount, bool) {
 		count := p.count(t, calls)
+		if count.AtLock > 3 {
+			var seen string
+			_ = p.seen.Pool.QueryRow(testwait.ReadingContext(t), `select string_agg(format('%s [%s/%s %s] by %s: %s', pid, wait_event_type, wait_event, state, pg_blocking_pids(pid), left(query, 300)), E'\n' order by pid) from pg_stat_activity where datname = current_database()`).Scan(&seen)
+			t.Logf("DEBUG %s\n%s", count, seen)
+		}
 		return count, len(count.Running) == 0
 	})
 }
