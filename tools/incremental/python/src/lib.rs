@@ -12,7 +12,9 @@ use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
 use incremental::hidden::Key;
-use incremental::message::{Do, Given, Handed, Kept, Observer, Question, Ran, Why};
+use incremental::message::{
+    Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Unplaced, Use, Why,
+};
 use incremental::plugin::{Event, Plugin, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
@@ -124,6 +126,8 @@ struct Inside {
     command: Vec<OsString>,
     process: Option<(Box<dyn Started>, Option<Pipes>)>,
     clock: Times,
+    /// Whether the host says which units no other run in this project works on.
+    claims: bool,
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -284,6 +288,42 @@ impl Plugin for Inside {
         }
     }
 
+    fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        if !self.claims {
+            return Ok(vec![Claim::Mine; units.len()]);
+        }
+        let _span = Span::new(Class::Plugin);
+        let said: Vec<Claim> = Python::attach(|py| {
+            let asked = (units.to_vec(), pythonize(py, &what)?);
+            PyResult::Ok(depythonize(
+                &self.host.bind(py).call_method1("claim", asked)?,
+            )?)
+        })
+        .map_err(python)?;
+        if said.len() != units.len() {
+            return Err(python(format!(
+                "it said {} times whether it has {} units",
+                said.len(),
+                units.len()
+            )));
+        }
+        Ok(said)
+    }
+
+    fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        if !self.claims {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("let_go", (units.to_vec(),))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
     fn restart(&mut self) -> Result<()> {
         // Trial: the units of a host cannot be ended from here yet.
         Err(python("it cannot start anew"))
@@ -328,6 +368,14 @@ type Told = (String, String, Reason);
 enum Reason {
     Text(String),
     Why(Why),
+    /// The outputs that a run puts back, or put back.
+    Restores {
+        restores: Vec<String>,
+    },
+    /// An output that can not be put in its place, or whose place can not be read.
+    Unplaced {
+        unplaced: Unplaced,
+    },
 }
 
 fn whole(
@@ -352,8 +400,27 @@ fn whole(
         .accepting(asked.accepted.clone())
         .starting(Some(asked.given.clone()), asked.command.clone())
         .hiding(asked.key.clone(), asked.plain.clone());
-    let _lock = world.lock()?;
-    for (path, was) in store.put_back(world.root())? {
+    // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
+    let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
+    let begins = store.begins_alone()?;
+    // Only who is alone here can tell what a killed engine left from what a living one is at.
+    let put_back = || store.put_back(world.root());
+    let (_lock, left) = if !asked.does_run {
+        let alone = world.lock_if_alone()?;
+        let left = alone.as_ref().map(|_| put_back()).transpose()?;
+        // Not by closing it alone: a program that is being started can have it too.
+        if let Some(alone) = alone {
+            alone.unlock().map_err(python)?;
+        }
+        (None, left)
+    } else if claims {
+        let (lock, left) = world.lock_beside(put_back)?;
+        (Some(lock), left)
+    } else {
+        (Some(world.lock()?), Some(put_back()?))
+    };
+    drop(begins);
+    for (path, was) in left.unwrap_or_default() {
         aside::tell(&format!(
             "{} was changed by a check that was killed, and since; it was {}",
             path.display(),
@@ -390,14 +457,17 @@ fn whole(
         command: asked.command,
         process: None,
         clock,
+        claims,
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
     let told = if asked.does_run {
-        drive(&mut engine, &asked.wanted, asked.jobs)?
-            .into_iter()
-            .map(|(unit, end)| ended(unit, end))
-            .collect()
+        let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
+        let told = |(unit, end): (String, End)| {
+            let restores = engine.restored(&unit);
+            ended(unit, end, restores)
+        };
+        ends.into_iter().map(told).collect()
     } else {
         let now = status(&mut engine, &asked.wanted)?;
         if asked.saves {
@@ -674,7 +744,7 @@ fn outputs_in_place(
         let of = |unit: &String| {
             let record = store.records(unit).first()?;
             let has = |kept: &Kept| match kept {
-                Kept::Path(path, content) => world.has(path, content),
+                Kept::Path(path, content) => matches!(world.has(path, content), Ok(true)),
                 Kept::Text(_) => true,
             };
             Some(record.outputs.values().all(has))
@@ -779,10 +849,11 @@ fn told(how: &str, unit: String, why: String) -> Told {
     (how.to_owned(), unit, Reason::Text(why))
 }
 
-fn ended(unit: String, end: End) -> Told {
+/// `restores` has the outputs that the run put back, where it did.
+fn ended(unit: String, end: End, restores: Vec<String>) -> Told {
     match end {
         End::Kept(by) => told("kept", unit, seen(by).to_owned()),
-        End::Restored(by) => told("restored", unit, seen(by).to_owned()),
+        End::Restored(_) => ("restored".to_owned(), unit, Reason::Restores { restores }),
         End::Ran(why, None) => told("ran", unit, because(&why)),
         End::Ran(why, Some(word)) => told("ran", format!("{unit} ({word})"), because(&why)),
         End::Failed(why, word) => told(
@@ -791,14 +862,14 @@ fn ended(unit: String, end: End) -> Told {
             format!("{word}; it ran, because {}", because(&why)),
         ),
         End::CannotRun(why) => told("no run", unit, why),
-        End::Unplaced(word) => told("failed", unit, word),
+        End::Unplaced(unplaced) => ("failed".to_owned(), unit, Reason::Unplaced { unplaced }),
     }
 }
 
 fn is(unit: String, now: Now) -> Told {
     match now {
         Now::Holds(by) => told("holds", unit, seen(by).to_owned()),
-        Now::Restores => told("restores", unit, String::new()),
+        Now::Restores(_, restores) => ("restores".to_owned(), unit, Reason::Restores { restores }),
         Now::Runs(why) => ("runs".to_owned(), unit, Reason::Why(why)),
         Now::Waits(need) => told("waits", unit, format!("it needs {need}")),
         Now::Unknown => told(
@@ -806,6 +877,7 @@ fn is(unit: String, now: Now) -> Told {
             unit,
             "it rests on the load of the project".to_owned(),
         ),
+        Now::Unplaced(unplaced) => ("unplaced".to_owned(), unit, Reason::Unplaced { unplaced }),
     }
 }
 

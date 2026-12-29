@@ -11,7 +11,10 @@ use incremental::world::digest;
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 #[test]
 fn a_new_empty_item_in_a_list_that_a_layer_covers() {
@@ -486,6 +489,73 @@ fn a_file_that_changed_while_the_unit_ran() {
         scratch.drive(&mut plugin);
         let ends = scratch.drive(&mut plugin);
         assert!(ran_without(&ends["u"], "changed while it ran"), "{ends:?}");
+    }
+}
+
+/// A cache that links one object into several places: the unit hands its input on, so its old output is another name of the
+/// file that it reads, and the run removes that name. This moves the time of a change of the input, which is no change of
+/// it. A file that somebody may write, or that has a new write time, or that is another one, has changed: its content can
+/// have been another one while the unit ran.
+#[test]
+fn a_file_that_lost_a_link_while_the_unit_ran() {
+    let later = || std::thread::sleep(Duration::from_millis(60));
+    for question in [file("dir/in"), Question::Tree("dir".to_owned())] {
+        for (what, mode, is_kept) in [
+            ("one link less", 0o444, true),
+            ("one link less and one more", 0o444, true),
+            ("one link less, and somebody may write it", 0o644, false),
+            ("another write time", 0o444, false),
+            ("another file", 0o444, false),
+            ("one link alone", 0o444, false),
+        ] {
+            let scratch = Scratch::new();
+            let (at, old) = (scratch.path("dir/in"), scratch.path("old"));
+            let set = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            scratch.write("dir/in", "1");
+            set(&at);
+            if what != "one link alone" {
+                fs::hard_link(&at, &old).unwrap();
+            }
+            let answer = |_: Option<&str>, asked: &Question| match asked {
+                Question::Asks(_) => value(serde_json::json!({"asks": [question.clone()], "complete": true})),
+                _ => yes(asked),
+            };
+            let run = |name: &str| {
+                later();
+                match what {
+                    // The mode once more: the time of a change moves, and the file keeps its one link.
+                    "one link alone" => set(&at),
+                    "another write time" => {
+                        fs::remove_file(&old).unwrap();
+                        fs::set_permissions(&at, fs::Permissions::from_mode(0o644)).unwrap();
+                        scratch.write("dir/in", "1");
+                        set(&at);
+                    }
+                    "another file" => {
+                        fs::remove_file(&at).unwrap();
+                        scratch.write("dir/in", "1");
+                        set(&at);
+                        fs::hard_link(&at, scratch.path("new")).unwrap();
+                    }
+                    _ => fs::remove_file(&old).unwrap(),
+                }
+                if what == "one link less and one more" {
+                    fs::hard_link(&at, scratch.path("new")).unwrap();
+                }
+                later();
+                done(name, Vec::new())
+            };
+            later();
+            let mut plugin = Closures::new(vec![unit("u")], answer, run);
+            scratch.drive(&mut plugin);
+            let complete = scratch.store().records("u")[0].complete.clone();
+            let has_changed = matches!(&complete, Complete::No(why) if why.contains("changed while it ran"));
+            assert_eq!(
+                (complete == Complete::Yes, has_changed),
+                (is_kept, !is_kept),
+                "{question:?} {what}: {complete:?}"
+            );
+        }
     }
 }
 

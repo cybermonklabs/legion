@@ -847,7 +847,7 @@ impl Sources<'_> {
     /// Whether nobody changed this output since its unit was settled, not even for a while.
     fn is_as_made(&self, unit: &Settled, output: &Below, content: &str) -> bool {
         let question = self.world.question(output, content);
-        self.world.has(output, content)
+        matches!(self.world.has(output, content), Ok(true))
             && unit.at.is_some_and(|at| self.world.since(&question, at, true) == Since::Same)
     }
 }

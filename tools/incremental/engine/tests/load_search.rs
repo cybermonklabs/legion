@@ -23,6 +23,9 @@
 //!   it does not need, where that unit wrote it anew in the run after the answer: nothing orders the two.
 //! - Standard output names each unit once, and a unit that the plug-in ran is reported as run. A plug-in that starts
 //!   anew finds nothing of its old process in its temporary directory.
+//! - The run right after a `status` does what it said: a unit that holds is kept, one that restores is restored, one that
+//!   runs runs, and one that fails fails. A unit that waits, or that is unknown, may end in any way; they are counted.
+//!   With `LOAD_SEARCH_PLANT` set, an input of a unit that holds is edited between the two, and that has to be found.
 //!
 //! A unit whose param is another text in each load is never kept. The search prints how often it did each thing.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -560,6 +563,11 @@ struct Counts {
     /// Runs that ended with the error that a unit made something anew after the load had read it.
     too_early: usize,
     mute_quiet: usize,
+    /// Units whose word in `status` was held against the run right after it; of them those that it said restore, and
+    /// those that it said wait or that it did not know, which may end in any way.
+    said_then: usize,
+    said_restores: usize,
+    said_waits: usize,
 }
 
 impl Counts {
@@ -594,6 +602,9 @@ impl Counts {
         self.mute_ended += other.mute_ended;
         self.too_early += other.too_early;
         self.mute_quiet += other.mute_quiet;
+        self.said_then += other.said_then;
+        self.said_restores += other.said_restores;
+        self.said_waits += other.said_waits;
     }
 
     fn text(&self) -> String {
@@ -612,7 +623,8 @@ impl Counts {
              unit that they do not need {}; ran in a pass and restored in a later one {}; loads started {}, runs in which \
              nothing on the load was kept {}, second passes {}; starts of the plug-in {}, of them anew in \
              a run {}, with a worker {}; plug-in mute at its second start: the run ended with the error {}, no second \
-             start {}; runs that ended with the error that a unit made anew what the load had read {}; steps: {}",
+             start {}; runs that ended with the error that a unit made anew what the load had read {}; units of a status \
+             held against the next run {}, of them it said restore {}, wait or unknown {}; steps: {}",
             self.sequences,
             self.runs,
             self.statuses,
@@ -642,6 +654,9 @@ impl Counts {
             self.mute_ended,
             self.mute_quiet,
             self.too_early,
+            self.said_then,
+            self.said_restores,
+            self.said_waits,
             kinds.collect::<Vec<_>>().join(", "),
         )
     }
@@ -1021,18 +1036,56 @@ impl Search {
 
     /// A run that has to end with each unit settled, and its check.
     fn run(&mut self, words: &[String], jobs: usize) -> Result<(), String> {
+        self.run_said(words, jobs).map(drop)
+    }
+
+    /// The same, with what the run said where it was checked.
+    fn run_said(&mut self, words: &[String], jobs: usize) -> Result<Option<Said>, String> {
         self.counts.runs += 1;
         let said = self.engine("run", words, jobs);
         match said.code {
-            Some(0 | 1) => self.check(&said, Check::Run),
+            Some(0 | 1) => self.check(&said, Check::Run).map(|()| Some(said)),
             // It says itself that a result can come from an old output, so there is nothing to compare. Only a unit that
             // makes another thing each time brings that about.
             Some(2) if said.errors.contains(TOO_EARLY) && self.state.makes_another_thing_each_time() => {
                 self.counts.too_early += 1;
-                Ok(())
+                Ok(None)
             }
             code => Err(format!("the engine did not end well ({code:?}):\n{}", said.errors)),
         }
+    }
+
+    /// Holds what a `status` said of each unit against what the run right after it did (the module's doc).
+    fn as_said(&mut self, status: &Said, ran: &Said) -> Result<(), String> {
+        for (unit, now) in &status.units {
+            let did = ran.units.get(unit).map_or("-", String::as_str);
+            let is_as_said = match now.as_str() {
+                "holds" => did == "kept",
+                "restores" => did == "restored",
+                "runs" => ["ran", "failed"].contains(&did),
+                "fails" => did == "failed",
+                _ => {
+                    self.counts.said_waits += 1;
+                    true
+                }
+            };
+            self.counts.said_then += 1;
+            self.counts.said_restores += usize::from(now == "restores");
+            if !is_as_said {
+                return Err(format!("{unit}: status says \"{now}\", and the run right after it says \"{did}\""));
+            }
+        }
+        Ok(())
+    }
+
+    /// An input of a unit that `status` says holds, edited: the run after it has to run that unit.
+    fn plant(&mut self, status: &Said) -> Option<String> {
+        let (unit, _) = status.units.iter().find(|(unit, now)| *now == "holds" && !unit.contains('.'))?;
+        let path = format!("in/{unit}.txt");
+        let text = format!("planted {}", self.random.below(1_000_000));
+        self.state.files.insert(path.clone(), text.clone());
+        self.state.put(&self.root());
+        Some(format!("{path} = {text:?}"))
     }
 
     /// Some units, by name, or all where it picks none.
@@ -1342,7 +1395,17 @@ impl Search {
                 if said.code != Some(0) {
                     return Err(format!("status did not end well ({:?}):\n{}", said.code, said.errors));
                 }
-                self.check(&said, Check::Status)
+                self.check(&said, Check::Status)?;
+                if std::env::var_os("LOAD_SEARCH_PLANT").is_some()
+                    && let Some(what) = self.plant(&said)
+                {
+                    self.steps.push(format!("{number:>3} planted after the status: {what}"));
+                }
+                self.steps.push(format!("{number:>3} run after the status: {some:?} --jobs {jobs}"));
+                match self.run_said(&some, jobs)? {
+                    Some(ran) => self.as_said(&said, &ran),
+                    None => Ok(()),
+                }
             }
             7 => {
                 let mut words = self.some();

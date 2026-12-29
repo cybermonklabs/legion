@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import hashlib
 import itertools
 import os
 import pathlib
+import posix
 import struct
 import tempfile
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
+
+from incremental_watch._hooks import quiet
 
 NOTES = "INCREMENTAL_WATCH"
 LOST = "{} uses of C code or programs found no place in the notes"
@@ -26,13 +30,16 @@ _MAGIC = b"WATCH\0\0\1"
 _USED, _LOST = 8, 24
 _TAKEN = 1 << 31
 
+_LINKS = "/proc/self"  # a directory with a link in it
+
 _numbers = itertools.count()
 
 
 class Library:
     """The library as this process has it."""
 
-    def __init__(self, held: ctypes.CDLL) -> None:
+    def __init__(self, held: ctypes.CDLL, *, was_first: bool = True) -> None:
+        self._was_first = was_first
         self._begin, self._end = held.watch_begin, held.watch_end
         self._begin.argtypes, self._begin.restype = [ctypes.c_char_p], ctypes.c_int
         self._end.argtypes, self._end.restype = [], None
@@ -42,6 +49,8 @@ class Library:
         self._tables.argtypes, self._tables.restype = [], ctypes.c_int
         self._own_listing = held.watch_own_listing
         self._own_listing.argtypes, self._own_listing.restype = [ctypes.c_int], None
+        self._learn = held.watch_learn
+        self._learn.argtypes, self._learn.restype = [ctypes.c_int], ctypes.c_int
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
 
@@ -55,9 +64,37 @@ class Library:
                 os.makedirs(place, exist_ok=True)
             again = self._begin(os.fsencode(notes))
             if not again:
+                if not self._was_first:
+                    self.tables()
+                self._see_entries()
                 return notes
             error = error or again
         raise OSError(error, os.strerror(error), directory)
+
+    def _see_entries(self) -> None:
+        """Python announces no look by an entry of `os.scandir`. The library tells one by its place
+        in Python's code, which it sees here, once in a process, for each way to look."""
+        if self._learn(0):
+            return
+        ways: list[Callable[[os.DirEntry[str]], object]] = [
+            os.DirEntry.stat,
+            lambda entry: entry.stat(follow_symlinks=False),
+            os.DirEntry.is_dir,
+            os.DirEntry.is_file,
+        ]
+        with quiet():
+            folder = posix.open(_LINKS, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            self._learn(1)
+            try:
+                for look, place in itertools.product(ways, (_LINKS, folder)):
+                    with posix.scandir(place) as entries:
+                        look(next(entry for entry in entries if entry.name == "exe"))
+            finally:
+                known = self._learn(0)
+                posix.close(folder)
+        if not known:
+            self.end()
+            raise OSError(errno.ENOSYS, "it can't tell the looks of os.scandir in this Python")
 
     def end(self) -> None:
         self._end()
@@ -120,7 +157,7 @@ def here() -> Library | None:
 
 def loaded(path: str) -> Library:
     """The library in a process that was not started with it (`Library.tables`)."""
-    return Library(ctypes.CDLL(path))
+    return Library(ctypes.CDLL(path), was_first=False)
 
 
 def read(notes: str) -> tuple[list[tuple[str, str]], int]:

@@ -367,7 +367,7 @@ fn a_run_ends_with_an_error_where_a_unit_made_anew_what_the_load_of_the_host_had
         let early = error.early().unwrap_or_else(|| panic!("{error}"));
         (early.unit.clone(), early.read.clone(), early.restored.clone())
     };
-    assert_eq!(early(&error), ("m".to_owned(), "given".to_owned(), Vec::new()));
+    assert_eq!(early(&error), (Some("m".to_owned()), "given".to_owned(), Vec::new()));
     assert!(!scratch.path("u.out").exists(), "`u` started after `m` had made what it is given");
     let ran = |ends: Result<std::collections::BTreeMap<String, End>, incremental::Error>| {
         let ends = ends.unwrap_or_else(|error| panic!("{error}"));
@@ -488,4 +488,37 @@ fn a_look_without_a_run_keeps_the_digests_that_it_worked_out() {
     let found = (reads(&scratch), reads(&scratch));
     allow(0o755);
     assert_eq!(found, if is_shut { (1, 1) } else { (1, 0) });
+}
+
+/// The same for a unit that makes a directory: in a copy each of its files has other times, and the second look reads none of
+/// them. A file of the directory that somebody edits between two looks is read, and the unit no longer holds.
+#[test]
+fn a_look_without_a_run_keeps_the_digests_of_the_files_of_a_directory() {
+    const MEMBERS: usize = 12;
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    let member = |place: usize| format!("out/d{}/f{place}.txt", place % 3);
+    let run = |name: &str| {
+        for place in 0..MEMBERS {
+            scratch.write(&member(place), &place.to_string());
+        }
+        with_path(done(name, Vec::new()), "tree", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let mut look = |scratch: &Scratch| {
+        files_read();
+        let mut engine = scratch.engine(&mut plugin);
+        let holds = matches!(status(&mut engine, &[]).unwrap()["u"], Now::Holds(_));
+        engine.keep_digests();
+        (holds, files_read().into_iter().filter(|path| path.starts_with(scratch.path("out"))).count())
+    };
+    let old = SystemTime::now() - Duration::from_secs(60);
+    for place in 0..MEMBERS {
+        fs::File::options().append(true).open(scratch.path(&member(place))).unwrap().set_modified(old).unwrap();
+    }
+    sleep(Duration::from_millis(100));
+    assert_eq!((look(&scratch), look(&scratch)), ((true, MEMBERS), (true, 0)));
+    scratch.write(&member(5), "edited");
+    assert_eq!(look(&scratch), (false, 1), "the edited file alone is read");
 }

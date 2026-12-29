@@ -2,8 +2,8 @@
 
 use crate::clock::Clock;
 use crate::message::{
-    Answer, Asked, Asker, Asks, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
-    Question, Ran, Reply, Request, SPEAKS, Two, Unit,
+    Answer, Asked, Asker, Asks, Claim, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
+    Question, Ran, Reply, Request, SPEAKS, Two, Unit, Use,
 };
 use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
@@ -74,6 +74,22 @@ pub trait Plugin {
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()>;
     /// The next thing that it says of the units that run. `None` where it says nothing until then.
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>>;
+    /// Asks for each of these units that no other run in this project writes what it reads or makes, until
+    /// [`Plugin::let_go`]. A plug-in that knows of no other run says [`Claim::Mine`], and holds nothing for it.
+    fn claim(&mut self, units: &[&str], _what: Use) -> Result<Vec<Claim>> {
+        Ok(vec![Claim::Mine; units.len()])
+    }
+    /// The engine is done with these units, and what is known of them is in the store: others may work on them. That goes for
+    /// a unit that ran too.
+    fn let_go(&mut self, _units: &[&str]) -> Result<()> {
+        Ok(())
+    }
+    /// Whether a run of its units replaces an output whose content can't be read, for another reason than that it is not there.
+    /// A unit whose result would be kept or put back runs then. Else it fails, and nothing is put over that output. It is one
+    /// answer for all units.
+    fn replaces_unread(&self) -> bool {
+        false
+    }
     /// Ends all that runs. The plug-in is then as new.
     fn restart(&mut self) -> Result<()>;
     /// Why the results of these units may not be used by a later run, where there is a reason, as where somebody wrote to the

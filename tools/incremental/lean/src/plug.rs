@@ -692,6 +692,11 @@ impl Plugin for Lake {
         self.jobs
     }
 
+    /// Nobody but a build writes these outputs, and `lake build` in a new directory would make them.
+    fn replaces_unread(&self) -> bool {
+        true
+    }
+
     fn places(&self) -> BTreeMap<String, String> {
         self.shared.project.places.iter().cloned().collect()
     }

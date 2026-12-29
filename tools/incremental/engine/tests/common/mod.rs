@@ -6,8 +6,8 @@ use incremental::clock::{Clock, settle};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::message::{
-    Answer, Asked, Asker, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, Question, Ran, Two, Unit,
-    Why,
+    Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, Question, Ran, Two,
+    Unit, Use, Why,
 };
 use incremental::plugin::{Event, Plugin};
 use incremental::store::{Maker, Store};
@@ -96,6 +96,7 @@ impl Drop for Scratch {
 type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
 type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
 type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
+type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
 
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
@@ -127,8 +128,14 @@ pub struct Closures<'a> {
     pub begin: Option<Box<dyn FnMut() + 'a>>,
     /// Why no later run may use what ended, if there is a reason ([`Plugin::vouch`]).
     pub refuses: Option<&'static str>,
+    /// Whether its runs replace an output that can't be read ([`Plugin::replaces_unread`]).
+    pub replaces_unread: bool,
     /// What it read before the engine asked anything, and since when.
     pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
+    /// What it says when units are claimed, where it knows of other runs. It says [`Claim::Mine`] else.
+    pub claim: Option<ClaimWith<'a>>,
+    /// Each unit that the engine claimed or let go, in turn.
+    pub claims: RefCell<Vec<String>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     events: VecDeque<Event>,
@@ -157,7 +164,10 @@ impl<'a> Closures<'a> {
             places: BTreeMap::new(),
             begin: None,
             refuses: None,
+            replaces_unread: false,
             loaded: None,
+            claim: None,
+            claims: RefCell::default(),
             clock: None,
             events: VecDeque::new(),
         }
@@ -201,6 +211,10 @@ impl Plugin for Closures<'_> {
 
     fn places(&self) -> BTreeMap<String, String> {
         self.places.clone()
+    }
+
+    fn replaces_unread(&self) -> bool {
+        self.replaces_unread
     }
 
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
@@ -268,6 +282,23 @@ impl Plugin for Closures<'_> {
 
     fn clock(&mut self, clock: &Clock) {
         self.clock = Some(clock.clone());
+    }
+
+    fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        let Some(claim) = &mut self.claim else { return Ok(vec![Claim::Mine; units.len()]) };
+        let mut said = Vec::new();
+        for unit in units {
+            said.push(claim(unit, what));
+            self.claims.borrow_mut().push(format!("{unit} {what:?} {:?}", said[said.len() - 1]));
+        }
+        Ok(said)
+    }
+
+    fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        if self.claim.is_some() {
+            self.claims.borrow_mut().extend(units.iter().map(|unit| format!("{unit} let go")));
+        }
+        Ok(())
     }
 
     fn restart(&mut self) -> Result<()> {

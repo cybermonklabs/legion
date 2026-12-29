@@ -168,17 +168,26 @@ fn program(name: &'static str, text: &'static str) -> impl Fn(&Path) + Send + Sy
     }
 }
 
-/// What a case needs alive for as long as the tests run: a server that answers, a socket that holds an address. The
-/// process frees it at its end, and nothing here is leaked to make a lifetime fit.
-static HELD: Mutex<Vec<Box<dyn std::any::Any + Send>>> = Mutex::new(Vec::new());
+/// What a case needs alive while it runs, by its directory: a server that answers, a lock, a socket that holds an
+/// address. It is let go when the case has ended, since the control runs all cases more than a hundred times and a
+/// process may have 1024 files open. What a list of cases needs for all its time is here by the empty path.
+static HELD: Mutex<BTreeMap<PathBuf, Vec<Box<dyn std::any::Any + Send>>>> = Mutex::new(BTreeMap::new());
 
-fn hold<T: Send + 'static>(what: T) {
-    HELD.lock().unwrap().push(Box::new(what));
+fn hold<T: Send + 'static>(d: &Path, what: T) {
+    HELD.lock().unwrap().entry(d.to_owned()).or_default().push(Box::new(what));
 }
 
-/// A Unix server that takes each call and closes it.
-fn serve(at: PathBuf) {
-    let server = UnixListener::bind(at).unwrap();
+/// A Unix server in this directory that takes each call and closes it.
+fn serve(d: &Path) {
+    struct Serves(UnixListener);
+    impl Drop for Serves {
+        fn drop(&mut self) {
+            // The thread waits for a call, and closing one of two descriptors would not wake it.
+            unsafe { libc::shutdown(std::os::fd::AsRawFd::as_raw_fd(&self.0), libc::SHUT_RDWR) };
+        }
+    }
+    let server = UnixListener::bind(d.join("sock")).unwrap();
+    hold(d, Serves(server.try_clone().unwrap()));
     std::thread::spawn(move || while server.accept().is_ok() {});
 }
 
@@ -388,21 +397,20 @@ fn cases() -> Vec<Case> {
         odd("its own server on a port that the kernel picked", &["port-closed"], Want::Same),
         odd("a UDP server of its own", &["udp-own"], Want::Same),
         odd("a Unix server of its own", &["unix-own", "{d}/sock"], Want::Same).change(remove("sock")).leaves(),
-        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix sock")).setup(|d| serve(d.join("sock"))),
-        odd("a Unix socket that is absent", &["unix", "{d}/sock"], changed("file sock: was nothing"))
-            .change(|d| serve(d.join("sock"))),
+        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix sock")).setup(serve),
+        odd("a Unix socket that is absent", &["unix", "{d}/sock"], changed("file sock: was nothing")).change(serve),
         odd("a port where nobody listens", &["tcp", &free], gap(&format!("network: {free}: nobody listens"))),
         odd("a stranger on a port that was the work's own", &["port-again", &again], gap(&format!("network: {again}")))
             .during({
                 let again = again.clone();
                 // Its own server there has closed by then.
-                once_ready(move |_| hold(std::net::TcpListener::bind(&again).unwrap()))
+                once_ready(move |d| hold(d, std::net::TcpListener::bind(&again).unwrap()))
             }),
         odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: l")).setup(file("l", "")),
         odd("a try for a lock that a stranger holds", &["lock-try", "{d}/l"], gap("lock: l")).setup(|d| {
             let held = fs::File::create(d.join("l")).unwrap();
             held.lock().unwrap();
-            hold(held);
+            hold(d, held);
         }),
         odd("a try for a lock, by fcntl", &["setlk", "{d}/l"], gap("lock: l")).setup(file("l", "")),
         odd("a lock that waits", &["lock-wait", "{d}/l"], Want::Same).setup(file("l", "")),
@@ -603,6 +611,7 @@ fn run(case: &Case, way: &str, blind: Option<i64>) -> End {
     fs::create_dir_all(&d).unwrap();
     let record = d.with_extension("json");
     let end = run_in(case, way, blind, &d, &record);
+    HELD.lock().unwrap().remove(&d);
     let _ = fs::remove_dir_all(&d);
     let _ = fs::remove_file(&record);
     end
@@ -774,16 +783,15 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_creat SYS_execve SYS_execveat SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
-    SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr
-    SYS_lsetxattr SYS_lstat SYS_mkdir SYS_mkdirat SYS_mknod SYS_mknodat SYS_mount SYS_move_mount SYS_newfstatat
-    SYS_open SYS_openat SYS_openat2 SYS_pidfd_open SYS_pivot_root SYS_prctl SYS_prlimit64 SYS_process_vm_readv
+    SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr SYS_lsetxattr
+    SYS_lstat SYS_mkdir SYS_mkdirat SYS_mknod SYS_mknodat SYS_mount SYS_move_mount SYS_newfstatat SYS_open SYS_openat
+    SYS_openat2 SYS_pidfd_open SYS_pidfd_send_signal SYS_pivot_root SYS_prctl SYS_prlimit64 SYS_process_vm_readv
     SYS_process_vm_writev SYS_ptrace SYS_readlink SYS_readlinkat SYS_removexattr SYS_rename SYS_renameat SYS_renameat2
     SYS_rmdir SYS_rt_sigaction SYS_rt_sigqueueinfo SYS_rt_tgsigqueueinfo SYS_sched_getaffinity SYS_sched_getattr
     SYS_sched_getparam SYS_sched_getscheduler SYS_sched_rr_get_interval SYS_sched_setattr SYS_sched_setparam
     SYS_sched_setscheduler SYS_seccomp SYS_sendmmsg SYS_sendmsg SYS_sendto SYS_setitimer SYS_setpriority SYS_setxattr
-    SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat
-    SYS_sysinfo SYS_tgkill SYS_timer_settime SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat
-    SYS_utime SYS_utimensat SYS_utimes SYS_vfork
+    SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat SYS_sysinfo SYS_tgkill SYS_timer_settime
+    SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat SYS_utime SYS_utimensat SYS_utimes SYS_vfork
 };
 
 #[test]
@@ -800,8 +808,11 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 println!("{way}: {name} not tried: {why}");
                 continue;
             }
+            if way == "trace" && name == "SYS_rt_sigaction" {
+                println!("{way}: {name} does not stop there, since no signal ends a call that a tracer watches");
+                continue;
+            }
             // The cases that name this call come first, since one of them is the likely one to notice.
-            let all = cases();
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
             let mut good = good.clone();
             good.sort_by_key(|place| !all[*place].command.iter().any(|word| word.contains(short)));
@@ -821,6 +832,20 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
     assert!(unseen.is_empty(), "no case rests on these calls: {unseen:?}");
 }
 
+/// It is a race between the signal and the recorder, so one run says little. In half of these the look that was ended
+/// is the last call of the work.
+#[test]
+fn a_signal_that_ends_a_call_is_a_gap_each_time() {
+    if !observer::can_notify() {
+        return println!("not tried: no signal ends a call that a tracer watches");
+    }
+    let one =
+        |then: &&str| odd("a signal that ended a call", &["ended", "0", "14", then], gap("signal: one ended a call"));
+    let all: Vec<Case> = ["", "exit_group"].iter().cycle().take(400).map(one).collect();
+    let (bad, _) = run_all(&all, &places(&all, "notify"), "notify", None, false);
+    assert!(bad.is_empty(), "{} of {}: {:?}", bad.len(), all.len(), bad.first());
+}
+
 #[test]
 fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_no_work() {
     for way in ways() {
@@ -831,6 +856,8 @@ fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_no_work() {
         let mut work = Command::new(OBSERVE)
             .args(["run", "--by", way, "-o", "record.json", "--", "/bin/sh", "-c", line])
             .current_dir(&d)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .spawn()
             .unwrap();
         while !d.join("begun").exists() {

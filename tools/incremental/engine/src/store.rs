@@ -3,6 +3,7 @@
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
+use crate::foreseen::{self, Entry};
 use crate::hidden;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::Search;
@@ -16,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -295,13 +296,31 @@ impl Store {
         Ok(())
     }
 
-    /// The records in each file of a store. One that is refused is noted.
+    /// Takes the records that other engines wrote since this store was opened or looked at last.
+    pub fn refresh(&mut self) -> Result<()> {
+        let refused = self.refused.len();
+        for (name, records) in self.read_all(&self.dir.clone())? {
+            self.files.insert(name);
+            records.into_iter().for_each(|record| self.add(record));
+        }
+        // Those that were refused before were told then.
+        let told: BTreeSet<String> = self.refused[..refused].iter().map(ToString::to_string).collect();
+        let new = self.refused.split_off(refused).into_iter().filter(|error| !told.contains(&error.to_string()));
+        self.refused.extend(new.collect::<Vec<_>>());
+        Ok(())
+    }
+
+    /// The records in each file of a store that this one does not have yet. One that is refused is noted.
     fn read_all(&mut self, dir: &Path) -> Result<Vec<(String, Vec<Record>)>> {
         let _span = Span::new(Class::Records);
         let mut all = Vec::new();
         for entry in fs::read_dir(dir.join("records")).on(dir.display())? {
             let path = entry.on(dir.display())?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            // Its name is the digest of what it holds.
+            if self.files.contains(&name) {
+                continue;
+            }
             // Another engine can collect at this moment.
             let bytes = match fs::read(&path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -695,19 +714,66 @@ impl Store {
     }
 
     /// Puts this content at a path, in place of what is there. False where the store does not have all of it as it was;
-    /// nothing is changed then.
-    pub fn restore(&self, content: &str, path: &Path) -> Result<bool> {
-        let parent = path.parent().ok_or_else(|| Error::new(format!("{} has no directory", path.display())))?;
-        fs::create_dir_all(parent).on(parent.display())?;
+    /// nothing is changed then. `Refused` where the system refused a step in the project, with the path that it names.
+    pub fn restore(&self, content: &str, path: &Path) -> Result<std::result::Result<bool, Refused>> {
+        let Some(parent) = path.parent() else {
+            let error = io::Error::new(ErrorKind::InvalidInput, "it has no directory");
+            return Ok(Err(Refused { path: path.to_owned(), error }));
+        };
+        if let Err(refused) = make_dirs(parent) {
+            return Ok(Err(refused));
+        }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
-        remove(&beside)?;
+        if let Err(refused) = remove_refused(&beside) {
+            return Ok(Err(refused));
+        }
         // An engine that is killed here leaves a half beside the output. The next one in this project finds it by this note.
-        let note = self.dir.join("halves").join(world::digest(beside.as_os_str().as_bytes()));
-        fs::write(&note, beside.as_os_str().as_bytes()).on(note.display())?;
+        let _held = note_half(&self.halves(), &beside)?;
         let restored = self.restore_beside(content, path, &beside);
-        remove(&note)?;
-        restored
+        // What was built beside goes where the output could not take it: the note stays only where it could not go.
+        if !matches!(restored, Ok(true)) && remove_refused(&beside).is_err() {
+            return Ok(restored);
+        }
+        remove(&note_of(&self.halves(), &beside))?;
+        Ok(restored)
+    }
+
+    /// Whether the store has the object of this content, without a look at what is in it.
+    pub fn has_object(&self, content: &str) -> bool {
+        self.object_of_any(world::kind_of(content).1).exists()
+    }
+
+    /// What lies at the place of an output and below it once this content is put there, each by its path below it, the
+    /// place itself by the empty path: `None` where the store does not have a list of it.
+    pub fn entries(&self, content: &str) -> io::Result<Option<Vec<(PathBuf, Entry)>>> {
+        let mut entries = Vec::new();
+        Ok(self.entries_into(content, PathBuf::new(), &mut entries)?.then_some(entries))
+    }
+
+    fn entries_into(&self, content: &str, at: PathBuf, entries: &mut Vec<(PathBuf, Entry)>) -> io::Result<bool> {
+        let (kind, digest) = world::kind_of(content);
+        if kind != Kind::Tree {
+            entries.push((at, Entry::File(content.to_owned())));
+            return Ok(true);
+        }
+        let object = self.object_of_any(digest);
+        let list = match fs::read(&object) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            list => list?,
+        };
+        let Some(list) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else { return Ok(false) };
+        let kinds = list.iter().map(|(name, content)| (name.clone(), foreseen::kind_in_list(content))).collect();
+        entries.push((at.clone(), Entry::Tree(content.to_owned(), kinds)));
+        for (name, content) in list {
+            let below = at.join(OsString::from_vec(name));
+            if let Some(to) = content.strip_prefix(world::LINK) {
+                entries.push((below, Entry::Link(to.to_vec())));
+            } else if !self.entries_into(&String::from_utf8_lossy(&content), below, entries)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether the store has all of this content as it was, as [`Store::restore`] needs it. It changes nothing.
@@ -748,6 +814,13 @@ impl Store {
         remove(&place)?;
         fs::rename(&scratch, &place).on(place.display())?;
         Ok(place)
+    }
+
+    /// Lets one engine at a time begin that shares a project with others. The lock ends with the file that this gives.
+    pub fn begins_alone(&self) -> Result<fs::File> {
+        let dir = self.dir.join("originals");
+        let lock = || fs::File::open(&dir).and_then(|file| file.lock().map(|()| file));
+        lock().on(dir.display())
     }
 
     /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
@@ -792,11 +865,17 @@ impl Store {
         let dir = self.dir.join("halves");
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let note = entry.on(dir.display())?.path();
-            // An engine in another project may be done with its note by now.
-            let half = match fs::read(&note) {
+            // Another engine may be done with its note by now, or work on its half at this moment.
+            let file = match fs::File::open(&note) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                half => PathBuf::from(OsString::from_vec(half.on(note.display())?)),
+                file => file.on(note.display())?,
             };
+            if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+                continue;
+            }
+            let mut half = Vec::new();
+            (&file).read_to_end(&mut half).on(note.display())?;
+            let half = PathBuf::from(OsString::from_vec(half));
             let is_half = half.file_name().is_some_and(|name| name.to_string_lossy().contains(".incremental-"));
             if is_half && half.starts_with(root) {
                 remove(&half)?;
@@ -806,50 +885,109 @@ impl Store {
         Ok(())
     }
 
-    fn restore_beside(&self, content: &str, path: &Path, beside: &Path) -> Result<bool> {
-        match self.build(content, beside).on(path.display())? {
-            true => {
-                if path.is_dir() || beside.is_dir() {
-                    remove(path)?;
-                }
-                fs::rename(beside, path).on(path.display())?;
-                Ok(true)
-            }
-            false => {
-                remove(beside)?;
-                Ok(false)
-            }
+    fn restore_beside(&self, content: &str, path: &Path, beside: &Path) -> std::result::Result<bool, Refused> {
+        // The system names the half beside the output, which nobody knows of: the output is what it is about.
+        let named = |refused: Refused| match refused.path == beside {
+            true => Refused { path: path.to_owned(), ..refused },
+            false => refused,
+        };
+        if !self.build(content, beside).map_err(named)? {
+            return Ok(false);
         }
+        if fs::symlink_metadata(path).is_ok_and(|there| there.is_dir()) || beside.is_dir() {
+            remove_refused(path)?;
+        }
+        fs::rename(beside, path).map_err(|error| Refused::of(path, error))?;
+        Ok(true)
     }
 
-    fn build(&self, content: &str, path: &Path) -> io::Result<bool> {
+    fn build(&self, content: &str, path: &Path) -> std::result::Result<bool, Refused> {
         let (kind, digest) = world::kind_of(content);
         let object = self.object_of_any(digest);
         if !object.exists() {
             return Ok(false);
         }
+        let at = |error| Refused::of(path, error);
         if kind != Kind::Tree {
-            let same = world::copy(&object, Some(path))? == digest;
+            let same = world::copy(&object, Some(path)).map_err(at)? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
-            fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(at)?;
             return Ok(same);
         }
-        let list = fs::read(&object)?;
+        let list = fs::read(&object).map_err(|error| Refused { path: object.clone(), error })?;
         let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
             return Ok(false);
         };
-        fs::create_dir(path)?;
+        fs::create_dir(path).map_err(at)?;
         for (name, content) in entries {
-            let at = path.join(OsString::from_vec(name));
+            let below = path.join(OsString::from_vec(name));
             if let Some(to) = content.strip_prefix(world::LINK) {
-                std::os::unix::fs::symlink(OsStr::from_bytes(to), &at)?;
-            } else if !self.build(&String::from_utf8_lossy(&content), &at)? {
+                std::os::unix::fs::symlink(OsStr::from_bytes(to), &below)
+                    .map_err(|error| Refused::of(&below, error))?;
+            } else if !self.build(&String::from_utf8_lossy(&content), &below)? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 }
+
+/// Where the system refused a step of a restore in the project, and its error.
+#[derive(Debug)]
+pub struct Refused {
+    /// The path that the error is about: a directory that can not be written in, where it made or removed an entry in it,
+    /// and else what it made or removed.
+    pub path: PathBuf,
+    /// The error of the system.
+    pub error: io::Error,
+}
+
+impl Refused {
+    /// The error of a step that made or removed this entry, named as [`Refused::path`] says.
+    fn of(entry: &Path, error: io::Error) -> Self {
+        let in_dir = error.kind() == ErrorKind::PermissionDenied && entry.parent().is_some();
+        let path = if in_dir { entry.parent().unwrap_or(entry) } else { entry };
+        Self { path: path.to_owned(), error }
+    }
+}
+
+/// Makes a directory and each above it that is not there.
+fn make_dirs(dir: &Path) -> std::result::Result<(), Refused> {
+    let mut missing = Vec::new();
+    for one in dir.ancestors() {
+        match fs::metadata(one) {
+            Ok(there) if there.is_dir() => break,
+            Ok(_) => return Err(Refused { path: one.to_owned(), error: io::Error::from_raw_os_error(libc::ENOTDIR) }),
+            Err(_) => missing.push(one),
+        }
+    }
+    for one in missing.into_iter().rev() {
+        match fs::create_dir(one) {
+            Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(Refused::of(one, error)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Removes what is at a path, if something is there, naming where the system refused.
+fn remove_refused(path: &Path) -> std::result::Result<(), Refused> {
+    let there = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        there => there.map_err(|error| Refused::of(path, error))?,
+    };
+    if there.is_dir() {
+        let entries = fs::read_dir(path).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+        for entry in entries.map_err(|error| Refused { path: path.to_owned(), error })? {
+            remove_refused(&entry.path())?;
+        }
+        fs::remove_dir(path).map_err(|error| Refused::of(path, error))
+    } else {
+        fs::remove_file(path).map_err(|error| Refused::of(path, error))
+    }
+}
+
+impl Store {}
 
 /// What [`Store::collect`] removed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1103,8 +1241,7 @@ pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
     remove(&beside)?;
     // An engine that is killed here leaves a half beside the file. The next one in this project finds it by this note.
-    let note = halves.join(world::digest(beside.as_os_str().as_bytes()));
-    fs::write(&note, beside.as_os_str().as_bytes()).on(note.display())?;
+    let _held = note_half(halves, &beside)?;
     let write = || {
         let permissions = fs::metadata(path)?.permissions();
         fs::write(&beside, bytes)?;
@@ -1115,8 +1252,29 @@ pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     if written.is_err() {
         remove(&beside)?;
     }
-    remove(&note)?;
+    remove(&note_of(halves, &beside))?;
     written
+}
+
+/// Where the note of a half lies.
+fn note_of(halves: &Path, half: &Path) -> PathBuf {
+    halves.join(world::digest(half.as_os_str().as_bytes()))
+}
+
+/// Notes a half before it is there. The note is locked for as long as the file that this gives lives, so also while its
+/// engine does, and [`Store::clean`] of another engine leaves the half alone.
+fn note_half(halves: &Path, half: &Path) -> Result<fs::File> {
+    let note = note_of(halves, half);
+    let write = || -> io::Result<fs::File> {
+        let mut file = fs::File::create(&note)?;
+        // Before the path is in it: a note without one is of an engine that has no half yet. Only [`Store::clean`] of
+        // another engine can hold it now, for a moment. Where the file system has no locks, it can take this half, and the
+        // engine that writes it then says so.
+        let _ = file.lock();
+        file.write_all(half.as_os_str().as_bytes())?;
+        Ok(file)
+    };
+    write().on(note.display())
 }
 
 /// The answer to the question for an output.
