@@ -62,6 +62,7 @@ type Pool struct {
 	request     *requestPart
 	conn        Conn
 	decorators  []Decorator
+	batchTracer pgx.BatchTracer
 	roles       roles.Set
 	poolSizes   effectivePoolSizes
 	baseAppName string
@@ -131,6 +132,9 @@ type Conn interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+	SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
+	SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	BeginRead(ctx context.Context) (pgx.Tx, error)
 	CheckContext(ctx context.Context, method string) error
@@ -150,6 +154,9 @@ func NewPool(pool *pgxpool.Pool, decorators ...Decorator) *Pool {
 }
 
 func (p *Pool) under(decorators []Decorator) *Pool {
+	if p.pool != nil {
+		p.batchTracer, _ = p.pool.Config().ConnConfig.Tracer.(pgx.BatchTracer)
+	}
 	p.decorators, p.conn = decorators, baseConn{p}
 	for _, decorate := range decorators {
 		p.conn = decorate(p.conn)
