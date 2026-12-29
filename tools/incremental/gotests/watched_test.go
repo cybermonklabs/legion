@@ -678,8 +678,21 @@ func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
 	}
 }
 
-// Where go test takes a result from its cache, the test does not run, and nobody sees what it would use.
+// Where go test takes a result from its cache, the test does not run, and nobody sees what it would use. The go command can be one
+// that counts itself where the plug-in does not look, or nowhere.
 func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
+	cache := t.TempDir() // The results of the user's own tests stay as they are.
+	for _, way := range []struct{ name, telemetry, env string }{
+		{"counted", "local", `os.Environ()`},
+		{"the user counts nothing", "off", `uncounted()`},
+		{"in another place", "local", `elsewhere(t)`},
+		{"the test counts nothing", "local", `off(t)`},
+	} {
+		t.Run(way.name, func(t *testing.T) { aResultFromTheCacheCounts(t, cache, way.telemetry, way.env) })
+	}
+}
+
+func aResultFromTheCacheCounts(t *testing.T, cache, telemetry, env string) {
 	w := watch(t, map[string]string{
 		"p.go":     "package project\n",
 		"in/in.go": "package in\n",
@@ -701,20 +714,55 @@ func TestIn(t *testing.T) {
 		"p_test.go": `package project
 
 import (
+	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"testing"
 )
 
+func uncounted() []string {
+	return slices.DeleteFunc(os.Environ(), func(one string) bool { return strings.HasPrefix(one, "TEST_TELEMETRY_DIR=") })
+}
+
+func elsewhere(t *testing.T) []string {
+	t.Setenv("TEST_TELEMETRY_DIR", t.TempDir())
+	return os.Environ()
+}
+
+func off(t *testing.T) []string {
+	if out, err := exec.Command("go", "telemetry", "off").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	return os.Environ()
+}
+
 func TestOuter(t *testing.T) {
-	if out, err := exec.Command("go", "test", "./in").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "./in").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	cmd := exec.Command("go", "test", "./in")
+	cmd.Env = ` + env + `
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
 }
 `,
 	})
 	w.args = append(w.args, ".")
-	// The results of the user's own tests stay as they are.
-	w.unset, w.env = append(w.unset, "GOCACHE"), append(w.env, "GOCACHE="+t.TempDir())
+	modules, home := w.goes("env", "GOMODCACHE"), t.TempDir()
+	mode := filepath.Join(home, ".config", "go", "telemetry", "mode")
+	if err := os.MkdirAll(filepath.Dir(mode), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mode, []byte(telemetry), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.unset = append(w.unset, "GOCACHE", "GOMODCACHE", "HOME", "XDG_CONFIG_HOME")
+	w.env = append(w.env, "GOCACHE="+cache, "GOMODCACHE="+modules, "HOME="+home)
+	if said := w.goes("env", "GOTELEMETRY"); said != telemetry {
+		t.Fatalf("the telemetry is %s, want %s, so this shows nothing", said, telemetry)
+	}
 	w.settled()
 	w.write("in/said.txt", "bad")
 	// The inner test has its result in the cache from the run before, so the outer one passes.

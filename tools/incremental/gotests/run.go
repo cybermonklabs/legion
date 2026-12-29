@@ -159,8 +159,18 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	if err != nil {
 		return p, fmt.Errorf("%s started no test: %w", command[0], err)
 	}
-	p.blind, p.results = p.read(p.home.marks(), string(number)+".jsonl"), p.home.results()
+	p.blind = p.read(p.home.marks(), string(number)+".jsonl")
+	p.results = p.uncounted() || p.home.results()
 	return p, nil
+}
+
+// uncounted says whether the tests started a program in which a go command would not count itself in this home. It can count
+// itself nowhere: the user can have switched that off, or the program has a home of its own.
+func (p *process) uncounted() bool {
+	is := func(looks []marks.Seen) bool {
+		return slices.ContainsFunc(looks, func(one marks.Seen) bool { return one[0] == "uncounted" })
+	}
+	return is(p.marks.SharedSeen) || slices.ContainsFunc(p.marks.Tests, func(t marks.Test) bool { return is(t.Seen) })
 }
 
 // read takes the marks of the process that this program started, which wrote the file main, and says why

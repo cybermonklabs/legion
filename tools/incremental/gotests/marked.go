@@ -133,10 +133,11 @@ func (h home) counters() string { return filepath.Join(string(h), "counters") }
 
 // results says whether a go command here could have taken the result of a test from its cache. It finds that by what the test
 // told Go's logger, and what else the test used nobody sees where it does not run. Each go command counts its name, and one that
-// counted nothing here could be go test too.
+// counted nothing here could be go test too. A test can also switch that off here (go telemetry off).
 func (h home) results() bool {
 	files, _ := filepath.Glob(filepath.Join(h.counters(), "local", "go@*.count"))
-	return len(files) == 0 || slices.ContainsFunc(files, func(name string) bool {
+	_, err := os.Lstat(filepath.Join(h.counters(), "mode"))
+	return !errors.Is(err, os.ErrNotExist) || len(files) == 0 || slices.ContainsFunc(files, func(name string) bool {
 		said, err := os.ReadFile(name)
 		return err != nil || strings.Contains(string(said), "go/subcommand:test")
 	})

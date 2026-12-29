@@ -87,6 +87,13 @@ For a test that starts `go test`, all of the cache counts.
 The go command can take a result from there, and then nobody sees what the inner test would use.
 So such a test runs each time if `go test` links a binary, as it does with `-count=1`.
 The plug-in reads from the go command's own counts whether it was `go test` (`results` in `marked.go`).
+All of the cache also counts where a go command could have run without being counted there:
+
+- the test started a program with an environment that does not hold `TEST_TELEMETRY_DIR` as the test itself got it (`legionStarts` in `asked/syscall.go.txt`)
+- the test switched these counts off (`go telemetry off`)
+
+The plug-in does not see a script or another program that takes that variable away before it starts `go test`.
+If the user has switched the counts off, or that program has a home of its own, the test is then kept after `go clean -testcache` or `go clean -cache`, though it could fail.
 For a new version of Go, `TestAResultThatGoTestTakesFromItsCacheCounts` shows whether that still holds. It needs the engine's program in `INCREMENTAL_ENGINE`.
 
 A test can also ask the go command what its cache holds, as `go build -v` tells it.

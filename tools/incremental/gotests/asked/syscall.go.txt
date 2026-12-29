@@ -8,3 +8,26 @@ func legionWhole(path string) {
 		runtime.LegionWhole(path)
 	}
 }
+
+// legionStarts tells that the program starts another one with this environment. A go command counts itself where the variable
+// says. The program can have changed its own environment by now, and runtime_envs has it as it was at the start.
+func legionStarts(environment []string) {
+	runtime.LegionAsked("child")
+	if given := legionCounters(runtime_envs()); given == "" || legionCounters(environment) != given {
+		runtime.LegionAsked("uncounted")
+	}
+}
+
+// legionCounters gives the variable with its value, and nothing where there are two of them.
+func legionCounters(environment []string) (found string) {
+	const name = "TEST_TELEMETRY_DIR="
+	for _, one := range environment {
+		if len(one) >= len(name) && one[:len(name)] == name {
+			if found != "" {
+				return ""
+			}
+			found = one
+		}
+	}
+	return found
+}
