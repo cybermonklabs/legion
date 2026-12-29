@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test"
+import assert from "node:assert/strict"
 import { closeSync, constants, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -64,13 +65,12 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
+import { readTakenMessages, recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import {
   createUserTurnRouter,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
-import { readTakenMessages } from "../src/taken-messages"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   deliveryRaw,
@@ -88,12 +88,12 @@ import {
 } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
+import { NO_TRANSCRIPT } from "./no-transcript"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
-import { NO_TRANSCRIPT } from "./no-transcript"
 
 isolatePaneEnvironment()
 
@@ -341,7 +341,7 @@ async function paneSendHarness(
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
     readonly acceptedBody?: string
     readonly replyGate?: Promise<void> | ((messageId: string) => Promise<void> | undefined)
-    readonly replyWire?: (request: Request) => Response | Promise<Response>
+    readonly replyWire?: (request: ReturnType<Request["clone"]>) => Response | Promise<Response>
     readonly runGate?: Promise<void>
     readonly deregisterGate?: (sessionId: string) => Promise<void> | undefined
     readonly pictureGate?: Promise<void>
@@ -394,9 +394,8 @@ async function paneSendHarness(
       async (request: Request) => {
         const { pathname: path, search } = new URL(request.url)
         const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
-        const answer = request.method === "POST" && repliedTo !== undefined
-          ? options.replyWire
-          : undefined
+        const answer =
+          request.method === "POST" && repliedTo !== undefined ? options.replyWire : undefined
         const original = answer === undefined ? undefined : request.clone()
         const { body: read, refusal } = await readStandinBody(request)
         if (refusal !== undefined) return refusal
@@ -1746,13 +1745,19 @@ for (const [branch, quotaFirst] of [
     const origin = process.env["GATEWAY_CLAUDE_REPLY_ORIGIN"]
     const root = process.env["GATEWAY_CLAUDE_REPLY_MESSAGE"] ?? FIRST_SEND
     const recipient = "ses_claude"
-    const attempts: { method: string; route: string; key: string | null; body: string; status: number }[] = []
+    const attempts: {
+      method: string
+      route: string
+      key: string | null
+      body: string
+      status: number
+    }[] = []
     const warnings: string[] = []
     const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
       warnings.push(String(chunk))
       return true
     })
-    const wire = async (request: Request) => {
+    const wire = async (request: ReturnType<Request["clone"]>) => {
       const url = new URL(request.url)
       const key = request.headers.get("Idempotency-Key")
       const body = await request.text()
@@ -1761,7 +1766,7 @@ for (const [branch, quotaFirst] of [
         origin !== undefined
           ? await fetch(new URL(url.pathname + url.search, origin), {
               method: request.method,
-              headers: request.headers,
+              headers: [...request.headers],
               body,
               redirect: "manual",
             })
@@ -1771,7 +1776,10 @@ for (const [branch, quotaFirst] of [
                 { status, headers: { "Retry-After": "1" } },
               )
             : Response.json(
-                { code: IDEMPOTENCY_KEY_COMMITTED, error: "the committed answer could not be recovered" },
+                {
+                  code: IDEMPOTENCY_KEY_COMMITTED,
+                  error: "the committed answer could not be recovered",
+                },
                 { status, headers: key === null ? {} : { "Idempotency-Key": key } },
               )
       attempts.push({
@@ -1836,8 +1844,9 @@ for (const [branch, quotaFirst] of [
       expect(attempts.map(({ status }) => status)).toEqual(quotaFirst ? [429, 409] : [409])
       expect(modCalls).toEqual([])
       expect(accepts.map(({ messageId }) => messageId)).toEqual([root])
-      const notice = [...warnings, ...writes.slice(1).map(({ content }) => content)]
-        .filter((text) => text.includes(`dispatch api --path`) && text.includes(`/api/v1/messages/${root}`))
+      const notice = [...warnings, ...writes.slice(1).map(({ content }) => content)].filter(
+        (text) => text.includes(`dispatch api --path`) && text.includes(`/api/v1/messages/${root}`),
+      )
       expect(notice).toHaveLength(1)
       expect(notice[0]).toContain(quotaFirst ? "FIRST_QUOTA" : IDEMPOTENCY_KEY_COMMITTED)
       expect(notice[0]).not.toMatch(/was stored|was posted|reply was sent/i)
@@ -3767,7 +3776,8 @@ test("a resolved receipt positively acknowledges the relayed frame exactly once"
     relayed(nats, 1, listenerSend("receipt-ok"))
     await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
-    receipts[0]!.resolve()
+    assert.ok(receipts[0])
+    receipts[0].resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the frame's done")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
     expect(delivered).toEqual(["evt-receipt-ok"])
@@ -3799,7 +3809,8 @@ test("a rejected receipt releases the claim and negatively acknowledges without 
     relayed(nats, 1, listenerSend("receipt-fail"))
     await waitFor(async () => receipts.length === 1, "the notification to produce a receipt")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
-    receipts[0]!.reject(new Error("transcript row never appeared"))
+    assert.ok(receipts[0])
+    receipts[0].reject(new Error("transcript row never appeared"))
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the frame's nak")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
     expect(delivered).toEqual(["evt-receipt-fail"])
@@ -3830,12 +3841,14 @@ test("redelivery after a rejected receipt reaches the notifier under the same id
   try {
     relayed(nats, 1, listenerSend("receipt-retry"))
     await waitFor(async () => receipts.length === 1, "the first notification's receipt")
-    receipts[0]!.reject(new Error("transcript row never appeared"))
+    assert.ok(receipts[0])
+    receipts[0].reject(new Error("transcript row never appeared"))
     await waitFor(async () => nats.repliesOn("_INBOX.1").includes("nak"), "the first frame's nak")
 
     relayed(nats, 2, listenerSend("receipt-retry"), "ses_claude", 2)
     await waitFor(async () => receipts.length === 2, "the redelivery's receipt")
-    receipts[1]!.resolve()
+    assert.ok(receipts[1])
+    receipts[1].resolve()
     expect(await nats.settled("_INBOX.2")).toBe("done")
     expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "refused:other", "nak"])
     expect(delivered).toEqual(["evt-receipt-retry", "evt-receipt-retry"])

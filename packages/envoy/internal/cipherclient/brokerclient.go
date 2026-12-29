@@ -144,6 +144,13 @@ func (e *RefusedError) PrintableText() string {
 
 func (e *RefusedError) Unwrap() error { return &e.answer }
 
+func (e *RefusedError) saidCode() string {
+	if redact.Cut(e.answer.Body) {
+		return ""
+	}
+	return e.Code
+}
+
 func (e *RefusedError) Permanent() bool {
 	switch {
 	case oauthrefusal.Outage(e.Status), e.Code == "invalid_dpop_proof", e.Code == "use_dpop_nonce", e.PodSessionUnregistered(),
@@ -520,7 +527,7 @@ func retriedTrade(err error) (string, []any) {
 	var refused *RefusedError
 	if errors.As(err, &refused) {
 		return "the secrets broker refused a trade, which a later trade may cure",
-			[]any{"status", refused.Status, "code", refused.Code, "error", err.Error()}
+			[]any{"status", refused.Status, "code", redact.Code(refused.saidCode()), "error", err.Error()}
 	}
 	return "a trade got no usable answer from the secrets broker", []any{"error", err.Error()}
 }
@@ -756,7 +763,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, c.brokerURL.Error(err))
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, redact.AnswerLimit))
 	if err != nil {
 		return nil, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, c.brokerURL.Error(err))
 	}
@@ -765,19 +772,25 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		return nil, shown, c.notJSON(shown, err)
 	}
 	if resp.StatusCode/100 != 2 {
+		said := answer.Error
+		if redact.Cut(body) {
+			said = ""
+		}
 		if resp.StatusCode/100 == 4 && answer.Error != "" {
-			return nil, shown, c.brokerURL.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription))
+			refused := newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription)
+			refused.answer.Body = body
+			return nil, shown, c.brokerURL.Error(refused)
 		}
 		if resp.StatusCode/100 == 5 {
-			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
+			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer, said)
 		}
 		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
-		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(answer.Error), withCode(sentence, answer.Error)}
+		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(redact.Code(said)), withCode(sentence, said)}
 	}
 	return body, shown, nil
 }
 
-func (c *Client) unavailable(shown string, status int, header http.Header, answer tokenAnswer) *UnavailableError {
+func (c *Client) unavailable(shown string, status int, header http.Header, answer tokenAnswer, said string) *UnavailableError {
 	now := c.now()
 	wait, _ := serverwait.Read(header, now)
 	outage := &UnavailableError{Status: status, OAuthError: answer.Error, Code: answer.Code, RetryAfter: min(wait, maxRetryAfter)}
@@ -786,8 +799,8 @@ func (c *Client) unavailable(shown string, status int, header http.Header, answe
 		sentence = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d",
 			shown, refusedIdentity(c.subject), status)
 	}
-	outage.text = sentence + " " + c.brokerURL.Words(answer.Error)
-	outage.unquoted = withCode(sentence, answer.Error)
+	outage.text = sentence + " " + c.brokerURL.Words(redact.Code(said))
+	outage.unquoted = withCode(sentence, said)
 	if status == http.StatusServiceUnavailable && outage.RetryAfter > 0 {
 		c.gate.Store(&outageGate{until: now.Add(outage.RetryAfter), outage: outage})
 	}
@@ -862,7 +875,7 @@ func unquotedAnswer(err error) error {
 	var quoting *quotingError
 	switch {
 	case errors.As(err, &refused):
-		text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", refused.Identity, refused.Status), refused.Code)
+		text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", refused.Identity, refused.Status), refused.saidCode())
 		if refused.Description != "" {
 			text += "; its error_description is not printed"
 		}

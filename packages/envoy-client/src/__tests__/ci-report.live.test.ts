@@ -596,7 +596,7 @@ describe.skipIf(!dispatchStackEnabled)(
       test(`ci-report gives read-back for an invalid 201 with ${committed ? "one" : "zero"} stored results`, async () => {
         const checkout = checkoutOf(`terminal-answer-${committed}`, SPEC_WITHOUT_SECOND);
         const attempts: { path: string; key: string | null; body: string; status: number }[] = [];
-        let storedId: string | undefined;
+        let storedId = "";
         maskResult = async (request, forward) => {
           const body = await request.clone().text();
           const path = new URL(request.url).pathname;
@@ -695,9 +695,12 @@ describe.skipIf(!dispatchStackEnabled)(
           code: answer.code,
           lines: answer.lines.map(({ why, ...line }) => ({
             ...line,
-            unknown: why.includes("Dispatch may have stored the result.") &&
+            unknown:
+              why.includes("Dispatch may have stored the result.") &&
               why.includes("201. ANSWER_INVALID") &&
-              why.includes(`dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`),
+              why.includes(
+                `dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`
+              ),
             why,
           })),
           counted: answer.counted,
@@ -760,7 +763,9 @@ describe.skipIf(!dispatchStackEnabled)(
               outcome: "pass",
               exit: 1,
               result_id: "",
-              why: expect.stringContaining(`dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`),
+              why: expect.stringContaining(
+                `dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`
+              ),
             },
           ],
           counted: "0 results written, 1 calls failed",

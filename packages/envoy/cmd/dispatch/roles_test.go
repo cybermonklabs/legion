@@ -37,10 +37,10 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	apiAndWorker := []string{"GitHub rate reading", "event horizon observer"}
 	worker := []string{
 		"outbox publisher", "embedding queue", "meaning vectors fill",
-		"meaning vector index build", "search items worker", "file text extractor", "search word counts walk", "search index build", "index retirement",
+		"meaning vector index build", "search items worker", "file text extractor", "search word counts walk", "search index build", "index retirement", "search index compaction",
 		"merge window journal prune",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
-		"compaction sweep", "display tree fill", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
+		"compaction sweep", "display tree fill", "version pass", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
 		"CI verify", "kept backlink counts", "table sizes", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
 		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts",

@@ -164,7 +164,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
         await write()
         const outcome = await reply()
         if (outcome === false) return false
-        rememberBoundedEntry(commands, key, outcome === "unconfirmed" ? outcome : "answered", HANDLED_ATTEMPTS_MAX)
+        rememberBoundedEntry(
+          commands,
+          key,
+          outcome === "unconfirmed" ? outcome : "answered",
+          HANDLED_ATTEMPTS_MAX,
+        )
         try {
           await write()
         } catch (error) {

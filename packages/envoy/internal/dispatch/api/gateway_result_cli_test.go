@@ -97,12 +97,12 @@ func (s *gatewayFaultingProofStore) CheckAndSetDPoPProofUsed(ctx context.Context
 func TestGatewayResultCLIThroughMountedDispatch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		mixed bool
-		limiter time.Duration
+		name                              string
+		mixed                             bool
+		limiter                           time.Duration
 		wantIngress, wantOrigin, wantRows int
-		status int
-		code string
+		status                            int
+		code                              string
 	}{
 		{"blocked-invalid", false, 0, 1, 0, 0, 201, "ANSWER_INVALID"},
 		{"committed-invalid", false, 0, 1, 1, 1, 201, "ANSWER_INVALID"},
@@ -123,12 +123,12 @@ func TestGatewayResultCLIThroughMountedDispatch(t *testing.T) {
 		{"quota-marker", true, 0, 2, 2, 1, 429, "FIRST_QUOTA"},
 		{"not-kept", false, 0, 1, 2, 1, 201, "ANSWER_NOT_KEPT"},
 		{"quota-not-kept", true, 0, 2, 2, 1, 429, "FIRST_QUOTA"},
-		{"clean-limiter-60", false, 60*time.Second, 1, 1, 0, 429, "BROKER_TOKEN_RATE_LIMITED"},
-		{"quota-limiter-60", true, 60*time.Second, 2, 2, 1, 429, "FIRST_QUOTA"},
-		{"reset-limiter-60", false, 60*time.Second, 2, 2, 1, 429, "BROKER_TOKEN_RATE_LIMITED"},
-		{"quota-limiter-35-replay", true, 35*time.Second, 3, 3, 1, 0, ""},
-		{"quota-limiter-35-invalid", true, 35*time.Second, 3, 3, 1, 429, "FIRST_QUOTA"},
-		{"quota-limiter-35-incomplete", true, 35*time.Second, 2, 2, 1, 429, "FIRST_QUOTA"},
+		{"clean-limiter-60", false, 60 * time.Second, 1, 1, 0, 429, "BROKER_TOKEN_RATE_LIMITED"},
+		{"quota-limiter-60", true, 60 * time.Second, 2, 2, 1, 429, "FIRST_QUOTA"},
+		{"reset-limiter-60", false, 60 * time.Second, 2, 2, 1, 429, "BROKER_TOKEN_RATE_LIMITED"},
+		{"quota-limiter-35-replay", true, 35 * time.Second, 3, 3, 1, 0, ""},
+		{"quota-limiter-35-invalid", true, 35 * time.Second, 3, 3, 1, 429, "FIRST_QUOTA"},
+		{"quota-limiter-35-incomplete", true, 35 * time.Second, 2, 2, 1, 429, "FIRST_QUOTA"},
 		{"clean-broker-503", false, 0, 1, 1, 0, 503, "BROKER_UNAVAILABLE"},
 		{"quota-broker-503", true, 0, 2, 2, 1, 429, "FIRST_QUOTA"},
 		{"reset-broker-503", false, 0, 2, 2, 1, 503, "BROKER_UNAVAILABLE"},
@@ -214,9 +214,9 @@ func TestGatewayResultCLIThroughMountedDispatch(t *testing.T) {
 				primer()
 			}
 			type attempt struct {
-				Method, Path, Caller, Key, Body, OriginCode string
+				Method, Path, Caller, Key, Body, OriginCode        string
 				Origin, Delivered, Stored, Introspections, Handler int
-				OriginReplies []string
+				OriginReplies                                      []string
 			}
 			var mu sync.Mutex
 			var attempts []attempt
@@ -239,8 +239,12 @@ func TestGatewayResultCLIThroughMountedDispatch(t *testing.T) {
 					return
 				}
 				n := len(attempts) + 1
-				if n == 1 { firstAt = time.Now() }
-				if n == 3 { thirdAt = time.Now() }
+				if n == 1 {
+					firstAt = time.Now()
+				}
+				if n == 3 {
+					thirdAt = time.Now()
+				}
 				defer func() { a.Stored = rig.stored(t); attempts = append(attempts, a) }()
 				forwardAt := func(token, target, exactBody string) *httptest.ResponseRecorder {
 					forwarded := rig.caller.presenting(t, r.Method, target, token, nil)
@@ -336,19 +340,29 @@ func TestGatewayResultCLIThroughMountedDispatch(t *testing.T) {
 						if strings.HasSuffix(tc.name, "-incomplete") {
 							w.Header().Set("Retry-After", refused.Header().Get("Retry-After"))
 							WriteJSON(w, refused.Code, map[string]string{"code": a.OriginCode})
-						} else { gatewayCopyReply(w, refused, refused.Code) }
+						} else {
+							gatewayCopyReply(w, refused, refused.Code)
+						}
 						return
 					}
 					clock.Advance(tc.limiter)
 					receipt := forward(renewed)
-					if !replayed(receipt) { t.Errorf("third answer was not a real replay: %d %s", receipt.Code, receipt.Body) }
+					if !replayed(receipt) {
+						t.Errorf("third answer was not a real replay: %d %s", receipt.Code, receipt.Body)
+					}
 					read(expectedRun, receipt)
-					if strings.HasSuffix(tc.name, "-invalid") { invalid(); return }
+					if strings.HasSuffix(tc.name, "-invalid") {
+						invalid()
+						return
+					}
 					a.Delivered = receipt.Code
 					gatewayCopyReply(w, receipt, receipt.Code)
 					return
 				}
-				if strings.HasPrefix(tc.name, "blocked-") { invalid(); return }
+				if strings.HasPrefix(tc.name, "blocked-") {
+					invalid()
+					return
+				}
 				if strings.Contains(tc.name, "foreign-run") {
 					answer := forward(foreign)
 					read(foreignRun, answer)
@@ -410,13 +424,20 @@ func TestGatewayResultCLIThroughMountedDispatch(t *testing.T) {
 						answer = forward(intended)
 					}
 					requireRefused(t, answer, http.StatusConflict, "KEY_COMMITTED")
-					if answer.Header().Get(contracts.IdempotencyKeyHeader) != a.Key { t.Error("mounted marker did not echo the submitted key") }
+					if answer.Header().Get(contracts.IdempotencyKeyHeader) != a.Key {
+						t.Error("mounted marker did not echo the submitted key")
+					}
 				} else {
 					read(expectedRun, answer)
-					if strings.HasSuffix(tc.name, "-invalid") { invalid(); return }
+					if strings.HasSuffix(tc.name, "-invalid") {
+						invalid()
+						return
+					}
 				}
 				a.Delivered = answer.Code
-				if tc.name == "delivered-status-only" { a.Delivered = http.StatusOK }
+				if tc.name == "delivered-status-only" {
+					a.Delivered = http.StatusOK
+				}
 				gatewayCopyReply(w, answer, a.Delivered)
 			}))
 			defer server.Close()
@@ -434,20 +455,28 @@ func TestGatewayResultCLIThroughMountedDispatch(t *testing.T) {
 			if isProofFault && (len(attempts) != origin || origin <= tc.wantRows || proof.faults.Load() != int64(origin-tc.wantRows)) {
 				t.Errorf("want one real proof failure per post-commit or clean attempt, got ingress=%d origin=%d faults=%d", len(attempts), origin, proof.faults.Load())
 			}
-			if len(attempts) == 0 { t.Fatal("result command sent no request") }
+			if len(attempts) == 0 {
+				t.Fatal("result command sent no request")
+			}
 			for _, a := range attempts[1:] {
 				first := attempts[0]
-				if a.Key != first.Key || a.Body != first.Body || a.Path != first.Path || a.Method != first.Method || a.Caller != first.Caller { t.Error("a retry changed the operation") }
+				if a.Key != first.Key || a.Body != first.Body || a.Path != first.Path || a.Method != first.Method || a.Caller != first.Caller {
+					t.Error("a retry changed the operation")
+				}
 			}
-			if tc.wantIngress == 3 && (thirdAt.Sub(firstAt) < 30*time.Second || thirdAt.Sub(firstAt) >= 46*time.Second) { t.Errorf("third send was at %s after the first, want (30s, 46s)", thirdAt.Sub(firstAt)) }
+			if tc.wantIngress == 3 && (thirdAt.Sub(firstAt) < 30*time.Second || thirdAt.Sub(firstAt) >= 46*time.Second) {
+				t.Errorf("third send was at %s after the first, want (30s, 46s)", thirdAt.Sub(firstAt))
+			}
 			if tc.code == "" {
 				var receipt struct{ ID string }
-				if run.code != 0 || json.Unmarshal([]byte(run.stdout), &receipt) != nil || id == "" || receipt.ID != id { t.Fatalf("want confirmed result %s: %s", id, run) }
+				if run.code != 0 || json.Unmarshal([]byte(run.stdout), &receipt) != nil || id == "" || receipt.ID != id {
+					t.Fatalf("want confirmed result %s: %s", id, run)
+				}
 				return
 			}
 			var refusal struct {
-				Code string `json:"write_outcome_unknown"`
-				Status int `json:"status"`
+				Code     string `json:"write_outcome_unknown"`
+				Status   int    `json:"status"`
 				ReadBack string `json:"read_back"`
 			}
 			if run.code != 1 || json.Unmarshal([]byte(run.stdout), &refusal) != nil || refusal.Code != tc.code || refusal.Status != tc.status || refusal.ReadBack != `dispatch api --path "`+readPath+`"` || strings.Contains(run.stdout, "landed_without_answer") {

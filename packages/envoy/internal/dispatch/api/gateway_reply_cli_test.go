@@ -24,21 +24,26 @@ func TestGatewayClaudeReplyOrigin(t *testing.T) {
 			if branch == "host-helper" && quota {
 				continue
 			}
-			name := branch+"/"+strconv.FormatBool(quota)
+			name := branch + "/" + strconv.FormatBool(quota)
 			t.Run(name, func(t *testing.T) {
 				const recipient = "ses_claude"
 				handler, database := newTargetedMessageHandler(t, failingSendListener(t, recipient))
 				created := postAgentMessage(t, handler, recipient, map[string]any{"body": "The original message", "delivery": "aside"}, "alice")
 				root := decodeBody[model.Message](t, wantStatus(t, "create the delivered message", created, http.StatusCreated))
 				awaitIntentsSettled(t, database, root.ID)
-				readPath := "/api/v1/messages/"+root.ID
-				path := readPath+"/reply"
+				readPath := "/api/v1/messages/" + root.ID
+				path := readPath + "/reply"
 				thread := func() *httptest.ResponseRecorder {
 					return wantStatus(t, "the original sender reads the message thread", dispatchRequest(t, handler, http.MethodGet, readPath, nil, "alice"), http.StatusOK)
 				}
-				if read := decodeBody[messageRead](t, thread()); read.Message.ID != root.ID || len(read.Replies) != 0 { t.Fatalf("the initial message thread = %+v", read) }
+				if read := decodeBody[messageRead](t, thread()); read.Message.ID != root.ID || len(read.Replies) != 0 {
+					t.Fatalf("the initial message thread = %+v", read)
+				}
 				var mu sync.Mutex
-				var attempts []struct { method, path, key, body string; delivered int }
+				var attempts []struct {
+					method, path, key, body string
+					delivered               int
+				}
 				var replies int
 				var replyID string
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -56,7 +61,10 @@ func TestGatewayClaudeReplyOrigin(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					a := struct { method, path, key, body string; delivered int }{request.Method, request.URL.RequestURI(), key, string(body), 0}
+					a := struct {
+						method, path, key, body string
+						delivered               int
+					}{request.Method, request.URL.RequestURI(), key, string(body), 0}
 					defer func() { attempts = append(attempts, a) }()
 					forward := func() *httptest.ResponseRecorder {
 						copy := httptest.NewRequest(request.Method, request.URL.RequestURI(), strings.NewReader(string(body)))
@@ -72,24 +80,34 @@ func TestGatewayClaudeReplyOrigin(t *testing.T) {
 					if len(attempts) == 0 {
 						written := decodeBody[replyResponse](t, wantStatus(t, "post the actual reply", forward(), http.StatusCreated))
 						read := decodeBody[messageRead](t, thread())
-						if len(read.Replies) != 1 || read.Replies[0].ID != written.ID { t.Fatalf("before hiding %s the thread read %+v", written.ID, read) }
+						if len(read.Replies) != 1 || read.Replies[0].ID != written.ID {
+							t.Fatalf("before hiding %s the thread read %+v", written.ID, read)
+						}
 						replyID = written.ID
 						loseAnswer(t, database, key)
-						if quota { a.delivered = http.StatusTooManyRequests; gatewayQuota(w); return }
+						if quota {
+							a.delivered = http.StatusTooManyRequests
+							gatewayQuota(w)
+							return
+						}
 					}
 					answer := forward()
 					requireRefused(t, answer, http.StatusConflict, "KEY_COMMITTED")
-					if answer.Header().Get(contracts.IdempotencyKeyHeader) != key { t.Error("genuine committed reply did not echo the exact submitted key") }
+					if answer.Header().Get(contracts.IdempotencyKeyHeader) != key {
+						t.Error("genuine committed reply did not echo the exact submitted key")
+					}
 					a.delivered = answer.Code
 					gatewayCopyReply(w, answer, answer.Code)
 				}))
 				defer server.Close()
 				wantSends := 1
-				if quota { wantSends = 2 }
-				testFile := os.Getenv("GATEWAY_CLAUDE_TEST")
-				pattern := "acknowledges an unconfirmed "+branch+" reply \\(clean\\)"
 				if quota {
-					pattern = "acknowledges an unconfirmed "+branch+" reply \\(after quota\\)"
+					wantSends = 2
+				}
+				testFile := os.Getenv("GATEWAY_CLAUDE_TEST")
+				pattern := "acknowledges an unconfirmed " + branch + " reply \\(clean\\)"
+				if quota {
+					pattern = "acknowledges an unconfirmed " + branch + " reply \\(after quota\\)"
 				}
 				if branch == "host-helper" {
 					testFile = os.Getenv("GATEWAY_HOST_ANSWER_TEST")
@@ -114,22 +132,34 @@ func TestGatewayClaudeReplyOrigin(t *testing.T) {
 					}
 					for i := range wantSends {
 						req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+path, strings.NewReader(string(body)))
-						if err != nil { t.Fatal(err) }
+						if err != nil {
+							t.Fatal(err)
+						}
 						req.Header.Set(contracts.IdempotencyKeyHeader, "fixture-reply-key")
 						answer, err := server.Client().Do(req)
-						if err != nil { t.Fatal(err) }
+						if err != nil {
+							t.Fatal(err)
+						}
 						answer.Body.Close()
 						want := http.StatusConflict
-						if quota && i == 0 { want = http.StatusTooManyRequests }
-						if answer.StatusCode != want { t.Errorf("reply after send %d status %d, want %d", i+1, answer.StatusCode, want) }
+						if quota && i == 0 {
+							want = http.StatusTooManyRequests
+						}
+						if answer.StatusCode != want {
+							t.Errorf("reply after send %d status %d, want %d", i+1, answer.StatusCode, want)
+						}
 					}
 				}
 				mu.Lock()
 				defer mu.Unlock()
 				read := decodeBody[messageRead](t, thread())
 				t.Logf("reply ingress=%+v origin=%d stored thread replies=%+v", attempts, replies, read.Replies)
-				if len(attempts) != wantSends || replies != 2 || len(read.Replies) != 1 || replyID == "" || read.Replies[0].ID != replyID { t.Fatalf("want %d application sends, exactly one mounted commit and one real lost-answer replay, and one stored reply", wantSends) }
-				if quota && (attempts[0].key != attempts[1].key || attempts[0].body != attempts[1].body) { t.Error("the second application send changed the key or bytes") }
+				if len(attempts) != wantSends || replies != 2 || len(read.Replies) != 1 || replyID == "" || read.Replies[0].ID != replyID {
+					t.Fatalf("want %d application sends, exactly one mounted commit and one real lost-answer replay, and one stored reply", wantSends)
+				}
+				if quota && (attempts[0].key != attempts[1].key || attempts[0].body != attempts[1].body) {
+					t.Error("the second application send changed the key or bytes")
+				}
 			})
 		}
 	}

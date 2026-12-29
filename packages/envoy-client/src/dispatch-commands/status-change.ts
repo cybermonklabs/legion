@@ -118,10 +118,17 @@ export async function statusChangeCommand(
         : `the response reports changes to ${committed.map((entry) => `${entry.key} (${change(entry)})`).join(", ")}`;
     if (closingNote === undefined) {
       if (!(error instanceof DispatchWriteUnsettledError)) throw refusalWithCode(error, changed);
-      const keys = new Set([...committed.map(({ key }) => key), ...(answered instanceof DispatchServiceError ? (answered.issues ?? []).map(({ key }) => key) : [])]);
+      const keys = new Set([
+        ...committed.map(({ key }) => key),
+        ...(answered instanceof DispatchServiceError
+          ? (answered.issues ?? []).map(({ key }) => key)
+          : []),
+      ]);
       keys.delete(before.key);
       const read = `Read the issue with ${dispatchReadBack(path)} and its affected children before another write.`;
-      const children = [...keys].map((key) => dispatchReadBack(`/api/v1/issues/${encodeURIComponent(key)}`));
+      const children = [...keys].map((key) =>
+        dispatchReadBack(`/api/v1/issues/${encodeURIComponent(key)}`)
+      );
       throw unsettledWithAccount(error, changed, read, ...children);
     }
     const option = options.includes("include_children") ? "include_children" : "unlink_children";

@@ -554,20 +554,23 @@ receipt_is() {
 # is told from one that printed one.
 receipts() { grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true; }
 
+# run_pr_parts '<part>...' [<part>]: runs the named part, or each of them. PR_TEXT_DECLARED_PARTS
+# holds the parts that BUILD.bazel gives a test, so a part it leaves out fails every test of the
+# script instead of never running.
 run_pr_parts() {
   local -a parts
   local part
   read -ra parts <<< "$1"
   shift
+  if [[ ${PR_TEXT_DECLARED_PARTS-${parts[*]}} != "${parts[*]}" ]]; then
+    printf 'BUILD.bazel declares the parts [%s], and this script has [%s]\n' "$PR_TEXT_DECLARED_PARTS" "${parts[*]}" >&2
+    exit 1
+  fi
   if (( $# == 0 )); then
     for part in "${parts[@]}"; do "$part"; done
     return
   fi
   if (( $# == 1 )); then
-    if [[ $1 == --parts ]]; then
-      printf '%s\n' "${parts[@]}"
-      exit 0
-    fi
     for part in "${parts[@]}"; do
       if [[ $1 == "$part" ]]; then
         "$part"
@@ -575,7 +578,7 @@ run_pr_parts() {
       fi
     done
   fi
-  echo 'Expected --parts or one listed part.' >&2
+  printf 'Expected no argument or one of the parts [%s]\n' "${parts[*]}" >&2
   exit 2
 }
 

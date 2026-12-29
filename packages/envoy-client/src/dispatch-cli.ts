@@ -50,10 +50,10 @@ import {
   DispatchRawReceiptError,
   writeOutcomeUnknown,
 } from "./dispatch-http";
-import { rawWriteReadBack } from "./dispatch-read-back";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
+import { rawWriteReadBack } from "./dispatch-read-back";
 import {
   registeredCodexSession,
   SESSION_VARIABLES,
@@ -730,7 +730,10 @@ export async function runDispatchCli(
     const lines = parentStatusConflictLines(error, tool, args) ?? [messageFor(error)];
     if (tool === "dispatch_api" && writeOutcomeUnknown(error)) {
       const last = unsettledWrite(error)?.last ?? error;
-      const readBack = rawWriteReadBack(args, last instanceof DispatchRawReceiptError ? last.artifact : undefined);
+      const readBack = rawWriteReadBack(
+        args,
+        last instanceof DispatchRawReceiptError ? last.artifact : undefined
+      );
       if (readBack !== "") lines.push(readBack);
     }
     text = lines.join("\n");

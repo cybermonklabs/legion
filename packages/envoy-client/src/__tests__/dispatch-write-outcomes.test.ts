@@ -1004,7 +1004,12 @@ test.each([kind("503 BROKER_UNAVAILABLE"), kind("503 PROOF_STORE_UNAVAILABLE")])
       status: unset.status,
       checked: tokenNotChecked(unset.last),
       unknown: writeOutcomeUnknown(unset),
-    }).toEqual({ code: answer.name.slice("503 ".length), status: 503, checked: true, unknown: true });
+    }).toEqual({
+      code: answer.name.slice("503 ".length),
+      status: 503,
+      checked: true,
+      unknown: true,
+    });
   }
 );
 
@@ -1024,7 +1029,9 @@ test("503 CHECK_STATES_UNSETTLED ends the wait with an unconfirmed write", async
       path
     ).toEqual({ attempts: script.length, keys: 1, more: false });
     expect(error, path).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error, path).toEqual(expect.objectContaining({ status: 503, code: CHECK_STATES_UNSETTLED }));
+    expect(error, path).toEqual(
+      expect.objectContaining({ status: 503, code: CHECK_STATES_UNSETTLED })
+    );
     expect(writeOutcomeUnknown(error), path).toBe(true);
   }
 });
@@ -1049,14 +1056,16 @@ test("an unconfirmed write carries the response details", async () => {
     kind("502 page"),
     kind("409 handler POSSIBLE_DUPLICATE fresh exact echo for the issue candidate list"),
   ]);
-  expect(((duplicate.error as DispatchWriteUnsettledError).last as DispatchServiceError).candidates).toEqual(duplicates);
+  expect(
+    ((duplicate.error as DispatchWriteUnsettledError).last as DispatchServiceError).candidates
+  ).toEqual(duplicates);
   const ambiguous = await drive([
     kind("502 page"),
     kind("409 handler TARGET_AMBIGUOUS fresh exact echo for docEdit candidates"),
   ]);
-  expect(((ambiguous.error as DispatchWriteUnsettledError).last as DispatchServiceError).candidates).toEqual([
-    { from: 1, to: 2, context: "same" },
-  ]);
+  expect(
+    ((ambiguous.error as DispatchWriteUnsettledError).last as DispatchServiceError).candidates
+  ).toEqual([{ from: 1, to: 2, context: "same" }]);
   const reply = await drive([
     kind("502 page"),
     kind("400 handler CAP_EXCEEDED fresh exact echo for the typed-input fallback reply"),
@@ -1097,9 +1106,7 @@ test("after a gateway page, an echoed 400 text refusal leaves the write unconfir
 
   expect(run.keys).toHaveLength(2);
   expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-  expect(error).toEqual(
-    expect.objectContaining({ code: "INVALID_MARKDOWN", status: 400 })
-  );
+  expect(error).toEqual(expect.objectContaining({ code: "INVALID_MARKDOWN", status: 400 }));
 });
 
 // If this test fails because it is brittle, delete it.

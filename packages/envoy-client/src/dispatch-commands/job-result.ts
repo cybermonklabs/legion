@@ -14,8 +14,8 @@ import {
 import { resultReadBack } from "../dispatch-read-back";
 import { messageFor } from "../errors";
 import { printable, printableJson, printableLine } from "../runner-log";
-import { stringArg } from "./context";
 import { ToolInputError } from "../tool-input-errors";
+import { stringArg } from "./context";
 import { OK, REFUSED, USAGE } from "./exit-codes";
 import { specCheckResultCommand } from "./spec-check-results";
 
@@ -55,12 +55,15 @@ interface JobResultRecovery {
 
 export const jobResultRecoveryAdvice = {
   render(recovery: JobResultRecovery): string {
-    return printableJson(JSON.stringify({
-      write_outcome_unknown: recovery.code,
-      status: recovery.status,
-      read_back: recovery.readBack,
-      advice: "Use a signed-in credential authorized to read this project before submitting another write.",
-    }));
+    return printableJson(
+      JSON.stringify({
+        write_outcome_unknown: recovery.code,
+        status: recovery.status,
+        read_back: recovery.readBack,
+        advice:
+          "Use a signed-in credential authorized to read this project before submitting another write.",
+      })
+    );
   },
 };
 
@@ -123,13 +126,17 @@ export async function jobResultCommand(
       return OK;
     } catch (error) {
       if (error instanceof DispatchWriteUnsettledError) {
-        const waitMs = error.verification === undefined
-          ? undefined
-          : error.verification.retryAfterMs ?? NOT_NOW_STEP_MS;
+        const waitMs =
+          error.verification === undefined
+            ? undefined
+            : (error.verification.retryAfterMs ?? NOT_NOW_STEP_MS);
         if (
           waitMs !== undefined &&
           performance.now() + waitMs <= lastRound &&
-          (await sleep(waitMs, ended).then(() => true, () => false)) &&
+          (await sleep(waitMs, ended).then(
+            () => true,
+            () => false
+          )) &&
           performance.now() <= lastRound
         ) {
           continue;
@@ -141,7 +148,11 @@ export async function jobResultCommand(
         );
       }
       if (writeOutcomeUnknown(error)) {
-        return refuse(jobResultRecoveryAdvice.render({ code: outcomeCode(error), readBack }), REFUSED, parsed.tool);
+        return refuse(
+          jobResultRecoveryAdvice.render({ code: outcomeCode(error), readBack }),
+          REFUSED,
+          parsed.tool
+        );
       }
       if (error instanceof AirlockTunnelRefusedError) {
         return refuse(

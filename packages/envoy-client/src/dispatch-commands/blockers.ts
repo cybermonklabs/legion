@@ -2,6 +2,7 @@ import type { UpdateIssueInput } from "@legion/contracts";
 import { commandLine, commandName } from "../dispatch-command";
 import { type IssueNeedsMember, writeOutcomeUnknown } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
+import { messageFor } from "../errors";
 import { renderAdvice } from "./advice";
 import { type CommandContext, type DispatchToolResult, optionalStringArray } from "./context";
 import { refusalWithCode } from "./failures";

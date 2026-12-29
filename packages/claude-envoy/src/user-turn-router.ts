@@ -537,10 +537,12 @@ export function createModUserTurnRouter<Effort>(
           try {
             await writes.answer(() => post(delivery, { error: error.message }))
           } catch (replyError) {
-            const terminal = replyError instanceof DispatchWriteUnsettledError && replyError.terminalReply
+            const terminal =
+              replyError instanceof DispatchWriteUnsettledError && replyError.terminalReply
             if (!terminal && !(replyError instanceof DispatchWriteLandedError)) throw replyError
             warn(replyWarning(delivery.id, replyError))
-            if (terminal) lost.tell(delivery, { error: error.message }, acceptingSessionId, replyError)
+            if (terminal)
+              lost.tell(delivery, { error: error.message }, acceptingSessionId, replyError)
           }
           return "refused"
         }

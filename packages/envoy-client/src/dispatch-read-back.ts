@@ -31,8 +31,12 @@ export function rawWriteReadBack(
     }
     const text = target.pathname.replace(/\/edits$/, "/text");
     const owner = /^\/api\/v1\/(?:issues|projects)\/[^/]+\/artifacts/.exec(text)?.[0];
-    return `Read the current reference with ${dispatchReadBack(text)} before sending another edit.` +
-      (owner === undefined ? "" : ` To locate the original document by UUID, use ${dispatchReadBack(owner)}.`);
+    return (
+      `Read the current reference with ${dispatchReadBack(text)} before sending another edit.` +
+      (owner === undefined
+        ? ""
+        : ` To locate the original document by UUID, use ${dispatchReadBack(owner)}.`)
+    );
   }
   if (kind === "issue") {
     const body = args["body"];
@@ -40,11 +44,17 @@ export function rawWriteReadBack(
     if (facts?.project) {
       const where = new URLSearchParams({ project: facts.project });
       const name = facts.title || facts.external;
-      const which = name === "" ? "the attempted issue" : `the issue ${JSON.stringify(printable(name).slice(0, 160))}`;
+      const which =
+        name === ""
+          ? "the attempted issue"
+          : `the issue ${JSON.stringify(printable(name).slice(0, 160))}`;
       return `Look for ${which} with ${dispatchReadBack(`/api/v1/issues?${where}`)} before trying to create it again.`;
     }
   }
-  if (method.toUpperCase() === "POST" && /^\/api\/v1\/issues\/[^/]+\/status-change$/.test(target.pathname)) {
+  if (
+    method.toUpperCase() === "POST" &&
+    /^\/api\/v1\/issues\/[^/]+\/status-change$/.test(target.pathname)
+  ) {
     const read = dispatchReadBack(target.pathname.replace(/\/status-change$/, ""));
     return `Read the issue with ${read} and check affected children before another status change.`;
   }

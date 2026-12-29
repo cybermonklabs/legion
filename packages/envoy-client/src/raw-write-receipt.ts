@@ -12,7 +12,8 @@ const EDIT_ROUTE = /^\/api\/v1(?:\/(?:issues|projects)\/[^/]+)?\/artifacts\/[^/]
 const DIRECT_EDIT = /^\/api\/v1\/artifacts\/([^/]+)\/edits$/;
 const RECEIPT = /^v1\.([A-Za-z0-9_-]+)\.([0-9a-f]{64})$/;
 const EXTERNAL_REF = /^([^/\t\n\f\r ]+)\/([^/\t\n\f\r #]+)#([1-9][0-9]*)$/;
-const PULL_URL = /^[hH][tT][tT][pP][sS]:\/\/[gG][iI][tT][hH][uU][bB]\.[cC][oO][mM]\/([A-Za-z0-9][A-Za-z0-9_-]{0,38})\/([A-Za-z0-9._-]+)\/pull\/([1-9][0-9]{0,8})$/;
+const PULL_URL =
+  /^[hH][tT][tT][pP][sS]:\/\/[gG][iI][tT][hH][uU][bB]\.[cC][oO][mM]\/([A-Za-z0-9][A-Za-z0-9_-]{0,38})\/([A-Za-z0-9._-]+)\/pull\/([1-9][0-9]{0,8})$/;
 
 const RAW_EDIT_SUCCESS = z.object({
   applied: z.number().int().nonnegative(),
@@ -20,13 +21,15 @@ const RAW_EDIT_SUCCESS = z.object({
   lost_ops: z.array(z.number().int().nonnegative()).nullable(),
   token: z.string().regex(/^sha256:[0-9a-f]{64}$/),
   unchanged_ops: z.array(z.number().int().nonnegative()).nullable(),
-  version: z.object({
-    authors: z.array(z.object({ kind: z.string(), id: z.string() })).nullable(),
-    created_at: z.iso.datetime({ offset: true }),
-    named: z.boolean(),
-    number: z.number().int().positive(),
-    summary: z.string().nullable(),
-  }).nullable(),
+  version: z
+    .object({
+      authors: z.array(z.object({ kind: z.string(), id: z.string() })).nullable(),
+      created_at: z.iso.datetime({ offset: true }),
+      named: z.boolean(),
+      number: z.number().int().positive(),
+      summary: z.string().nullable(),
+    })
+    .nullable(),
   written: z.string(),
 });
 
@@ -40,17 +43,20 @@ export function rawWriteKind(method: string, path: string): "issue" | "edit" | u
   return EDIT_ROUTE.test(path) ? "edit" : undefined;
 }
 
-export function rawIssueFacts(body: string): { project: string; title: string; external: string } | undefined {
+export function rawIssueFacts(
+  body: string
+): { project: string; title: string; external: string } | undefined {
   try {
     const sources = new WeakMap<object, NativeJsonSource>();
     const input: unknown = readNativeJson(body, sources);
-    if (input === null || typeof input !== "object" || sources.get(input)?.doubled !== false) return undefined;
+    if (input === null || typeof input !== "object" || sources.get(input)?.doubled !== false)
+      return undefined;
     const facts = new Map<string, string>();
     for (const [name, value] of Object.entries(input)) {
       const field = name.toLowerCase();
       if (field !== "project" && field !== "title" && field !== "external") continue;
       if (facts.has(field) || (value != null && typeof value !== "string")) return undefined;
-      facts.set(field, typeof value === "string" ? value.toWellFormed() : "");
+      facts.set(field, typeof value === "string" ? Buffer.from(value).toString("utf8") : "");
     }
     const project = goTrimSpace(facts.get("project") ?? "");
     const title = goTrimSpace((facts.get("title") ?? "").replace(/\r\n?/g, "\n"));
@@ -65,24 +71,42 @@ function externalURLs(external: string): readonly string[] | undefined {
   const pull = PULL_URL.exec(input);
   if (pull?.[0] === input && pull[2] !== "." && pull[2] !== "..") {
     const repository = `${pull[1]}/${pull[2]}`.toLowerCase();
-    return [`https://github.com/${repository}/issues/${pull[3]}`, `https://github.com/${repository}/pull/${pull[3]}`];
+    return [
+      `https://github.com/${repository}/issues/${pull[3]}`,
+      `https://github.com/${repository}/pull/${pull[3]}`,
+    ];
   }
   const reference = EXTERNAL_REF.exec(input);
-  if (reference?.[0] !== input || reference[1] === undefined || reference[2] === undefined) return undefined;
-  const repository = `${goTrimSpace(reference[1]).toLowerCase()}/${goTrimSpace(reference[2]).toLowerCase().replace(/\.git$/, "")}`;
-  return [`https://github.com/${repository}/issues/${reference[3]}`, `https://github.com/${repository}/pull/${reference[3]}`];
+  if (reference?.[0] !== input || reference[1] === undefined || reference[2] === undefined)
+    return undefined;
+  const repository = `${goTrimSpace(reference[1]).toLowerCase()}/${goTrimSpace(reference[2])
+    .toLowerCase()
+    .replace(/\.git$/, "")}`;
+  return [
+    `https://github.com/${repository}/issues/${reference[3]}`,
+    `https://github.com/${repository}/pull/${reference[3]}`,
+  ];
 }
 
 function issueMatches(resource: string, status: number, body: string, value: unknown): boolean {
   if (status !== 200 && status !== 201) return false;
   const result = RAW_ISSUE.safeParse(value);
   const facts = rawIssueFacts(body);
-  if (!result.success || facts === undefined || result.data.key !== resource || result.data.project !== facts.project) return false;
+  if (
+    !result.success ||
+    facts === undefined ||
+    result.data.key !== resource ||
+    result.data.project !== facts.project
+  )
+    return false;
   const desiredTitle = facts.title === "" && facts.external !== "" ? facts.external : facts.title;
   if (status === 201 && result.data.title !== desiredTitle) return false;
   if (facts.external === "") return status === 201;
   const links = externalURLs(facts.external);
-  return links !== undefined && result.data.external_links?.some(({ url }) => links.includes(url.toLowerCase())) === true;
+  return (
+    links !== undefined &&
+    result.data.external_links?.some(({ url }) => links.includes(url.toLowerCase())) === true
+  );
 }
 
 export function directEditId(path: string): string | undefined {
@@ -131,12 +155,22 @@ export function checkRawWriteReceipt(
   const parts = RECEIPT.exec(header);
   if (parts?.[0] !== header || parts[1] === undefined) return { confirmed: false };
   const resource = parts[1];
-  const wanted = sha256([
-    "dispatch-raw-write-v1", sent.nonce, "POST", sent.url.pathname, sent.url.search.slice(1),
-    resource, String(response.status), sha256(sent.body), sha256(bytes),
-  ].join("\0"));
+  const wanted = sha256(
+    [
+      "dispatch-raw-write-v1",
+      sent.nonce,
+      "POST",
+      sent.url.pathname,
+      sent.url.search.slice(1),
+      resource,
+      String(response.status),
+      sha256(sent.body),
+      sha256(bytes),
+    ].join("\0")
+  );
   if (parts[2] !== wanted) return { confirmed: false };
-  if (sent.kind === "issue") return { confirmed: issueMatches(resource, response.status, sent.body, value) };
+  if (sent.kind === "issue")
+    return { confirmed: issueMatches(resource, response.status, sent.body, value) };
   if (response.status !== 200 || !editMatchesId(resource, sent.path)) return { confirmed: false };
   const edit = RAW_EDIT_SUCCESS.safeParse(value);
   if (!edit.success) return { confirmed: false, artifact: resource };

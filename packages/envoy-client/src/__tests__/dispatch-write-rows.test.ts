@@ -692,11 +692,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
           withoutDueDate,
           { answered: true },
         ],
-        [
-          "a number",
-          { ...withoutDueDate, due_date: 20261203 },
-          { answered: false, unknown: true },
-        ],
+        ["a number", { ...withoutDueDate, due_date: 20261203 }, { answered: false, unknown: true }],
       ] as const) {
         const got = await outcome(
           row,
@@ -839,10 +835,12 @@ test("a result receipt with the submitted facts and the presented run settles", 
   const result = storedSpecResult(43, "pass", "", 1);
   const attestation = {
     ...result.attestation,
-    subject: [{
-      ...result.attestation.subject[0],
-      digest: { gitCommit: "c8".repeat(20) },
-    }],
+    subject: [
+      {
+        ...result.attestation.subject[0],
+        digest: { gitCommit: "c8".repeat(20) },
+      },
+    ],
     predicate: { ...result.attestation.predicate, check: "probe", observed: "" },
   };
   const body = { ...result, attestation };

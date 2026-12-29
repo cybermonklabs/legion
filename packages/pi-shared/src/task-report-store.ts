@@ -254,11 +254,13 @@ export class TaskReportStore {
           recovering: state !== "new" || !firstSender,
           body: source.text,
           caller,
-          ...(earlier === undefined ? {} : {
-            beforeSend: () => {
-              if (!this.#onlySender(report, key)) throw reportHadAnotherSender(earlier);
-            },
-          }),
+          ...(earlier === undefined
+            ? {}
+            : {
+                beforeSend: () => {
+                  if (!this.#onlySender(report, key)) throw reportHadAnotherSender(earlier);
+                },
+              }),
         });
       } catch (error) {
         if (

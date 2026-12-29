@@ -3,6 +3,7 @@ import { type DispatchOrigin, defaultExec, resolveOrigin } from "../dispatch-cwd
 import { writeOutcomeUnknown } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { shownPictures, textWithPictures } from "../dispatch-picture-tools";
+import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
 import { type CommandContext, optionalString, type SessionContext } from "./context";

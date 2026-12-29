@@ -85,8 +85,15 @@ export function parentStatusConflictLines(
     return [
       messageFor(error),
       ...issues.map((issue) => `${issue.key} [${issue.status}] ${issue.title}`),
-      ...(changed.length === 0 ? [] : [`The response reports changes to ${changed.map(({ key, status }) => `${key} [${status}]`).join(", ")}.`]),
-      ...reads.map((key) => `Read ${key} before another write with ${dispatchReadBack(`/api/v1/issues/${encodeURIComponent(key)}`)}`),
+      ...(changed.length === 0
+        ? []
+        : [
+            `The response reports changes to ${changed.map(({ key, status }) => `${key} [${status}]`).join(", ")}.`,
+          ]),
+      ...reads.map(
+        (key) =>
+          `Read ${key} before another write with ${dispatchReadBack(`/api/v1/issues/${encodeURIComponent(key)}`)}`
+      ),
     ];
   }
   if (issues.length === 0) return undefined;

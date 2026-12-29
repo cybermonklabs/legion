@@ -50,10 +50,10 @@ type writeValueResponse struct {
 }
 
 type writeEventCapture struct {
-	mu       sync.Mutex
-	ids      []int64
-	closed   bool
-	complete bool
+	mu         sync.Mutex
+	ids        []int64
+	closed     bool
+	complete   bool
 	rawReceipt *rawWriteReceipt
 }
 

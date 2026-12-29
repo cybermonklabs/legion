@@ -85,7 +85,13 @@ describe("sendDispatchAnswer", () => {
     const origin = process.env.GATEWAY_CLAUDE_REPLY_ORIGIN;
     const root = process.env.GATEWAY_CLAUDE_REPLY_MESSAGE ?? POST;
     const path = `/api/v1/messages/${root}/reply`;
-    const delivery: DispatchDelivery = { ...DELIVERY, id: root, resource: "message", mode: "steer", replyFields: {} };
+    const delivery: DispatchDelivery = {
+      ...DELIVERY,
+      id: root,
+      resource: "message",
+      mode: "steer",
+      replyFields: {},
+    };
     const notices: AnswerNotice[] = [];
     const writes: { method: string; path: string; key: string | null; body: string }[] = [];
     const socket = Bun.serve({
@@ -123,7 +129,9 @@ describe("sendDispatchAnswer", () => {
             options
           ),
         signal: AbortSignal.timeout(3_000),
-        tell: (notice) => { notices.push(notice); },
+        tell: (notice) => {
+          notices.push(notice);
+        },
       });
       expect(writes).toEqual([
         { method: "POST", path, key: expect.stringMatching(/^\S+$/), body: expect.any(String) },

@@ -6,7 +6,11 @@ import {
   messageReplyCommand,
 } from "./delivery";
 import { commandLine } from "./dispatch-command";
-import { DispatchWriteLandedError, DispatchWriteUnsettledError, writeOutcomeUnknown } from "./dispatch-http";
+import {
+  DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
+  writeOutcomeUnknown,
+} from "./dispatch-http";
 import { dispatchReadBack } from "./dispatch-read-back";
 import { fenceFor } from "./human-edit";
 
@@ -129,9 +133,10 @@ export function lostAnswerNotice(
 ): string | undefined {
   if (error instanceof DispatchWriteUnsettledError && error.terminalReply) {
     const { id, resource, issueKey } = delivery;
-    const base = resource === "message" && issueKey !== null
-      ? `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`
-      : `/api/v1/${resource === "message" ? "messages" : "comments"}`;
+    const base =
+      resource === "message" && issueKey !== null
+        ? `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`
+        : `/api/v1/${resource === "message" ? "messages" : "comments"}`;
     const read = dispatchReadBack(`${base}/${encodeURIComponent(id)}`);
     const commands = commandsOfEach(delivery);
     const words = lostWords(delivery, result, error, /^[/!]/) ?? REPLY;
@@ -140,7 +145,9 @@ export function lostAnswerNotice(
       `Dispatch may have stored ${words.what} ${postNamed(commands, delivery)} (${detail}).`,
       quotedAnswer(words.held, result),
       `Read the conversation before sending another reply with ${read}`,
-    ].filter(Boolean).join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
   const commands = commandsOf(delivery);
   const words = lostWords(delivery, result, error, /^\//);

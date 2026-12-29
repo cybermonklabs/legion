@@ -18,8 +18,8 @@ import {
   DispatchServiceError,
   DispatchWriteUnsettledError,
 } from "../dispatch-http";
-import { dispatchReadBack, rawWriteReadBack } from "../dispatch-read-back";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
+import { dispatchReadBack, rawWriteReadBack } from "../dispatch-read-back";
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, relatedCheckLines } from "../related-check";
 import { pageSummaryText, searchAnswer } from "../search-answer";
@@ -236,18 +236,31 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     };
     return withWriteRecipients(result, created);
   } catch (error) {
-    if (error instanceof DispatchWriteUnsettledError && error.last instanceof DispatchServiceError &&
-        error.last.code === "POSSIBLE_DUPLICATE" && error.last.candidates !== undefined) {
+    if (
+      error instanceof DispatchWriteUnsettledError &&
+      error.last instanceof DispatchServiceError &&
+      error.last.code === "POSSIBLE_DUPLICATE" &&
+      error.last.candidates !== undefined
+    ) {
       const candidates = duplicateCandidates(error.last);
       throw unsettledWithAccount(
         error,
         ...candidates.map(({ key, status, title }) => `${key} [${status}] ${title}`),
-        rawWriteReadBack({ method: "POST", path: "/api/v1/issues", body: JSON.stringify({ project, title, external }) })
+        rawWriteReadBack({
+          method: "POST",
+          path: "/api/v1/issues",
+          body: JSON.stringify({ project, title, external }),
+        })
       );
     }
     if (error instanceof DispatchWriteUnsettledError) {
-      throw unsettledWithAccount(error,
-        rawWriteReadBack({ method: "POST", path: "/api/v1/issues", body: JSON.stringify({ project, title, external }) })
+      throw unsettledWithAccount(
+        error,
+        rawWriteReadBack({
+          method: "POST",
+          path: "/api/v1/issues",
+          body: JSON.stringify({ project, title, external }),
+        })
       );
     }
     if (!(error instanceof DispatchServiceError) || error.code !== "POSSIBLE_DUPLICATE") {

@@ -31,7 +31,7 @@ import (
 
 type gatewayRawAttempt struct {
 	Method, Path, Caller, Key, Nonce, Body, OriginBody string
-	OriginStatus, DeliveredStatus int
+	OriginStatus, DeliveredStatus                      int
 }
 
 func gatewayRawOrigin(handler http.Handler, r *http.Request, body string) *httptest.ResponseRecorder {
@@ -53,7 +53,9 @@ func gatewayRawCLI(t *testing.T, url string, args ...string) cliRun {
 func gatewayRawPost(t *testing.T, url, path string, body any) cliRun {
 	t.Helper()
 	encoded, err := json.Marshal(body)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	return gatewayRawCLI(t, url, "--method", "POST", "--path", path, "--body", string(encoded))
 }
 
@@ -76,8 +78,8 @@ func TestGatewayRawUUIDCLIThroughMountedDispatch(t *testing.T) {
 			handler, database, _ := preconditionTestHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "A conditional edit", "before")
 			artifact := issue.PrimaryArtifactID
-			path := "/api/v1/artifacts/"+artifact+"/edits"
-			readPath := "/api/v1/artifacts/"+artifact+"/text"
+			path := "/api/v1/artifacts/" + artifact + "/edits"
+			readPath := "/api/v1/artifacts/" + artifact + "/text"
 			const summary = "Replace the word once"
 			original := readDocumentPrecondition(t, handler, artifact)
 			var mu sync.Mutex
@@ -85,7 +87,9 @@ func TestGatewayRawUUIDCLIThroughMountedDispatch(t *testing.T) {
 			var restores int
 			countNamed := func() int {
 				var n int
-				if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1 and summary = $2 and markdown = 'writer' || chr(10)`, artifact, summary).Scan(&n); err != nil { t.Fatal(err) }
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1 and summary = $2 and markdown = 'writer' || chr(10)`, artifact, summary).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
 				return n
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +101,9 @@ func TestGatewayRawUUIDCLIThroughMountedDispatch(t *testing.T) {
 					return
 				}
 				attempt, valid := gatewayRawReadIngress(t, w, r, path)
-				if !valid { return }
+				if !valid {
+					return
+				}
 				defer func() { attempts = append(attempts, attempt) }()
 				if len(attempts) == 0 && blocked {
 					attempt.DeliveredStatus = http.StatusTooManyRequests
@@ -116,7 +122,7 @@ func TestGatewayRawUUIDCLIThroughMountedDispatch(t *testing.T) {
 					t.Errorf("before masking the first 200: text=%q, named versions=%d", current.Markdown, countNamed())
 				}
 				back := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
-					"ops": []map[string]string{{"op": "replace", "find": "writer", "with": "before"}},
+					"ops":     []map[string]string{{"op": "replace", "find": "writer", "with": "before"}},
 					"summary": "Restore the starting text",
 				}, "bob")
 				wantStatus(t, "a separate actor restores the initial document", back, http.StatusOK)
@@ -129,8 +135,8 @@ func TestGatewayRawUUIDCLIThroughMountedDispatch(t *testing.T) {
 			}))
 			defer server.Close()
 			run := gatewayRawPost(t, server.URL, path, map[string]any{
-				"ops": []map[string]string{{"op": "replace", "find": "before", "with": "writer"}},
-				"summary": summary,
+				"ops":          []map[string]string{{"op": "replace", "find": "before", "with": "writer"}},
+				"summary":      summary,
 				"precondition": map[string]string{"document": original.Token},
 			})
 			current := readDocumentPrecondition(t, handler, artifact)
@@ -138,23 +144,29 @@ func TestGatewayRawUUIDCLIThroughMountedDispatch(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			wantNamed := 1
-			if blocked { wantNamed = 0 }
+			if blocked {
+				wantNamed = 0
+			}
 			t.Logf("edit ingress=%+v restores=%d named=%d final=%+v CLI=%s", attempts, restores, countNamed(), current, run)
-			if len(attempts) != 1 || restores != wantNamed || countNamed() != wantNamed || current != original { t.Errorf("want one application send, %d named version and restoration writes, and the original text/token", wantNamed) }
+			if len(attempts) != 1 || restores != wantNamed || countNamed() != wantNamed || current != original {
+				t.Errorf("want one application send, %d named version and restoration writes, and the original text/token", wantNamed)
+			}
 			var read documentPreconditionRead
 			if cliRead.code != 0 || json.Unmarshal([]byte(cliRead.stdout), &read) != nil || read != current {
 				t.Errorf("CLI /text read-back must match the independent text and token %+v: %s", current, cliRead)
 			}
-			if printed := run.stdout+run.stderr; run.code != 1 || !strings.Contains(printed, "429") || !strings.Contains(printed, "FIRST_QUOTA") || !strings.Contains(printed, readPath) { t.Errorf("want the first 429 and direct UUID read-back: %s", run) }
+			if printed := run.stdout + run.stderr; run.code != 1 || !strings.Contains(printed, "429") || !strings.Contains(printed, "FIRST_QUOTA") || !strings.Contains(printed, readPath) {
+				t.Errorf("want the first 429 and direct UUID read-back: %s", run)
+			}
 		})
 	}
 }
 
 type gatewayStoredHeadFailure struct {
 	docs.VersionedStore
-	room string
+	room  string
 	armed atomic.Bool
-	hits atomic.Int32
+	hits  atomic.Int32
 }
 
 func (p *gatewayStoredHeadFailure) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
@@ -181,7 +193,7 @@ func TestGatewayRawEditLossCLIThroughMountedDispatch(t *testing.T) {
 			issue := createInteractionIssue(t, handler, "TEST", "An edit loss verdict", "Alpha paragraph.\n\nBravo paragraph.\n")
 			artifact := issue.PrimaryArtifactID
 			fault.room = artifact
-			base := "/api/v1/artifacts/"+artifact
+			base := "/api/v1/artifacts/" + artifact
 			path, readPath := base+"/edits", base+"/text"
 			changed := "Alpha paragraph edited."
 			if variant == "known-loss" {
@@ -190,7 +202,9 @@ func TestGatewayRawEditLossCLIThroughMountedDispatch(t *testing.T) {
 			}
 			initial := readDocumentPrecondition(t, handler, artifact)
 			blocks := readDocumentPreconditionBlocks(t, handler, artifact)
-			if len(blocks) < 2 { t.Fatal("fixture needs separate Alpha and Bravo blocks") }
+			if len(blocks) < 2 {
+				t.Fatal("fixture needs separate Alpha and Bravo blocks")
+			}
 			var mu sync.Mutex
 			var attempts []gatewayRawAttempt
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -202,7 +216,9 @@ func TestGatewayRawEditLossCLIThroughMountedDispatch(t *testing.T) {
 					return
 				}
 				attempt, valid := gatewayRawReadIngress(t, w, r, path)
-				if !valid { return }
+				if !valid {
+					return
+				}
 				answer := gatewayRawOrigin(handler, r, attempt.Body)
 				attempt.OriginStatus, attempt.DeliveredStatus, attempt.OriginBody = answer.Code, answer.Code, answer.Body.String()
 				attempts = append(attempts, attempt)
@@ -212,13 +228,15 @@ func TestGatewayRawEditLossCLIThroughMountedDispatch(t *testing.T) {
 			const summary = "Observe the loss verdict"
 			park := variant == "known-loss" || variant == "unknown-loss"
 			if park {
-				if err := documents.ArmLiveWritePause(artifact, docs.PauseAfterCommit); err != nil { t.Fatal(err) }
+				if err := documents.ArmLiveWritePause(artifact, docs.PauseAfterCommit); err != nil {
+					t.Fatal(err)
+				}
 				defer documents.ReleaseLiveWritePause(artifact, docs.PauseAfterCommit)
 			}
 			result := make(chan cliRun, 1)
 			body := map[string]any{
-				"ops": []map[string]string{{"op": "replace", "find": "Alpha paragraph.", "with": changed}},
-				"summary": summary,
+				"ops":          []map[string]string{{"op": "replace", "find": "Alpha paragraph.", "with": changed}},
+				"summary":      summary,
 				"precondition": map[string]string{"document": initial.Token},
 			}
 			if variant == "no-op" {
@@ -226,11 +244,21 @@ func TestGatewayRawEditLossCLIThroughMountedDispatch(t *testing.T) {
 			}
 			go func() { result <- gatewayRawPost(t, server.URL, path, body) }()
 			if park {
-				if err := documents.AwaitLiveWriteParked(testwait.Context(t), artifact, docs.PauseAfterCommit); err != nil { t.Fatal(err) }
+				if err := documents.AwaitLiveWriteParked(testwait.Context(t), artifact, docs.PauseAfterCommit); err != nil {
+					t.Fatal(err)
+				}
 				var snapshot string
-				if err := database.Pool.QueryRow(t.Context(), `select markdown from artifact_versions where artifact_id = $1 and summary = $2`, artifact, summary).Scan(&snapshot); err != nil || !strings.Contains(snapshot, changed) { t.Fatalf("committed edit before publication: %q %v", snapshot, err) }
-				if variant == "known-loss" { removeBlockAsABrowserDoes(t, documents, artifact, blocks[0].ID) } else { fault.armed.Store(true) }
-				if released, err := documents.ReleaseLiveWritePause(artifact, docs.PauseAfterCommit); err != nil || !released { t.Fatalf("release post-commit pause: %t %v", released, err) }
+				if err := database.Pool.QueryRow(t.Context(), `select markdown from artifact_versions where artifact_id = $1 and summary = $2`, artifact, summary).Scan(&snapshot); err != nil || !strings.Contains(snapshot, changed) {
+					t.Fatalf("committed edit before publication: %q %v", snapshot, err)
+				}
+				if variant == "known-loss" {
+					removeBlockAsABrowserDoes(t, documents, artifact, blocks[0].ID)
+				} else {
+					fault.armed.Store(true)
+				}
+				if released, err := documents.ReleaseLiveWritePause(artifact, docs.PauseAfterCommit); err != nil || !released {
+					t.Fatalf("release post-commit pause: %t %v", released, err)
+				}
 			}
 			run := testwait.Receive(t, "the raw edit command to exit", result)
 			current := readDocumentPrecondition(t, handler, artifact)
@@ -238,30 +266,43 @@ func TestGatewayRawEditLossCLIThroughMountedDispatch(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			t.Logf("loss fixture %s ingress=%+v fault hits=%d live=%q CLI=%s", variant, attempts, fault.hits.Load(), current.Markdown, run)
-			if len(attempts) != 1 || attempts[0].OriginStatus != http.StatusOK { t.Fatalf("want one real change response: %+v", attempts) }
+			if len(attempts) != 1 || attempts[0].OriginStatus != http.StatusOK {
+				t.Fatalf("want one real change response: %+v", attempts)
+			}
 			var answer struct {
 				Changed bool
 				Version *struct{ Number int }
 				Lost    json.RawMessage `json:"lost_ops"`
 			}
-			if err := json.Unmarshal([]byte(attempts[0].OriginBody), &answer); err != nil { t.Fatal(err) }
+			if err := json.Unmarshal([]byte(attempts[0].OriginBody), &answer); err != nil {
+				t.Fatal(err)
+			}
 			wantLost, wantExit := "[]", 0
 			switch variant {
-			case "known-loss": wantLost, wantExit = "[0]", 1
-			case "unknown-loss": wantLost, wantExit = "null", 1
-			case "no-op": wantLost = "null"
+			case "known-loss":
+				wantLost, wantExit = "[0]", 1
+			case "unknown-loss":
+				wantLost, wantExit = "null", 1
+			case "no-op":
+				wantLost = "null"
 			}
 			if string(answer.Lost) != wantLost || answer.Changed != (variant != "no-op") ||
 				(answer.Version != nil) != (variant != "no-op") || answer.Version != nil && answer.Version.Number < 1 {
 				t.Errorf("wrong committed edit verdict: %s", attempts[0].OriginBody)
 			}
-			if variant == "unknown-loss" && fault.hits.Load() != 1 { t.Error("the real stored-head read did not take the planted post-commit fault") }
+			if variant == "unknown-loss" && fault.hits.Load() != 1 {
+				t.Error("the real stored-head read did not take the planted post-commit fault")
+			}
 			if variant == "no-op" && current != initial || !strings.Contains(current.Markdown, "Bravo paragraph.") ||
 				variant != "no-op" && strings.Contains(current.Markdown, changed) != (variant != "known-loss") {
 				t.Errorf("unexpected live document: %q", current.Markdown)
 			}
-			if cliRead.code != 0 || !strings.Contains(cliRead.stdout, current.Token) { t.Errorf("authorized raw edit read-back: %s", cliRead) }
-			if output := run.stdout+run.stderr; run.code != wantExit || (wantExit == 1 && (!strings.Contains(output, readPath) || !strings.Contains(output, "200"))) { t.Errorf("want exit %d and read-back on unknown: %s", wantExit, run) }
+			if cliRead.code != 0 || !strings.Contains(cliRead.stdout, current.Token) {
+				t.Errorf("authorized raw edit read-back: %s", cliRead)
+			}
+			if output := run.stdout + run.stderr; run.code != wantExit || (wantExit == 1 && (!strings.Contains(output, readPath) || !strings.Contains(output, "200"))) {
+				t.Errorf("want exit %d and read-back on unknown: %s", wantExit, run)
+			}
 		})
 	}
 }
@@ -280,19 +321,23 @@ func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 				fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
 			})
 			unread := serveOriginalPull(t, rig, http.StatusNotFound, "")
-			body := map[string]any{"project": project, "title": "The imported pull", "external": repo+"#73"}
+			body := map[string]any{"project": project, "title": "The imported pull", "external": repo + "#73"}
 			created := dispatchRequest(t, rig.handler, http.MethodPost, path, body, "alice")
 			rig.issue.Key = decodeBody[model.Issue](t, wantStatus(t, "import while its pull is unreadable", created, http.StatusCreated)).Key
-			if unread.Load() != 1 || readOriginalPullWorkflow(t, rig).OpeningPullRequest != nil { t.Fatal("fixture did not start with an unresolved opening pull") }
+			if unread.Load() != 1 || readOriginalPullWorkflow(t, rig).OpeningPullRequest != nil {
+				t.Fatal("fixture did not start with an unresolved opening pull")
+			}
 			seedExec(t, rig.database, "set up an import from before the typed creation fact", `update events set payload = payload - 'opening_github_reference' where issue_key = $1 and type = 'issue.created'`, rig.issue.Key)
 			verified := serveOriginalPull(t, rig, http.StatusOK, repo)
 			issueCount := func() int {
 				var n int
-				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from issues where project_key = $1`, project).Scan(&n); err != nil { t.Fatal(err) }
+				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from issues where project_key = $1`, project).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
 				return n
 			}
 			before := issueCount()
-			readPath := path+"?project="+project
+			readPath := path + "?project=" + project
 			var mu sync.Mutex
 			var attempts []gatewayRawAttempt
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -304,7 +349,9 @@ func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 					return
 				}
 				attempt, valid := gatewayRawReadIngress(t, w, r, path)
-				if !valid { return }
+				if !valid {
+					return
+				}
 				answer := gatewayRawOrigin(rig.handler, r, attempt.Body)
 				attempt.OriginStatus, attempt.OriginBody, attempt.DeliveredStatus = answer.Code, answer.Body.String(), answer.Code
 				if encoding := answer.Header().Get("Content-Encoding"); encoding != "" {
@@ -318,7 +365,9 @@ func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 				if found.Key != rig.issue.Key || found.Title != body["title"] || opening == nil || opening.Repository != repo || opening.Number != 73 || opening.RepositoryID == 0 || opening.PullID == 0 || issueCount() != before {
 					t.Errorf("committed import read before delivery: key=%s title=%q opening=%+v issue count=%d", found.Key, found.Title, opening, issueCount())
 				}
-				if substitute { attempt.DeliveredStatus = http.StatusCreated }
+				if substitute {
+					attempt.DeliveredStatus = http.StatusCreated
+				}
 				attempts = append(attempts, attempt)
 				gatewayCopyReply(w, answer, attempt.DeliveredStatus)
 			}))
@@ -333,8 +382,12 @@ func TestGatewayImportStatusCLIThroughMountedDispatch(t *testing.T) {
 					len(attempts), before, issueCount(), verified.Load(), read.code, strings.Contains(read.stdout, rig.issue.Key))
 			}
 			if substitute {
-				if output := run.stdout+run.stderr; run.code != 1 || !strings.Contains(output, "201") || !strings.Contains(output, readPath) { t.Errorf("want status-only substitution to be unknown with a project read-back: %s", run) }
-			} else if run.code != 0 || !strings.Contains(run.stdout, rig.issue.Key) { t.Errorf("want the genuine existing-import 200: %s", run) }
+				if output := run.stdout + run.stderr; run.code != 1 || !strings.Contains(output, "201") || !strings.Contains(output, readPath) {
+					t.Errorf("want status-only substitution to be unknown with a project read-back: %s", run)
+				}
+			} else if run.code != 0 || !strings.Contains(run.stdout, rig.issue.Key) {
+				t.Errorf("want the genuine existing-import 200: %s", run)
+			}
 		})
 	}
 }
@@ -346,7 +399,7 @@ func TestGatewayRawIssueAdmissionCLIThroughMountedDispatch(t *testing.T) {
 	const title, otherTitle = "The issue requested by this command", "An unrelated issue in the other project"
 	for _, tc := range []struct {
 		name, token, code string
-		status, entries int
+		status, entries   int
 	}{
 		{"broker", "unavailable", "BROKER_UNAVAILABLE", 503, 0},
 		{"proof", "authorized", "PROOF_STORE_UNAVAILABLE", 503, 0},

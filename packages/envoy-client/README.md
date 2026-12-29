@@ -92,8 +92,8 @@ Agents reach Dispatch through one command, `dispatch <command> [flags]`, which e
 bundles from `bin/dispatch.ts` into its `dist/dispatch.js` and puts on its agents' shell `PATH`
 through a `bin/dispatch` shim.
 
-For retries, uncertain outcomes and recovery, see the [Dispatch write guide](docs/write-answers.md).
-Raw writes send once, and issue creation and document edits require a matching server receipt.
+The [Dispatch client architecture](../dispatch-client/ARCHITECTURE.md#write-receipts-and-recovery) describes retries, receipt checks and recovery.
+A raw issue create or document edit makes one application send and requires a matching server receipt.
 When a write gives recovery advice, run the read-back before making another write.
 
 `dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]` logs the machine

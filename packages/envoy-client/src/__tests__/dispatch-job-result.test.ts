@@ -175,7 +175,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
       write_outcome_unknown: code,
       status,
       read_back,
-      advice: "Use a signed-in credential authorized to read this project before submitting another write.",
+      advice:
+        "Use a signed-in credential authorized to read this project before submitting another write.",
     })}\n`;
 
   async function realSettled<T>(what: string, promise: PromiseLike<T>): Promise<T> {
@@ -453,7 +454,9 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const argv = record.map((word) => (word === "p-1" ? "p-9" : word));
     const dispatchRefused = await spawnJob(argv, jobEnvironment());
     expect(dispatchRefused.code, dispatchRefused.stdout).toBe(1);
-    expect(dispatchRefused.stdout).toBe(unknown("CHECK_NOT_IN_FILES", 409, readBack.replace("p-1", "p-9")));
+    expect(dispatchRefused.stdout).toBe(
+      unknown("CHECK_NOT_IN_FILES", 409, readBack.replace("p-1", "p-9"))
+    );
     namesNoToken(argv, dispatchRefused.stdout, dispatchRefused.stderr);
   }, 30_000);
 
@@ -822,7 +825,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
       "other",
       "ANSWER_INVALID",
     ],
-    ["a 204 that names no key back", "204 No Content", "application/json", "", "none", "ANSWER_INVALID"],
+    [
+      "a 204 that names no key back",
+      "204 No Content",
+      "application/json",
+      "",
+      "none",
+      "ANSWER_INVALID",
+    ],
     [
       "a 201 of JSON from a server that is no Dispatch",
       "201 Created",
@@ -921,7 +931,9 @@ describe("dispatch result --project, as a CI job writes it", () => {
         expect(first?.method).toBe("POST");
         expect(first?.path).toBe(path);
         expect(first?.authorization).toBe(`DPoP ${PLACEHOLDER}`);
-        expect(attempts.every(({ authorization }) => !authorization?.includes(RESULTS_TOKEN))).toBe(true);
+        expect(attempts.every(({ authorization }) => !authorization?.includes(RESULTS_TOKEN))).toBe(
+          true
+        );
         expect(first?.key).toMatch(/^[0-9a-f-]{36}$/);
         expect(JSON.parse(first?.text ?? "{}")).toMatchObject({
           check: "p-1",
@@ -1233,18 +1245,19 @@ describe("dispatch result --project, as a CI job writes it", () => {
           (asks) => {
             if (asks > 1) return answer();
             storedResults.push(written[0]?.body);
-            return Response.json({ code: "FIRST_QUOTA", error: "The reply is unconfirmed." }, {
-              status: 429,
-              headers: { "Retry-After": "1" },
-            });
+            return Response.json(
+              { code: "FIRST_QUOTA", error: "The reply is unconfirmed." },
+              {
+                status: 429,
+                headers: { "Retry-After": "1" },
+              }
+            );
           }
         );
         expect(askedAt).toEqual([0, 1_000]);
         expect(askedAt.filter((at) => at > lastAsk)).toEqual([]);
         expect(storedResults).toEqual([{ commit: SPEC_COMMIT, check: "p-1", verdict: "pass" }]);
-        expect(render.mock.calls).toEqual([
-          [{ code: "FIRST_QUOTA", status: 429, readBack }],
-        ]);
+        expect(render.mock.calls).toEqual([[{ code: "FIRST_QUOTA", status: 429, readBack }]]);
         expect(ran.code).toBe(1);
         expect(ran.stderr).toBe("");
         expect(ran.stdout).toBe(unknown("FIRST_QUOTA", 429));
@@ -1261,16 +1274,31 @@ describe("dispatch result --project, as a CI job writes it", () => {
   test("result recovery emits isolated advice controls for review", async () => {
     useRowGuard(30_000);
     const renderAdvice = jobResultRecoveryAdvice.render;
-    const advice = "Use a signed-in credential authorized to read this project before submitting another write.";
+    const advice =
+      "Use a signed-in credential authorized to read this project before submitting another write.";
     const controls: [string, (text: string) => string][] = [
       ["baseline", (text) => text],
-      ["wrong stage", (text) => text.replace(advice, "Dispatch confirmed authentication before refusing the write.")],
+      [
+        "wrong stage",
+        (text) =>
+          text.replace(advice, "Dispatch confirmed authentication before refusing the write."),
+      ],
       ["handler entered", (text) => text.replace(advice, "Dispatch called the result handler.")],
       ["handler stored", (text) => text.replace(advice, "Dispatch stored the result.")],
       ["wrong next action", (text) => text.replace(advice, "Treat the command as a success.")],
-      ["retry beyond bound", (text) => text.replace(advice, "Keep retrying past the command deadline.")],
+      [
+        "retry beyond bound",
+        (text) => text.replace(advice, "Keep retrying past the command deadline."),
+      ],
       ["missing read-back", (text) => text.replace("read_back", "unrelated_read")],
-      ["correct paraphrase", (text) => text.replace(advice, "Read the result with an authorized credential before writing again.")],
+      [
+        "correct paraphrase",
+        (text) =>
+          text.replace(
+            advice,
+            "Read the result with an authorized credential before writing again."
+          ),
+      ],
     ];
     const emitted: string[] = [];
     for (const [code, answer] of turnedAway) {
@@ -1309,14 +1337,15 @@ describe("dispatch result --project, as a CI job writes it", () => {
           const { ran, askedAt } = await askedOnFakeClock(shortBound(3_000, 1_500), (asks) => {
             if (asks > 1) return answer();
             storedResults.push(written[0]?.body);
-            return Response.json({ code: "FIRST_QUOTA", error: "The reply is unconfirmed." }, {
-              status: 429,
-              headers: { "Retry-After": "1" },
-            });
+            return Response.json(
+              { code: "FIRST_QUOTA", error: "The reply is unconfirmed." },
+              {
+                status: 429,
+                headers: { "Retry-After": "1" },
+              }
+            );
           });
-          expect(render.mock.calls).toEqual([
-            [{ code: "FIRST_QUOTA", status: 429, readBack }],
-          ]);
+          expect(render.mock.calls).toEqual([[{ code: "FIRST_QUOTA", status: 429, readBack }]]);
           expect(askedAt).toEqual([0, 1_000]);
           expect(storedResults).toHaveLength(1);
           expect(ran).toMatchObject({ code: 1, stderr: "", stdout: `${told}\n` });
@@ -1751,12 +1780,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         0,
         (out) => JSON.stringify(JSON.parse(out)) === JSON.stringify(stored),
       ],
-      [
-        "for the whole bound",
-        unreadable,
-        1,
-        (out) => out === unknown("HTTP_503", 503),
-      ],
+      ["for the whole bound", unreadable, 1, (out) => out === unknown("HTTP_503", 503)],
       [
         "Dispatch's own 503, the control",
         () => Response.json({ code: "UNAVAILABLE", error: "internal" }, { status: 503 }),

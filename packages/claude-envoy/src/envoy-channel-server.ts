@@ -2749,18 +2749,19 @@ function installRelay(
       giveBack()
       return undefined
     }
-    handoff.closing ??= handoff
-      .replyOnClose()
-      .then((answer) => {
+    handoff.closing ??= handoff.replyOnClose().then(
+      (answer) => {
         if (answer === "nak") giveBack()
         else {
           handoff.claim.settle()
           handoff.frame.done()
         }
-      }, (error: unknown) => {
+      },
+      (error: unknown) => {
         giveBack()
         throw error
-      })
+      },
+    )
     return handoff.closing
   }
 
@@ -2842,7 +2843,12 @@ function installRelay(
     } finally {
       owner.handoffs.delete(handoff)
     }
-    if (outcome === "done" || outcome === "withdrawn" || outcome === "refused" || outcome === "passed over") {
+    if (
+      outcome === "done" ||
+      outcome === "withdrawn" ||
+      outcome === "refused" ||
+      outcome === "passed over"
+    ) {
       claim.settle()
       frame.done()
       owner.delivery.persist()

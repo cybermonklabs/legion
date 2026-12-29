@@ -88,7 +88,8 @@ export async function sendDispatchAnswer({
     } catch (error) {
       if (error instanceof DispatchWriteUnsettledError && error.terminalReply) {
         const text = unstoredAnswerNotice(delivery, result, error);
-        if (text !== undefined) await tell({ id: `answer-lost:${attempt}`, text, beforeRecord: true });
+        if (text !== undefined)
+          await tell({ id: `answer-lost:${attempt}`, text, beforeRecord: true });
         return { kind: "unknown", error };
       }
       const refused = error instanceof DispatchServiceError && refusedForGood(error);

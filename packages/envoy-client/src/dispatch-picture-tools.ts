@@ -10,6 +10,7 @@ import type {
 import { SESSION_ID_PATTERN } from "@legion/contracts";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
+import { writeMayHaveLanded } from "./dispatch-commands/failures";
 import {
   type AsOfRead,
   type DispatchClient,
@@ -35,7 +36,6 @@ import {
   withPictureLines,
 } from "./dispatch-pictures";
 import { messageFor } from "./errors";
-import { writeMayHaveLanded } from "./dispatch-commands/failures";
 
 const PICTURE_TYPE_NAMES = "a PNG, JPEG, GIF or WebP";
 

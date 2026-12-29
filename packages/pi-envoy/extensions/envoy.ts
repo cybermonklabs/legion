@@ -3412,7 +3412,11 @@ function* acceptPersonTurn(
     if (inFlight !== undefined) yield* awaited(inFlight);
     if (relayOpen(owner)) {
       resumedCommand = vars.dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
-      if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "unconfirmed" && resumedCommand?.state !== "spent") {
+      if (
+        resumedCommand?.state !== "answered" &&
+        resumedCommand?.state !== "unconfirmed" &&
+        resumedCommand?.state !== "spent"
+      ) {
         const late = readLateCommandReceipt(process.env, address);
         if (late !== undefined) {
           vars.dispatchCommands.set(key, late);
@@ -3656,7 +3660,11 @@ function dispatchCommandStep(
       finishCommand(answering);
       return "handled";
     }
-    if (command.state === "spent" || command.state === "answered" || command.state === "unconfirmed") {
+    if (
+      command.state === "spent" ||
+      command.state === "answered" ||
+      command.state === "unconfirmed"
+    ) {
       releaseWaitingHandoff({ owner, held });
       return taken();
     }
