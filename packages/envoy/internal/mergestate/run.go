@@ -146,18 +146,12 @@ func (r *Reader) waitFor(ctx context.Context, next time.Time, woken <-chan struc
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return false
 	case <-timer.C:
-		select {
-		case <-woken:
-			return true
-		default:
-			return false
-		}
 	case <-woken:
-		pause(ctx, min(wakeGap, next.Sub(r.now())))
+		pause(ctx, wakeGap)
 		return true
 	}
+	return false
 }
 
 func pause(ctx context.Context, d time.Duration) {
