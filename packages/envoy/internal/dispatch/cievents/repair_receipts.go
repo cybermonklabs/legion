@@ -305,9 +305,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	// A read the pass's request budget refused before it was sent counts as no read: the first
 	// request, or the GraphQL read a status list without the context leads to.
 	if claimedTo != 0 && (!sent || errors.Is(err, githubreads.ErrBudgetSpent)) {
-		if releaseErr := s.releaseReceiptClaim(ctx, d, claimedTo, false); releaseErr != nil {
-			err = errors.Join(err, &receiptDatabaseError{cause: releaseErr})
-		}
+		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, false))
 	}
 	if err != nil {
 		return sent, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
@@ -329,9 +327,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	if insufficient {
-		if releaseErr := s.releaseReceiptClaim(ctx, d, claimedTo, true); releaseErr != nil {
-			err = errors.Join(err, &receiptDatabaseError{cause: releaseErr})
-		}
+		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, true))
 	}
 	if a.Status != http.StatusOK || a.TooLarge {
 		return sent, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
@@ -387,7 +383,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 		return false, &receiptDatabaseError{cause: err}
 	}
 	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
-		return false, &receiptDatabaseError{cause: err}
+		return false, err
 	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9, claim_versioned = true
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
