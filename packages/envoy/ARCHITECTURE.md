@@ -643,9 +643,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per project that is private or turns private, and the completion marker `synced`.
   Only a person's act removes a project from it, and the list can make a project private in Dispatch's database, never public: a restore of the database from an older backup must not open a private project.
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
-  Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads no listing.
+  Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads a listing only while it serves the endpoints for Dispatch.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
+  With `ENVOY_DISPATCH_ENDPOINTS=on` it is unknown from the first read too, since a private message that a Legion daemon has cannot be taken back, and the start refuses a login that may not read the bucket.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
@@ -811,6 +812,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `rolecaller` holds what a service that calls the role service needs and the listener does not: the subject and the header of its question who holds a role, and the summary of a message that it sends.
   Nearly every package imports `listenerwire` and few call the role service, so it stands apart: a change of it builds and tests its callers alone.
+
+- The listener's endpoints for Dispatch (`ENVOY_DISPATCH_ENDPOINTS`, off by default) run only where the listener connects as Dispatch's own NATS user: no other grant holds their subjects or their reply subjects, and the handlers check no caller themselves.
+  Dispatch depends on the five subjects and their contracts, not on the listener program, so a change that retires the listener first gives those subjects another home.
+  The listener makes them with the code of its HTTP routes, so a route and its endpoint answer the same records alike, with two exceptions that keep Dispatch from acting for good on a wrong answer.
+  The endpoint alone judges an item of a private project, by the session's entry on the bucket's leader, and alone keeps from a Legion daemon a message that holds anything of one, by the rule that judges a stored message.
+  And for the target of a send and for a removal, it answers `unavailable` where the route goes on without a known-session record that it could not read or write.
+  It asks the bucket's leader for that record before it names a session unknown, where the route trusts its copy.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.

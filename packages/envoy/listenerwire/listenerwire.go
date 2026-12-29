@@ -17,7 +17,9 @@
 // agent registry writer, which are another module and so need this package public. LegionHandoff
 // and DeliveryReady are not HTTP bodies: the listener publishes LegionHandoff on the bus for a
 // prospective daemon hand-off reader, and DeliveryReady is a wake report on the wake subject of the
-// session's project (ProjectWakeSubject); no daemon reads either yet.
+// session's project (ProjectWakeSubject); no daemon reads either yet. The bodies of the listener's
+// endpoints for Dispatch (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests
+// and their answers.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
 // standard library alone, so a client links nothing of the server by reading its bodies. No test
@@ -546,6 +548,7 @@ type Health struct {
 	ConsumerNames        string   `json:"consumer_names,omitempty"`
 	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
 	Cutover              *string  `json:"cutover,omitempty"`
+	DispatchEndpoints    *bool    `json:"dispatch_endpoints,omitempty"`
 	Error                string   `json:"error,omitempty"`
 	Google               *bool    `json:"google"`
 	Key                  string   `json:"key,omitempty"`

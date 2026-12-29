@@ -130,6 +130,18 @@ func privateProjectsVerdict(private []string, readable bool, scope sessionScope,
 	return framePasses()
 }
 
+func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
+	current := func() ([]string, bool) { return nil, false }
+	if p != nil {
+		current = p.current
+	}
+	verdict := privateFrameVerdict(sessionScope{known: true}, current, scope)
+	if verdict.projected != nil {
+		return frameDrops(withheldPrivateProject)
+	}
+	return verdict
+}
+
 func privateFrameProjects(scope copyScope) (named []string, unread string) {
 	text := scope.text
 	if errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) &&
