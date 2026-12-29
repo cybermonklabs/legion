@@ -15,8 +15,8 @@ func measuredEditRendering(tree *pmdoc.SparseDocument, markdown string, layout *
 	})
 }
 
-func refuseEditedReadback(layout *pmdoc.Layout, before, after *pmdoc.SparseDocument, runs []pmdoc.BlockRun) error {
-	if layout != nil && layout.WriteReadsBackFromBlocks(before, after, runs) {
+func refuseEditedReadback(from, now *pmdoc.Layout, before, after *pmdoc.SparseDocument, runs []pmdoc.BlockRun) error {
+	if from != nil && from.WriteReadsBackWithLayout(now, before, after, runs) {
 		return nil
 	}
 	wholeBefore, err := before.Whole()
