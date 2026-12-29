@@ -1110,6 +1110,88 @@ class BunTimeoutTest(TestCase):
                 self.assertEqual(findings, [f"{entry}:2: Bun hook beforeAll in {target}: "
                                             "timeout rose from 5000 to 20000 ms"])
 
+    def test_default_phase_requires_all_eager_table_rows(self):
+        entry = "pkg/phase.test.ts"
+        target = "//pkg:test"
+        args = ["./phase.test.ts"]
+        imports = 'import { setDefaultTimeout, test } from "bun:test";\n'
+        common = 'setDefaultTimeout(30000);\ntest("late", () => {});\n'
+        table = 'test.each([1, 2])("early %d", () => {}, 20000);\n'
+
+        def row(line, column, name, default, operand=None):
+            return {"entry": entry, "site": [entry, line, column], "caller": None, "kind": "row", "name": name,
+                    "suite": [], "occurrence": 1, "preload": False, "default": default, "operand": operand,
+                    "timeout": default if operand is None else operand}
+
+        def receipt(line, position, rows):
+            return {"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                    "entries": [entry], "scopes": [], "rows": rows,
+                    "defaults": [{"entry": entry, "worker": False, "setters": [
+                        {"site": [entry, line, 1], "preload": False, "position": position, "timeout": 30000},
+                    ]}]}
+
+        before, after = {entry: imports + common}, {entry: imports + table + common}
+        inputs, before_ids, after_ids = syntax_inputs({entry}, before, after)
+        parsed = self.parse(inputs)
+        launches = {target: (("pkg", args), ())}
+        prior = receipt(2, 0, [row(3, 1, "late", 30000)])
+        expansions = [row(2, 17, "early 1", 5000, 20000), row(2, 17, "early 2", 5000, 20000)]
+        late = row(4, 1, "late", 30000)
+        for count in (0, 1, 2):
+            with self.subTest(observed_expansions=count):
+                head = receipt(3, count, [*expansions[:count], late])
+                self.assertTrue(valid_receipt(head, target))
+                findings = list(runtime_findings(({target: prior}, {target: head}), {target: (5000, 5000)},
+                                                 (before_ids, launches), (after_ids, launches), parsed))
+                if count == 2:
+                    self.assertEqual(findings, [
+                        f"{entry}:2: Bun case early 1 in {target}: timeout rose from 5000 to 20000 ms",
+                        f"{entry}:2: Bun case early 2 in {target}: timeout rose from 5000 to 20000 ms",
+                    ])
+                else:
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertIn("missing or repeated committed row registrations", findings[0])
+
+    def test_default_phase_checks_source_registrations_absent_from_the_receipt(self):
+        entry = "pkg/phase.test.ts"
+        target = "//pkg:test"
+        args = ["./phase.test.ts"]
+        imports = 'import { describe, setDefaultTimeout, test } from "bun:test";\n'
+        common = 'setDefaultTimeout(30000);\ntest("late", () => {});\n'
+        cases = (
+            ("constant true", 'if (true) test("early", () => {}, 20000);\n' + common, 3, 4, True),
+            ("constant false", 'if (false) test("early", () => {}, 20000);\n' + common, 3, 4, False),
+            ("dynamic branch", 'if (Boolean(process.env.FIXTURE)) test("early", () => {}, 20000);\n' + common, 3, 4, True),
+            ("deferred suite", 'describe("scope", () => { test("nested", () => {}, 41000); });\n' + common, 3, 4, True),
+            ("later suite", common + 'describe("scope", () => { test("nested", () => {}, 41000); });\n', 2, 3, True),
+            ("dynamic table", 'test.each(makeRows())("early %d", () => {}, 20000);\n' + common, 3, 4, True),
+        )
+
+        def omitted(setter_line, late_line):
+            return {"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
+                    "entries": [entry], "scopes": [],
+                    "rows": [{"entry": entry, "site": [entry, late_line, 1], "caller": None, "kind": "row",
+                              "name": "late", "suite": [], "occurrence": 1, "preload": False, "default": 30000,
+                              "operand": None, "timeout": 30000}],
+                    "defaults": [{"entry": entry, "worker": False, "setters": [
+                        {"site": [entry, setter_line, 1], "preload": False, "position": 0, "timeout": 30000},
+                    ]}]}
+
+        clean = omitted(2, 3)
+        launches = {target: (("pkg", args), ())}
+        for label, changed, setter_line, late_line, refuse in cases:
+            with self.subTest(shape=label):
+                head = omitted(setter_line, late_line)
+                self.assertTrue(valid_receipt(head, target))
+                inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: imports + common}, {entry: imports + changed})
+                findings = list(runtime_findings(({target: clean}, {target: head}), {target: (5000, 5000)},
+                                                 (before_ids, launches), (after_ids, launches), self.parse(inputs)))
+                if refuse:
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertTrue(findings[0].startswith(f"UNKNOWN: head {target}:"), findings)
+                else:
+                    self.assertEqual(findings, [])
+
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"
         imports = 'import {describe, test} from "bun:test";'

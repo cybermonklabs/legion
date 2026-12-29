@@ -230,10 +230,45 @@ function scan(file, text, positions = []) {
       : null;
   }
 
+  function statementExecution(node, scope) {
+    let statement = node.parent;
+    if (!scope || !ts.isExpressionStatement(statement)) return null;
+    while (statement.parent !== scope) {
+      const branch = ts.isBlock(statement.parent) ? statement.parent : statement;
+      const guard = branch.parent;
+      if (!ts.isIfStatement(guard) || (branch !== guard.thenStatement && branch !== guard.elseStatement))
+        return null;
+      const condition = ts.skipParentheses(guard.expression);
+      if (condition.kind !== ts.SyntaxKind.TrueKeyword && condition.kind !== ts.SyntaxKind.FalseKeyword)
+        return null;
+      if ((condition.kind === ts.SyntaxKind.TrueKeyword) !== (branch === guard.thenStatement)) return 0;
+      statement = guard;
+    }
+    return 1;
+  }
+
+  function tableRegistration(node) {
+    const factory = node.expression;
+    if (!ts.isCallExpression(factory) || factory.arguments.length !== 1 ||
+        !callee(factory.expression)?.endsWith(".each"))
+      return null;
+    const rows = ts.skipOuterExpressions(factory.arguments[0]);
+    if (!ts.isArrayLiteralExpression(rows) || rows.elements.some(ts.isSpreadElement)) return null;
+    // Bun reports the closing parenthesis of the table factory as the registration site.
+    const { line, character } = source.getLineAndCharacterOfPosition(factory.end - 1);
+    return { site: [line + 1, character + 1], count: rows.elements.length };
+  }
+
+  function phaseExecution(containerCount, statementCount) {
+    if (containerCount === 0 || statementCount === 0) return 0;
+    return containerCount === 1 ? statementCount : null;
+  }
+
   // `dirty` says that an enclosing describe's name is one the code computes, so no name under
   // it is the literal registration of a case.
-  function inspect(node, scopes = [], dirty = false, placement = [], context = [], directScope = source) {
-    const within = (child) => inspect(child, scopes, dirty, placement, context, directScope);
+  function inspect(node, scopes = [], dirty = false, placement = [], context = [], directScope = source,
+    phase = { count: 1, scopes: [] }) {
+    const within = (child) => inspect(child, scopes, dirty, placement, context, directScope, phase);
     if (ts.isFunctionLike(node) && node.body) {
       const name = simple(node.name) ??
         (ts.isVariableDeclaration(node.parent) ? simple(node.parent.name) : null);
@@ -241,7 +276,8 @@ function scan(file, text, positions = []) {
         ? name : [ts.SyntaxKind[node.kind], name];
       const ordinal = nextOrdinal(functionPositions, JSON.stringify([context, declaration]));
       const nested = [...context, [declaration, ordinal]];
-      return ts.forEachChild(node, (child) => inspect(child, scopes, dirty, placement, nested, null));
+      return ts.forEachChild(node, (child) =>
+        inspect(child, scopes, dirty, placement, nested, null, { count: null, scopes: phase.scopes }));
     }
     if (!ts.isCallExpression(node)) return ts.forEachChild(node, within);
     const api = callee(node.expression);
@@ -332,6 +368,9 @@ function scan(file, text, positions = []) {
       operand = found;
     }
     if (kind === "describe") {
+      const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
+      const count = phaseExecution(phase.count, api === "describe" ? statementExecution(node, directScope) : null);
+      const suitePhase = { count, scopes: [...phase.scopes, [line + 1, character + 1]] };
       if (operand)
         problems.push(
           `${file}:${lineOf(node)}: put timeouts on the Bun hook or case, not describe`
@@ -344,7 +383,8 @@ function scan(file, text, positions = []) {
         }
         ts.forEachChild(arg, (child) => {
           if (child === arg.body)
-            inspect(child, [...scopes, label], dirty || computedName, [...placement, [label, ordinal]], context, arg.body);
+            inspect(child, [...scopes, label], dirty || computedName, [...placement, [label, ordinal]],
+              context, arg.body, suitePhase);
           else within(child);
         });
       });
@@ -377,6 +417,11 @@ function scan(file, text, positions = []) {
       computed: computedName || dirty,
       key: JSON.stringify([...identity, ordinal]),
       id: [file, ...scopes, label],
+      phaseRegistration: {
+        calls: phaseExecution(phase.count, statementExecution(node, directScope)),
+        scopes: phase.scopes,
+        table: table ? tableRegistration(node) : null,
+      },
       registrationContext: context.length ? JSON.stringify(context) : null,
       suitePlacement: JSON.stringify(placement),
       scopeSite: scopePosition ? [scopePosition.line + 1, scopePosition.character + 1] : null,

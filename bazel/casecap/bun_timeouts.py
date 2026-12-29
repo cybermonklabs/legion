@@ -551,17 +551,52 @@ def committed_setters(path, preload, worker, ids, scanned):
         yield (path, call["line"], call["column"]), preload, bound
 
 
-def registration_origin(row, calls, setters):
+def committed_registrations(paths, ids, scanned, setters):
+    calls, required = {}, {}
+    for path in paths:
+        # An entry is last. Everything preceding it is an ordered preload.
+        preload = path != paths[-1]
+        setters_in_phase = [site for site, is_preload, _ in setters if is_preload == preload]
+        for call in scanned.get(ids.get(path), {}).get("calls", ()):
+            if call["kind"] not in {"row", "hook"}:
+                continue
+            declaration = path, call["line"], call["column"]
+            execution = call["phaseRegistration"]
+            table = execution["table"]
+            site = (path, *table["site"]) if table is not None else declaration
+            calls[site] = call
+            if setters_in_phase:
+                count = execution["calls"]
+                if count == 0:
+                    required[site] = 0
+                    continue
+                # Bun can evaluate a suite callback after the surrounding module statements.
+                deferred = execution["scopes"] and (
+                    preload or any(setter[0] == path and declaration < setter for setter in setters_in_phase)
+                )
+                if count is None or deferred or (call["table"] and table is None):
+                    raise ValueError(f"{path}:{call['line']}: cannot establish committed {call['kind']} "
+                                     "registrations against the Bun default setters")
+                required[site] = table["count"] if table is not None else count
+            elif not call["table"] and call["directStatement"] and call["suitePlacement"] == "[]":
+                required[site] = 1
+    return calls, required
+
+
+def registration_origin(row, calls, required, setters):
     origin = source_site(row)
     call = calls.get(origin)
     if (call is None or call["registrationContext"] is not None or call["kind"] != row["kind"]
-            or (not call["directStatement"] and any(site[0] == origin[0] for site, _, _ in setters))
             or (row["kind"] == "hook" and json.loads(call["key"])[-2] != row["name"])
             or (row["kind"] == "row" and not (call["computed"] or call["table"])
                 and call["id"][-1] != row["name"])):
         site = setters[0][0]
         raise ValueError(f"{row['entry']}: cannot establish registration order against the Bun default setter at "
                          f"{site[0]}:{site[1]}")
+    if origin in required:
+        committed_scope = [(origin[0], *position) for position in call["phaseRegistration"]["scopes"]]
+        if committed_scope != [source_site(scope) for scope in row["suite"]]:
+            raise ValueError(f"{origin[0]}:{origin[1]}: recorded registration has a different committed suite")
     declared = call["resolved"]
     if (call["raw"] is not None and not milliseconds(declared)) or declared != row["operand"]:
         raise ValueError(f"{origin[0]}:{origin[1]}: recorded registration operand differs from the committed call")
@@ -615,18 +650,13 @@ def action_defaults(receipt, command, preloads, ids, scanned):
             for preload in (False, True)
         }
         if expected:
-            paths = (*preloads, entry)
-            calls = {
-                (path, call["line"], call["column"]): call
-                for path in paths for call in scanned.get(ids.get(path), {}).get("calls", ())
-            }
+            calls, required = committed_registrations((*preloads, entry), ids, scanned, expected)
             files_by_phase = {True: {path: index for index, path in enumerate(preloads)}, False: {entry: 0}}
-            origins = [registration_origin(row, calls, expected) for row in rows]
+            origins = [registration_origin(row, calls, required, expected) for row in rows]
             counts = Counter(origins)
-            for site, call in calls.items():
-                if (call["kind"] in {"hook", "row"} and not call["table"] and call["directStatement"]
-                        and call["suitePlacement"] == "[]" and counts[site] != 1):
-                    raise ValueError(f"{entry}: missing or repeated committed {call['kind']} registrations at "
+            for site, count in required.items():
+                if counts[site] != count:
+                    raise ValueError(f"{entry}: missing or repeated committed {calls[site]['kind']} registrations at "
                                      f"{site[0]}:{site[1]}")
         for index, row in enumerate(rows):
             seen = 0
