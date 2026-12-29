@@ -151,12 +151,13 @@ func (h *servedHistory) pullJSON(listForm bool) map[string]any {
 	if h.merged {
 		state = "closed"
 	}
+	repoJSON := map[string]any{"id": testRepositoryID(h.repo), "full_name": h.repo}
 	answer := map[string]any{
-		"number": h.number, "title": h.titleNow(), "body": h.body, "html_url": h.url(),
+		"id": testPullRequestID(h.repo, h.number), "number": h.number, "title": h.titleNow(), "body": h.body, "html_url": h.url(),
 		"user": map[string]any{"login": "octocat"}, "labels": []any{}, "state": state, "merged": h.merged,
 		"created_at": "2026-11-27T12:57:00Z", "updated_at": h.updatedAt(), "additions": 1, "deletions": 1,
-		"head": map[string]any{"ref": cmp.Or(h.branch, "topic"), "sha": h.headSHA(), "repo": map[string]any{"full_name": h.repo}},
-		"base": map[string]any{"ref": "main", "sha": h.base, "repo": map[string]any{"full_name": h.repo}},
+		"head": map[string]any{"ref": cmp.Or(h.branch, "topic"), "sha": h.headSHA(), "repo": repoJSON},
+		"base": map[string]any{"ref": "main", "sha": h.base, "repo": repoJSON},
 	}
 	if h.merged {
 		answer["merged_at"], answer["merge_commit_sha"] = "2026-11-28T12:57:00Z", fmt.Sprintf("%040x", h.number)

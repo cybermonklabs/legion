@@ -1298,6 +1298,7 @@ func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
 	const number = 10241
 	fake := newFakeGitHub(t)
 	noRuns(t, fake)

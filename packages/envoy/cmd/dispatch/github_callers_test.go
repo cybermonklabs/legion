@@ -67,7 +67,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
-		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
+		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`'), ('HIST', 'HIST', 'alice', '`+historyRepo+`');
+		insert into project_repository_ids (project, repo, repository_id) values ('HIST', '`+historyRepo+`', `+strconv.FormatInt(historyRepositoryID, 10)+`);
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('ARCH', 'acme/arch', 'main', 1, '{"kind":"session","id":"test"}');
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
@@ -463,6 +464,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "history", "pr", strconv.Itoa(historyNumber)), map[string]string{
 				"kind": "pr", "action": "closed", "merged": "true", "repo": historyRepo, "number": strconv.Itoa(historyNumber), "author": "octocat",
 				"head_repo": historyRepo, "head_ref": "a-branch", "head_sha": history.head, "base_ref": "main",
+				"merge_commit_sha": strings.Repeat("c", 40), "pull_repository_id": strconv.FormatInt(historyRepositoryID, 10),
+				"pull_request_id": strconv.FormatInt(historyPullRequestID, 10),
 			})
 			testwait.Eventually(t, "the GitHub intake to read the merged pull request's whole history and acknowledge it", func() bool {
 				events := consumer(bus.DispatchDeliveryDurable)
@@ -931,8 +934,10 @@ func (g *ciResultsGitHub) saw(path string) bool {
 }
 
 const (
-	historyRepo   = "acme/history"
-	historyNumber = 300
+	historyRepo                = "acme/history"
+	historyNumber              = 300
+	historyRepositoryID  int64 = 3003
+	historyPullRequestID int64 = 300300
 )
 
 type wholeHistoryGitHub struct {
@@ -974,12 +979,12 @@ func (g *wholeHistoryGitHub) serve(w http.ResponseWriter, r *http.Request) bool 
 	case r.URL.Path == pull:
 		g.pulls.Add(1)
 		encode(map[string]any{
-			"number": historyNumber, "title": "", "body": "", "html_url": "https://github.com/" + historyRepo + "/pull/300",
+			"id": historyPullRequestID, "number": historyNumber, "title": "", "body": "", "html_url": "https://github.com/" + historyRepo + "/pull/300",
 			"user": map[string]any{"login": "octocat"}, "labels": []any{}, "state": "closed", "merged": true,
 			"created_at": "2026-11-27T12:57:00Z", "updated_at": "2026-11-28T12:57:00Z", "merged_at": "2026-11-28T12:57:00Z",
 			"merge_commit_sha": strings.Repeat("c", 40), "commits": historyNumber,
-			"head": map[string]any{"ref": "a-branch", "sha": g.head, "repo": map[string]any{"full_name": historyRepo}},
-			"base": map[string]any{"ref": "main", "sha": g.base, "repo": map[string]any{"full_name": historyRepo}},
+			"head": map[string]any{"ref": "a-branch", "sha": g.head, "repo": map[string]any{"id": historyRepositoryID, "full_name": historyRepo}},
+			"base": map[string]any{"ref": "main", "sha": g.base, "repo": map[string]any{"id": historyRepositoryID, "full_name": historyRepo}},
 		})
 	case r.URL.Path == pull+"/commits":
 		g.lists.Add(1)
