@@ -192,7 +192,7 @@ export interface SessionMailHost extends MailHost {
 export interface SessionMailOptions {
   readonly changes: readonly TopicChange[];
   readonly savedList?: { readonly at: ListAt; readonly topics: readonly string[] };
-  readonly listConfirmedAt?: number;
+  readonly listConfirmedAt: number;
   readonly pathChangeSaved?: string;
   readonly replaced?: readonly {
     readonly session: string;

@@ -160,7 +160,6 @@ function noticesOf(
 export function stepOfNews(
   view: RecordView,
   news: SessionNews,
-  firstConnectedAt: number,
   newId: () => string
 ): NativeStep | undefined {
   const { native } = view;
@@ -191,7 +190,6 @@ export function stepOfNews(
             leavesOut: list.leavesOut,
             at: { ...list.at, listSeq: String(list.at.listSeq) },
           },
-          ...(native.connectedAt === undefined ? { connectedAt: firstConnectedAt } : {}),
         }),
     ...(news.pathChangeSaved === undefined ? {} : { pathChangeSaved: news.pathChangeSaved }),
     ...(news.listAskIsOver === true ? { wholeList: "over" as const } : {}),

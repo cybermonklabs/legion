@@ -396,6 +396,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const closing = new AbortController();
   const firstList = Promise.withResolvers<void>();
   let lostAt: number | undefined;
+  let foundNoRecordAt = setup.record === "kept" ? undefined : openedAt;
   let replacedSessions: readonly string[] = [];
   const unhandled = new Map<string, { readonly storedAt: number; readonly project?: string }>();
   const oldestOpen = (done?: string): number | undefined => {
@@ -1250,11 +1251,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const { messageIds, recordLostAt } = (await view()).native;
     if (messageIds.has(messageId)) return;
     const repeats = [messageId];
-    if (recordLostAt !== undefined && (setup.record !== "kept" || messageIds.size === 0))
+    if (recordLostAt !== undefined && (foundNoRecordAt !== undefined || messageIds.size === 0))
       await append({ kind: "native-session", payload: { repeats } });
-    else if (setup.record !== "kept") {
-      lostAt = openedAt;
-      await owe({ repeats, ...lossNews(openedAt) });
+    else if (foundNoRecordAt !== undefined) {
+      lostAt = foundNoRecordAt;
+      await owe({ repeats, ...lossNews(foundNoRecordAt) });
     } else await owe({ repeats, notices: [{ id: `put-back:${messageId}`, text: PUT_BACK }] });
   };
 
@@ -1401,7 +1402,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     async save(saved) {
       isWithoutRights = false;
       await inOrder(async () => {
-        const step = stepOfNews(await view(), saved, openedAt, newId);
+        const step = stepOfNews(await view(), saved, newId);
         if (step !== undefined) await keep(step);
       });
       if (saved.list !== undefined) firstList.resolve();
@@ -1417,19 +1418,23 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
 
   const before = await view();
   lostAt = before.native.recordLostAt;
+  const { connectedAt: firstOpened, list: oldList, messageIds } = before.native;
+  if (typeof firstOpened === "number" && oldList === undefined && messageIds.size === 0)
+    foundNoRecordAt = firstOpened;
   if (setup.record === "gone-beside-native-lines" && lostAt === undefined) {
     lostAt = openedAt;
     await append({ kind: "native-session", payload: lossNews(openedAt) });
   }
-  const transferred = (setup.handledBefore ?? []).filter((id) => !before.native.messageIds.has(id));
+  const transferred = (setup.handledBefore ?? []).filter((id) => !messageIds.has(id));
   if (transferred.length > 0)
     await append({ kind: "native-session", payload: { repeats: transferred } });
   if (setup.startsFirst && savedFollows(before).state === undefined)
     await append({ kind: "follow-change", payload: { operation: "replace", topics: [] } });
+  if (lostAt === undefined && firstOpened === undefined)
+    await append({ kind: "native-session", payload: { connectedAt: openedAt } });
   const { native, owed } = await view();
   const { connectedAt, list, pathChangeSaved, recordLostAt } = native;
-  const listConfirmedAt =
-    native.listConfirmedAt ?? (connectedAt === "not-known" ? recordLostAt : connectedAt);
+  const firstAt = recordLostAt ?? (typeof connectedAt === "number" ? connectedAt : openedAt);
   replacedSessions = native.replaced.map(({ session }) => session);
   if (native.oldestOpenStoredAt !== undefined)
     unhandled.set(BEFORE_START, { storedAt: native.oldestOpenStoredAt });
@@ -1445,8 +1450,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
             topics: list.topics,
             at: { ...list.at, listSeq: BigInt(list.at.listSeq) },
           },
-          ...(listConfirmedAt === undefined ? {} : { listConfirmedAt }),
         }),
+    listConfirmedAt: native.listConfirmedAt ?? firstAt,
     ...(pathChangeSaved === undefined ? {} : { pathChangeSaved }),
     replaced: native.replaced.map(({ session, answer }) =>
       answer === undefined ? { session } : { session, answer: answer.answer }

@@ -903,21 +903,18 @@ describe("since when mail may be missing", () => {
   });
 
   test.each([
-    ["names it", PROTO, since(ONE)],
-    [
-      "does not name it",
-      "old-a",
-      `Messages to this session since 2026-12-27T17:00:00Z or earlier may be missing. ${LOOK_UP}`,
-    ],
+    ["names it", PROTO, ONE],
+    ["does not name it", "old-a", NOON],
   ])(
     "a session called __proto__ has the library's time where the library %s",
-    async (_which, session, line) => {
+    async (_which, session, time) => {
       const world = new ProtoWorld();
       const process = await world.start();
       const known = T0 + HOUR + 5 * MINUTE;
       world.mailTimes = { listConfirmedAt: known, nothingMissingAt: new Map([[session, known]]) };
+      await process.handle(message("m-1", "own", storedAt(T0 + 5 * MINUTE)));
       await process.handle(openGap(5, { session: PROTO }));
-      expect(world.read).toEqual([line]);
+      expect(world.read.at(-1)).toEqual(since(time));
     }
   );
 
@@ -977,6 +974,7 @@ describe("losses that the agent has not read of", () => {
   const KNOWN = `Messages to this session since ${NOON} may be missing. ${LATE_ONES} ${LOOK_UP}`;
   const FURTHER = `Messages to this session since ${ONE} or earlier may be missing. ${LOOK_UP}`;
   const JOINED = `Messages to this session since ${NOON} or earlier may be missing. ${LOOK_UP}`;
+  const connectedLater = native({ connectedAt: T0 + 9 * HOUR });
 
   const busy = async (world: World): Promise<Process> => {
     world.isBusy = true;
@@ -1103,7 +1101,7 @@ describe("losses that the agent has not read of", () => {
     },
   ];
   test.each(apart)("a gap $which has a line of its own", async ({ give, takesBack, text }) => {
-    const world = new World();
+    const world = new World(connectedLater);
     if (takesBack !== undefined) world.takesBack = takesBack;
     const process = await busy(world);
     const answers = await giveAll(world, process, [() => process.give(known), give]);
@@ -1128,7 +1126,7 @@ describe("losses that the agent has not read of", () => {
 
   test("a new one is told although the line of the one before it stood when the program was killed", async () => {
     for (const at of [1, 2]) {
-      const world = new World();
+      const world = new World(connectedLater);
       const process = await world.start();
       world.kill = { at: world.writes + at, when: "before" };
       await process.handle(known);
@@ -1173,8 +1171,9 @@ describe("the order before the agent", () => {
   test("a message shows once, at whichever write the process ends, and under a second id too", async () => {
     for (const when of ["before", "after"] as const) {
       const world = new World();
-      world.kill = { at: 1, when };
-      expect(await (await world.start()).handle(message("m-1", "hello"))).toBeUndefined();
+      const process = await world.start();
+      world.kill = { at: world.writes + 1, when };
+      expect(await process.handle(message("m-1", "hello"))).toBeUndefined();
       const next = await world.start();
       await next.handle(message("m-1", "hello"));
       const copy = message("m-1", "hello", { mail: { message_id: "m-2" } });
@@ -1379,13 +1378,15 @@ describe("a person's message", () => {
 
   test("a command runs at most once and has one answer, at whichever write the process ends", async () => {
     const clean = new World();
-    await (await clean.start()).handle(personsMessage("m-1", "!deploy"));
+    const first = await clean.start();
+    const opened = clean.writes;
+    await first.handle(personsMessage("m-1", "!deploy"));
     expect(clean.commands).toEqual(["!deploy"]);
-    for (let at = 1; at <= clean.writes; at += 1) {
+    for (let at = 1; at <= clean.writes - opened; at += 1) {
       for (const when of ["before", "after"] as const) {
         const world = new World();
-        world.kill = { at, when };
         const killed = await world.start();
+        world.kill = { at: world.writes + at, when };
         await killed.handle(personsMessage("m-1", "!deploy"));
         expect(killed.isAlive).toBe(false);
         await (await world.start()).handle(personsMessage("m-1", "!deploy"));
@@ -1405,11 +1406,13 @@ describe("a person's message", () => {
 
   test("a command runs once and has one answer, whichever save loses its answer", async () => {
     const clean = new World();
-    await (await clean.start()).handle(personsMessage("m-1", "!deploy"));
-    for (let at = 1; at <= clean.writes; at += 1) {
+    const first = await clean.start();
+    const opened = clean.writes;
+    await first.handle(personsMessage("m-1", "!deploy"));
+    for (let at = 1; at <= clean.writes - opened; at += 1) {
       const world = new World();
-      world.losesAnswerAt = at;
       const process = await world.start();
+      world.losesAnswerAt = world.writes + at;
       const key = process.give(personsMessage("m-1", "!deploy"));
       await world.pass(1_000);
       expect(world.losesAnswerAt).toBeUndefined();
@@ -1835,6 +1838,21 @@ describe("a record that is gone or older than the mail", () => {
     expect((await world.start()).mail.options.projectRecord).toBe("fresh");
   });
 
+  test("a lost record is told also where the start that found none stopped before Envoy's first answer", async () => {
+    const world = new World();
+    await world.start({ record: "gone" });
+    await world.pass(MINUTE);
+    const process = await world.start();
+    process.mail.host.tellSession(lastHandled);
+    await process.handle(personsMessage("m-2", "!deploy", { mail: { first_at: T0 - 1 } }));
+    expect([...world.read].sort()).toEqual([RECORD_LOST, `${MAY_BE_A_REPEAT}\n!deploy`].sort());
+    expect(world.commands).toEqual([]);
+    expect(world.posts.map(({ result }) => result.body)).toEqual([COMMAND_NOT_RUN]);
+    await process.handle(personsMessage("m-3", "!status", {}, { post: OTHER_POST }));
+    expect(world.commands).toEqual(["!status"]);
+    expect((await world.start()).mail.options.listConfirmedAt).toBe(T0);
+  });
+
   test("the line on missing mail shows once for each news of it, beside the one on a lost record", async () => {
     const world = new World();
     const save = async (fields: Partial<SessionNews>, record?: "gone-beside-native-lines") => {
@@ -1934,10 +1952,11 @@ describe("what a start gives back", () => {
     ]);
   });
 
-  test("the last time that the list stood, or without one the first connection", async () => {
+  test("the last time that the list stood, or without one the time of the first opening", async () => {
     const world = new World();
     const first = await world.start();
-    expect(first.mail.options.listConfirmedAt).toBeUndefined();
+    expect(first.mail.options.savedList).toBeUndefined();
+    expect(first.mail.options.listConfirmedAt).toBe(T0);
     await world.pass(MINUTE);
     await first.mail.host.save(news({ list: list("alerts") }));
     const second = await world.start();
@@ -1952,6 +1971,70 @@ describe("what a start gives back", () => {
     expect((await world.start()).mail.options.listConfirmedAt).toBe(T0 + HOUR);
   });
 
+  test("a start that stops before its first save leaves its time to the next one", async () => {
+    const world = new World();
+    const unseen = (since: number) =>
+      news({
+        list: list("alerts"),
+        notices: [{ kind: "mail-may-be-missing", since, until: T0 + HOUR }],
+      });
+    const first = await world.start();
+    world.kill = { at: world.writes + 1, when: "before" };
+    const cut = endOf(first.mail.host.save(unseen(first.mail.options.listConfirmedAt)));
+    await world.settle();
+    expect(first.isAlive).toBe(false);
+    expect(await cut).toBe("AbortError");
+    await world.pass(20 * MINUTE);
+    const { host, options } = (await world.start()).mail;
+    expect(options.savedList).toBeUndefined();
+    expect(options.listConfirmedAt).toBe(T0);
+    await host.save(unseen(options.listConfirmedAt));
+    await world.settle();
+    expect(world.read).toEqual([UNSEEN]);
+  });
+
+  test("the mail does not open while the store does not take its first time", async () => {
+    const world = new World();
+    world.store.setOutage("append");
+    const process = await world.start();
+    await world.pass(MINUTE);
+    expect(() => process.mail).toThrow("the host did not open");
+    world.store.setOutage();
+    await world.pass(1_000);
+    expect(process.mail.options.listConfirmedAt).toBe(T0);
+    expect((await world.view()).native.connectedAt).toBe(T0);
+  });
+
+  test("a program that ends at the save of its first time has not opened the mail", async () => {
+    for (const [when, time] of [
+      ["before", T0 + 20 * MINUTE],
+      ["after", T0],
+    ] as const) {
+      const world = new World();
+      world.kill = { at: 1, when };
+      const killed = await world.start();
+      expect(killed.isAlive).toBe(false);
+      expect(() => killed.mail).toThrow("the host did not open");
+      await world.pass(20 * MINUTE);
+      expect((await world.start()).mail.options.listConfirmedAt).toBe(time);
+    }
+  });
+
+  test("a confirmation from before a stay on the old path counts, with a saved list and without", async () => {
+    for (const topics of [["alerts"], undefined]) {
+      const world = new World();
+      const process = await world.start();
+      if (topics !== undefined) await process.mail.host.save(news({ list: list(...topics) }));
+      world.mailTimes = { listConfirmedAt: T0 + HOUR };
+      await process.handle(message("m-1"));
+      world.seed(follows("reviews"));
+      await world.pass(9 * HOUR);
+      const { options } = (await world.start()).mail;
+      expect(options.savedList?.topics).toEqual(topics);
+      expect(options.listConfirmedAt).toBe(T0 + HOUR);
+    }
+  });
+
   test("after a lost record, the time at which the newest loss was noticed", async () => {
     const world = new World();
     await (await world.start()).mail.host.save(news({ list: list("alerts") }));
@@ -1963,14 +2046,13 @@ describe("what a start gives back", () => {
       world.loseRecord();
       const { mail } = await world.start({ record: "gone-beside-native-lines" });
       expect(mail.options.savedList).toBeUndefined();
-      expect(mail.options.listConfirmedAt).toBeUndefined();
+      expect(mail.options.listConfirmedAt).toBe(lostAt);
       await world.pass(MINUTE);
       await mail.host.save(news({ list: list("alerts") }));
       await world.pass(MINUTE);
 
       const { host, options } = (await world.start()).mail;
       const since = options.listConfirmedAt;
-      if (since === undefined) throw new Error("the saved list has no time");
       const back = { kind: "project-back", project: "ALPHA", since, until: T0 + 3 * HOUR } as const;
       await host.save(news({ list: list("alerts"), notices: [back] }));
       await world.settle();
