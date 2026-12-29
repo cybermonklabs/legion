@@ -86,7 +86,7 @@ func keptForwards(listener *listenerProcess, eventID string) int {
 }
 
 func relayHandovers(listener *listenerProcess, sessionID, eventID string) int {
-	return countRecords(listener, "listener session relay copied a role message to the role's kept lane: another session holds the role, or none does", func(record map[string]any) bool {
+	return countRecords(listener, relayCopiedLine, func(record map[string]any) bool {
 		return record["session_id"] == sessionID && record["event_id"] == eventID
 	})
 }
