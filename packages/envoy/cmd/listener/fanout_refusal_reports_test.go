@@ -83,8 +83,6 @@ func requireFanoutException(t *testing.T, exceptions []contracts.Envelope, item 
 	}
 }
 
-// The bus ends a try that no stream takes shortly before the try's deadline. A deadline that has
-// passed ends such a try after one send, while the try's own context goes on.
 type passedDeadlines struct {
 	*clocktest.Fake
 	bounds []time.Duration
@@ -151,11 +149,9 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 				if send == 1 {
 					bound += row.late
 				}
-				// The clock stops where one publish would have ended: a try that may outlast it never ends.
 				clk.Advance(min(bound, began.Add(bus.PublishBound).Sub(clk.Now())))
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
-			// The first bound is the one that the tries share.
 			tries := clk.bounds[1:]
 			if want := row.untaken + row.sends; len(tries) != want {
 				t.Errorf("the exception had %d tries, want %d", len(tries), want)

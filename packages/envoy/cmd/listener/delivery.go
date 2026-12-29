@@ -43,7 +43,6 @@ const (
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
 )
 
-// The tries share the time of one publish (bus.PublishBound), because the delivery loop waits for them.
 const exceptionTries = 3
 
 const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
@@ -313,7 +312,6 @@ func storeException(clk clock.Clock, client *bus.Client, exception contracts.Env
 		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
 			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
 		})
-		// A try that no stream takes, as while the stream has no leader, ends before its context does.
 		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
 		cancel()
 		if err == nil || !unanswered || try == exceptionTries || whole.Err() != nil {

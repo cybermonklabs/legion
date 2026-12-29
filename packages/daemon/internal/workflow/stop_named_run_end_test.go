@@ -161,8 +161,10 @@ func namedStopRoutes() []namedStopRoute {
 			r.personMoves("person-unlabels", intake.DispatchIssue{Status: "in_progress"})
 		}},
 		{name: "a stop from another project", by: namedStopSource, leave: "backlog", stop: func(r *namedStopRig) {
+			r.seq++
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "dispatch", "stop-reached",
-				intake.StopReached{Issue: namedStopMember, By: namedStopSource, Cause: record.StopBacklog, BySeq: 3}, r.engine, admissionStub{}); err != nil {
+				intake.StopReached{Issue: namedStopMember, By: namedStopSource, Cause: record.StopBacklog, BySeq: 3, Seq: r.seq},
+				r.engine, admissionStub{}, custodyStopNotice{r.engine.store}); err != nil {
 				r.t.Fatalf("deliver the stop of %s by %s: %v", namedStopMember, namedStopSource, err)
 			}
 		}},

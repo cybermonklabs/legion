@@ -3,20 +3,19 @@ package wake
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// Envoy sends wakes through the listener at URL (POST /v1/messages/send), which stores each on its
+// session's agent subject.
 type Envoy struct {
 	URL     string
 	Account ciphertoken.Account
@@ -24,8 +23,8 @@ type Envoy struct {
 }
 
 // NewHTTPClient returns the client that sends a wake to the listener. It closes an idle connection
-// after listenerconn.ClientIdleLimit, so a wake seldom meets a connection that the listener has just
-// closed.
+// after listenerconn.ClientIdleLimit, before the listener does, since a wake whose send fails waits for
+// its repeat.
 func NewHTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
@@ -38,76 +37,48 @@ type secretRequestPayload struct {
 	State     string `json:"state"`
 }
 
-const (
-	notifyTries = 3
-	notifyPause = time.Second
-)
-
-func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
-	payload, err := json.Marshal(secretRequestPayload{
-		Type:      "secret-request",
-		RequestID: requestID,
-		State:     state,
-	})
+func (e *Envoy) send(ctx context.Context, owed owedWake) (eventID string, err error) {
+	message, err := owed.message()
 	if err != nil {
-		slog.Warn("wake envoy: marshal payload", "session", sessionID, "request", requestID, "error", err)
-		return
+		return "", refusedError{err}
 	}
-	payloadText := string(payload)
-	// The listener keeps one message for each session and key, whoever sent it. A key that another
-	// sender could guess would let its message take the notice's place.
-	key := "secret-request:" + requestID + ":" + state + ":" + rand.Text()
 	body, err := json.Marshal(listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
-			Source:         "envoy",
-			Message:        "secret request " + state,
-			Payload:        &payloadText,
-			IdempotencyKey: key,
+			Source:         message.Source,
+			Message:        message.Text,
+			Payload:        message.Payload,
+			IdempotencyKey: owed.Nonce,
 		},
-		TargetSession: sessionID,
+		TargetSession: owed.SessionID,
 	})
 	if err != nil {
-		slog.Warn("wake envoy: marshal body", "session", sessionID, "request", requestID, "error", err)
-		return
+		return "", refusedError{fmt.Errorf("encode the send: %w", err)}
 	}
-	for try := 1; ; try++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/v1/messages/send", bytes.NewReader(body))
-		if err != nil {
-			slog.Warn("wake envoy: build request", "session", sessionID, "request", requestID, "error", redact.Error(err, e.URL))
-			return
-		}
-		bearer, err := e.Account.Read()
-		if err != nil {
-			slog.Warn("wake envoy: read the broker's account token", "session", sessionID, "request", requestID, "error", err)
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+bearer)
-		status, err := e.send(req)
-		if err == nil {
-			return
-		}
-		answered := status != 0
-		final := answered && status < http.StatusInternalServerError
-		if final || try == notifyTries || clock.Real().Sleep(ctx, notifyPause) != nil {
-			attrs := []any{"session", sessionID, "request", requestID}
-			if answered {
-				attrs = append(attrs, "status", status)
-			}
-			slog.Warn("wake envoy: send", append(attrs, "error", redact.Error(err, e.URL))...)
-			return
-		}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/v1/messages/send", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("build the send: %w", redact.Error(err, e.URL))
 	}
-}
-
-func (e Envoy) send(req *http.Request) (status int, err error) {
+	bearer, err := e.Account.Read()
+	if err != nil {
+		return "", fmt.Errorf("read the broker's account token: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	resp, err := e.HTTP.Do(req)
 	if err != nil {
-		return 0, err
+		return "", fmt.Errorf("send to the listener: %w", redact.Error(err, e.URL))
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("unexpected status %d", resp.StatusCode)
+	switch code := resp.StatusCode; {
+	case code >= 400 && code < 500 && code != http.StatusUnauthorized && code != http.StatusForbidden && code != http.StatusTooManyRequests:
+		return "", refusedError{fmt.Errorf("the listener answered status %d", code)}
+	case code < 200 || code >= 300:
+		return "", fmt.Errorf("the listener answered status %d", code)
 	}
-	return resp.StatusCode, nil
+	var sent listenerwire.SendResponse
+	if err := json.NewDecoder(resp.Body).Decode(&sent); err != nil {
+		return "", fmt.Errorf("read the listener's answer: %w", err)
+	}
+	return sent.EventID, nil
 }
