@@ -57,6 +57,7 @@ type createEnrollmentBody struct {
 	// that claim, so the next pod of the claim reads and cancels it and takes the grants a dormant
 	// pod of it left (enroll.Service.ownerKey).
 	Claim string `json:"claim"`
+	Generation int64 `json:"generation"`
 }
 
 // enrollmentResponse is POST /v1/enrollments's answer: 201 for a new enrollment, 200 when the same
@@ -119,8 +120,8 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	if !readJSON(w, r, &body, "INVALID_ENROLLMENT") {
 		return
 	}
-	if body.Kind != "session" && body.Kind != "pod" {
-		writeError(w, http.StatusBadRequest, "INVALID_KIND", `kind must be "session" or "pod"`)
+	if body.Kind != "session" && body.Kind != "pod" && body.Kind != "tmux" {
+		writeError(w, http.StatusBadRequest, "INVALID_KIND", `kind must be "session", "pod" or "tmux"`)
 		return
 	}
 	kind := body.Kind
@@ -135,6 +136,7 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		PodToken:   derefOr(body.PodToken, ""),
 		Projects:   body.Projects,
 		Claim:      body.Claim,
+		Generation: body.Generation,
 	})
 	if answered, _ := writePodPersonRefusal(w, err); answered {
 		return
@@ -157,6 +159,12 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		return
 	case errors.Is(err, enroll.ErrOperatorMismatch):
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
+		return
+	case errors.Is(err, enroll.ErrNotEnrollingCredential):
+		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "this daemon does not own the tmux claim")
+		return
+	case errors.Is(err, enroll.ErrInvalidTmuxLaunch):
+		writeError(w, http.StatusBadRequest, "INVALID_TMUX_LAUNCH", err.Error())
 		return
 	case errors.Is(err, enroll.ErrSessionHeld):
 		note := answer.RefusalNote{Session: derefOr(body.SessionID, "")}
@@ -256,6 +264,60 @@ func (s *server) deleteEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type gitHubRoleStepBody struct {
+	// Step identifies the daemon's delivery.
+	Step string `json:"step"`
+	// PreviousStep is the predecessor a start expects to replace.
+	PreviousStep string `json:"previous_step"`
+	// Role is the daemon's effective role for the delivery.
+	Role string `json:"role"`
+	// Active distinguishes a running step from its retired record.
+	Active bool `json:"active"`
+}
+
+func (s *server) getGitHubRoleStep(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
+	id, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
+	if !ok {
+		return
+	}
+	state, err := s.deps.Enroll.GitHubRoleStepState(r.Context(), cred, id)
+	switch {
+	case errors.Is(err, enroll.ErrNotLive), errors.Is(err, enroll.ErrNotEnrollingCredential):
+		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "no live claim enrollment for this launcher")
+	case err != nil:
+		writeInternal(w, "read GitHub role step", err)
+	default:
+		writeJSON(w, http.StatusOK, gitHubRoleStepBody{
+			Step: state.Step, PreviousStep: state.PreviousStep, Role: state.Role, Active: state.Active,
+		})
+	}
+}
+
+func (s *server) putGitHubRoleStep(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
+	id, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
+	if !ok {
+		return
+	}
+	var body gitHubRoleStepBody
+	if !readJSON(w, r, &body, "INVALID_GITHUB_ROLE_STEP") {
+		return
+	}
+	switch err := s.deps.Enroll.SetGitHubRoleStep(r.Context(), cred, id, enroll.GitHubRoleStep(body)); {
+	case errors.Is(err, enroll.ErrGitHubRoleStepInvalid):
+		writeError(w, http.StatusBadRequest, "INVALID_GITHUB_ROLE_STEP", err.Error())
+	case errors.Is(err, enroll.ErrGitHubRoleStepChanged):
+		writeError(w, http.StatusConflict, "GITHUB_ROLE_STEP_CHANGED", err.Error())
+	case errors.Is(err, enroll.ErrNotLive):
+		writeError(w, http.StatusGone, "GITHUB_ROLE_ENROLLMENT_ENDED", "the claim enrollment is no longer live")
+	case errors.Is(err, enroll.ErrNotEnrollingCredential):
+		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "no live claim enrollment for this launcher")
+	case err != nil:
+		writeInternal(w, "update GitHub role step", err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // maxCarriedBodyBytes is POST /v1/enrollments/carried's body cap, in place of maxJSONBodyBytes:

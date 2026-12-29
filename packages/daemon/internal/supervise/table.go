@@ -2070,6 +2070,9 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func finishReady(m *Machine, ctx context.Context) error {
+	if err := m.startControllerGitHub(ctx); err != nil {
+		return err
+	}
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}

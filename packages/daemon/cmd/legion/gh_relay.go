@@ -26,9 +26,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const ghRoutedDirVar = "LEGION_GH_ROUTED_DIR"
+
+const ghCipherUnavailableHeader = "X-Legion-Cipher-Unreachable"
 
 var ghRelayRoots = sync.OnceValue(ghRelaySystemRoots)
 
@@ -68,6 +71,8 @@ type ghRelay struct {
 	configDir string
 	socket    string
 	transport *http.Transport
+	cipher    *http.Transport
+	cipherDir string
 	roots     func() *x509.CertPool
 	trusted   sync.Once
 	quota     ghRelayQuota
@@ -115,6 +120,13 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
 		configDir: dir, socket: socket, transport: transport, roots: roots, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
+	if sessionDir := r.call.env[shimwire.GitHubCipherDir]; sessionDir != "" && !child.quota.viaAirlock &&
+		envValue(environ, "GH_TOKEN") == "" && envValue(environ, "GITHUB_TOKEN") == "" {
+		child.cipherDir = sessionDir
+		child.cipher = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sessionDir, "github.sock"))
+		}, DisableCompression: true}
+	}
 	child.server = &http.Server{
 		Handler:     child,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -480,6 +492,9 @@ func (r *ghRelays) close() {
 		<-child.done
 		child.conns.Wait()
 		child.transport.CloseIdleConnections()
+		if child.cipher != nil {
+			child.cipher.CloseIdleConnections()
+		}
 	}
 	if dir != "" {
 		_ = os.RemoveAll(dir)

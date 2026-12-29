@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const ghQuotaGapMsg = "legion_gh_quota_gap"
@@ -30,33 +33,112 @@ func ghRoutedQuota(environ []string, routed, bundleRoot string, transport *http.
 	if envValue(environ, "GH_TOKEN") != "" || envValue(environ, "GITHUB_TOKEN") != "" {
 		return ghRelayQuota{}
 	}
-	root := filepath.Clean(bundleRoot)
-	if !filepath.IsAbs(root) || filepath.Clean(envValue(environ, "LEGION_GH_OWNERS_DIR")) != root ||
-		filepath.Dir(filepath.Clean(routed)) != root {
+	if filepath.Clean(envValue(environ, "LEGION_GH_OWNERS_DIR")) != filepath.Clean(bundleRoot) {
 		return ghRelayQuota{}
 	}
-	resolvedRoot, rootErr := filepath.EvalSymlinks(root)
-	resolvedDir, dirErr := filepath.EvalSymlinks(routed)
-	if rootErr != nil || dirErr != nil || !strings.HasPrefix(resolvedDir, resolvedRoot+string(filepath.Separator)) {
+	resolvedDir := ghOwnerBundleDir(bundleRoot, routed)
+	if resolvedDir == "" {
 		return ghRelayQuota{}
 	}
 	token, installation := ghconfig.DirInstallation(resolvedDir)
 	return ghRelayQuota{token: token, installation: installation}
 }
 
-func (q ghRelayQuota) installationOf(header http.Header) string {
-	auth := header.Values("Authorization")
-	if q.installation == "" || len(auth) != 1 {
+func ghOwnerBundleDir(root, dir string) string {
+	root, dir = filepath.Clean(root), filepath.Clean(dir)
+	if !filepath.IsAbs(root) || filepath.Dir(dir) != root {
 		return ""
 	}
-	scheme, token, ok := strings.Cut(auth[0], " ")
-	if !ok || token != q.token || (!strings.EqualFold(scheme, "token") && !strings.EqualFold(scheme, "bearer")) {
+	resolvedRoot, rootErr := filepath.EvalSymlinks(root)
+	resolvedDir, dirErr := filepath.EvalSymlinks(dir)
+	if rootErr != nil || dirErr != nil || !strings.HasPrefix(resolvedDir, resolvedRoot+string(filepath.Separator)) {
+		return ""
+	}
+	return resolvedDir
+}
+
+func (q ghRelayQuota) installationOf(header http.Header) string {
+	if !ghAuthUsesToken(header, q.token) {
 		return ""
 	}
 	return q.installation
 }
 
+func ghAuthUsesToken(header http.Header, ownerToken string) bool {
+	auth := header.Values("Authorization")
+	if ownerToken == "" || len(auth) != 1 {
+		return false
+	}
+	scheme, token, ok := strings.Cut(auth[0], " ")
+	return ok && token == ownerToken && (strings.EqualFold(scheme, "token") || strings.EqualFold(scheme, "bearer"))
+}
+
+func (r *ghRelay) usesOwnerToken(request *http.Request) bool {
+	if envValue(r.environ, "GH_TOKEN") != "" || envValue(r.environ, "GITHUB_TOKEN") != "" {
+		return false
+	}
+	dir := ghOwnerBundleDir(r.owner.call.env["LEGION_GH_OWNERS_DIR"], envValue(r.environ, "GH_CONFIG_DIR"))
+	if dir == "" {
+		return false
+	}
+	token, err := ghconfig.DirToken(dir)
+	return err == nil && ghAuthUsesToken(request.Header, token)
+}
+
+func (r *ghRelay) cipherRoundTrip(request *http.Request) (*http.Response, error) {
+	if len(request.Header.Values("Authorization")) != 0 && !r.usesOwnerToken(request) {
+		return nil, nil
+	}
+	if _, err := os.Stat(filepath.Join(r.cipherDir, shimwire.GitHubCipherUnreachableFile)); err == nil {
+		if (request.URL.Host == ghQuotaHost || request.URL.Host == "uploads.github.com") && r.usesOwnerToken(request) {
+			return nil, nil
+		}
+		return nil, errors.New("Cipher is unreachable and this request has no owner-scoped fallback")
+	}
+	proxied := request.Clone(request.Context())
+	proxied.URL.Scheme = "http"
+	proxied.Host = request.URL.Host
+	proxied.Header.Del("Authorization")
+	githubAPI := request.URL.Host == ghQuotaHost || request.URL.Host == "uploads.github.com"
+	if githubAPI {
+		marker, err := ghconfig.DirToken(r.cipherDir)
+		if err != nil || marker == "" {
+			return nil, errors.New("the agent's Cipher GitHub session has no credential marker")
+		}
+		proxied.Header.Set("Authorization", "Bearer "+marker)
+	}
+	response, err := r.cipher.RoundTrip(proxied)
+	if err != nil {
+		return nil, err
+	}
+	unreachable := response.StatusCode == http.StatusBadGateway && response.Header.Get(ghCipherUnavailableHeader) == "1"
+	response.Header.Del(ghCipherUnavailableHeader)
+	if !unreachable || !githubAPI || !r.usesOwnerToken(request) {
+		return response, nil
+	}
+	if request.Body != nil && request.Body != http.NoBody {
+		if request.GetBody == nil {
+			return response, nil
+		}
+		body, err := request.GetBody()
+		if err != nil {
+			response.Body.Close()
+			return nil, err
+		}
+		request.Body = body
+	}
+	response.Body.Close()
+	return nil, nil
+}
+
 func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
+	if r.cipher != nil {
+		response, err := r.cipherRoundTrip(request)
+		if err != nil || response != nil {
+			r.owner.call.observe(r.kind, request, response, err)
+			return response, err
+		}
+	}
 	response, err := r.upstream().RoundTrip(request)
 	if err == nil && response != nil && response.StatusCode != http.StatusNotModified && !r.quota.viaAirlock &&
 		strings.EqualFold(request.URL.Hostname(), ghQuotaHost) && (request.URL.Port() == "" || request.URL.Port() == "443") {

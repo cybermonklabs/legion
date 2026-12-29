@@ -164,20 +164,27 @@ func writeEnrollment(dir, id string) error {
 }
 
 func (s *shim) startRenewer(enrollmentID string) {
+	s.startRenewerWith(enrollmentID, s.cfg.AgentSecrets, s.cfg.Env)
+}
+
+func (s *shim) startRenewerWith(enrollmentID string, a *AgentSecrets, env []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.renewing {
 		return
 	}
 	s.renewing = true
-	a := s.cfg.AgentSecrets
 	s.renewers.Add(1)
+	args := []string{shimwire.AgentSecretsRenew}
+	if a.TokenFile != "" {
+		args = append(args, "--pod-token-file", a.TokenFile)
+	}
 	go func() {
 		defer s.renewers.Done()
 		for s.loop.Err() == nil {
-			cmd := exec.CommandContext(s.loop, a.Binary, shimwire.AgentSecretsRenew, "--pod-token-file", a.TokenFile)
+			cmd := exec.CommandContext(s.loop, a.Binary, args...)
 			tail := &lastLineWriter{}
-			cmd.Env = s.cfg.Env
+			cmd.Env = env
 			cmd.Stdout = os.Stderr
 			cmd.Stderr = io.MultiWriter(os.Stderr, tail)
 			pid, err := s.children.Start(cmd)

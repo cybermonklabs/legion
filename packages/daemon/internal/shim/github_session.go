@@ -1,0 +1,214 @@
+package shim
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
+
+type gitHubSession struct {
+	dir       string
+	keyDir    string
+	brokerURL string
+	binary    string
+	tmux      bool
+	step      string
+	cancel    context.CancelFunc
+	done      chan struct{}
+}
+
+func (g *gitHubSession) prepare(cfg Config) error {
+	launchFile := shimwire.EnvValue(cfg.Env, shimwire.GitHubCipherLaunchFile)
+	switch {
+	case launchFile != "":
+		file, err := os.Open(launchFile)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&^0o640 != 0 || info.Size() > 8192 {
+			return errors.New("unsafe tmux GitHub enrollment file")
+		}
+		var launch shimwire.TmuxGitHubLaunch
+		if err := json.NewDecoder(io.LimitReader(file, 8192)).Decode(&launch); err != nil ||
+			launch.EnrollmentID == "" || len(launch.Key) == 0 || launch.BrokerURL == "" || !filepath.IsAbs(launch.Binary) {
+			return errors.New("invalid tmux GitHub enrollment file")
+		}
+		g.tmux = true
+		g.brokerURL, g.binary = launch.BrokerURL, launch.Binary
+		g.keyDir, err = os.MkdirTemp("", "legion-gh-key-")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(g.keyDir, "key.pem"), launch.Key, 0o600); err != nil {
+			return err
+		}
+		if err := writeEnrollment(g.keyDir, launch.EnrollmentID); err != nil {
+			return err
+		}
+	case shimwire.EnvValue(cfg.Env, shimwire.GitHubCipherEnabled) != "1":
+		return nil
+	case cfg.AgentSecrets == nil:
+		return errors.New("Cipher GitHub routing requires an agent enrollment")
+	default:
+		g.keyDir, g.binary = cfg.AgentSecrets.KeyDir, cfg.AgentSecrets.Binary
+		g.brokerURL = shimwire.EnvValue(cfg.Env, "AGENT_SECRETS_URL")
+	}
+	base, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		return err
+	}
+	g.dir, err = os.MkdirTemp(base, "legion-gh-")
+	return err
+}
+
+func (g *gitHubSession) stop() error {
+	if g.cancel != nil {
+		g.cancel()
+		<-g.done
+		g.cancel, g.done = nil, nil
+	}
+	g.step = ""
+	for _, name := range []string{"github.sock", "hosts.yml", "config.yml", shimwire.GitHubCipherUnreachableFile} {
+		if err := os.Remove(filepath.Join(g.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *gitHubSession) close() {
+	if g.dir != "" {
+		_ = g.stop()
+		_ = os.RemoveAll(g.dir)
+	}
+	if g.tmux && g.keyDir != "" {
+		_ = os.RemoveAll(g.keyDir)
+	}
+}
+
+func (s *shim) githubSessionStep(frame shimwire.GitHubSessionStep) error {
+	g := &s.github
+	if g.dir == "" {
+		return errors.New("the worker has no Cipher GitHub session")
+	}
+	if !frame.Active {
+		if g.step == frame.StepID {
+			return g.stop()
+		}
+		return nil
+	}
+	if !frame.Unreachable {
+		enrollment, err := os.ReadFile(filepath.Join(g.keyDir, enrollmentFile))
+		if err != nil || strings.TrimSpace(string(enrollment)) != frame.EnrollmentID || frame.Session == "" {
+			return errors.New("the GitHub step does not identify this enrolled worker session")
+		}
+	}
+	if g.step == frame.StepID && g.done != nil && !frame.Unreachable {
+		select {
+		case <-g.done:
+		default:
+			return nil
+		}
+	}
+	if err := g.stop(); err != nil {
+		return err
+	}
+	g.step = frame.StepID
+	if frame.Unreachable {
+		return g.markUnreachable()
+	}
+	ctx, cancel := context.WithCancel(s.commands)
+	g.cancel, g.done = cancel, make(chan struct{})
+	ready, done := make(chan error, 1), g.done
+	go func() {
+		defer close(done)
+		s.runGitHubSession(ctx, frame.Session, ready)
+	}()
+	if err := <-ready; err != nil {
+		return errors.Join(err, g.stop())
+	}
+	return nil
+}
+
+func (g *gitHubSession) markUnreachable() error {
+	return os.WriteFile(filepath.Join(g.dir, shimwire.GitHubCipherUnreachableFile), nil, 0o600)
+}
+
+func (g *gitHubSession) enrollmentEnv(env []string) []string {
+	return append(shimwire.WithoutEnv(env, "AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_HELPER_SOCK", "AGENT_SECRETS_URL",
+		"OMP_SESSION_ID", "ENVOY_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"),
+		"AGENT_SECRETS_KEY_DIR="+g.keyDir, "AGENT_SECRETS_URL="+g.brokerURL)
+}
+
+func (s *shim) runGitHubSession(ctx context.Context, session string, started chan<- error) {
+	g := &s.github
+	ready, writer, err := os.Pipe()
+	if err != nil {
+		started <- err
+		return
+	}
+	defer ready.Close()
+	defer writer.Close()
+	cmd := exec.Command(g.binary, "github-session", "--runtime-dir", g.dir, "--profile", "GITHUB_SESSION", "--ready-fd", "3")
+	cmd.Env = append(g.enrollmentEnv(s.cfg.Env), "ENVOY_SESSION_ID="+session)
+	cmd.ExtraFiles = []*os.File{writer}
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	liveness, err := cmd.StdinPipe()
+	if err != nil {
+		started <- err
+		return
+	}
+	defer liveness.Close()
+	pid, err := s.children.Start(cmd)
+	if err != nil {
+		started <- err
+		return
+	}
+	_ = writer.Close()
+	wait := make(chan error, 1)
+	go func() {
+		wait <- cmd.Wait()
+		s.children.Done(pid)
+	}()
+	if err := ready.SetReadDeadline(time.Now().Add(22 * time.Second)); err != nil {
+		started <- err
+	} else {
+		stopRead := context.AfterFunc(ctx, func() { _ = ready.Close() })
+		data, err := io.ReadAll(io.LimitReader(ready, 16))
+		stopRead()
+		switch {
+		case err == nil && string(data) == "unreachable\n" && ctx.Err() == nil:
+			started <- g.markUnreachable()
+		case err == nil && string(data) == "ready\n" && ctx.Err() == nil:
+			started <- nil
+			select {
+			case err := <-wait:
+				s.log.Printf("[worker-shim] Cipher GitHub socket stopped: %v", err)
+				return
+			case <-ctx.Done():
+			}
+		default:
+			started <- fmt.Errorf("Cipher GitHub socket did not become ready (read error %v)", err)
+		}
+	}
+	_ = liveness.Close()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-wait:
+	case <-timer.C:
+		_ = cmd.Process.Kill()
+		<-wait
+	}
+}

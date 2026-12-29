@@ -164,7 +164,13 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 			answer(taskRuleNoTask, nil, "", ClaimTaskResponse{})
 			return true
 		}
-		asked := m.AskExactTask(current, current.Pending.ID, launch, ended)
+		asked, err := m.AskExactTask(r.Context(), current, current.Pending.ID, launch, ended)
+		if err != nil {
+			if !ended() {
+				s.claimFailure(w, r, "a task request", current.Token, err)
+			}
+			return true
+		}
 		if asked.DeliveryID == "" {
 			answer(taskRuleNoTask, nil, "", ClaimTaskResponse{})
 			return true

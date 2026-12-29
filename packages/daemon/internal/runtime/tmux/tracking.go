@@ -22,6 +22,7 @@ func (r *Runtime) untrack(loc runtime.Locator) {
 	delete(r.tracked, loc.Incarnation)
 	r.trackedMu.Unlock()
 	r.endPaneSession(loc.Claim, loc.Incarnation)
+	r.endGitHubLaunch(loc.GitHubEnrollmentID)
 }
 
 func (r *Runtime) adoptExactly(located []runtime.Locator) {
@@ -48,6 +49,7 @@ func (r *Runtime) adoptExactly(located []runtime.Locator) {
 	r.trackedMu.Unlock()
 	for _, loc := range dropped {
 		r.endPaneSession(loc.Claim, loc.Incarnation)
+		r.endGitHubLaunch(loc.GitHubEnrollmentID)
 	}
 }
 

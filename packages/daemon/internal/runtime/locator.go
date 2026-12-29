@@ -18,6 +18,7 @@ type Locator struct {
 	Incarnation string          `json:"incarnation"`
 	Tmux        *TmuxLocator    `json:"tmux,omitempty"`
 	Sandbox     *SandboxLocator `json:"sandbox,omitempty"`
+	GitHubEnrollmentID string `json:"githubEnrollmentId,omitempty"`
 }
 
 type TmuxLocator struct {

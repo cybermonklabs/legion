@@ -121,6 +121,7 @@ type Claim struct {
 	LeakCheckCause               string
 	PendingCause                 FailureCause
 	Pending                      *Delivery
+	GitHubRoleEnd                GitHubRoleEnd `json:"-"`
 	LastTurnStart                time.Time
 	LastTurnEnd                  time.Time
 	TurnOutcomes                 []TurnOutcome
@@ -410,6 +411,7 @@ type Deps struct {
 	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
 	Secrets                 Enroller
+	GitHubLeaseRole         func(context.Context, string, claim.Role) (string, error)
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
 	RoleCommits             plan.RoleCommits

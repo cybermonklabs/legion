@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/rulehost"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // Profiles is the deployment's profiles file, BROKER_PROFILES_FILE, as ParseProfiles read it: the
@@ -82,6 +83,7 @@ type Profile struct {
 	MaxGrant time.Duration `json:"maxGrant,omitempty"`
 	GitHub   *GitHubBlock  `json:"github,omitempty"`
 	Google   *GoogleBlock  `json:"google,omitempty"`
+	SessionPrincipal *SessionPrincipal `json:"sessionPrincipal,omitempty"`
 	// LoginAlias makes the profile a second name of its source, a person's own slack-login or
 	// google-login secret served by its own name and behind no kind (Profiles.ProxyFaults). The
 	// alias sets no policy of its own and takes all of it from the source: its tier, requesters,
@@ -121,6 +123,14 @@ type Profile struct {
 	// field of the JSON a Profile marshals to, and both go with readsBlocks.
 	blockKind string
 	block     *ProxyBlock
+}
+
+// GitHubSessionCapability is resolved by Cipher from the enrolled role.
+const GitHubSessionCapability = "GITHUB_SESSION"
+
+// SessionPrincipal binds a profile to a role assigned by the session's launcher.
+type SessionPrincipal struct {
+	Role string `json:"role"`
 }
 
 // GitHubBlock is a GitHub App profile's scope: the installations its token is minted on, the
@@ -188,6 +198,7 @@ type profileEntry struct {
 	MaxGrant   string             `json:"maxGrant"`
 	GitHub     *GitHubBlock       `json:"github"`
 	Google     *GoogleBlock       `json:"google"`
+	SessionPrincipal *SessionPrincipal `json:"sessionPrincipal"`
 	Proxy      *proxyField        `json:"proxy"`
 	Allow      []proxyrules.Allow `json:"allow"`
 	LoginAlias bool               `json:"loginAlias"`
@@ -241,9 +252,16 @@ func ParseProfiles(data []byte) (Profiles, error) {
 		return Profiles{}, err
 	}
 	seen := make(map[string]int, len(entries))
+	roles := make(map[string]int)
 	for i, e := range entries {
 		if err := e.check(i, seen, kinds); err != nil {
 			return Profiles{}, err
+		}
+		if principal := e.SessionPrincipal; principal != nil {
+			if j, ok := roles[principal.Role]; ok {
+				return Profiles{}, refusal(i, e.Name, "sessionPrincipal.role", fmt.Sprintf("repeats profiles[%d]'s role %q", j, principal.Role))
+			}
+			roles[principal.Role] = i
 		}
 		seen[e.Name] = i
 	}
@@ -331,6 +349,7 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 			Requesters:         sortedOnce(e.Requesters),
 			GitHub:             e.GitHub.read(),
 			Google:             e.Google.read(),
+			SessionPrincipal:   e.SessionPrincipal,
 			Allow:              e.Allow,
 			LoginAlias:         e.LoginAlias,
 			ReplacesSourceName: e.ReplacesSource,
@@ -487,7 +506,7 @@ func refusal(i int, name, field, why string) error {
 
 // aliasOverrides are the profile fields that set a profile's policy. A login alias takes its
 // whole policy from its source, so ParseProfiles refuses an alias that writes any of them.
-var aliasOverrides = []string{"tier", "requesters", "maxGrant", "github", "google", "proxy", "allow"}
+var aliasOverrides = []string{"tier", "requesters", "maxGrant", "github", "google", "sessionPrincipal", "proxy", "allow"}
 
 // writes reports whether the file writes field for e, whatever its value, a null included. It
 // matches the name without regard to case, as the file's read matches a member to its field
@@ -506,6 +525,9 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 		return refuse("name", "is required: it is the name a caller asks for")
 	case err != nil:
 		return refuse("name", fmt.Sprintf("is %v, so no caller can ask for it", err))
+	}
+	if e.Name == GitHubSessionCapability {
+		return refuse("name", "is reserved for daemon-assigned GitHub sessions")
 	}
 	if j, ok := seen[e.Name]; ok {
 		return refuse("name", fmt.Sprintf("repeats profiles[%d]'s name, and a caller asks for one profile by it", j))
@@ -544,6 +566,15 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 	}
 	if err := e.GitHub.check(refuse); err != nil {
 		return err
+	}
+	if principal := e.SessionPrincipal; principal != nil {
+		if e.GitHub == nil || (e.GitHub.Value != "" && e.GitHub.Value != githubname.ValueInstallations) ||
+			e.GitHub.Repositories != nil || e.Tier == TierHuman {
+			return refuse("sessionPrincipal", "requires a GitHub App installations profile with an automatic grant")
+		}
+		if principal.Role != "controller" && !legionclaim.IsRole(principal.Role) {
+			return refuse("sessionPrincipal.role", "must be a lowercase role name")
+		}
 	}
 	if err := e.Google.check(refuse); err != nil {
 		return err

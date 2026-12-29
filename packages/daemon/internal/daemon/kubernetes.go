@@ -453,6 +453,43 @@ func (b brokerEnroller) Enroll(ctx context.Context, e supervise.PodEnrollment) (
 
 func (b brokerEnroller) Revoke(ctx context.Context, id string) error { return b.client.Revoke(ctx, id) }
 
+func (b brokerEnroller) GitHubRoleStep(ctx context.Context, id string) (string, bool, error) {
+	return b.client.GitHubRoleStep(ctx, id)
+}
+
+func (b brokerEnroller) SetGitHubRoleStep(ctx context.Context, id, step, previous, role string, active bool) error {
+	return b.client.SetGitHubRoleStep(ctx, id, step, previous, role, active)
+}
+
+func (b brokerEnroller) retireGitHubRoles(ctx context.Context, st *store.Store, project string, log *slog.Logger) {
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		ends, err := st.GitHubRoleEnds(ctx, project)
+		if err != nil && ctx.Err() == nil {
+			log.Warn("read GitHub role ends", "error", err)
+		}
+		for _, end := range ends {
+			if ctx.Err() != nil {
+				return
+			}
+			err := b.SetGitHubRoleStep(ctx, end.Enrollment, end.Step, "", "", false)
+			var refusal *cipher.APIError
+			if err == nil || errors.As(err, &refusal) && refusal.Code == "GITHUB_ROLE_ENROLLMENT_ENDED" {
+				err = st.ClearGitHubRoleEnd(ctx, project, end)
+			}
+			if err != nil && ctx.Err() == nil {
+				log.Warn("settle GitHub role end", "enrollment", end.Enrollment, "delivery", end.Step, "error", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
 func (b brokerEnroller) Carried(ctx context.Context, sessionIDs []string) ([]supervise.CarriedEnrollment, error) {
 	carried, err := b.client.Carried(ctx, sessionIDs)
 	if err != nil {

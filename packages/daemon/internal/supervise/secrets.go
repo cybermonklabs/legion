@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -186,6 +187,96 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	}
 	m.enrollmentSent = true
 	return nil
+}
+
+type githubRoleEnroller interface {
+	GitHubRoleStep(context.Context, string) (string, bool, error)
+	SetGitHubRoleStep(context.Context, string, string, string, string, bool) error
+}
+
+type githubRoleConn interface {
+	SupportsGitHubRoleStep() bool
+	GitHubSessionStep(context.Context, string, string, string, bool, bool) error
+}
+
+func (m *Machine) gitHubEnrollmentID() string {
+	if loc := m.claim.Locator; loc != nil {
+		if loc.GitHubEnrollmentID != "" {
+			return loc.GitHubEnrollmentID
+		}
+		if e := m.claim.Enrollment; e != nil && loc.Incarnation == e.Incarnation {
+			return e.ID
+		}
+	}
+	return ""
+}
+
+func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, step string, role claim.Role) error {
+	peer, ok := conn.(githubRoleConn)
+	if !ok || !peer.SupportsGitHubRoleStep() {
+		return nil
+	}
+	broker, ok := m.deps.Secrets.(githubRoleEnroller)
+	if !ok || m.deps.GitHubLeaseRole == nil {
+		return errors.New("no daemon authority for the worker's Cipher GitHub session")
+	}
+	id := m.gitHubEnrollmentID()
+	if id == "" || m.claim.Session == "" {
+		return errors.New("the worker's session or Cipher enrollment is still pending")
+	}
+	if role == "" {
+		role = m.claim.Role
+	}
+	leaseRole, err := m.deps.GitHubLeaseRole(ctx, m.claim.Issue, role)
+	if err != nil {
+		return err
+	}
+	calling, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	previous, _, err := broker.GitHubRoleStep(calling, id)
+	if err == nil {
+		err = broker.SetGitHubRoleStep(calling, id, step, previous, leaseRole, true)
+	}
+	cancel()
+	var op *net.OpError
+	unreachable := errors.As(err, &op) && op.Op == "dial" && strings.HasPrefix(op.Net, "tcp")
+	if err != nil && !unreachable {
+		return fmt.Errorf("authorize the worker's Cipher GitHub role %s: %w", leaseRole, err)
+	}
+	starting, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC + 25*time.Second)
+	defer cancel()
+	return peer.GitHubSessionStep(starting, id, step, m.claim.Session, true, unreachable)
+}
+
+func (m *Machine) startControllerGitHub(ctx context.Context) error {
+	if m.claim.Role != claim.RoleController {
+		return nil
+	}
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return nil
+	}
+	return m.startGitHubRoleStep(ctx, conn, "controller", claim.RoleController)
+}
+
+func (m *Machine) stopGitHubRoleStep(ctx context.Context, end GitHubRoleEnd) {
+	conn, ok := m.deps.Conns.Conn(m.claim.Token)
+	if !ok {
+		return
+	}
+	peer, ok := conn.(githubRoleConn)
+	if !ok || !peer.SupportsGitHubRoleStep() {
+		return
+	}
+	stopping, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	defer cancel()
+	if err := peer.GitHubSessionStep(stopping, end.Enrollment, end.Step, "", false, false); err != nil {
+		m.log.Warn("supervise: stop the worker's Cipher GitHub socket", "delivery", end.Step, "error", err)
+	}
+}
+
+type GitHubRoleEnd struct {
+	Enrollment string
+	Step       string
 }
 
 var (

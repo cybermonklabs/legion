@@ -42,6 +42,8 @@ type proofClaims struct {
 	LauncherID string `json:"lid"`
 }
 
+func PublicKeyThumbprint(pub *ecdsa.PublicKey) (string, error) { return thumbprint(pub) }
+
 func thumbprint(pub *ecdsa.PublicKey) (string, error) {
 	jwk := jose.JSONWebKey{Key: pub}
 	sum, err := jwk.Thumbprint(crypto.SHA256)

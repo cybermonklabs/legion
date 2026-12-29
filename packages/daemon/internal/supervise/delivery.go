@@ -619,6 +619,14 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		return nil
 	}
+	take := func(ctx context.Context, conn runtime.Conn) error {
+		if m.claim.Role != claim.RoleController {
+			if err := m.startGitHubRoleStep(ctx, conn, p.ID, p.Role); err != nil {
+				return err
+			}
+		}
+		return deliver(ctx, conn)
+	}
 	if p.TaskLaunch != nil {
 		if _, awaiting := m.timers[TimerTurn]; awaiting {
 			return nil
@@ -627,7 +635,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		if !ok {
 			return nil
 		}
-		return deliver(ctx, conn)
+		return take(ctx, conn)
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
@@ -727,7 +735,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		return deliver(ctx, conn)
+		return take(ctx, conn)
 	}
 	askAgent := m.askFirst && !m.askFirstNeverTakes(*p)
 	m.askFirst = false
@@ -752,7 +760,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			return err
 		}
 	}
-	return deliver(ctx, conn)
+	return take(ctx, conn)
 }
 
 var (
@@ -978,17 +986,22 @@ func (m *Machine) dropPending(ctx context.Context) error {
 
 var ErrTaskSending = wait.New("the task is on its way to the agent")
 
-func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, askerGone func() bool) AskedTask {
+func (m *Machine) AskExactTask(ctx context.Context, asker Claim, id string, launch claim.TaskLaunch, askerGone func() bool) (AskedTask, error) {
 	m.mu.Lock()
 	defer m.unlock()
 	p := m.claim.Pending
 	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
 		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
 		(m.claim.State != StateReady && m.claim.State != StateIdle) {
-		return AskedTask{}
+		return AskedTask{}, nil
+	}
+	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok && m.claim.Role != claim.RoleController {
+		if err := m.startGitHubRoleStep(ctx, conn, id, p.Role); err != nil {
+			return AskedTask{}, err
+		}
 	}
 	m.asked = askedTask{delivery: id}
-	return AskedTask{Task: p.Task, DeliveryID: id}
+	return AskedTask{Task: p.Task, DeliveryID: id}, nil
 }
 
 func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
@@ -1206,6 +1219,11 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
+	if id := m.gitHubEnrollmentID(); id != "" && m.claim.Role != claim.RoleController {
+		if _, ok := m.deps.Secrets.(githubRoleEnroller); ok {
+			retired.GitHubRoleEnd = GitHubRoleEnd{Enrollment: id, Step: p.ID}
+		}
+	}
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
 		completion = PhaseCompletion{Session: m.claim.Session, Generation: p.Generation, Phase: p.Phase,
@@ -1241,6 +1259,11 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 	if errors.Is(err, ErrOtherDelivery) {
 		m.unsaved = true
 		return err
+	}
+	end := retired.GitHubRoleEnd
+	retired.GitHubRoleEnd = GitHubRoleEnd{}
+	if end.Enrollment != "" {
+		m.stopGitHubRoleStep(ctx, end)
 	}
 	if err != nil && !errors.Is(err, ErrNoSuchDelivery) && m.sortWriteFailure("RetireDelivery", err) == WriteRefused {
 		m.recorded(ctx, err)
@@ -1284,6 +1307,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		m.oweWrite("RetireDelivery", err)
 		m.owedWrite.completion = completion
 		m.owedWrite.retire = p.ID
+		m.owedWrite.githubRoleEnd = end
 		m.recorded(ctx, err)
 		return err
 	}

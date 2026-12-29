@@ -1289,6 +1289,12 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		if err != nil {
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
 		}
+		if end := c.GitHubRoleEnd; end.Enrollment != "" && end.Step == deliveryID {
+			if _, err := tx.Exec(ctx, `insert into github_role_ends (project, enrollment, step)
+				values ($1, $2::uuid, $3) on conflict do nothing`, c.Project, end.Enrollment, end.Step); err != nil {
+				return fmt.Errorf("record the GitHub role end for %s: %w", deliveryID, err)
+			}
+		}
 		if completion := c.CompletionWrite; completion.Revision != 0 &&
 			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
 				issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
@@ -1304,6 +1310,20 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 		return false, err
 	}
 	return over, nil
+}
+
+func (s *Store) GitHubRoleEnds(ctx context.Context, project string) ([]supervise.GitHubRoleEnd, error) {
+	rows, err := s.pool.Query(ctx, `select enrollment::text, step from github_role_ends where project=$1`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[supervise.GitHubRoleEnd])
+}
+
+func (s *Store) ClearGitHubRoleEnd(ctx context.Context, project string, end supervise.GitHubRoleEnd) error {
+	_, err := s.pool.Exec(ctx, `delete from github_role_ends
+		where project=$1 and enrollment=$2::uuid and step=$3`, project, end.Enrollment, end.Step)
+	return err
 }
 
 func (s *Store) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {

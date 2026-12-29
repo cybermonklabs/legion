@@ -191,6 +191,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RoleCommits:          roleCommits(cfg.Deployment(), planRole),
 		CommentReviews:       cfg.Projects[cfg.Project].CommentReviews,
 		Secrets:              p.secretsEnroller,
+		GitHubLeaseRole:      claimApps.LeaseRole,
 		Registrar:            p.secretsRegistrar,
 		StepStands:           p.stepStands,
 		RecordStartFailure:   p.recordStartFailure,
@@ -304,6 +305,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
 	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
+	if broker, ok := p.secretsEnroller.(brokerEnroller); ok {
+		supervisionOf.wg.Go(func() { broker.retireGitHubRoles(supervising, st, p.project, log) })
+	}
 	return supervisionOf, nil
 }
 
