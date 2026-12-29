@@ -179,6 +179,29 @@ test("a refused read says why on the choices' grid", async () => {
   }
 });
 
+test("a list whose read failed says why and does not also say that nothing matches", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host error="Labels could not be read." options={[]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    expect(screen.getByRole("alert").textContent).toBe("Labels could not be read.");
+    expect(screen.queryByText("Nothing here.")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a list with no option and no failure says that nothing matches", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host options={[]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    expect(screen.getByText("Nothing here.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the search narrows the rows and arrows, Enter and Escape drive them from the input", async () => {
   const user = userEvent.setup();
   const view = render(<Host options={["api", "docs", "frontend"]} />);
