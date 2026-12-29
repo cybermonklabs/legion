@@ -602,21 +602,21 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	requireWordCount(t, database, "SRCH", "okapi", 0)
 
 	for _, step := range []struct {
-		name, statement string
-		args            []any
+		name, id   string
+		statements []string
 	}{
-		{"a comment's deletion", `delete from comments where id = $1`, []any{fixture.documentComment}},
-		{"an ask's deletion", `delete from asks where id = $1`, []any{fixture.issueAsk}},
-		{"a message's deletion", `delete from messages where id = $1`, []any{fixture.issueMessage}},
-		{"a document's deletion", `delete from artifact_versions where artifact_id = $1`, []any{fixture.issueDocument}},
-		{"an issue's deletion", `delete from issues where key = 'SRCH-2'`, nil},
+		{"a comment's deletion", fixture.documentComment, []string{`delete from comments where id = $1`}},
+		{"an ask's deletion", fixture.issueAsk, []string{`delete from asks where id = $1`}},
+		{"a message's deletion", fixture.issueMessage, []string{`delete from messages where id = $1`}},
+		{"a document's deletion", fixture.issueDocument, []string{
+			`delete from artifact_versions where artifact_id = $1`,
+			`delete from document_search where artifact_id = $1`,
+			`delete from artifacts where id = $1`,
+		}},
+		{"an issue's deletion", "SRCH-2", []string{`delete from issues where key = $1`}},
 	} {
-		seedSearchItemsExec(t, database, step.name, step.statement, step.args...)
-		if step.name == "a document's deletion" {
-			seedSearchItemsExec(t, database, "the document's search row deleted",
-				`delete from document_search where artifact_id = $1`, fixture.issueDocument)
-			seedSearchItemsExec(t, database, "the document's deletion",
-				`delete from artifacts where id = $1`, fixture.issueDocument)
+		for _, statement := range step.statements {
+			seedSearchItemsExec(t, database, step.name+": "+statement, statement, step.id)
 		}
 		drain(step.name)
 	}

@@ -179,6 +179,36 @@ func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 	}
 }
 
+// TestANamedKeyMeetsAPhraseByItsRowOfSearchItems: an issue the query names by key, beside a
+// phrase, is answered only where the phrase matches the issue's row of search_items, which the
+// search items worker keeps after each write commits, and never by the issue's own search column,
+// which a trigger keeps inside the write. Both issues are taken by the worker, and then each one's
+// row is rewritten under it with no queue row left to take it back: the first's row holds the
+// phrase, which its own column does not; the second's own column holds it, which its row no longer
+// does. A query that names both answers the first alone. An arm that reads the issues' own columns
+// answers the second alone.
+func TestANamedKeyMeetsAPhraseByItsRowOfSearchItems(t *testing.T) {
+	t.Parallel()
+	const phrase = "lantern quorum"
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, searchItemsWorkerRuns: true})
+	indexed := createInteractionIssue(t, handler, "RNAMED", "Harbour rota", "").Key
+	stale := createSearchIssue(t, handler, "RNAMED", "Lantern quorum survey", "")
+	drainSearchItems(t, t.Context(), database)
+	seedExec(t, database, "the first issue's row of search_items, holding the phrase its own column does not", `
+		update search_items set text = $2, search = to_tsvector('english', $2)
+		 where kind = 'issue' and id = $1`, indexed, "Lantern quorum survey")
+	seedExec(t, database, "the second issue's row of search_items, without the phrase its own column holds", `
+		update search_items set text = $2, search = to_tsvector('english', $2)
+		 where kind = 'issue' and id = $1`, stale, "Harbour rota")
+
+	query := indexed + " " + stale + ` "` + phrase + `"`
+	body := searchResponse(t, handler, url.Values{"q": {query}, "keywords_only": {"true"}}.Encode())
+	if searchResultOf(body, "issue", indexed) == nil || searchResultOf(body, "issue", stale) != nil {
+		t.Fatalf("q=%s answered %+v; want %s alone: its row of search_items holds the phrase, and %s's own column alone holds it",
+			query, body.Results, indexed, stale)
+	}
+}
+
 func TestSearchReadsADashInsideAPhraseAsThePhrasesOwn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -641,8 +671,7 @@ func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 
 func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string) []any {
 	t.Helper()
-	return presentSearchArguments(t, ctx, database, parameters,
-		searchMeaningQueryArguments(ctx, parameters, vector, identity))
+	return presentSearchArguments(t, ctx, database, parameters, searchMeaningQueryArguments(ctx, parameters, vector, identity))
 }
 
 func mainAt4975Arguments(arguments []any, meaning bool) []any {
@@ -832,12 +861,6 @@ func searchPathOf(t testing.TB, database *store.Store, parameters searchParamete
 	return path
 }
 
-func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) (json.RawMessage, searchBM25Path) {
-	t.Helper()
-	read, path := bm25ReadOf(t, database, parameters)
-	return explainBM25Read(t, ctx, database, "explain (format json) ", read, path, parameters, settings...), path
-}
-
 func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
 	parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
@@ -955,205 +978,8 @@ func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters
 	return readBM25(ctx, tx, parameters, bound)
 }
 
-type searchItemsRead struct {
-	explaintest.Node
-	cte string
-}
-
-func searchItemsReads(tree searchPlanTree) []searchItemsRead {
-	ctes := make([]string, len(tree.nodes))
-	var reads []searchItemsRead
-	for at, node := range tree.nodes {
-		switch {
-		case strings.HasPrefix(node.SubplanName, "CTE "):
-			ctes[at] = node.SubplanName
-		case node.Parent >= 0:
-			ctes[at] = ctes[node.Parent]
-		}
-		if node.Relation != "search_items" {
-			continue
-		}
-		read := searchItemsRead{Node: node, cte: ctes[at]}
-		if node.Type == "Bitmap Heap Scan" {
-			var indexes []string
-			for _, below := range explaintest.Subtree(tree.nodes, at) {
-				if tree.nodes[below].Type == "Bitmap Index Scan" {
-					indexes = append(indexes, tree.nodes[below].Index)
-				}
-			}
-			read.Index = strings.Join(indexes, ", ")
-			for _, child := range tree.children[at] {
-				switch tree.nodes[child].Type {
-				case "Bitmap Index Scan", "BitmapAnd", "BitmapOr":
-					if throughSearchItemsSearch(tree, child) {
-						read.Index = searchItemsSearchIndex
-					}
-				}
-			}
-		}
-		reads = append(reads, read)
-	}
-	return reads
-}
-
-func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
-	inputs := tree.children[at]
-	through := func(input int) bool { return throughSearchItemsSearch(tree, input) }
-	switch tree.nodes[at].Type {
-	case "Bitmap Index Scan":
-		return tree.nodes[at].Index == searchItemsSearchIndex
-	case "BitmapAnd":
-		return slices.ContainsFunc(inputs, through)
-	case "BitmapOr":
-		return len(inputs) > 0 && !slices.ContainsFunc(inputs, func(input int) bool { return !through(input) })
-	}
-	return false
-}
-
-func isStatusCommentItemRead(read searchItemsRead) bool {
-	return read.Alias == "status_item" && read.Index == "search_items_pkey" &&
-		(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
-		strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
-}
-
-func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlanTree, kinds searchKinds, path searchBM25Path) {
-	t.Helper()
-	conditionFirst := map[string]int{}
-	var want []string
-	named := false
-	for index, kind := range searchIndexedKinds {
-		if kinds&(1<<index) != 0 {
-			continue
-		}
-		if path == searchBM25Narrow {
-			conditionFirst[kind] = 0
-		}
-		body := searchBM25KindIndex(kind)
-		if path == searchBM25Wide {
-			body = searchBM25Index
-		}
-		want = append(want, body)
-		if searchBM25Named(kind) {
-			named = true
-			want = append(want, searchBM25KindNameIndex(kind))
-		}
-	}
-	slices.Sort(want)
-	var got []string
-	everyWord, byCtid, texts := 0, 0, 0
-	for _, read := range searchItemsReads(tree) {
-		kind, inCondition := strings.CutPrefix(read.cte, "CTE condition_")
-		_, asked := conditionFirst[kind]
-		switch {
-		case isStatusCommentItemRead(read):
-		case inCondition && asked && read.Type == "Tid Scan":
-			conditionFirst[kind]++
-		case read.Type == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
-			got = append(got, read.Index)
-		case named && read.Type == "Index Scan" && read.Index == searchBM25NameIndex && strings.Contains(read.IndexCond, "@@"):
-			everyWord++
-		case read.Type == "Tid Scan" && read.Alias == "candidate_text":
-			texts++
-		case named && read.Type == "Tid Scan":
-			byCtid++
-		default:
-			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q in %q, want an Index Scan ordered by its BM25 score, "+
-				"for the title list a Boolean scan of %s or a read by ctid, a read of a candidate's text by ctid, or on the narrow path a "+
-				"kind's condition-first rows by ctid:\n%s",
-				name, read.Type, read.Index, read.IndexCond, read.OrderBy, read.cte, searchBM25NameIndex, explaintest.Outline(t, tree.plan))
-		}
-	}
-	for kind, reads := range conditionFirst {
-		if reads > 1 {
-			t.Errorf("%s's bm25 read reads the condition-first rows of %s %d times, want at most once:\n%s", name, kind, reads, explaintest.Outline(t, tree.plan))
-		}
-	}
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Errorf("%s's bm25 read on path %s reads search_items through %q, want %q, one ordered scan for each list:\n%s",
-			name, path, got, want, explaintest.Outline(t, tree.plan))
-	}
-	if named && (everyWord == 0 || byCtid != 1) {
-		t.Errorf("%s's bm25 read holds %d Boolean scans of %s and %d reads by ctid, want the title list's few names read through "+
-			"at least one such scan and read once by ctid:\n%s", name, everyWord, searchBM25NameIndex, byCtid, explaintest.Outline(t, tree.plan))
-	}
-	if texts != 1 {
-		t.Errorf("%s's bm25 read holds %d reads of a candidate's text by ctid, want one, which its score is computed from:\n%s",
-			name, texts, explaintest.Outline(t, tree.plan))
-	}
-}
-
-func requireSearchItemsReadByKeyOrWord(t testing.TB, name string, tree searchPlanTree) int {
-	t.Helper()
-	reads := searchItemsReads(tree)
-	for _, read := range reads {
-		keyed := read.Index == "search_items_pkey" &&
-			(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
-			strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
-		if read.Index != searchItemsSearchIndex && !keyed {
-			t.Errorf("%s reads search_items by a %s of %q under %q, want it read through search_items_pkey by a hit's kind and id, or through %s:\n%s",
-				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
-		}
-	}
-	return len(reads)
+func searchItemsReads(tree searchPlanTree) []explaintest.Node {
+	return slices.DeleteFunc(slices.Clone(tree.nodes), func(node explaintest.Node) bool { return node.Relation != "search_items" })
 }
 
 const searchItemsSearchIndex = "search_items_search"
-
-func countPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
-	t.Helper()
-	count := parameters.bm25Count()
-	if count == "" {
-		t.Fatalf("a search of %+v has no count statement to explain", parameters)
-	}
-	drainSearchItems(t, ctx, database)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the count's plan transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := readSearchEngine(ctx, tx, parameters.text)
-	if err != nil {
-		t.Fatalf("read %q: %v", parameters.text, err)
-	}
-	settings = append(slices.Clone(settings), parameters.countScan()...)
-	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			t.Fatalf("%s: %v", setting, err)
-		}
-	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+count, searchBM25CountArguments(parameters, engine)...).Scan(&raw); err != nil {
-		t.Fatalf("explain the capped count for %q: %v", parameters.text, err)
-	}
-	return explaintest.OnePlan(t, raw)
-}
-
-func requirePresentSearchReads(t testing.TB, ctx context.Context, database *store.Store, name string, parameters searchParameters,
-	plan json.RawMessage, settings ...string) {
-	t.Helper()
-	read, path := bm25ReadPlan(t, ctx, database, parameters, settings...)
-	requireBM25ReadThroughItsIndexes(t, name, newSearchPlanTree(t, read), parameters.kinds.candidateKinds(), path)
-	requireCountReadsTheGINIndex(t, name, newSearchPlanTree(t, countPlan(t, ctx, database, parameters, settings...)))
-	if requireSearchItemsReadByKeyOrWord(t, name, newSearchPlanTree(t, plan)) == 0 {
-		t.Errorf("%s reads search_items nowhere, so its totals test no fused hit:\n%s", name, explaintest.Outline(t, plan))
-	}
-}
-
-func requireCountReadsTheGINIndex(t testing.TB, name string, tree searchPlanTree) {
-	t.Helper()
-	gin := false
-	for _, read := range searchItemsReads(tree) {
-		switch {
-		case read.Index == searchItemsSearchIndex:
-			gin = true
-		case isStatusCommentItemRead(read):
-		default:
-			t.Errorf("%s's count reads search_items by a %s of %q under %q, want it read through %s:\n%s",
-				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
-		}
-	}
-	if !gin {
-		t.Errorf("%s's count never reads %s, so it does not exercise the ordinary count's index:\n%s", name, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
-	}
-}

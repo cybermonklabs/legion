@@ -219,6 +219,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	}
 	claimed := map[string][]string{}
 	seen := map[searchItemKey]bool{}
+	var applied []SearchItemKey
 	for queued.Next() {
 		var key searchItemKey
 		if err := queued.Scan(&key.kind, &key.id); err != nil {
@@ -234,6 +235,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		}
 		seen[key] = true
 		claimed[key.kind] = append(claimed[key.kind], key.id)
+		applied = append(applied, SearchItemKey{Kind: key.kind, ID: key.id})
 	}
 	queued.Close()
 	if err := queued.Err(); err != nil {
@@ -242,6 +244,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	if batch.Taken == 0 {
 		return batch, nil
 	}
+	readAt := time.Now()
 	var items []searchItem
 	for _, source := range searchItemSourcesOf(form) {
 		ids := claimed[source.kind]
@@ -270,5 +273,8 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 			return batch, fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
 		}
 	}
+	custom := pgxConnOf(tx).PgConn().CustomData()
+	pending, _ := custom[takenSearchItemsKey].([]takenSearchItems)
+	custom[takenSearchItemsKey] = append(pending, takenSearchItems{items: applied, readAt: readAt})
 	return batch, nil
 }

@@ -9,6 +9,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"artifact_versions_file_text":                          {},
 	"artifact_versions_issues_search":                      {},
 	"artifact_versions_question_revisions":                 {},
+	"artifact_versions_search_items_queue":                 {},
 	"artifact_versions_version_count":                      {},
 	"artifacts_question_revisions":                         {},
 	"artifacts_scope_marks":                                {},
@@ -120,6 +121,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"issue_folds_truncate":                                 {},
 	"issue_folds_write":                                    {},
 	"issue_resolved_recompute":                             {},
+	"issues_issue_list_times":                              {},
 	"issues_issue_resolved":                                {},
 	"issues_never_appended_truncate":                       {},
 	"issues_never_appended_write":                          {},
@@ -225,6 +227,12 @@ var writingSQLFunctions = map[string]struct{}{
 	"user_threads_comment":                                 {},
 	"user_threads_message":                                 {},
 	"user_threads_record":                                  {},
+	"workflow_step_group_changed":                          {},
+	"workflow_step_order_changed":                          {},
+	"workflow_sync_step":                                   {},
+	"workflow_sync_step_link":                              {},
+	"workflow_sync_step_node":                              {},
+	"workflow_truncate_step_order":                         {},
 }
 
 var lockingSQLFunctions = map[string]struct{}{

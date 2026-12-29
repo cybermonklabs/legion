@@ -28,7 +28,7 @@ import (
 )
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
-// c-lock-order. The storewriters analyzer holds the register that lists every call site of the node
+// c-lock-order. graphstoretest.StoreWriteCallSites is the register of the call sites of the node
 // and tuple store's writers, beside the test that drives each site's lock steps. Twenty-three of
 // them live here, and this test drives them all:
 //

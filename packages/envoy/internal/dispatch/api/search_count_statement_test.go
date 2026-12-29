@@ -11,11 +11,13 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func presentPageParams(parameters searchParameters, meaning bool) searchBM25Params {
@@ -80,7 +82,8 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 	if strings.Count(page, bound) != 1 {
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
-	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched)"
+	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched, " +
+		searchParam(p.count) + "::bigint as bound)"
 	return strings.Replace(page, bound, counted, 1)
 }
 
@@ -108,11 +111,16 @@ func newCountWorld(t *testing.T) *store.Store {
 	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
-	written, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
-		select 'OTHER-' || n, 'OTHER', n, 'Orrery bulk ' || n, 'todo', jsonb_build_object('kind', 'user', 'id', 'alice'),
-		       lpad(n::text, 20, '0'), now(), now()
-		  from generate_series(1001, 1000 + $1::int) n`, countCrowd)
+	var written pgconn.CommandTag
+	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		written, err = tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
+			select 'OTHER-' || n, 'OTHER', n, 'Orrery bulk ' || n, 'todo', jsonb_build_object('kind', 'user', 'id', 'alice'),
+			       lpad(n::text, 20, '0'), now(), now()
+			  from generate_series(1001, 1000 + $1::int) n`, countCrowd)
+		return err
+	})
 	if err != nil {
 		t.Fatalf("write OTHER's crowd: %v", err)
 	}
@@ -173,12 +181,9 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 					t.Fatalf("countBM25 counted in a statement of its own: %t, want %t", read.matched != nil, counts)
 				}
 				page := presentPageStatement(parameters, row.meaning)
-				got := readStatementAnswer(t, ctx, database, page,
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read, true), nil)
-				inside := read
-				inside.matched = nil
-				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning),
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), inside, true), nil)
+				arguments := searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read, true)
+				got := readStatementAnswer(t, ctx, database, page, arguments, nil)
+				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning), arguments, nil)
 				if want.total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}
@@ -204,7 +209,6 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 		read.matched = &wrong
 		page := presentPageStatement(parameters, false)
 		got := readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read, true), nil)
-		read.matched = nil
 		want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, false),
 			searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read, true), nil)
 		if slices.Equal(got.rows, want.rows) || got.total != want.total+1 {
@@ -389,7 +393,10 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 		{"related-item check", func() (pgx.Tx, error) { return served.beginMeaningScan(ctx) }, "repeatable read", "on"},
 		{"keyword search at a cut", func() (pgx.Tx, error) {
 			return served.beginKeywordRead(asof.WithCut(ctx, cut), atCut, searchStatementBound)
-		}, "read committed", "on"},
+		}, "repeatable read", "on"},
+		{"meaning search at a cut", func() (pgx.Tx, error) {
+			return served.beginMeaningRead(asof.WithCut(ctx, cut), atCut, searchStatementBound)
+		}, "repeatable read", "on"},
 		{"control: a transaction with no options", func() (pgx.Tx, error) { return database.Pool.Begin(ctx) }, "read committed", "off"},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
@@ -406,7 +413,7 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 			if isolation != scan.isolation || readOnly != scan.readOnly {
 				t.Errorf("transaction_isolation = %q and transaction_read_only = %q, want %q and %q", isolation, readOnly, scan.isolation, scan.readOnly)
 			}
-			if scan.readOnly != "on" || scan.isolation != "repeatable read" {
+			if scan.readOnly != "on" || strings.HasSuffix(scan.name, " at a cut") {
 				return
 			}
 			var refused *store.SnapshotError
