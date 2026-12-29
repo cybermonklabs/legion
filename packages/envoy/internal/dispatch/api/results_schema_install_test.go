@@ -26,7 +26,7 @@ func TestCheckViewsRetryTypedSelectionWithoutPublishingAnOvertakenAnswer(t *test
 				t.Fatalf("check fixture: %d %s", before.Code, before.Body.Bytes())
 			}
 			reads := 0
-			wrapped := &typedSchemaInstallDocs{API: served.deps.Docs, artifact: verification.ID}
+			wrapped := &typedSchemaInstallDocs{API: served.deps.Docs, artifact: verification.Artifact.ID}
 			served.deps.Docs = wrapped
 			wrapped.after = func() {
 				reads++
@@ -100,7 +100,7 @@ func TestCheckViewSchemaRetryReusesItsCIObservation(t *testing.T) {
 				}
 			}
 			typedReads := 0
-			documents := &typedSchemaInstallDocs{API: served.deps.Docs, artifact: verification.ID}
+			documents := &typedSchemaInstallDocs{API: served.deps.Docs, artifact: verification.Artifact.ID}
 			served.deps.Docs = documents
 			documents.after = func() {
 				typedReads++
