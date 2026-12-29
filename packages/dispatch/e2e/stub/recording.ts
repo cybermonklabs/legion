@@ -273,11 +273,17 @@ export function retargeted(text: string, origin: string): string {
 
 export const READS_ROUTE = "/api/v1/reference-reads";
 
+export interface ReplayedAnswer {
+  readonly body: string;
+  readonly headers: readonly HarHeader[];
+  readonly status: number;
+}
+
 export function readsBatchedAnotherWay(
   har: Har,
   method: string,
   url: string
-): { readonly body: string; readonly headers: HarHeader[]; readonly status: number } | undefined {
+): ReplayedAnswer | undefined {
   const asked = new URL(url);
   if (method !== "GET" || asked.pathname !== READS_ROUTE) return undefined;
   if ([...asked.searchParams.keys()].some((name) => name !== "read")) return undefined;
@@ -286,12 +292,7 @@ export function readsBatchedAnotherWay(
   if (reads.length > REFERENCE_TARGETS_MAX) return undefined;
   const answered = new Map<string, Set<string>>();
   let page: { readonly entry: HarEntry; readonly limit: unknown } | undefined;
-  for (const entry of har.log.entries) {
-    const address = new URL(entry.request.url);
-    if (entry.request.method !== "GET" || address.origin !== asked.origin) continue;
-    if (address.pathname !== READS_ROUTE) continue;
-    if ([...address.searchParams.keys()].some((name) => name !== "read")) continue;
-    const held = address.searchParams.getAll("read");
+  for (const { entry, held } of batchedReads(har, asked.origin)) {
     if (held.join("\n") === reads.join("\n")) return undefined;
     const answer = wholeReadsPage(entry, held);
     if (answer === undefined) continue;
@@ -311,11 +312,49 @@ export function readsBatchedAnotherWay(
       offset: 0,
       total: reads.length,
     }),
-    headers: page.entry.response.headers.filter(
-      ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
-    ),
+    headers: headersWithout(page.entry, ["content-encoding", "content-length"]),
     status: page.entry.response.status,
   };
+}
+
+export function readAloneFromItsBatch(
+  har: Har,
+  method: string,
+  url: string
+): ReplayedAnswer | undefined {
+  if (method !== "GET") return undefined;
+  const asked = new URL(url);
+  const read = `${asked.pathname}${asked.search}`;
+  const answers = new Map<string, HarEntry>();
+  for (const { entry, held } of batchedReads(har, asked.origin)) {
+    for (const member of wholeReadsPage(entry, held)?.items ?? []) {
+      if (member.read !== read) continue;
+      if (member.status !== 200) return undefined;
+      answers.set(JSON.stringify(member.body), entry);
+    }
+  }
+  const [answer, ...others] = answers;
+  if (answer === undefined || others.length > 0) return undefined;
+  const [body, entry] = answer;
+  return {
+    body,
+    headers: headersWithout(entry, ["content-encoding", "content-length", "link"]),
+    status: 200,
+  };
+}
+
+function* batchedReads(har: Har, origin: string): Generator<{ entry: HarEntry; held: string[] }> {
+  for (const entry of har.log.entries) {
+    const address = new URL(entry.request.url);
+    if (entry.request.method !== "GET" || address.origin !== origin) continue;
+    if (address.pathname !== READS_ROUTE) continue;
+    if ([...address.searchParams.keys()].some((name) => name !== "read")) continue;
+    yield { entry, held: address.searchParams.getAll("read") };
+  }
+}
+
+function headersWithout(entry: HarEntry, names: readonly string[]): HarHeader[] {
+  return entry.response.headers.filter(({ name }) => !names.includes(name.toLowerCase()));
 }
 
 function wholeReadsPage(
