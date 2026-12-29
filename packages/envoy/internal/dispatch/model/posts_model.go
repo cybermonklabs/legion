@@ -490,22 +490,26 @@ type MessageDelivery struct {
 
 // The values of CommentDelivery.WriteReceipt.
 const (
-	WriteReceiptPending = "pending"
-	WriteReceiptWritten = "written"
+	WriteReceiptPending     = "pending"
+	WriteReceiptUnconfirmed = "unconfirmed"
+	WriteReceiptWritten     = "written"
+	WriteReceiptNotWritten  = "not_written"
 )
 
 // WriteReceipts are the values comment_deliveries.write_receipt holds.
-var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten}
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptUnconfirmed, WriteReceiptWritten, WriteReceiptNotWritten}
 
 // WriteReceiptStepSQL is the one rule by which a write moves comment_deliveries.write_receipt:
 // the assignments of write_receipt, write_receipt_at and write_receipt_promised_at for an update
-// of that table that proposes the SQL value proposed, a text or null. A receipt only goes forward,
-// from null to pending to written, so a proposal at or below the stored step, null included,
-// leaves the columns as they are, and one above it stores it with the transaction's now(). Two
-// builds that write one attempt during a roll therefore never take a receipt back.
-// write_receipt_promised_at holds the time of the pending step alone, which the written step does
-// not overwrite, so a read of an earlier moment still answers pending for an attempt that stood
-// pending then. A receipt that was never promised leaves it null.
+// of that table that proposes the SQL value proposed, a text or null. A receipt only goes forward:
+// from null to pending, from pending to unconfirmed, and from either of those to written or
+// not_written, which nothing replaces. So unconfirmed is the one settled value a later receipt
+// replaces. A proposal at or below the stored step, null included, leaves the columns as they are,
+// and one above it stores it with the transaction's now(). Two builds that write one attempt
+// during a roll therefore never take a receipt back. write_receipt_promised_at holds the time of
+// the pending step alone, which no later step overwrites, so a read of an earlier moment still
+// answers pending for an attempt that stood pending then. A receipt that was never promised leaves
+// it null.
 func WriteReceiptStepSQL(proposed string) string {
 	advances := "(" + writeReceiptStep("("+proposed+")::text") + " > " + writeReceiptStep("write_receipt") + ")"
 	promises := "(" + advances + " and (" + proposed + ")::text = '" + WriteReceiptPending + "')"
@@ -515,7 +519,8 @@ func WriteReceiptStepSQL(proposed string) string {
 }
 
 func writeReceiptStep(value string) string {
-	return "(case " + value + " when '" + WriteReceiptPending + "' then 1 when '" + WriteReceiptWritten + "' then 2 else 0 end)"
+	return "(case " + value + " when '" + WriteReceiptPending + "' then 1 when '" + WriteReceiptUnconfirmed +
+		"' then 2 when '" + WriteReceiptWritten + "' then 3 when '" + WriteReceiptNotWritten + "' then 3 else 0 end)"
 }
 
 const connectedOnlyMark = "connected_only"
