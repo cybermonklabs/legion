@@ -285,3 +285,5 @@ func TestSignOutKeepsTheTokenOfAPersonWhoseAgentsStillAct(t *testing.T) {
 		t.Errorf("a sign-out under the sign-in pool's rule asked the broker about %q, want no ask", got)
 	}
 }
+
+var _ = h7RedControlRoutes
