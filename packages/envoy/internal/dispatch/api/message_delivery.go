@@ -235,7 +235,7 @@ func messageIntentNamesSession(ctx context.Context, q queryer, message model.Mes
 	err := q.QueryRow(ctx, `
 		select exists (
 			select 1 from delivery_intents
-			where post_kind = $1 and post_id = $2 and target = $3
+			where post_kind in ($1, 'comment') and post_id = $2 and target = $3
 			  and attempt = $4 and addressee = $5
 		)
 	`, kind, message.ID, target, attempt, session).Scan(&named)
@@ -515,7 +515,7 @@ func (s *server) recordPendingMessageDelivery(
 		         where i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')
 		           and i.post_id = message_deliveries.message_id and i.target = $2
 		           and i.attempt = message_deliveries.attempt and i.first_tried_at is null
-		       )
+		       ) and not `+model.LaterReleaseMessageAttemptSQL("message_deliveries")+`
 		from message_deliveries
 		where message_id = $1 and state = 'pending'
 		order by attempt
@@ -533,7 +533,7 @@ func (s *server) recordPendingMessageDelivery(
 			resolved.Target, resolved.attemptSessionID = "session:"+stranded.SessionID, stranded.SessionID
 		}
 		pending.resolved = resolved
-		if stranded.SessionID != "" && stranded.Delivery != resolved.Delivery {
+		if stranded.Delivery != resolved.Delivery {
 			stranded.MessageID, stranded.State = message.ID, "failed"
 			failure := replacedInAnotherModeText(untried)
 			stranded.Error = &failure
@@ -557,10 +557,10 @@ func (s *server) recordPendingMessageDelivery(
 		pending.attempt, pending.urgency = stranded.Attempt, strandedUrgency
 		if err := tx.QueryRow(ctx, `
 			update message_deliveries
-			set delivery = $3, session_id = coalesce(nullif(session_id, ''), $4), claimed_at = now()
+			set session_id = coalesce(nullif(session_id, ''), $3), claimed_at = now()
 			where message_id = $1 and attempt = $2
 			returning claimed_at, session_id
-		`, message.ID, pending.attempt, resolved.Delivery, resolved.attemptSessionID,
+		`, message.ID, pending.attempt, resolved.attemptSessionID,
 		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {
 			return err
 		}

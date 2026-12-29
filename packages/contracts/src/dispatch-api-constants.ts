@@ -453,7 +453,7 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on `POST` and `PATCH` routes
- * and v2-bound `PUT` and `DELETE` routes, unless declared with `NoRequestKey`. Each `/api/v1`
+ * and v2-bound `PUT` and `DELETE` routes, unless declared with `NoRequestKey`. Without a key each
  * `DELETE` of a subscriber stores an unsubscribe request of its own, so a caller that repeats one
  * uses `/api/v2` and a key. A repeat with the
  * same key and request, once the first has finished and subject to the read checks below, is
@@ -614,13 +614,13 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * stated; every other place that relies on it points here.
  *
  * Dispatch keys a targeted message's send by message and mode (`<message>:<mode>`) and a comment
- * mention's by comment, target and the mode the comment recorded on that mention
- * (`<comment>:<target>:<the mention's mode>`, whatever mode each attempt went in), the same for
- * every attempt, and the listener makes that key, scoped to the recipient
- * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
- * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
- * key, and only that: the listener mints a new
- * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * mention's by comment, target, the mode the comment recorded on that mention and, from the
+ * second attempt on, the attempt's number (`<comment>:<target>:<the mention's mode>[:<attempt>]`,
+ * whatever mode the attempt went in), and the listener makes that key, scoped to the recipient
+ * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a message in the mode of a
+ * send that already landed, and a resend of any one attempt, therefore repeat that frame's dedupe
+ * key, and only that: the listener mints a new `event_id` for every send. A Retry of a mention
+ * has a key of its own and reaches the session again. Two things recognise the repeat inside this window. The notification
  * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
  * listener's routes, whatever the key's form, and of every key that names its event
  * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
@@ -650,10 +650,9 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * one a session runs. The stream stores a re-send of an attempt the session answered with an
  * error no more than any other repeat, so a session the listener pushes to never receives it, and
  * its attempt reads as a duplicate. The dashboard therefore offers no same-mode Retry for such an
- * attempt and points at a mode change, which is a new key for a targeted message - a comment
- * mention's mode change repeats the mention's one key, so it delivers nothing once an attempt of
- * that mention reached the session; sending that Retry under a new key is
- * LEGION-431. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
+ * attempt and points at a mode change, which is a new key for a targeted message. A Retry of a
+ * comment's mention is an attempt with a key of its own in every mode, so it reaches the session
+ * again. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
  * past it, so a re-send of a key it was handed before that many later ones reaches the agent
  * again. The limit is two and a half times what the whole stream stored in
  * one window when it was set, so a host reaches it only once traffic grows past that or a
