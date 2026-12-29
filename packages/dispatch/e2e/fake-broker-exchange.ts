@@ -494,7 +494,7 @@ export async function podTrade(
       project_scope: "named",
       projects: [account.project],
       session,
-      valid_for: 8,
+      valid_for: 6,
       ...(daemon ? { scope: daemonTokenScope } : {}),
     }),
     tokenSeconds

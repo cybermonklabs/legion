@@ -285,7 +285,7 @@ async function tradeAnswer(request: Request): Promise<Response> {
     person: fakeBrokerOperator,
     project_scope: "named",
     session,
-    valid_for: 8,
+    valid_for: 6,
     ...(project === "" ? {} : { projects: [project], scope: "legion-status" }),
   });
   return Response.json({
