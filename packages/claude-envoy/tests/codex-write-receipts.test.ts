@@ -3,6 +3,8 @@ import { appendFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
+import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { followRollout } from "../src/codex/codex-history"
@@ -15,7 +17,7 @@ import {
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { codexTakes } from "../src/codex/codex-takes"
-import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { type CodexUserTurnOptions, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import type { UserTurnRouter } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { writeReceipts } from "../src/write-receipts"
@@ -85,6 +87,9 @@ function standInDispatch(promises: boolean, body = BODY): StandInDispatch {
         delivery: "steer",
         comment_id: id,
         attempt,
+        session_id: SESSION,
+        accepted_at: "2026-12-29T00:00:00.000Z",
+        accepted_as: "user_turn",
         ...(promises && input["writeReceipt"] === "required" ? { write_receipt: "pending" } : {}),
       }
     },
@@ -106,6 +111,7 @@ async function codexHost(
   directory: string,
   dispatch: StandInDispatch,
   deliver: "queue" | "hook" = "queue",
+  managedAcceptance?: CodexUserTurnOptions["managedAcceptance"],
 ) {
   const journal = join(directory, "rollout.jsonl")
   const inbox = codexInboxDirectory(directory, SESSION)
@@ -137,6 +143,7 @@ async function codexHost(
         else await putInbox(inbox, item)
       },
       dispatch: dispatch.dispatch,
+      ...(managedAcceptance === undefined ? {} : { managedAcceptance }),
       receipts,
       reply: async () => undefined,
       sessionId: () => SESSION,
@@ -444,6 +451,45 @@ test("a post's promise is kept at its accept, before its handoff runs", async ()
     expect(turn?.acceptedKind).toBe("plain")
     expect(host.delivered).toEqual([])
     expect(await promisedReceipts(directory)).toEqual([`${encodeURIComponent(`${POST}#1`)}.json`])
+  } finally {
+    host.stop()
+  }
+})
+
+test("a kept accept asks again for the receipt its first send asked for, and the post is receipted once", async () => {
+  const directory = scratch()
+  const write = await rollout(directory)
+  const dispatch = standInDispatch(true)
+  const kept = new Map<string, RetainedUserTurnRequest>()
+  const host = await codexHost(directory, dispatch, "queue", () => ({
+    request: async (delivery, create) => {
+      const key = handledAttemptKey(delivery.id, delivery.attempt)
+      const held = kept.get(key)
+      if (held !== undefined) return held
+      const made = create?.()
+      if (made !== undefined) kept.set(key, made)
+      return made
+    },
+    forget: async (delivery) => {
+      kept.delete(handledAttemptKey(delivery.id, delivery.attempt))
+    },
+    handoff: async () => undefined,
+  }))
+  try {
+    await host.route(postFrame())
+    await host.route(postFrame())
+    expect(dispatch.accepts).toEqual([
+      { resource: "comment", input: expect.objectContaining({ writeReceipt: "required" }) },
+      { resource: "comment", input: expect.objectContaining({ writeReceipt: "required" }) },
+    ])
+    expect(await promisedReceipts(directory)).toEqual([`${encodeURIComponent(`${POST}#1`)}.json`])
+    await write(queuedRow("post-row", BODY))
+    await host.read()
+    await until("the post's receipt", () => dispatch.receipts.length === 1)
+    await write(turnEndedRow("turn-1"))
+    await host.read()
+    await host.idle()
+    expect(dispatch.receipts).toEqual([RECEIPT])
   } finally {
     host.stop()
   }
