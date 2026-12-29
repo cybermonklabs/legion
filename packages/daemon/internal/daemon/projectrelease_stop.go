@@ -585,19 +585,6 @@ func (w *workflowRuntime) taskBootStarts(ctx context.Context, issue string) (map
 		return nil, err
 	}
 	snapshot.Tasks = slices.Clone(snapshot.Tasks)
-	for i, slot := range snapshot.Tasks {
-		// A task a release closed and left closed, which the boot opens again (resumeProjectTaskReleases),
-		// is read as Dispatch holds it after that open: ready to take unless its attempt has its report. One
-		// the boot left closed, its custody lost, stays as Dispatch shows it.
-		if slot.ClosedAt == nil || slot.Attempt == "" || slot.Cancelled || team == "" || slot.TeamRun != team ||
-			!w.closedByProjectRelease(issue, slot, slot.ReleaseID) || w.releaseStopped.closedForGood(slot.ReleaseID) {
-			continue
-		}
-		closed, found := taskAttemptOf(snapshot, slot.Attempt)
-		slot.ClosedAt, slot.Attempt, slot.TeamRun, slot.LaunchReady = nil, "", "", false
-		slot.Ready = found && closed.Report == nil
-		snapshot.Tasks[i] = slot
-	}
 	facts, slots, _ := taskGraphInputs(snapshot, local, team, w.clockNow())
 	starts := map[claim.Token]bool{}
 	for _, action := range taskgraph.Decide(facts) {
