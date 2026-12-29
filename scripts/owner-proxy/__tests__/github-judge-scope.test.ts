@@ -398,7 +398,7 @@ test("a Dispatch verdict in an older day waits for the newer day’s authority w
 test("a stop persists after a guarded Dispatch write holds the lock past the usual wait", async () => {
   const project = `GITHUBSTOP${randomUUID().slice(0, 8).toUpperCase()}`;
   const authorship = { session: "fixture", actor: "fixture", kind: "proxy" };
-  const start = newEntry({ ...authorship, type: "start" });
+  const start = newEntry({ ...authorship, type: "start", at: "2026-01-05T00:00:00.000Z" });
   const name = `owner-proxy-record-${start.at.slice(0, 10)}.md`;
   const documents = new DispatchDocuments();
   documents.put(project, name, "# Owner proxy record\n\n");
@@ -415,7 +415,8 @@ test("a stop persists after a guarded Dispatch write holds the lock past the usu
   await ledger.append(start);
   const reached = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const guarded = ledger.append(newEntry({ ...authorship, type: "wake" }), {
+  const wake = newEntry({ ...authorship, type: "wake", at: "2026-01-05T00:00:01.000Z" });
+  const guarded = ledger.append(wake, {
     ifRunning: true,
     validateSnapshot() {
       reached.resolve();
@@ -445,7 +446,8 @@ test("a stop persists after a guarded Dispatch write holds the lock past the usu
   const stopping = stopLifecycle(
     {
       read: () => sibling.readDays(),
-      append: (fields) => sibling.append(newEntry({ ...authorship, ...fields })),
+      append: (fields) =>
+        sibling.append(newEntry({ ...authorship, ...fields, at: "2026-01-05T00:00:02.000Z" })),
     },
     "Owner requested stop"
   );
