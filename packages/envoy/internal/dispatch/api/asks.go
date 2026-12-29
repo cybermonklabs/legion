@@ -153,6 +153,7 @@ type createAskInput struct {
 	Anchor   *model.AnchorInput `json:"anchor"`
 	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
 	Under    *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included."`
+	After    *string            `json:"after" description:"With under, the dispatch:// address of the node right above the ask's place among the nodes that stand right under under, or under's own address for the first place. The ask stays at that place whatever is written later. Without after, the ask stands after every node under under made before it."`
 	Actor    *model.Actor       `json:"actor"`
 }
 
@@ -298,6 +299,11 @@ func (s *server) openAsk(
 		return openedAsk{}, nil, nil, false
 	}
 	rowID := ask.ID
+	ranked, err := afterRank(r.Context(), tx, reader, actor, deref(owner.IssueKey), deref(input.Under), input.After, graphstore.KindAsk, rowID, ask.CreatedAt)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return openedAsk{}, nil, nil, false
+	}
 	var waitingOnPerson string
 	if readBack == nil {
 		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, askedOf)
@@ -352,7 +358,7 @@ func (s *server) openAsk(
 	}
 	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
 	nodes[0] = graphstore.Created(nodes[0])
-	askNode := graphstore.PlanUncaused(nodes, append(facts, place.tuples(graphstore.KindAsk, rowID, actor, ask.CreatedAt)...))
+	askNode := graphstore.PlanUncaused(nodes, append(append(facts, place.tuples(graphstore.KindAsk, rowID, actor, ask.CreatedAt)...), ranked...))
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, askNode)
 		return nil
