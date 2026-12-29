@@ -4747,3 +4747,193 @@ describe("broker credential loopback in startTask", () => {
     expect(savedFiles.length).toBe(1);
   });
 });
+
+describe("resend resolves credential from saved report session, not env", () => {
+  test("resend uses saved report session for credential resolution, ignoring env session", async () => {
+    const dir = tempDir();
+    const savedSession = "saved-report-session-abc";
+    const envSession = "env-session-different-xyz";
+    const key = newIdempotencyKey();
+    const fields = {
+      key,
+      kind: "report" as const,
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE" }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: savedSession,
+      saved_at: new Date().toISOString(),
+    };
+    saveRequest(dir, fields);
+
+    let receivedAuth = "";
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async (_input, init) => {
+      receivedAuth = (init?.headers as Record<string, string>)?.Authorization ?? "";
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const code = await runResendCommand(
+      [join(dir, `${key}.json`)],
+      {
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+        DISPATCH_SESSION_ID: envSession,
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(receivedAuth).not.toBe("");
+  });
+
+  test("resend without session in saved report refuses with session required", async () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    const saved = {
+      v: 1,
+      key,
+      kind: "report",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE" }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: "",
+      saved_at: new Date().toISOString(),
+    };
+    writeFileSync(join(dir, `${key}.json`), `${JSON.stringify(saved)}\n`);
+
+    let fetchCalled = false;
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runResendCommand(
+      [join(dir, `${key}.json`)],
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(fetchCalled).toBe(false);
+    expect(stderr.join("")).toContain("session");
+  });
+});
+
+describe("declare-wait 404/409 exits REFUSED", () => {
+  test("declare-wait answered with 404 exits REFUSED", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "declare-wait") {
+        return { id: "", state: "answered", status: 404, body: '{"code":"NOT_FOUND"}' };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const { io, stdout } = collectIo();
+    const code = await runDeclareWaitCommand(
+      [
+        "--body",
+        JSON.stringify({ waiting_on: "approval", wake_at: "2026-12-29T12:00:00Z", own_job: false }),
+      ],
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stdout.join("")).toContain("404");
+  });
+
+  test("declare-wait answered with 409 exits REFUSED", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "declare-wait") {
+        return { id: "", state: "answered", status: 409, body: '{"code":"CONFLICT"}' };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const { io, stdout } = collectIo();
+    const code = await runDeclareWaitCommand(
+      [
+        "--body",
+        JSON.stringify({ waiting_on: "review", wake_at: "2026-12-29T14:00:00Z", own_job: false }),
+      ],
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stdout.join("")).toContain("409");
+  });
+
+  test("declare-wait answered with 200 still exits OK", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "declare-wait") {
+        return { id: "", state: "answered", status: 200, body: '{"ok":true}' };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const { io } = collectIo();
+    const code = await runDeclareWaitCommand(
+      [
+        "--body",
+        JSON.stringify({ waiting_on: "CI", wake_at: "2026-12-29T16:00:00Z", own_job: true }),
+      ],
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+      io
+    );
+
+    expect(code).toBe(0);
+  });
+
+  test("declare-wait saved state still exits OK", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io } = collectIo();
+    const code = await runDeclareWaitCommand(
+      [
+        "--body",
+        JSON.stringify({ waiting_on: "deploy", wake_at: "2026-12-29T18:00:00Z", own_job: false }),
+      ],
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+      io
+    );
+
+    expect(code).toBe(0);
+  });
+});
+
+describe("command rename: report replaces first-send", () => {
+  test("report command is recognized in COMMANDS_OUTSIDE_THE_SPECS", () => {
+    const { COMMANDS_OUTSIDE_THE_SPECS } = require("../dispatch-command");
+    const names = (COMMANDS_OUTSIDE_THE_SPECS as { name: string }[]).map((c) => c.name);
+    expect(names).toContain("report");
+  });
+
+  test("report help text says dispatch report", () => {
+    const { COMMANDS_OUTSIDE_THE_SPECS } = require("../dispatch-command");
+    const reportCmd = (COMMANDS_OUTSIDE_THE_SPECS as { name: string; help: () => string }[]).find(
+      (c) => c.name === "report"
+    );
+    expect(reportCmd).toBeDefined();
+    expect(reportCmd!.help()).toContain("dispatch report");
+  });
+
+  test("first-send is no longer a recognized command", () => {
+    const { COMMANDS_OUTSIDE_THE_SPECS } = require("../dispatch-command");
+    const names = (COMMANDS_OUTSIDE_THE_SPECS as { name: string }[]).map((c) => c.name);
+    expect(names).not.toContain("first-send");
+  });
+});
