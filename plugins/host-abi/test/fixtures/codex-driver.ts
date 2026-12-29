@@ -250,4 +250,7 @@ try {
   if (proc.exitCode !== null && proc.exitCode !== 0) {
     process.exit(proc.exitCode);
   }
+  if (proc.exitCode === null && proc.signalCode !== "SIGTERM") {
+    process.exit(1);
+  }
 }

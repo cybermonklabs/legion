@@ -217,8 +217,12 @@ describe("missing fixture is fatal", () => {
 });
 
 describe("real Claude Code host-spawned plugins (two sessions)", () => {
-  let mockApiProc: Subprocess;
+  let mockApiProc: Subprocess | undefined;
+  let claudeProc: Subprocess | undefined;
   let claudeHome: string;
+  let claudeStdoutDrain: Promise<string> | undefined;
+  let claudeStderrDrain: Promise<string> | undefined;
+  let claudeHostPid: number | undefined;
 
   beforeAll(async () => {
     const deadline = Date.now() + 4500;
@@ -249,7 +253,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       "dispatch-result.json"
     );
 
-    const claudeProc = Bun.spawn(
+    claudeProc = Bun.spawn(
       [
         CLAUDE_BIN,
         "--print",
@@ -275,21 +279,48 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       }
     );
 
+    claudeStdoutDrain = new Response(claudeProc.stdout as ReadableStream).text();
+    claudeStderrDrain = new Response(claudeProc.stderr as ReadableStream).text();
+    claudeProc.stdin.end();
+
     const ac = new AbortController();
     claudeProc.exited.then(() => ac.abort());
 
     const missing = await waitForFiles([envoyDataFile, dispatchDataFile], deadline, ac.signal);
     if (missing.length > 0) {
-      await claudeProc.exited;
+      claudeProc.kill();
+      await Promise.all([claudeProc.exited, claudeStdoutDrain, claudeStderrDrain]);
       throw new Error(`plugin data files not written: ${missing.join(", ")}`);
     }
 
-    await claudeProc.exited;
+    const envoyInfo = readPluginData<EnvoyInfo>("host-abi-test-envoy", "envoy-info.json");
+    if (envoyInfo) {
+      claudeHostPid = envoyInfo.ppid;
+    }
+
+    const [exitCode] = await Promise.all([claudeProc.exited, claudeStdoutDrain, claudeStderrDrain]);
+    if (exitCode !== 0) {
+      const signal = claudeProc.signalCode;
+      throw new Error(
+        `claude --print exited ${signal ? `with signal ${signal}` : `code ${exitCode}`}`
+      );
+    }
   });
 
   afterAll(async () => {
-    mockApiProc.kill();
-    await mockApiProc.exited;
+    if (claudeProc) {
+      try {
+        claudeProc.kill();
+      } catch {}
+      await Promise.all([claudeProc.exited, claudeStdoutDrain, claudeStderrDrain]);
+    }
+    if (claudeHostPid && claudeHostPid > 0) {
+      expect(processExists(claudeHostPid)).toBe(false);
+    }
+    if (mockApiProc) {
+      mockApiProc.kill();
+      await mockApiProc.exited;
+    }
   });
 
   function readPluginData<T>(pluginName: string, fileName: string): T | undefined {

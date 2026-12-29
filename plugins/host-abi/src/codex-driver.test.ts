@@ -26,6 +26,7 @@ function writeFake(
     exitCode?: number;
     stderrBytes?: number;
     defaultSignal?: boolean;
+    selfKill?: string;
   }
 ): string {
   const binPath = join(dir, "fake-codex");
@@ -37,6 +38,7 @@ function writeFake(
   const exitCode = behavior.exitCode ?? 0;
   const stderrBytes = behavior.stderrBytes ?? 0;
   const defaultSignal = behavior.defaultSignal ?? false;
+  const selfKill = behavior.selfKill ?? "";
 
   const script = `#!/usr/bin/env bun
 import { writeFileSync, mkdirSync } from "node:fs";
@@ -48,6 +50,7 @@ const filesToWrite = ${JSON.stringify(filesToWrite)};
 const spawnChild = ${spawnChild};
 const stderrBytes = ${JSON.stringify(stderrBytes)};
 const exitCode = ${JSON.stringify(exitCode)};
+const selfKill = ${JSON.stringify(selfKill)};
 
 if (stderrBytes > 0) {
   const chunk = "x".repeat(Math.min(stderrBytes, 8192));
@@ -109,8 +112,12 @@ process.stdin.on("data", (chunk) => {
               writeFiles();
             }
           }
-          if (exitCode !== 0 && responded >= Object.keys(responses).length) {
-            process.exit(exitCode);
+          if (responded >= Object.keys(responses).length) {
+            if (selfKill) {
+              process.kill(process.pid, selfKill);
+            } else if (exitCode !== 0) {
+              process.exit(exitCode);
+            }
           }
         }
       } catch {}
@@ -610,5 +617,27 @@ describe("codex-driver", () => {
     expect(run.result.error).toBeUndefined();
     expect(run.result.codexPid).toBeGreaterThan(0);
     expect(run.exitCode).toBe(0);
+  });
+
+  test("unexpected signal death is not hidden by exitCode null", async () => {
+    const workDir = makeTempDir("driver-sigkill-");
+    const codexHome = makeTempDir("driver-home-");
+
+    const fakeBin = writeFake(workDir, {
+      responses: {
+        "1": { jsonrpc: "2.0", id: 1, result: {} },
+        "2": { jsonrpc: "2.0", id: 2, result: { thread: { id: "t-1", path: "/tmp/t" } } },
+      },
+      selfKill: "SIGKILL",
+    });
+
+    const run = await runDriverFull({
+      CODEX_BIN: fakeBin,
+      CODEX_HOME: codexHome,
+      CODEX_DRIVER_TIMEOUT_MS: "2000",
+    });
+
+    expect(run.result.error).toBeUndefined();
+    expect(run.exitCode).not.toBe(0);
   });
 });
