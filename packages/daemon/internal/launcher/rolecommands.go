@@ -326,12 +326,13 @@ func awaitLeader(pid int) {
 
 // holdRoleCommand holds the generation this command of the role belongs to, so that nothing says
 // the generation is over while the command runs. It refuses a command of a generation whose
-// commands have ended: that generation waits for no command any longer.
+// commands have ended, and every command once the container's own stop has ended them all: such a
+// generation waits for no command any longer.
 func (m *manager) holdRoleCommand(generation uint64, cancel context.CancelFunc) (*roleCommandHold, error) {
 	hold := &roleCommandHold{generation: generation, cancel: cancel, done: make(chan struct{})}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.commandsEnded[generation] {
+	if m.commandsEnded[0] || m.commandsEnded[generation] {
 		return nil, fmt.Errorf("%w: generation %d of role %s", errCommandsEnded, generation, m.role)
 	}
 	if m.roleCommands == nil {

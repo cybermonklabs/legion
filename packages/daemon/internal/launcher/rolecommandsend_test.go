@@ -230,6 +230,11 @@ func TestNoCommandStartsForAGenerationWhoseCommandsHaveEnded(t *testing.T) {
 	if err := m.Run(ctx, roleCommand{Argv: []string{"/bin/true"}, Generation: 8}); err != nil {
 		t.Errorf("a command of generation 8 returned %v, want it to run", err)
 	}
+	// The container's own stop ends the commands of every generation, and none starts after it.
+	m.endRoleCommands(0)
+	if err := m.Run(ctx, roleCommand{Argv: []string{"/bin/true"}, Generation: 8}); !errors.Is(err, errCommandsEnded) {
+		t.Errorf("a command of generation 8 after the container's stop returned %v, want %v", err, errCommandsEnded)
+	}
 }
 
 // TestTheEndOfAGenerationWaitsForTheCommandsThatRanBesideIt covers F11. Nothing may say that a
