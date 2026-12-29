@@ -42,8 +42,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 		require.Nil(t, refused)
 		return deniedPublishes(user)
 	}
-	require.NotEmpty(t, config.NATSServiceKinds())
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		phases := []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased}
 		if kind == config.NATSOperator {
 			phases = append(phases, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld)
