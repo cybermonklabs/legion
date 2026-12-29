@@ -1,5 +1,12 @@
 import { Button, Checkbox, Field, Input, Textarea } from "@legion/design/ui";
-import type { KeyboardEvent, ReactNode, Ref } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   badgeLow,
@@ -264,7 +271,9 @@ function ParentValue({ part, short }: { readonly part: Part; readonly short: boo
       <>
         <IssueKey issue={part.key} />
         {part.title === undefined ? null : (
-          <span className={short ? "sr-only" : "truncate"}>{part.title}</span>
+          <span className={short ? "sr-only" : "sr-only md:not-sr-only md:truncate"}>
+            {part.title}
+          </span>
         )}
       </>
     );
@@ -293,37 +302,42 @@ function NewIssueFields({
   if (fields === undefined) return null;
   const [parent] = fields.parent;
   return (
-    <div className="flex min-w-0 flex-wrap items-end gap-x-2 gap-y-1" data-plan-fields="">
-      <div className="flex max-w-full flex-1 flex-col">
+    <div
+      className="flex min-w-0 flex-wrap items-end gap-x-2 gap-y-2 md:gap-y-1"
+      data-plan-fields=""
+    >
+      <div className="flex basis-full flex-col md:max-w-full md:flex-1 md:basis-auto">
         <Field label="Title">
           <Input onChange={(event) => model.edit(row, event.target.value)} value={fields.title} />
         </Field>
         <span
           aria-hidden="true"
           // biome-ignore lint/plugin: the hidden measure takes the 16 px font the page gives every input below 80rem, so the title box stays as wide as its words.
-          className="invisible h-0 min-w-56 overflow-hidden whitespace-pre border px-4 text-sm max-xl:text-base"
+          className="invisible h-0 min-w-56 overflow-hidden whitespace-pre border-x px-4 text-sm max-xl:text-base"
           data-plan-title-width=""
         >
           {fields.title}
         </span>
       </div>
-      <div className="shrink-0">
-        <ReadField label="Project">{fields.project}</ReadField>
-      </div>
-      {parent === undefined ? null : (
-        <div className="min-w-0 max-w-full md:max-w-60">
-          <ReadField label="Parent">
-            <ParentValue part={parent} short={fieldsCrowded(fields.title, parent, view.chips)} />
-          </ReadField>
+      <div className="flex min-w-0 max-w-full flex-wrap items-end gap-2" data-plan-field-line="">
+        <div className="shrink-0">
+          <ReadField label="Project">{fields.project}</ReadField>
         </div>
-      )}
-      {view.chips.length === 0 ? null : (
-        <span className="inline-flex h-9 flex-wrap items-center gap-1 md:h-7">
-          {view.chips.map((change) => (
-            <Chip change={change} key={change.field} />
-          ))}
-        </span>
-      )}
+        {parent === undefined ? null : (
+          <div className="min-w-0 max-w-full md:max-w-60">
+            <ReadField label="Parent">
+              <ParentValue part={parent} short={fieldsCrowded(fields.title, parent, view.chips)} />
+            </ReadField>
+          </div>
+        )}
+        {view.chips.length === 0 ? null : (
+          <span className="inline-flex h-9 flex-wrap items-center gap-1 md:h-7">
+            {view.chips.map((change) => (
+              <Chip change={change} key={change.field} />
+            ))}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
@@ -882,6 +896,46 @@ function Steps({ model }: { readonly model: RunModel }): ReactNode {
   );
 }
 
+function RequestHeading({ words }: { readonly words: string }): ReactNode {
+  const [whole, setWhole] = useState(false);
+  const [cut, setCut] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    const node = heading.current;
+    if (node === null || words === "") return;
+    const measure = () => setCut(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(node);
+    return () => watch.disconnect();
+  }, [words]);
+  return (
+    <div className="relative shrink-0">
+      <h2
+        className={`whitespace-pre-line break-words text-sm ${whole ? "" : "line-clamp-4"} ${textPrimaryOnSurface}`}
+        ref={heading}
+      >
+        {words}
+      </h2>
+      {cut || whole ? (
+        // biome-ignore lint/plugin/native-control: a tap anywhere on the request's words opens or closes it; the button lies over the words and draws nothing.
+        <button
+          aria-expanded={whole}
+          className="absolute inset-0 cursor-pointer"
+          data-plan-request=""
+          onClick={() => setWhole(!whole)}
+          type="button"
+        >
+          <span className="sr-only">
+            {whole ? "Show less of the request" : "Show the whole request"}
+          </span>
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function RunView({
   model,
   viewRef,
@@ -896,12 +950,7 @@ export function RunView({
       data-testid="plan-run"
       ref={viewRef}
     >
-      <h2
-        className={`line-clamp-4 shrink-0 whitespace-pre-line break-words text-sm ${textPrimaryOnSurface}`}
-        title={model.words}
-      >
-        {model.words}
-      </h2>
+      <RequestHeading words={model.words} />
       <Steps model={model} />
       {plan === undefined ||
       phase === "working" ||
