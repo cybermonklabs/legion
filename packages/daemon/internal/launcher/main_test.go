@@ -35,7 +35,87 @@ var guardKeep []string
 
 var runWithSandboxScratch func() error
 
+// CONTROL (INFRA-9347 scratch for #15298, not for merge): this shard runs one case alone,
+// pinned to one processor beside busy loops pinned to the same one, and reports each run.
+const scratchControlEnv = "LEGION_SCRATCH_DRAIN_CONTROL"
+
+var scratchControlBurners = []int{5, 9, 17, 33}
+
+func scratchDrainControl(index int) int {
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Println("CONTROL:", err)
+		return 1
+	}
+	burners := scratchControlBurners[index%len(scratchControlBurners)]
+	if fixed := os.Getenv("LEGION_SCRATCH_DRAIN_BURNERS"); fixed != "" {
+		burners, _ = strconv.Atoi(fixed)
+	}
+	cpu := strconv.Itoa(index % 4)
+	var busy []*exec.Cmd
+	for range burners {
+		b := exec.Command("taskset", "-c", cpu, "sh", "-c", "while :; do :; done")
+		if err := b.Start(); err != nil {
+			fmt.Println("CONTROL: start a busy loop:", err)
+			return 1
+		}
+		busy = append(busy, b)
+	}
+	began := time.Now()
+	run := exec.Command("taskset", "-c", cpu, self, "-test.run=^TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest$", "-test.v", "-test.timeout=250s")
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != "TEST_TOTAL_SHARDS" && name != "TEST_SHARD_INDEX" && name != "TEST_SHARD_STATUS_FILE" {
+			env = append(env, kv)
+		}
+	}
+	run.Env = append(env, scratchControlEnv+"=1")
+	out, err := run.CombinedOutput()
+	took := time.Since(began).Round(time.Millisecond)
+	for _, b := range busy {
+		_ = b.Process.Kill()
+		_ = b.Wait()
+	}
+	verdict := "NONE"
+	switch text := string(out); {
+	case strings.Contains(text, "--- FAIL: TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest"):
+		verdict = "FAIL"
+	case strings.Contains(text, "--- SKIP: TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest"):
+		verdict = "SKIP"
+	case strings.Contains(text, "--- PASS: TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest"):
+		verdict = "PASS"
+	case strings.Contains(text, "panic: test timed out"):
+		verdict = "TIMEOUT"
+	}
+	fmt.Printf("CONTROL shard index %d, cpu %s, busy loops %d: %s in %s (exit %v)\n", index, cpu, burners, verdict, took, err)
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "drain_running_held_test.go") || strings.Contains(line, "--- ") || strings.Contains(line, "panic") {
+			fmt.Println("CONTROL |", line)
+		}
+	}
+	fmt.Println("CONTROL output follows")
+	fmt.Println(string(out))
+	return 0
+}
+
 func TestMain(m *testing.M) {
+	if os.Getenv(scratchControlEnv) == "" && !listsOnly() {
+		helper := false
+		for _, name := range helperChildVariables {
+			helper = helper || os.Getenv(name) != ""
+		}
+		for name := range mainHelpers {
+			helper = helper || os.Getenv(name) != ""
+		}
+		if !helper && !startedAsThePeerShim() {
+			index, _ := strconv.Atoi(os.Getenv("TEST_SHARD_INDEX"))
+			if status := os.Getenv("TEST_SHARD_STATUS_FILE"); status != "" {
+				_ = os.WriteFile(status, nil, 0o644)
+			}
+			os.Exit(scratchDrainControl(index))
+		}
+	}
 	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
