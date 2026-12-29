@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
@@ -21,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import copy_coverage
 import copy_run_job as job
 from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
 from copy_run import Refused, encode_run_plan, environment_parts, load_spec
@@ -222,6 +224,7 @@ import socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import sys
+import time
 from urllib.parse import urlsplit
 
 name = os.environ["STUB_NAME"]
@@ -281,6 +284,8 @@ def stop(*_):
 signal.signal(signal.SIGTERM, stop)
 note("boot")
 if os.environ.get("STUB_NO_COUNTS_LOG") != "1":
+    while "STUB_COUNTS_RELEASE" in os.environ and not Path(os.environ["STUB_COUNTS_RELEASE"]).exists():
+        time.sleep(0.01)
     print("coverage counts recounted", flush=True)
 server = HTTPServer(("127.0.0.1", 0), Handler, bind_and_activate=False)
 server.socket.close()
@@ -314,6 +319,18 @@ class JobFixture(unittest.TestCase):
         self.server = self.tool / "envoy-dispatch"
         self.server.write_text(f"#!{sys.executable}\n" + STUB_SERVER, encoding="utf-8")
         self.server.chmod(0o700)
+        boot = job.CopyJob.boot
+
+        def boot_until_counted(run, build, directory, tree, binary, log):
+            url = boot(run, build, directory, tree, binary, log)
+            if binary == self.server and build["rows"].get("STUB_NO_COUNTS_LOG") != "1":
+                counts = Path(f"/proc/self/fd/{log.fileno()}") if run.public else log
+                end = time.monotonic() + 10
+                while run.server.poll() is None and not copy_coverage.counts_ended(counts) and time.monotonic() < end:
+                    time.sleep(0.01)
+            return url
+
+        self.enterContext(patch.object(job.CopyJob, "boot", boot_until_counted))
 
     def write_migrations(self, tree, versions):
         migrations = tree / "packages/envoy/internal/dispatch/store/migrations"
@@ -1105,6 +1122,55 @@ runpy.run_path({str(HERE / "score_set.py")!r}, run_name="__main__")
             finally:
                 release.touch()
 
+    def test_the_worker_stderr_poll_waits_a_tenth_while_the_worker_runs_and_drains_at_zero(self):
+        run = self.job()
+        release = self.scratch / "release-poll"
+        script = (
+            "import json, os, sys, time\n"
+            "print(json.dumps({'search_failure': [1, 'q1', 403]}), file=sys.stderr, flush=True)\n"
+            "for _ in range(500):\n"
+            "    if os.path.exists(sys.argv[1]):\n"
+            "        break\n"
+            "    time.sleep(0.02)\n"
+        )
+        polls = []
+
+        def poll_until_the_worker_stops(readers, writers, errors, timeout):
+            polls.append(timeout)
+            if timeout:
+                release.touch()
+                return [], [], []
+            return select.select(readers, writers, errors, timeout)
+
+        with patch.object(job, "select", SimpleNamespace(select=poll_until_the_worker_stops)):
+            status = run.command([sys.executable, "-c", script, str(release)], blind_stderr=True)
+        self.assertEqual(status, (0, ""))
+        self.assertEqual(polls[0], 0.1)
+        self.assertEqual(polls[-1], 0)
+        self.assertEqual(set(polls), {0.1, 0})
+        detail = run._search_diagnostic
+        self.assertEqual((detail.row, detail.query_id, detail.http_status), (1, "q1", 403))
+
+    def test_the_worker_wait_polls_the_process_at_a_tenth_of_a_second(self):
+        run = self.job()
+        popen, waits = job.subprocess.Popen, []
+
+        def record_waits(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            wait = process.wait
+
+            def waited(timeout=None):
+                waits.append(timeout)
+                return wait(timeout=timeout)
+
+            process.wait = waited
+            return process
+
+        with patch.object(job.subprocess, "Popen", record_waits):
+            status = run.command([sys.executable, "-c", "raise SystemExit(0)"])
+        self.assertEqual(status, (0, ""))
+        self.assertEqual(set(waits), {0.1})
+
     def test_frames_generic_failure_without_unrecognized_stderr(self):
         refusal = b"query q1: last try HTTPError 401"
         for stderr in (refusal + b" for https://example.invalid/?q=secret words\n",
@@ -1590,6 +1656,35 @@ class SeedGuardAndCoverageLoopTest(JobFixture):
         self.assertEqual(sum(fake_clock.sleeps), 10)
         events = self.events.read_text().splitlines() if self.events.exists() else []
         self.assertNotIn("current:coverage", events)
+
+    def test_the_fixture_boot_waits_for_a_late_counts_line_before_the_coverage_wait(self):
+        run = self.job()
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+        run.binaries[self.commit, "dispatch"] = self.server
+        release, sleeps, reads = self.scratch / "release-counts", [], []
+        counts_ended = copy_coverage.counts_ended
+
+        def read_then_release(log):
+            reads.append(counts_ended(log))
+            release.touch()
+            return reads[-1]
+
+        def record_sleep(seconds):
+            sleeps.append(seconds)
+            time.sleep(seconds)
+
+        clock = SimpleNamespace(monotonic=time.monotonic, sleep=record_sleep)
+        build = self.build("late")
+        build["rows"]["STUB_COUNTS_RELEASE"] = str(release)
+        ledger = "\n".join(str(v) for v in self.ALL_CREATORS)
+        with (patch.object(job, "RunClock", return_value=clock),
+              patch.object(copy_coverage, "counts_ended", read_then_release),
+              patch.object(run, "psql", side_effect=lambda sql, **_: ledger if "schema_migrations" in sql else "")):
+            run.serve(1, build, None)
+        self.assertFalse(reads[0])
+        self.assertFalse(sleeps)
+        self.assertEqual(self.events.read_text().splitlines(),
+                         ["late:boot", "late:coverage", "late:healthz", "late:coverage", "late:stop"])
 
     def test_build_migration_versions_fails_closed_when_migrations_are_absent(self):
         empty = self.scratch / "empty-tree"

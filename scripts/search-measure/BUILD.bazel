@@ -18,6 +18,7 @@ _UNITTEST_INPUTS = glob(
 test_suite(
     name = "unittest_test",
     tests = [
+        ":unittest_copy_job_test",
         ":unittest_copy_test",
         ":unittest_judge_test",
         ":unittest_measure_test",
@@ -30,6 +31,14 @@ harness_test(
     size = "small",
     src = "unittest.test.sh",
     args = ["copy"],
+    data = _UNITTEST_INPUTS,
+)
+
+harness_test(
+    name = "unittest_copy_job_test",
+    size = "small",
+    src = "unittest.test.sh",
+    args = ["copy_job"],
     data = _UNITTEST_INPUTS,
 )
 

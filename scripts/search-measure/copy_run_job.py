@@ -968,7 +968,7 @@ class CopyJob:
             while True:
                 self.check()
                 stopped = process.poll() is not None
-                ready, _, _ = select.select([stream], [], [], 0 if stopped else 1)
+                ready, _, _ = select.select([stream], [], [], 0 if stopped else 0.1)
                 if not ready:
                     if stopped:
                         break
@@ -1010,7 +1010,7 @@ class CopyJob:
                 while True:
                     self.check()
                     try:
-                        status = process.wait(timeout=1)
+                        status = process.wait(timeout=0.1)
                         break
                     except subprocess.TimeoutExpired:
                         pass
