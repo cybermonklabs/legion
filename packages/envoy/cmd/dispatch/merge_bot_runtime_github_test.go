@@ -131,6 +131,10 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
 			return 0, "", nil
 		}
+		identity := fmt.Sprintf(`{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":%q}}}`+"\n", run.SHA)
+		if h.scenario.Failure != "missing-base" {
+			identity += fmt.Sprintf(`{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"repo_env","optionValue":"LEGION_BASE_SHA=%s"}]}}]}}`+"\n", h.base)
+		}
 		var completion string
 		var testEvents string
 		switch h.scenario.Failure {
@@ -149,10 +153,10 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		}
 		if completion != "" {
 			evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
-{"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
+%[4]s{"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
 {"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
 %[3]s{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
-`, runtimeBEPFailedLabel, completion, testEvents)
+`, runtimeBEPFailedLabel, completion, testEvents, identity)
 			return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
 		}
 		label := runtimeBEPFailedLabel
@@ -164,9 +168,9 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 			execution = fmt.Sprintf("{\"id\":{\"testResult\":{\"label\":%q}},\"testResult\":{\"status\":\"FAILED\",\"executionInfo\":{\"exitCode\":137}}}\n", label)
 		}
 		evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
-%s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
+%s%s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
-`, execution, label)
+`, identity, execution, label)
 		return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
 	}
 	if run.Push == 1 && h.scenario.Failure != "" && h.scenario.Failure != "missing" {

@@ -32,6 +32,7 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 		{"multiple_members_without_counts", "one", "", runtimeBEPFailedLabel, "unknown", 3, mergebot.StagingSplits},
 		{"missing_artifact", "missing", "", "", "unknown", 3, mergebot.StagingSplits},
 		{"singleton_with_label", "one", unchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_without_base", "missing-base", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_test_killed", "test-killed", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_test_oom_count_rose", "one", rise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_test_without_oom_counts", "one", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
