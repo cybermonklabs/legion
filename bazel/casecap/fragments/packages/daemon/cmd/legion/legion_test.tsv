@@ -387,7 +387,6 @@
 ["TestPrePushResolvesTheSourceAfterEveryCheck"]	300
 ["TestPrivateNamesRecorderKeepsUnrecognizedStdin"]	300
 ["TestProbeImageHoldsThePluginToTheContractItIsAskedFor"]	300
-["TestProbeImageJudgesEachStepByTheDeadlineAsItReturns"]	300
 ["TestProbeImageJudgesTheOmpMarksReadsByTheDeadline"]	300
 ["TestProbeImageMarksTheOKLineWithTheModelFallbackItRead"]	300
 ["TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags"]	300

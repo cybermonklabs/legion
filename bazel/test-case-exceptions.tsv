@@ -470,7 +470,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestPrePushResolvesTheSourceAfterEveryCheck"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestPrePushResolvesTheSourceAfterEveryCheck"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestPrivateNamesRecorderKeepsUnrecognizedStdin"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestPrivateNamesRecorderKeepsUnrecognizedStdin"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageHoldsThePluginToTheContractItIsAskedFor"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestProbeImageHoldsThePluginToTheContractItIsAskedFor"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestProbeImageJudgesEachStepByTheDeadlineAsItReturns"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestProbeImageJudgesEachStepByTheDeadlineAsItReturns"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageJudgesTheOmpMarksReadsByTheDeadline"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestProbeImageJudgesTheOmpMarksReadsByTheDeadline"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageMarksTheOKLineWithTheModelFallbackItRead"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestProbeImageMarksTheOKLineWithTheModelFallbackItRead"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags"]]
@@ -1422,7 +1421,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerRunsThePinnedOMPOnADatabaseStoreSession"]	300	["//packages/daemon/internal/answer:answer_test_shard_2","go",["TestAnswerRunsThePinnedOMPOnADatabaseStoreSession"]]
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerRunsThePinnedOMPOnAFilesStoreSession"]	300	-
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerSendsNoPromptWhileAnMCPServerConnects"]	300	-
-//packages/daemon/internal/answer:answer_test	go	["TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease"]	300	["//packages/daemon/internal/answer:answer_test_shard_2","go",["TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease"]]
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerTimeBound"]	300	-
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerTokensAndCost"]	300	["//packages/daemon/internal/answer:answer_test_shard_2","go",["TestAnswerTokensAndCost"]]
 //packages/daemon/internal/answer:answer_test	go	["TestAnswerUnmeteredReplyIsDropped"]	300	-
@@ -4563,7 +4561,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_80","go",["TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_96","go",["TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_106","go",["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_43","go",["TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_2","go",["TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_37","go",["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_44","go",["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]]
