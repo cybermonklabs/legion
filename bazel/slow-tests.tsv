@@ -31,11 +31,7 @@
 //packages/envoy/internal/dispatch/api:api_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPriorityListAnswersAsTheMergeBaseAnswers	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageAnswersAsTheGeneralListing	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestAProjectionRowCommitsOnlyWithItsNode	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne	300	no repair named yet
@@ -46,7 +42,6 @@
 //packages/envoy/internal/dispatch/api:api_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestEverySearchStatementReadsEachGrowingTableThroughAnIndex	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestNoListingRequestReadsMoreOnTheGenericPlan	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestPerKindMeaningWalksKeepExactSortReach	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	300	no repair named yet

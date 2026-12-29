@@ -21,9 +21,11 @@ func DevSignInOrigin(serverURL string) (string, error) {
 	return parsed.Host, nil
 }
 
+// LoopbackURL reports whether net/http sends a request for raw to this machine itself, which holds a credential here.
+// Unlike LoopbackName it refuses a localhost not in lower case, since net/http sends that one to HTTP_PROXY.
 func LoopbackURL(raw string) bool {
-	_, ok := parseLoopbackURL(raw)
-	return ok
+	parsed, ok := parseLoopbackURL(raw)
+	return ok && (parsed.Hostname() == "localhost" || LoopbackIP(parsed.Hostname()))
 }
 
 func parseLoopbackURL(raw string) (*url.URL, bool) {
