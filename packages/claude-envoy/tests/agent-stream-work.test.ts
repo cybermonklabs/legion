@@ -323,6 +323,115 @@ test("a restarted Claude Code host lets go an end whose notice the old process n
   }
 })
 
+const WOKEN_AGENT = "af439b32268b713ea"
+const WOKEN = "claude/work-2.1.311-child-woken.jsonl"
+const WOKEN_OWN = `claude/work-2.1.311-child-woken/subagents/agent-${WOKEN_AGENT}.jsonl`
+
+async function wokenConfig(mainBefore: string, ownBefore: string) {
+  const second = fixture(WOKEN).findIndex((line) => line.includes(`"${mainBefore}"`))
+  const woke = fixture(WOKEN_OWN).findIndex((line) => line.includes(`"${ownBefore}"`))
+  const configDir = await claudeConfig(claudeRows((_line, index) => index < second, WOKEN))
+  const children = join(configDir, "projects", "-workspace", SESSION, "subagents")
+  await mkdir(children, { recursive: true })
+  const own = join(children, `agent-${WOKEN_AGENT}.jsonl`)
+  await writeFile(
+    own,
+    claudeRows((_line, index) => index < woke, WOKEN_OWN),
+  )
+  return { configDir, own, second, woke }
+}
+
+function kidStates(nats: FakeNats): string[] {
+  const seen: string[] = []
+  for (const frame of workFrames(nats, SESSION)) {
+    if (frame.kind !== "subagents") continue
+    const state = frame.subagents.find(({ title }) => title === "Kid")?.state ?? ""
+    if (state !== seen.at(-1)) seen.push(state)
+  }
+  return seen
+}
+
+test("a Claude Code host shows a subagent that its own background command wakes as running until its next notice", async () => {
+  const { configDir, own, second, woke } = await wokenConfig(
+    "2026-12-29T05:29:16.146Z",
+    "2026-12-29T05:29:14.090Z",
+  )
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-29T05:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the first end", () => kidStates(live.nats).at(-1) === "completed")
+    await appendFile(
+      own,
+      claudeRows((_line, index) => index >= woke, WOKEN_OWN),
+    )
+    await until("the wake", () => kidStates(live.nats).at(-1) === "running")
+    await appendFile(
+      join(configDir, "projects", "-workspace", `${SESSION}.jsonl`),
+      claudeRows((_line, index) => index >= second, WOKEN),
+    )
+    await until("the row leaving at the next prompt", () => kidStates(live.nats).length === 5)
+    expect(kidStates(live.nats)).toEqual(["", "completed", "running", "completed", ""])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code host that starts after a subagent woke sends its list once, after it read the subagent's own transcript", async () => {
+  const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-29T05:40:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the read", () => kidStates(live.nats).length === 2)
+    expect(kidStates(live.nats)).toEqual(["", "incomplete"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code host stops each subagent follower when it follows another session or stops", async () => {
+  const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:14.090Z")
+  const opened: string[] = []
+  const stopped: string[] = []
+  const live = running(undefined, SESSION, {
+    followChild: ({ path }) => {
+      opened.push(path)
+      return { stop: () => void stopped.push(path) }
+    },
+    now: () => Date.parse("2026-12-29T05:00:00.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const path = join(
+    configDir,
+    "projects",
+    "-workspace",
+    SESSION,
+    "subagents",
+    `agent-${WOKEN_AGENT}.jsonl`,
+  )
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the follower of the listed subagent", () => opened.length === 1)
+    expect(opened).toEqual([path])
+    expect(stopped).toEqual([])
+    live.mod.moveSession(CLEARED)
+    await until("the follower's stop on the move", () => stopped.length === 1)
+    live.mod.moveSession(SESSION)
+    await until("the follower after the move back", () => opened.length === 2)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+  expect(stopped).toEqual([path, path])
+})
+
 test("a Claude Code host that reads its transcript while a viewer watches sends each list once, as it stands after the read", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")

@@ -37,9 +37,15 @@ body: |-
   ended subagent shut down, still counts. So a Codex subagent runs until its own turn ends after a
   second task, and shows its end when it fails while the main agent is idle, when a person or
   Guardian stops it, and when it finishes a send_input task that the main agent does not wait for.
+  While a Claude Code subagent's row shows, the host also reads the subagent's own transcript, which
+  Claude Code writes beside the session's: a user or assistant row there shows it as running, under
+  the same rule about record times, except an assistant row that ends its run and a row that only
+  closes an interrupted request or call. So a Claude Code subagent runs again when its own command
+  wakes it after its end, when it reads a message after its run ended, and when a person resumes it
+  from its transcript view, and it shows its end at its next notice.
   A local command such as /context starts no turn. A Codex rollout that exists and cannot be
   opened gives a warning when it fails for a reason other than the one before, so the same reason
-  twice in a row gives one warning, and an open that succeeds clears the reason. Four limits
+  twice in a row gives one warning, and an open that succeeds clears the reason. Five limits
   remain: a Codex subagent whose own rollout the host does not find as `rollout-*.jsonl` under the
   `sessions` directory of the session's Codex home, such as a compressed one, or finds and cannot
   open, or finds empty or holding no record newer than the main agent's, shows only what the main
@@ -51,12 +57,10 @@ body: |-
   earlier state of a Codex subagent
   after the subagent's own later record, such as an error notice of an earlier task or a
   close_agent result that reports it as running, shows until a later record about the subagent; a
-  Claude Code subagent that works again after an end that the main transcript records keeps
-  showing that end (completed, failed or incomplete) while it works, and once a new turn starts it
-  may not show at all: one that ends its turn while a
-  command it started still runs, one that a message from SendMessage or from a person reaches while
-  it runs and that ends its run before it reads the message, and one that a person resumes from its
-  transcript view.
+  Claude Code subagent that a person or the main agent stops, with TaskStop, by stopping all
+  agents, or by a notice that reports it killed, shows as incomplete while its own transcript
+  records more work, until SendMessage resumes it; and a Claude Code subagent whose row left the
+  list does not show when it works again.
 time: 2026-12-28T22:48:12Z
 custom:
   Issue: LINUX-2501
