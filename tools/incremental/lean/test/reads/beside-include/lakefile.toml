@@ -1,0 +1,11 @@
+name = "beside_include"
+defaultTargets = ["D", "X"]
+
+# The header is beside the project, not in it: `..` leaves the root.
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLeancArgs = ["-include", "../shared/shim.h"]
+
+[[lean_lib]]
+name = "X"

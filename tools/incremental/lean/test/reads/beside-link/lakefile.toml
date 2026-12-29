@@ -1,0 +1,11 @@
+name = "beside_link"
+defaultTargets = ["D", "X"]
+
+# The library is beside the project, not in it: `..` leaves the root.
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLinkArgs = ["../shared/libfoo.a"]
+
+[[lean_lib]]
+name = "X"

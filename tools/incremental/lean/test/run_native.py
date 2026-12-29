@@ -43,6 +43,10 @@ built from nothing, and then each change comes after the one before it, with the
 have to be kept. After each change the tree is held against a build from nothing, as from case 9. `--only-reads` runs
 these alone, which is how they are run with an older `leanplug`: each case that says a unit has to run then fails.
 
+After them come an edit that is taken back, so that outputs are put back over those of the edit, two directories that
+share one store, as two checkouts of one person do, and case 46 of the engine's contract, a path that leaves the
+project: a header or a library beside the project, which another checkout has as another file.
+
 In cases 3, 4, 5 and 7 nothing takes a file away, so no unit may be restored there. The modules of `Fast/Deep/` and of
 `Fast/Deep/More/`, some with the `module` header, make native steps that write into a directory and the one above it while
 others run there.
@@ -597,6 +601,81 @@ def checkouts(builds, cases, number):
     return number
 
 
+# The projects of `reads/` whose library names a file beside the project, outside its root. For each: the files that
+# lie beside a checkout, where `{n}` is the number that the code adds, the command that each checkout runs after they
+# are written, and the units that have to run in the second checkout where that file is another one there.
+BESIDE = {
+    "beside-include": ({"shim.h": "static inline unsigned shim_value(unsigned n) {{ return n + {n}; }}\n"}, None,
+                       ["D:c.o", "X"]),
+    "beside-link": ({"foo.c": "#include <stdint.h>\n\nuint32_t foo_next(uint32_t n) {{ return n + {n}; }}\n"},
+                    "sh setup.sh", ["D:shared", "X"]),
+}
+
+
+def put_beside(where, files, number):
+    """Writes the files that lie beside a checkout, with the number that their code adds."""
+    where.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (where / name).write_text(text.format(n=number))
+    return where
+
+
+def beside(builds, cases, number):
+    """Case 46 of the engine's contract, a path that leaves the project: each project of `BESIDE` in two checkouts that
+    share one store, where an argument of the library names a file beside the project: `-include ../shared/shim.h`, or
+    `../shared/libfoo.a` among the link arguments. Each checkout has a file of its own there, once the same in both and
+    once another one. The second checkout builds at the path where all build, so its file lies beside that path, and the
+    first one in a directory of its own with its own file beside it. What the second checkout leaves has to be what a
+    build from nothing of its sources at its path leaves; where the file differs, the step that reads it and the module
+    that loads its code have to run there. The record of the first checkout asks for its own file by the whole name, so
+    an identity that holds for both checkouts keeps the first one's output in the second."""
+    for project, (files, after, must_run) in BESIDE.items():
+        for differs in (False, True):
+            source, ours, lake = f"source-{project}", f"ours-{number}", f"lake-{number}"
+            shutil.rmtree(builds.work / source, ignore_errors=True)
+            shutil.copytree(HERE / "reads" / project, builds.work / source, symlinks=True,
+                            ignore=shutil.ignore_patterns(".lake"))
+            # the first checkout of each program: the project in a directory of its own, with its files beside it
+            first = {who: f"first-{who}" for who in (ours, lake)}
+            for who in (ours, lake):
+                tree = builds.work / first[who] / "p"
+                shutil.copytree(builds.work / source, tree, symlinks=True)
+                put_beside(tree.parent / "shared", files, 3)
+                if after:
+                    subprocess.run(["sh", "-c", after], cwd=tree, env=builds.env, check=True)
+            tree = builds.work / first[ours] / "p"
+            command = [str(builds.bin / "leanplug"), "run", "--store", str(builds.work / f"{ours}-store"),
+                       "--root", str(tree), "--jobs", builds.jobs]
+            builds.run(command, builds.logs / f"{number}-first-ours.log", tree, ours, check=False)
+            tree = builds.work / first[lake] / "p"
+            builds.run(["lake", "build", "-v"], builds.logs / f"{number}-first-lake.log", tree, lake, check=False)
+            # the second checkout of each program, at the path where all build: its files lie beside that path
+            shutil.rmtree(builds.work / "shared", ignore_errors=True)
+            put_beside(builds.work / "shared", files, 4 if differs else 3)
+            for who in (ours, lake):
+                shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
+                if after:
+                    subprocess.run(["sh", "-c", after], cwd=builds.work / who, env=builds.env, check=True)
+            built, _, lake_failed = builds.lake(f"{number}", lake, check=False)
+            ends, _ = builds.leanplug(f"{number}", ours, check=False)
+            units = lists(ends, built)
+            print(f"   put back: {', '.join(restored(ends)) or 'none'}; Lake failed: {', '.join(lake_failed) or 'none'}")
+            for unit in must_run:
+                print(f"   {builds.said.get(unit, f'nothing about {unit}')[:400]}")
+            same = against_nothing(builds, cases, number, ours, lake, ends)
+            runs = [unit for unit in must_run if unit not in units] if differs else []
+            for unit in runs:
+                print(f"   {unit} did not run in the second checkout")
+            which = "another file beside it" if differs else "the same file beside it"
+            holds = None if same is None else same and not runs
+            cases.say(number, f"{project}: a path that leaves the project (contract 46), another checkout and the same "
+                              f"store, with {which}", holds)
+            number += 1
+            builds.drop(ours, lake, source, *first.values())
+            shutil.rmtree(builds.work / "shared", ignore_errors=True)
+    return number
+
+
 def make_control(repo, rev, out):
     """Builds `leanplug` from the sources of `rev`, without the line that says what native code a module compile loads."""
     src = out / "src"
@@ -629,7 +708,7 @@ def main():
     if options.only_reads:
         builds, cases = Builds(options, None), Cases()
         builds.start()
-        last = checkouts(builds, cases, taken_back(builds, cases, reads(builds, cases, FIRST_READ)))
+        last = beside(builds, cases, checkouts(builds, cases, taken_back(builds, cases, reads(builds, cases, FIRST_READ))))
         good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - FIRST_READ
         print(f"all: {cases.verdicts}")
         return 0 if good else 1
@@ -756,7 +835,7 @@ def main():
 
     last = loads(builds, cases, 9)
     assert last == FIRST_READ, f"the cases of reads/ begin at {last}"
-    last = checkouts(builds, cases, taken_back(builds, cases, reads(builds, cases, last)))
+    last = beside(builds, cases, checkouts(builds, cases, taken_back(builds, cases, reads(builds, cases, last))))
     good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - 1
     print(f"all: {cases.verdicts}")
     return 0 if good else 1
