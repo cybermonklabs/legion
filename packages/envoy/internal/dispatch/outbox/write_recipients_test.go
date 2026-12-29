@@ -43,7 +43,7 @@ func TestTheReportOfAnUnsubscribeNamesNobody(t *testing.T) {
 		event := appendEvent(t, rig.database, rig.broker, model.Event{
 			IssueKey: new("T-1"), Type: "subscription.removed", Actor: tc.actor, Payload: payload,
 		})
-		chosen, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+		chosen, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 		if err != nil || len(chosen) != 1 {
 			t.Fatalf("%s: %+v (%v), want the destinations of one event", tc.name, chosen, err)
 		}
