@@ -523,7 +523,7 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 
 func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
-	if spec.WakeTrustFile != "" && config.Durable == projectWakeConsumerName(spec.Project) {
+	if spec.WakeTrustFile != "" && isProjectWakeName(spec.Project, config.Durable) {
 		current, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
 		if err != nil {
 			return nil, err
@@ -537,7 +537,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 			config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 		}
 	}
-	if config.Durable == projectWakeConsumerName(spec.Project) && config.OptStartSeq > 0 {
+	if isProjectWakeName(spec.Project, config.Durable) && config.OptStartSeq > 0 {
 		if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 			return nil, err
 		}
@@ -1365,7 +1365,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if ownProjectWake(message.Subject(), spec.Project) &&
 		(metadata == nil || !run.wake.projectWake.accepts(message.Subject(), run.wake.streamID, metadata.Sequence.Stream)) {
 		logProjectWake(ctx, spec.Logger, slog.LevelWarn, "intake: refused a project wake outside the committed boundary",
-			projectWakeConsumerName(spec.Project), message.Subject(), metadata, nil)
+			projectWakeName(spec.Project, strings.HasPrefix(message.Subject(), "private.")), message.Subject(), metadata, nil)
 		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
 	}
 	decoded, err := decodeDelivery(message.Subject(), message.Headers(), message.Data(), spec.Project, spec.RankWatch)
@@ -1783,8 +1783,19 @@ func WakeConsumerName(project string) string {
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonWake)
 }
 
+// projectWakeConsumerName names the project's public wake reader.
 func projectWakeConsumerName(project string) string {
 	return consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)
+}
+
+// projectWakeName names the reader of the project's public or private wake subject: the
+// unsuffixed name, or its fixed alternate %2 (consumernames.DaemonProjectWakeName).
+func projectWakeName(project string, private bool) string {
+	return consumernames.DaemonProjectWakeName(project, private)
+}
+
+func isProjectWakeName(project, name string) bool {
+	return name == projectWakeName(project, false) || name == projectWakeName(project, true)
 }
 
 func keptConsumerName(project string) string {

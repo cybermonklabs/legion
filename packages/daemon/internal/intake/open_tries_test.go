@@ -227,7 +227,7 @@ func TestAProjectWakeCreateAsksAgainAfterATryThatGetsNoAnswer(t *testing.T) {
 			t.Parallel()
 			clk := clocktest.New(time.Now())
 			spec := ConsumerSpec{Project: "P", Clock: clk, WakeTrustFile: "wake-trust.json"}
-			config := jetstream.ConsumerConfig{Durable: "legion-go-P-wake-project", FilterSubject: "private.P.notifications.legion.p.wake",
+			config := jetstream.ConsumerConfig{Durable: "legion-go-P-wake-project%2", FilterSubject: "private.P.notifications.legion.p.wake",
 				AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Minute, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: 8}
 			stream := &silentStream{silentCreates: row.silentCreates}
 			js := &silentStreamRead{stream: stream, silent: row.silentReads}

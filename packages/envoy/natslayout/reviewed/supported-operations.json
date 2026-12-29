@@ -1237,25 +1237,25 @@
   {
     "kind": "daemon",
     "operation": "request",
-    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project.private.p1.notifications.legion.p1.wake",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project%2.private.p1.notifications.legion.p1.wake",
     "crosses": true
   },
   {
     "kind": "daemon",
     "operation": "request",
-    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project%2",
     "crosses": true
   },
   {
     "kind": "daemon",
     "operation": "request",
-    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project%2",
     "crosses": true
   },
   {
     "kind": "daemon",
     "operation": "ack",
-    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project.1.1.1.1.0",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project%2.1.1.1.1.0",
     "crosses": true
   },
   {

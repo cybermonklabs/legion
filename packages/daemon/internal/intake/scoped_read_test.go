@@ -25,10 +25,10 @@ import (
 func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	const logical = "legion-go-ACME-wake-project"
+	const logical = "legion-go-ACME-wake-project%2" // the private wake reader
 	const filter = "private.ACME.notifications.legion.acme.wake"
 	const foreign = "private.PEER.notifications.legion.peer.wake"
-	const probe = "ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project-probe"
+	const probe = "ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project%2-probe"
 	probeSeed, probeKey := testnkeys.User(t)
 	adminSeed, adminKey := testnkeys.User(t)
 	_, url := testnats.StartNkeyAuthorizedUsersInProcess(t,

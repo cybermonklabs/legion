@@ -70,8 +70,8 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateWake), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true, StartsAfter: wake},
-		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true},
-		{Name: name(consumernames.DaemonProjectWake), Filter: private, Probe: true},
+		{Name: consumernames.DaemonProjectWakeName(project, false), Filter: plain, Probe: true},
+		{Name: consumernames.DaemonProjectWakeName(project, true), Filter: private, Probe: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},
 	}, nil
 }

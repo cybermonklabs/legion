@@ -2978,6 +2978,8 @@ The listener's publish route refuses those subjects.
 The listener stores a wake on the shared subject and on the public project subject alone: no listener grant admits `private.*.notifications.legion.*.wake` yet, though the stream retains that subject.
 A daemon without a committed project wake record reads the shared subject alone.
 A daemon with the record also reads its project's subject, `private.<PROJECT>.notifications.legion.<project token>.wake` for a private project.
+It reads the public subject on `legion-go-<PROJECT>-wake-project` and the private one on that name's fixed alternate, `legion-go-<PROJECT>-wake-project%2`.
+Neither name is deleted, paused or reset, and neither changes its subject.
 It uses the retained stream identity and sequence from `/etc/legion-wake-trust/wake-trust.json`; it does not choose a boundary at boot.
 The daemon records the two copies as one event and holds the same boundary across restarts and give-up replay.
 

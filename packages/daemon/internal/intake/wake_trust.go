@@ -152,7 +152,7 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	if err != nil {
 		return nil, err
 	}
-	name := projectWakeConsumerName(trust.Project)
+	name := projectWakeName(trust.Project, trust.Private)
 	consumer, err := c.open(ctx, jetstream.ConsumerConfig{Durable: name, FilterSubject: subject,
 		AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait, DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq: trust.Sequence + 1})

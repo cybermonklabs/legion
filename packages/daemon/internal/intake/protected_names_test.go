@@ -19,9 +19,13 @@ var daemonDurableNames = []struct {
 	{"legion-go-CAPTURE-github", false},
 	{"legion-go-CAPTURE-kept", true},
 	{"legion-go-CAPTURE-wake", true},
-	{"legion-go-CAPTURE-wake-project", true},
+	{"legion-go-CAPTURE-wake-project", false}, // the public reader; a private record opens its %2 (privateWakeReader)
 	{"legion-go-capture-answers", false},
 }
+
+// privateWakeReader reads a private project's wake subject: the fixed alternate %2 of the project
+// wake name (projectWakeName), which the listener may not delete either.
+const privateWakeReader = "legion-go-CAPTURE-wake-project%2"
 
 func TestEachDaemonDurableNameIsInItsFamilyAndProtectedFromTheListener(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"CAPTURE"}, []string{"m"})
@@ -82,7 +86,7 @@ func TestABootedDaemonWithItsWakeTrustRecordOpensTheNamedDurables(t *testing.T) 
 	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(boundary.Sequence))
 	openIntake(t, js, pool, spec).Close()
 
-	var want []string
+	want := []string{privateWakeReader}
 	for _, row := range daemonDurableNames {
 		if row.atBoot {
 			want = append(want, row.name)
@@ -99,7 +103,7 @@ func TestABootedDaemonWithItsWakeTrustRecordOpensTheNamedDurables(t *testing.T) 
 			private = append(private, name)
 		}
 	}
-	if !slices.Equal(private, []string{"legion-go-CAPTURE-wake-project"}) {
-		t.Fatalf("the durables reading %s = %q, want legion-go-CAPTURE-wake-project", wakeTestPrivate, private)
+	if !slices.Equal(private, []string{privateWakeReader}) {
+		t.Fatalf("the durables reading %s = %q, want %s", wakeTestPrivate, private, privateWakeReader)
 	}
 }

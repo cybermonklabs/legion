@@ -32,10 +32,10 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		const earlier, github = "legion-go-ACME-dispatch-server", "legion-go-ACME-github"
 		const earlierDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch-server"
 		const githubDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-github"
-		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-wake", "legion-go-ACME-wake-project", "legion-go-ACME-kept",
+		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-wake", "legion-go-ACME-wake-project", "legion-go-ACME-wake-project%2", "legion-go-ACME-kept",
 			"legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-github"}
 		openCurrentConsumers(t, js, pool, spec)
-		createConsumers(t, stream, earlier, github, "legion-go-ACME-wake-project", "legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-github")
+		createConsumers(t, stream, earlier, github, "legion-go-ACME-wake-project", "legion-go-ACME-wake-project%2", "legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-github")
 		requireConsumers(t, stream, append([]string{earlier, github}, kept...))
 		watch := watchDeletes(t, js.Conn().ConnectedUrl())
 		logs.Reset()
@@ -79,7 +79,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			if len(earlier) == 0 {
 				t.Fatalf("previousConsumerNames(%q) lists no name", project)
 			}
-			current := append(fixedNames(project), "legion-go-"+project+"-wake-project")
+			current := append(fixedNames(project), projectWakeName(project, false), projectWakeName(project, true))
 			for _, name := range earlier {
 				if slices.Contains(current, name) {
 					t.Errorf("previousConsumerNames(%q) lists %s, which this release opens: every start would delete a current consumer", project, name)

@@ -103,6 +103,17 @@ func DaemonConsumerName(project string, kind DaemonConsumerKind) string {
 	return daemonDurablePrefix + project + "-" + daemonKinds[kind]
 }
 
+// DaemonProjectWakeName names a project's wake reader. The unsuffixed name reads the project's
+// public wake subject; its fixed alternate, %2, reads the private one. Both are permanent: a
+// change of privacy changes neither name nor subject.
+func DaemonProjectWakeName(project string, private bool) string {
+	name := DaemonConsumerName(project, DaemonProjectWake)
+	if private {
+		name += "%2"
+	}
+	return name
+}
+
 // DaemonHandoffName uses the normalized project token, not the full project key.
 func DaemonHandoffName(token string) string { return daemonDurablePrefix + token + "-answers" }
 
@@ -128,7 +139,11 @@ func checkDispatchKey(logical string) error {
 func daemonKey(project string) func(logical string) error {
 	token, _ := listenerwire.LegionProjectToken(project)
 	return func(logical string) error {
-		if name, ok := strings.CutPrefix(logical, daemonDurablePrefix); ok {
+		key := logical
+		if base, private := strings.CutSuffix(logical, "-"+daemonKinds[DaemonProjectWake]+"%2"); private {
+			key = base + "-" + daemonKinds[DaemonProjectWake] // the private wake reader (DaemonProjectWakeName)
+		}
+		if name, ok := strings.CutPrefix(key, daemonDurablePrefix); ok {
 			for _, kind := range daemonKinds {
 				if owner, found := strings.CutSuffix(name, "-"+kind); found {
 					if owner == project {

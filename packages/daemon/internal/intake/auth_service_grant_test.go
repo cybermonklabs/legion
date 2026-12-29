@@ -240,13 +240,13 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 
 // A daemon started with its wake trust record opens and runs its project wake reader under the daemon
 // grant the auth service issues. On a stream that carries the private wake lane, the start through
-// the auth service opens legion-go-CAPTURE-wake-project on private.CAPTURE.notifications.legion.capture.wake,
+// the auth service opens legion-go-CAPTURE-wake-project%2 on private.CAPTURE.notifications.legion.capture.wake,
 // the reader takes a private wake published after the record's boundary and acknowledges it, and
 // NATS refuses the daemon nothing. The names are written out here, not read from the code.
 //
 //nolint:paralleltest // like TestTheConsumersRunUnderTheAuthServicesDaemonGrant, its start's reads hold only while each NATS read beats a wall-clock bound the load of tests beside it can cross.
 func TestTheProjectWakeReaderRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
-	const durable, filter = "legion-go-CAPTURE-wake-project", "private.CAPTURE.notifications.legion.capture.wake"
+	const durable, filter = "legion-go-CAPTURE-wake-project%2", "private.CAPTURE.notifications.legion.capture.wake"
 	ctx := context.Background()
 	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
 	admin, err := jetstream.New(hub.Admin(t))

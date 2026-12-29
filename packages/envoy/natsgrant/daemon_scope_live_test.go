@@ -41,7 +41,7 @@ func TestEveryDaemonGrantRowIsAcceptedByFreshNaming(t *testing.T) {
 		"legion-go-ACME1-dispatch", "legion-go-ACME1-project", "legion-go-ACME1-project-access",
 		"legion-go-ACME1-github", "legion-go-ACME1-wake", "legion-go-ACME1-kept", "legion-go-ACME1-private-dispatch",
 		"legion-go-ACME1-private-project", "legion-go-ACME1-private-wake",
-		"legion-go-ACME1-wake-project", "legion-go-ACME1-wake-project", "legion-go-acme1-answers",
+		"legion-go-ACME1-wake-project", "legion-go-ACME1-wake-project%2", "legion-go-acme1-answers",
 	}, names)
 }
 
@@ -182,7 +182,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 
 			foreignCreate := create + "legion-go-ACME-wake-project." + foreign
 			const peerDurable = "ENVOY_NOTIFICATIONS.legion-go-PEER-wake-project"
-			for _, subject := range []string{foreignCreate, create + "legion-go-PEER-wake-project." + foreign,
+			for _, subject := range []string{foreignCreate, create + "legion-go-ACME-wake-project%2." + foreign, create + "legion-go-PEER-wake-project." + foreign,
 				get, direct + foreign, direct + "notifications.legion.peer.wake", "$JS.API.STREAM.INFO.OTHER", foreign,
 				"$JS.API.CONSUMER.INFO." + peerDurable, "$JS.API.CONSUMER.MSG.NEXT." + peerDurable,
 				"$JS.API.CONSUMER.DELETE." + peerDurable, "$JS.ACK." + peerDurable + ".1.1.1.1.0",
@@ -219,14 +219,17 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				`"filter_subject":"` + foreign + `"`,
 				`"filter_subject":"` + own + `","filter_subjects":["` + foreign + `"]`,
 			} {
-				body := `{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"legion-go-ACME-wake-project","ack_policy":"explicit",` + filter + `}}`
-				got, err := conn.RequestWithContext(ctx, create+"legion-go-ACME-wake-project."+own, []byte(body))
+				body := `{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"legion-go-ACME-wake-project%2","ack_policy":"explicit",` + filter + `}}`
+				got, err := conn.RequestWithContext(ctx, create+"legion-go-ACME-wake-project%2."+own, []byte(body))
 				require.NoError(t, err)
 				var answer struct{ Error *jetstream.APIError }
 				require.NoError(t, json.Unmarshal(got.Data, &answer))
 				require.NotNil(t, answer.Error, "JetStream must reject a different filter in the body")
 			}
-			consumer, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project", FilterSubject: own, AckPolicy: jetstream.AckExplicitPolicy})
+			// The unsuffixed reader reads only the public subject: %2 is the private subject's reader.
+			publish(conn, create+"legion-go-ACME-wake-project."+own, "{}")
+			refused(create + "legion-go-ACME-wake-project." + own)
+			consumer, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project%2", FilterSubject: own, AckPolicy: jetstream.AckExplicitPolicy})
 			require.NoError(t, err)
 			_, err = js.Publish(ctx, own, []byte("own wake body"))
 			require.NoError(t, err)
@@ -234,7 +237,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "own wake body", string(m.Data()))
 			require.NoError(t, m.DoubleAck(ctx))
-			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project%2", FilterSubject: own, AckPolicy: jetstream.AckExplicitPolicy})
+			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project", FilterSubject: "notifications.legion.acme.wake", AckPolicy: jetstream.AckExplicitPolicy})
 			require.NoError(t, err)
 			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake", FilterSubject: bus.LegionWakeTopic, AckPolicy: jetstream.AckExplicitPolicy})
 			require.NoError(t, err)

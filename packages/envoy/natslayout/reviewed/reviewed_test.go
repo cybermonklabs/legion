@@ -202,17 +202,17 @@ func namesBothWakeWriters(family Family) error {
 }
 
 // A private project's daemon, booted with its wake trust record, reads its project's wake through a
-// pull durable of its own, legion-go-<project>-wake-project, filtered on the project's private wake,
+// pull durable of its own, legion-go-<project>-wake-project%2, filtered on the project's private wake,
 // beside its shared wake durable. Each call that reader makes, written out here for project p1 and
 // not read from the table, is a reviewed daemon operation that crosses at every step: the create on
 // the private filter, the info, the pull and the acknowledgement. The live matrices drive only the
 // rows the table holds, so a call the table omits is one no live test makes.
 func TestTheDaemonsProjectWakeReaderCallsAreReviewed(t *testing.T) {
 	for _, want := range []SupportedOperation{
-		{Kind: natsgrant.KindDaemon, Operation: OperationRequest, Subject: "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project.private.p1.notifications.legion.p1.wake"},
-		{Kind: natsgrant.KindDaemon, Operation: OperationRequest, Subject: "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project"},
-		{Kind: natsgrant.KindDaemon, Operation: OperationRequest, Subject: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project"},
-		{Kind: natsgrant.KindDaemon, Operation: OperationAck, Subject: "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project.1.1.1.1.0"},
+		{Kind: natsgrant.KindDaemon, Operation: OperationRequest, Subject: "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project%2.private.p1.notifications.legion.p1.wake"},
+		{Kind: natsgrant.KindDaemon, Operation: OperationRequest, Subject: "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project%2"},
+		{Kind: natsgrant.KindDaemon, Operation: OperationRequest, Subject: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project%2"},
+		{Kind: natsgrant.KindDaemon, Operation: OperationAck, Subject: "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-p1-wake-project%2.1.1.1.1.0"},
 	} {
 		if !slices.ContainsFunc(SupportedOperations(), func(op SupportedOperation) bool {
 			return op.Kind == want.Kind && op.Operation == want.Operation && op.Subject == want.Subject && op.Crosses && op.Steps == nil

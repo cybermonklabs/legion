@@ -68,7 +68,8 @@ func keepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T, subject strin
 		t.Fatal(err)
 	}
 	base.Close()
-	const shared, project = "legion-go-CAPTURE-wake", "legion-go-CAPTURE-wake-project"
+	const shared = "legion-go-CAPTURE-wake"
+	project := projectWakeName("CAPTURE", private) // the public reader, or %2 for the private subject
 	if _, err := stream.Consumer(ctx, project); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("without an activation record, project consumer lookup = %v, want not found", err)
 	}
@@ -306,10 +307,11 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 }
 
 const (
-	wakeTestStreamID = "wake-activation"
-	wakeTestPrivate  = "private.CAPTURE.notifications.legion.capture.wake"
-	wakeTestShared   = "legion-go-CAPTURE-wake"
-	wakeTestProject  = "legion-go-CAPTURE-wake-project"
+	wakeTestStreamID      = "wake-activation"
+	wakeTestPrivate       = "private.CAPTURE.notifications.legion.capture.wake"
+	wakeTestShared        = "legion-go-CAPTURE-wake"
+	wakeTestProject       = "legion-go-CAPTURE-wake-project%2" // the private wake reader; wakeTestRecord is private
+	wakeTestPublicProject = "legion-go-CAPTURE-wake-project"
 )
 
 func writeWakeTrustRecord(t *testing.T, path string, input WakeTrustRecord) {
@@ -644,7 +646,7 @@ func TestWakeTrustGivesBackAWakeUntilItsStreamCanBeVerified(t *testing.T) {
 	if line == "" || strings.Contains(line, wakeTestPrivate) {
 		t.Errorf("stream verification refusal must name the family and sequence without the private subject:\n%s", logs)
 	}
-	if failure := unverifiedWakeFailure(t, pool, wake.Sequence); failure.givenUp || !strings.Contains(failure.lastError, "stream identity") {
+	if failure := unverifiedWakeFailure(t, pool, wakeTestProject, wake.Sequence); failure.givenUp || !strings.Contains(failure.lastError, "stream identity") {
 		t.Errorf("open failure of the unverified wake = %+v, want an open record of the stream identity refusal", failure)
 	}
 	select {
@@ -937,6 +939,7 @@ func givesUpAWakeWhoseStreamStaysUnverified(t *testing.T, subject string, privat
 	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
 	trust := wakeTestRecord(0)
 	trust.Private = private
+	name := projectWakeName("CAPTURE", private)
 	writeWakeTrustRecord(t, spec.WakeTrustFile, trust)
 	applied := make(chan string, 2)
 	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
@@ -951,7 +954,7 @@ func givesUpAWakeWhoseStreamStaysUnverified(t *testing.T, subject string, privat
 	wake := publish(t, js, subject, data)
 	var failure unverifiedFailure
 	testwait.Eventually(t, "the unverified project wake to be given up", func() bool {
-		failure = unverifiedWakeFailure(t, pool, wake.Sequence)
+		failure = unverifiedWakeFailure(t, pool, name, wake.Sequence)
 		return failure.givenUp
 	})
 	if failure.reason != string(record.GiveUpBound) || failure.deliveries != spec.GiveUpDeliveries || !strings.Contains(failure.lastError, "stream identity") {
@@ -970,7 +973,7 @@ func givesUpAWakeWhoseStreamStaysUnverified(t *testing.T, subject string, privat
 	if failure.wakeStreamID != "" {
 		t.Errorf("the unverified wake's record names stream identity %q, want none: operator replay must refuse it", failure.wakeStreamID)
 	}
-	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
+	assertAcknowledgedThrough(t, stream, name, wake)
 	select {
 	case got := <-applied:
 		t.Fatalf("unverified wake applied: %q", got)
@@ -1002,14 +1005,14 @@ type unverifiedFailure struct {
 	givenUp                                               bool
 }
 
-func unverifiedWakeFailure(t *testing.T, pool *pgxpool.Pool, seq uint64) unverifiedFailure {
+func unverifiedWakeFailure(t *testing.T, pool *pgxpool.Pool, consumer string, seq uint64) unverifiedFailure {
 	t.Helper()
 	ctx := testwait.Context(t)
 	var failure unverifiedFailure
 	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
 		err := pool.QueryRow(ctx, `select id, last_error, coalesce(give_up_reason, ''), coalesce(event_source, ''), coalesce(event_id, ''),
 			coalesce(wake_stream_id, ''), deliveries, coalesce(notice_id, 0), given_up_at is not null
-			from intake_failures where consumer = $1 and stream_seq = $2`, wakeTestProject, int64(seq)).Scan(
+			from intake_failures where consumer = $1 and stream_seq = $2`, consumer, int64(seq)).Scan(
 			&failure.id, &failure.lastError, &failure.reason, &failure.eventSource, &failure.eventID, &failure.wakeStreamID,
 			&failure.deliveries, &failure.noticeID, &failure.givenUp)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1029,7 +1032,7 @@ func TestWakeTrustCommitsBeforeItCreatesTheProjectConsumer(t *testing.T) {
 	js := testnats.InProcessJetStream(t)
 	const streamID = "wake-activation"
 	const subject = "private.CAPTURE.notifications.legion.capture.wake"
-	const name = "legion-go-CAPTURE-wake-project"
+	const name = "legion-go-CAPTURE-wake-project%2"
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream,
 		Subjects: []string{"notifications.>", "private.*.notifications.legion.*.wake"},
 		Metadata: map[string]string{consumernames.StreamIdentityMetadataKey: streamID}})
@@ -1205,12 +1208,12 @@ func TestFreshProjectWakeDurableResumesAfterItsSelectedFloor(t *testing.T) {
 		StreamID: id, Sequence: boundary.Sequence})
 	floor := publishWakeTestFact(t, js, subject, "after-fresh-boundary")
 	readers := openIntake(t, js, pool, spec)
-	selected := selectionOf(t, pool, wakeTestProject)
+	selected := selectionOf(t, pool, wakeTestPublicProject)
 	current := selected.Current
 	if selected.Start != boundary.Sequence+1 {
 		t.Fatalf("fresh project wake durable reserved %d, want the first sequence after boundary %d", selected.Start, boundary.Sequence)
 	}
-	if !isFresh(wakeTestProject, current) {
+	if !isFresh(wakeTestPublicProject, current) {
 		t.Fatalf("project wake selection = %q, want a fresh physical name", current)
 	}
 	requireProjectWakeAbsent(t, stream)
@@ -1223,7 +1226,7 @@ func TestFreshProjectWakeDurableResumesAfterItsSelectedFloor(t *testing.T) {
 	requireWakeTestFact(t, applied, "after-fresh-boundary")
 	assertAcknowledgedThrough(t, stream, current, floor)
 	readers.saveWakeFloors(ctx, make(map[string]uint64))
-	if got := selectionOf(t, pool, wakeTestProject).LastFloor; got == nil || got.Name != current ||
+	if got := selectionOf(t, pool, wakeTestPublicProject).LastFloor; got == nil || got.Name != current ||
 		got.StreamID != sentinelStreamID || got.Floor != floor.Sequence {
 		t.Fatalf("selected project wake floor = %+v, want %s/%s at %d", got, sentinelStreamID, current, floor.Sequence)
 	}
@@ -1234,7 +1237,7 @@ func TestFreshProjectWakeDurableResumesAfterItsSelectedFloor(t *testing.T) {
 	}
 	later := publishWakeTestFact(t, js, subject, "after-fresh-restart")
 	defer runConsumers(t, openIntake(t, js, pool, spec), wakeTestHandler(applied))()
-	next := selectionOf(t, pool, wakeTestProject).Current
+	next := selectionOf(t, pool, wakeTestPublicProject).Current
 	info = heldInfo(t, stream, next)
 	if next == current || info == nil || info.Config.OptStartSeq != floor.Sequence+1 {
 		t.Fatalf("fresh project wake durable did not restart after selected floor %d: %v", floor.Sequence, info)
