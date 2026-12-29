@@ -10,13 +10,12 @@ import (
 
 // ServerLines is each complete line of a server process's output in one of three forms, in order:
 // slog's text form (TextLine), a JSON object with a string level and msg (slog's JSON form), or a
-// JSON object with a string severity and message (the Cloud form). The server's default logger
-// writes slog's text and its writers with handlers of their own write slog's JSON, so a reader of
-// the server's own lines takes every form. It passes over every other line, and over a last line
-// with no newline, which the process may still be writing. It holds a JSON line to its level and
-// message keys alone, not to the whole of CloudLine's or SlogJSONLine's form, so a reader that
-// judges a line's time finds a line whose time is missing or wrong and judges it rather than
-// passing it over.
+// JSON object with a string severity and message (the Cloud form, which Cloud Logging reads). The
+// writers of one server do not share one form, so a reader of the server's own lines takes every
+// form. It passes over every other line, and over a last line with no newline, which the process may
+// still be writing. It holds a JSON line to its level and message keys alone, not to the whole of
+// CloudLine's or SlogJSONLine's form, so a reader that judges a line's time finds a line whose time
+// is missing or wrong and judges it rather than passing it over.
 func ServerLines(output string) []Line {
 	return serverLines(output)
 }

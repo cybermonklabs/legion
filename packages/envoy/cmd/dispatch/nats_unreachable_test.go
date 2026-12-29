@@ -373,25 +373,6 @@ func (p *dispatchProcess) loggedAt(t *testing.T, parts ...string) time.Time {
 	return at
 }
 
-func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts ...string) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for !p.logged(parts...) {
-		select {
-		case <-p.Exited:
-			if p.logged(parts...) {
-				return
-			}
-			t.Fatalf("the process exited without a line holding %v:\n%s", parts, p.Output.String())
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no line holding %v within %v:\n%s", parts, within, p.Output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
 func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {

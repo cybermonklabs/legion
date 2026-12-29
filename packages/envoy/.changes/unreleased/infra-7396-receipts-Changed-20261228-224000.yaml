@@ -5,7 +5,14 @@ body: |-
   manifest and membership types, so the Go `legion`, which writes receipts through `githubrate`, links
   no log reader.
 
-  To go back, revert the merge of this change, after #10477's where that is on `main` too.
+  The reader refuses a receipt line that names a member twice, one whose `msg` is not
+  `github_native_cost_receipt`, and one whose `time` is not RFC 3339. A refused line makes the verdict
+  `UNKNOWN`, and its problem says why the line is refused. `native-cost.receipt.schema.json` holds a
+  receipt to the same `msg`, `message` and `time`, and takes `severity` or `message` only in a whole
+  Cloud envelope.
+
+  To go back, revert this follow-up before the merge of #10477.
+  #15434 and #15697 close without a merge of their own.
 time: 2026-12-28T20:10:00Z
 custom:
     Issue: INFRA-7396

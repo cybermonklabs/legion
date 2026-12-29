@@ -160,6 +160,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		}
 	}
 	for name, tagged := range taggedIntegerSettingCases {
+		if _, found := cases[name]; found {
+			t.Fatalf("duplicate integer setting case for %s", name)
+		}
 		cases[name] = func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(tagged.beside), name, tagged.digits)
 		}

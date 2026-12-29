@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natscred"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -120,7 +119,7 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 }
 
 func dispatchPublisherOptions(boot bootConfig, env settingValues) ([]bus.ConnectOption, error) {
-	credential, err := busCredential(boot.NATSCredential)
+	credential, err := bus.WithProcessCredential(boot.NATSCredential)
 	if err != nil {
 		return nil, err
 	}
@@ -128,23 +127,19 @@ func dispatchPublisherOptions(boot bootConfig, env settingValues) ([]bus.Connect
 }
 
 func dispatchRelayOptions(boot bootConfig) ([]bus.DialOption, error) {
-	credential, err := busCredential(boot.NATSCredential)
+	credential, err := bus.WithProcessCredential(boot.NATSCredential)
 	if err != nil {
 		return nil, err
 	}
 	return append(serverBus(), credential), nil
 }
 
-func busCredential(c natscred.Credential) (bus.DialOption, error) {
-	return bus.WithProcessCredential(c)
-}
-
 func subcommandBusCredential(env settingValues) (bus.DialOption, error) {
-	credential, err := resolveNATSCredential(env)
+	credential, _, err := resolveNATSCredential(env)
 	if err != nil {
 		return nil, err
 	}
-	return busCredential(credential)
+	return bus.WithProcessCredential(credential)
 }
 
 func busGitHubRate(client *bus.Client) githubRateStore {

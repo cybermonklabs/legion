@@ -122,7 +122,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopCIIntake := func() {}
 		if runner.allows(jobCIIntake) {
 			connectCIIntake := func(name string) (*bus.Client, error) {
-				credential, err := busCredential(boot.NATSCredential)
+				credential, err := bus.WithProcessCredential(boot.NATSCredential)
 				if err != nil {
 					return nil, err
 				}
@@ -156,7 +156,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 }
 
 func dispatchIntakeOptions(boot bootConfig, env settingValues, name string) ([]bus.ConnectOption, error) {
-	credential, err := busCredential(boot.NATSCredential)
+	credential, err := bus.WithProcessCredential(boot.NATSCredential)
 	if err != nil {
 		return nil, err
 	}
