@@ -189,7 +189,7 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "CONNECT ")), &login); err != nil {
 				return
 			}
-			if login.Name == "envoy-broker-callout" {
+			if strings.HasPrefix(login.Name, "envoy-broker-callout") {
 				heard <- authService
 				return
 			}

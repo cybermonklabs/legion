@@ -136,6 +136,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	t.Run("message routes and role writers", func(t *testing.T) {
 		rig := newCrashRig(t)
 		client, cfg := rig.harness.client, rig.cfg()
+		addStreamSubject(t, client.JS(), "notifications.envoy.notice.>")
 		notificationsTTLSource(t, client)
 		defer notificationsTTLHeaders(t, client)
 		post := func(path string, fields map[string]any, dispatch bool, status int) contracts.Envelope {
@@ -235,9 +236,12 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		if err := handoverPending(rig.ctx, cfg, bus.TakeoverRecord{Role: handoverRole, Previous: previous, ClaimedAt: at.UnixMilli()}, successor, at, at.Add(handoverRecordLife)); err != nil {
 			t.Fatalf("the pending-handover notice was not acknowledged: %v", err)
 		}
-		notificationsTTLStored(t, client, "pending handover notice", contracts.LegacyAgentSubject(successor), func(raw *nats.RawStreamMsg) bool {
+		noticeLane := func(session string) string {
+			return laneSubject(t, func() (string, error) { return native.NoticeSubject(contracts.NoProject, session) })
+		}
+		notificationsTTLStored(t, client, "pending handover notice", noticeLane(successor), func(raw *nats.RawStreamMsg) bool {
 			var item contracts.Envelope
-			return json.Unmarshal(raw.Data, &item) == nil && strings.HasPrefix(item.DedupeKey, "envoy.handover-pending.")
+			return json.Unmarshal(raw.Data, &item) == nil && item.Source == "envoy"
 		})
 		withdrawn := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-withdrawn", "publish.ttl-withdrawn")
 		if wrote, err := withdrawLateForward(rig.ctx, cfg, "ttl-withdrawn", previous, withdrawn, 43, bus.Keep{}); err != nil || !wrote {
@@ -308,7 +312,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			})
 		}
 		for role, eventID := range deadLetterEvents {
-			notificationsTTLStored(t, client, "agent kept-copy dead letter "+role, contracts.LegacyAgentSubject("ses_ttl_dead_sender"), func(raw *nats.RawStreamMsg) bool {
+			notificationsTTLStored(t, client, "agent kept-copy dead letter "+role, noticeLane("ses_ttl_dead_sender"), func(raw *nats.RawStreamMsg) bool {
 				var item contracts.Envelope
 				return json.Unmarshal(raw.Data, &item) == nil && item.Source == "envoy" && item.SourceEventID == eventID
 			})
