@@ -258,10 +258,14 @@ func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock,
 	if err != nil {
 		return attributionFacts{}, "", 1 + read, false, err
 	}
-	if err := a.storeWholeHistory(ctx, pool, broker, repoFull, payload, messages); err != nil {
+	applied, err := a.storeWholeHistory(ctx, pool, broker, repoFull, payload, messages)
+	if err != nil {
 		return attributionFacts{}, "", 1 + read, false, err
 	}
-	facts.CommitMessages = messages
+	if !applied {
+		return attributionFacts{}, "", 1 + read, false, fmt.Errorf("store the attribution inputs of %s#%d: %w", repoFull, number, errWholeReadNotApplied)
+	}
+	facts.CommitMessages, facts.wholeKeys = messages, wholeKeysMarkOf(payload)
 	return facts, headRepo, 1 + read, false, nil
 }
 

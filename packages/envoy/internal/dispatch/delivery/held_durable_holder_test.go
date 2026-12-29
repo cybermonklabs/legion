@@ -191,7 +191,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		}, mergedRows},
 		{"a completed merged pull request", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				_, err := NewAttributor().storeCompletedPullRequest(ctx, pool, mergedPull, nil)
+				_, err := NewAttributor().storeCompletedPullRequest(ctx, pool, mergedPull, nil, nil)
 				return err
 			}
 		}, mergedRows},

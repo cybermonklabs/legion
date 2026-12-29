@@ -448,7 +448,7 @@ const writeStoredRows = `
 	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
-func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
+func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time, wholeKeys *wholeKeysMark) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
@@ -499,11 +499,32 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if err := upsertPullRequestRow(ctx, tx, pr, stale, mergeEventAt); err != nil {
 		return false, err
 	}
+	if wholeKeys != nil && pr.Attribution != nil {
+		if _, err := tx.Exec(ctx, completeOtherSpellings, pr.Repo, pr.Number); err != nil {
+			return false, fmt.Errorf("complete the other spellings of %s#%d: %w", pr.Repo, pr.Number, err)
+		}
+		if err := markWholeKeys(ctx, tx, pr.Repo, pr.Number, *wholeKeys, pr.Attribution.CommitKeys, pr.Attribution.CommitTrailerKeys); err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
 	return true, nil
 }
+
+const completeOtherSpellings = `
+	update delivery_pull_requests d set
+		(attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys,
+			sessions, issue_key, attribution_inputs_stale) =
+		(src.attribution_title_keys, src.attribution_cited_issues, src.attribution_branch_keys, src.attribution_commit_keys,
+			src.attribution_body_trailer_keys, src.attribution_commit_trailer_keys, src.attribution_head_repo, src.attribution_title_only_keys,
+			src.sessions, src.issue_key, src.attribution_inputs_stale),
+		attribution_checked_at = null, attribution_gone_since = null, attribution_retry_after = null,
+		updated_at = greatest(clock_timestamp(), d.updated_at + interval '1 microsecond')
+	from delivery_pull_requests src
+	where src.repo = $1 and src.number = $2 and lower(d.repo) = lower($1) and d.number = $2 and d.repo <> src.repo and not d.partial`
 
 func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, number int) (string, error) {
 	var creditsNobody bool

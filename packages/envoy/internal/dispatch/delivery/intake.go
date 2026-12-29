@@ -604,7 +604,6 @@ type pullRequestWriter struct {
 	deadlines         deadlineClock
 	log               *slog.Logger
 	mergedHeadRecords CIRecords
-	historyErr        *error
 }
 
 // deadlineClock is the clock a writer's contexts end by, which bounds its commit read
@@ -641,8 +640,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	}
 	merge := payload["action"] == "closed" && payload["merged"] == "true"
 	storesMerge := merge && settings != nil
-	var historyErr error
-	w.historyErr = &historyErr
+	ctx = withWholeReads(ctx)
 	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
 	headStored := true
 	if headErr != nil {
@@ -666,7 +664,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	var timelineErr error
 	if storesMerge {
 		var err error
-		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.log, w.pool, w.events, w.github, *settings, payload, number, messages, historyErr)
+		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.log, w.pool, w.events, w.github, *settings, payload, number, messages, scopeWholeRead(ctx, repoFull, number).failure())
 		timelineErr = deployTimelineRetry(err, repoFull, *settings)
 	}
 	if payload["action"] == "closed" && headStored {
@@ -754,12 +752,17 @@ func (a *Attributor) completionHistory(ctx context.Context, waits pageClock, log
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return nil, limited
 			}
+			if historyRefusedForGood(err) {
+				if refusalErr := a.applyHistoryRefusal(ctx, pool, broker, repoFull, number); refusalErr != nil {
+					return nil, errors.Join(fmt.Errorf("complete %s#%d: %w", repoFull, number, err), refusalErr)
+				}
+			}
 			return nil, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
 		}
 		messages = history
 	}
 	if read == nil || len(read) >= pullRequestCommitListCap {
-		if err := a.storeWholeHistory(ctx, pool, broker, repoFull, fetched.payload, messages); err != nil {
+		if _, err := a.storeWholeHistory(ctx, pool, broker, repoFull, fetched.payload, messages); err != nil {
 			return nil, err
 		}
 	}
@@ -778,7 +781,7 @@ func (a *Attributor) storeCompletion(ctx context.Context, pool *store.Pool, repo
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
 		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
-	}, mergeEventAt)
+	}, mergeEventAt, wholeKeysMarkOf(fetched.payload))
 }
 
 func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {

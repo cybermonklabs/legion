@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -60,45 +62,119 @@ func historyRefusedForGood(err error) bool {
 
 var errHistoryDeferred = errors.New("an earlier read of the pull request's history in this pass failed; a later pass reads it")
 
-type historyReads struct {
+var errWholeReadNotApplied = errors.New("the pull request's whole history was read, but its write was not applied; a later pass reads it")
+
+type wholeReadOutcome int
+
+const (
+	wholeReadCredited wholeReadOutcome = iota + 1
+	wholeReadRefused
+	wholeReadTransient
+	wholeReadNotApplied
+)
+
+type wholeRead struct {
+	outcome wholeReadOutcome
+	err     error
+	bodyCut bool
+}
+
+func (r wholeRead) deferral() error {
+	switch r.outcome {
+	case wholeReadRefused:
+		return r.err
+	case wholeReadTransient:
+		return fmt.Errorf("%w: %w", errHistoryDeferred, r.err)
+	case wholeReadNotApplied:
+		return fmt.Errorf("%w: %w", errHistoryDeferred, errWholeReadNotApplied)
+	}
+	return nil
+}
+
+func (r wholeRead) failure() error {
+	if r.outcome == wholeReadRefused || r.outcome == wholeReadTransient {
+		return r.err
+	}
+	return nil
+}
+
+type wholeReads struct {
 	mu     sync.Mutex
-	failed map[pullRequestKey]error
+	read   map[pullRequestKey]wholeRead
+	parent *wholeReads
 }
 
-type historyReadsKey struct{}
+type wholeReadsKey struct{}
 
-func withHistoryReads(ctx context.Context) context.Context {
-	return context.WithValue(ctx, historyReadsKey{}, &historyReads{failed: map[pullRequestKey]error{}})
+func withWholeReads(ctx context.Context) context.Context {
+	parent, _ := ctx.Value(wholeReadsKey{}).(*wholeReads)
+	return context.WithValue(ctx, wholeReadsKey{}, &wholeReads{read: map[pullRequestKey]wholeRead{}, parent: parent})
 }
 
-func historyReadKey(repoFull string, number int) pullRequestKey {
+func wholeReadKey(repoFull string, number int) pullRequestKey {
 	return pullRequestKey{repo: strings.ToLower(repoFull), number: number}
 }
 
-func historyReadFailed(ctx context.Context, repoFull string, number int) error {
-	reads, _ := ctx.Value(historyReadsKey{}).(*historyReads)
-	if reads == nil {
-		return nil
-	}
-	reads.mu.Lock()
-	failed := reads.failed[historyReadKey(repoFull, number)]
-	reads.mu.Unlock()
-	if failed == nil || historyRefusedForGood(failed) {
-		return failed
-	}
-	return fmt.Errorf("%w: %w", errHistoryDeferred, failed)
-}
-
-func noteHistoryReadFailed(ctx context.Context, repoFull string, number int, err error) {
-	reads, _ := ctx.Value(historyReadsKey{}).(*historyReads)
-	if reads == nil || err == nil {
-		return
-	}
+func (reads *wholeReads) get(key pullRequestKey) wholeRead {
 	reads.mu.Lock()
 	defer reads.mu.Unlock()
-	if key := historyReadKey(repoFull, number); reads.failed[key] == nil {
-		reads.failed[key] = err
+	return reads.read[key]
+}
+
+func (reads *wholeReads) note(key pullRequestKey, note func(read *wholeRead)) {
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	read := reads.read[key]
+	note(&read)
+	reads.read[key] = read
+}
+
+func wholeReadOf(ctx context.Context, repoFull string, number int) wholeRead {
+	scope, _ := ctx.Value(wholeReadsKey{}).(*wholeReads)
+	if scope == nil {
+		return wholeRead{}
 	}
+	root := scope
+	for root.parent != nil {
+		root = root.parent
+	}
+	key := wholeReadKey(repoFull, number)
+	read := root.get(key)
+	read.bodyCut = scope.get(key).bodyCut
+	return read
+}
+
+func scopeWholeRead(ctx context.Context, repoFull string, number int) wholeRead {
+	scope, _ := ctx.Value(wholeReadsKey{}).(*wholeReads)
+	if scope == nil {
+		return wholeRead{}
+	}
+	return scope.get(wholeReadKey(repoFull, number))
+}
+
+func noteBodyCut(ctx context.Context, repoFull string, number int) {
+	if scope, _ := ctx.Value(wholeReadsKey{}).(*wholeReads); scope != nil {
+		scope.note(wholeReadKey(repoFull, number), func(read *wholeRead) { read.bodyCut = true })
+	}
+}
+
+func noteWholeReadOutcome(ctx context.Context, repoFull string, number int, outcome wholeReadOutcome, err error) {
+	scope, _ := ctx.Value(wholeReadsKey{}).(*wholeReads)
+	key := wholeReadKey(repoFull, number)
+	for ; scope != nil; scope = scope.parent {
+		scope.note(key, func(read *wholeRead) { read.outcome, read.err = outcome, err })
+	}
+}
+
+func noteWholeReadFailed(ctx context.Context, repoFull string, number int, err error) {
+	if err == nil {
+		return
+	}
+	outcome := wholeReadTransient
+	if historyRefusedForGood(err) {
+		outcome = wholeReadRefused
+	}
+	noteWholeReadOutcome(ctx, repoFull, number, outcome, err)
 }
 
 type pullHistory struct {
@@ -174,11 +250,11 @@ func historyBeyondList(ctx context.Context, waits pageClock, client *githubapp.C
 }
 
 func readWholeHistory(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, pull pullHistory, reserve func(pagesLeft int) error) ([]string, int, error) {
-	if err := historyReadFailed(ctx, owner+"/"+repo, number); err != nil {
+	if err := wholeReadOf(ctx, owner+"/"+repo, number).deferral(); err != nil {
 		return nil, 0, err
 	}
 	messages, pages, err := walkWholeHistory(ctx, waits, client, token, owner, repo, number, pull, reserve)
-	noteHistoryReadFailed(ctx, owner+"/"+repo, number, err)
+	noteWholeReadFailed(ctx, owner+"/"+repo, number, err)
 	return messages, pages, err
 }
 
@@ -232,16 +308,16 @@ func storeHistoryKeys(ctx context.Context, pool *store.Pool, repoFull string, nu
 	return nil
 }
 
-func (a *Attributor) storeWholeHistory(ctx context.Context, pool *store.Pool, broker *events.Broker, repoFull string, payload pullRequestPayload, messages []string) error {
+func (a *Attributor) storeWholeHistory(ctx context.Context, pool *store.Pool, broker *events.Broker, repoFull string, payload pullRequestPayload, messages []string) (bool, error) {
 	if len(messages) < pullRequestCommitListCap {
-		return storeHistoryKeys(ctx, pool, repoFull, payload.Number, historyOf(payload), messages)
+		return true, storeHistoryKeys(ctx, pool, repoFull, payload.Number, historyOf(payload), messages)
 	}
 	facts := payloadFacts(repoFull, payload)
 	facts.CommitMessages = messages
 	headRepo := headRepositoryOf(payload, repoFull)
 	attributed, err := a.headAttribution(ctx, silentLog, pool, facts, headRepo)
 	if err != nil {
-		return fmt.Errorf("attribute %s#%d from its whole history: %w", repoFull, payload.Number, err)
+		return false, fmt.Errorf("attribute %s#%d from its whole history: %w", repoFull, payload.Number, err)
 	}
 	if headRepo == "" {
 		attributed.complete = true
@@ -251,5 +327,46 @@ func (a *Attributor) storeWholeHistory(ctx context.Context, pool *store.Pool, br
 	head := headRow(repoFull, "", payload, attributed, &now)
 	head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
 	head.wholeHistory = true
-	return UpsertPullRequestHead(withoutDeliveryID(ctx), pool, broker, head)
+	written, err := upsertPullRequestHead(withoutDeliveryID(ctx), pool, broker, head)
+	return written.applied || written.absent, err
+}
+
+type wholeKeysMark struct {
+	head, base string
+}
+
+func wholeKeysMarkOf(payload pullRequestPayload) *wholeKeysMark {
+	if !payload.Merged && payload.MergedAt == nil {
+		return nil
+	}
+	return &wholeKeysMark{head: payload.Head.SHA, base: payload.Base.Ref}
+}
+
+const markWholeKeysQuery = `
+	update delivery_pull_requests set attribution_keys_head = $3, attribution_keys_base = $4, attribution_keys_version = $5
+	where lower(repo) = lower($1) and number = $2 and attribution_commit_keys = $6 and attribution_commit_trailer_keys = $7`
+
+func markWholeKeys(ctx context.Context, q dbWriter, repoFull string, number int, mark wholeKeysMark, keys, trailerKeys []string) error {
+	if _, err := q.Exec(ctx, markWholeKeysQuery, repoFull, number, mark.head, mark.base, wholeHistoryKeysVersion, nonNil(keys), nonNil(trailerKeys)); err != nil {
+		return fmt.Errorf("mark the commit keys of %s#%d's delivery rows as its whole history's at %s: %w", repoFull, number, mark.head, err)
+	}
+	return nil
+}
+
+const deliveredCommitKeysQuery = `
+	select attribution_commit_keys, attribution_commit_trailer_keys from delivery_pull_requests
+	where lower(repo) = lower($1) and number = $2 and attribution_keys_head = $3 and attribution_keys_base = $4
+		and attribution_keys_version = $5 and attribution_commit_keys is not null and attribution_commit_trailer_keys is not null
+	order by repo limit 1`
+
+func deliveredCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string) (*commitKeys, error) {
+	var keys commitKeys
+	err := db.QueryRow(ctx, deliveredCommitKeysQuery, repoFull, number, head, base, wholeHistoryKeysVersion).Scan(&keys.keys, &keys.trailerKeys)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the whole history's commit keys %s#%d's delivery row holds at %s: %w", repoFull, number, head, err)
+	}
+	return &keys, nil
 }

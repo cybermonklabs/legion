@@ -135,6 +135,7 @@ type attributionFacts struct {
 	CommitMessages []string
 	body           *attributiontext.BodyInputs
 	commits        *commitKeys
+	wholeKeys      *wholeKeysMark
 }
 
 type commitKeys struct {
