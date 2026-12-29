@@ -1761,6 +1761,7 @@ api.riskInput lens issue
 api.riskInput prevented_by issue
 api.riskInput prevention none
 api.riskInput visibility none
+api.roomLimitInput full none
 api.runReportReturnInput reason none
 api.safeDeleteSwitchesInput capability_check_off none
 api.safeDeleteSwitchesInput delete_count_fence_off none
