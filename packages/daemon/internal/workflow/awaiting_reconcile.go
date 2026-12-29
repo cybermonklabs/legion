@@ -408,12 +408,39 @@ func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.I
 	if err != nil {
 		return err
 	}
+	stopped, err := e.architectStopped(ctx, tx, root)
+	if err != nil {
+		return err
+	}
+	if stopped {
+		e.logOnCommit(ctx, "workflow: a person acted on what the root handed back, but a person or the controller stopped its architect; "+
+			"the answer waits as the architect's task for the start that lifts the stop, and nothing starts now",
+			"issue", root.Key, "answered_by", waiting.AnsweredBy, "entry", entry)
+		return e.store.MarkIssueMoved(ctx, tx, root.Key, e.now())
+	}
 	if err := e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
 		Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Awaiting: &waiting, Entry: entry,
 	}); err != nil {
 		return err
 	}
 	return e.store.MarkIssueMoved(ctx, tx, root.Key, e.now())
+}
+
+// architectStopped reports whether the stop mark of a person's or the controller's stop holds the root's
+// architect (supervise.Claim.StopHolds). An engine with no claim reader sees no mark.
+func (e *Engine) architectStopped(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
+	if e.cfg.Pods == nil {
+		return false, nil
+	}
+	token, err := stepClaim(root, root.Key, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	held, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(token))
+	if err != nil || !found {
+		return false, err
+	}
+	return held.StopHolds(), nil
 }
 
 func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, key string, waiting record.Awaiting, steps []record.DesignStep) (string, error) {
