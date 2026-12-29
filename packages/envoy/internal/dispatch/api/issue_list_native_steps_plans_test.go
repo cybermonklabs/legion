@@ -112,8 +112,7 @@ func checkMountedNativeStepPlans(t *testing.T, rig taskWorkflowRig, steps native
 	if session.cacheMode != "auto" {
 		t.Fatalf("filtered serving backend starts with plan_cache_mode %s, want auto", session.cacheMode)
 	}
-	auto := nativeStepPlanSettings{"repeatable read", "on", "auto", session.workMem}
-	plain := nativeStepPlanSettings{"repeatable read", "on", "force_custom_plan", session.workMem}
+	auto := nativeStepPlanSettings{"repeatable read", "on", session.cacheMode, session.workMem}
 	routes := []struct{ name, path string }{
 		{"global", "/api/v2/issues"},
 		{"project", "/api/v2/projects/" + legionProjectOf(rig.issue.Key) + "/issues"},
@@ -122,14 +121,14 @@ func checkMountedNativeStepPlans(t *testing.T, rig taskWorkflowRig, steps native
 	for _, route := range routes {
 		filtered := route.path + "?include=steps&key=" + url.QueryEscape(rig.issue.Key)
 		t.Run(route.name+"_filtered_auto", func(t *testing.T) {
-			if !mounted.check(t, filtered, rig.issue.Key, steps, auto, attempts, twins) {
+			if !mounted.check(t, filtered, rig.issue.Key, steps, false, auto, attempts, twins) {
 				forceGeneric = append(forceGeneric, route)
 			}
 		})
 	}
 	for _, route := range routes {
 		t.Run(route.name+"_plain_custom", func(t *testing.T) {
-			mounted.check(t, route.path+"?include=steps", rig.issue.Key, steps, plain, attempts, twins)
+			mounted.check(t, route.path+"?include=steps", rig.issue.Key, steps, true, auto, attempts, twins)
 		})
 	}
 	if restored := mounted.sessionSettings(t); restored != session {
@@ -145,7 +144,7 @@ func checkMountedNativeStepPlans(t *testing.T, rig taskWorkflowRig, steps native
 	for _, route := range forceGeneric {
 		t.Run(route.name+"_filtered_forced_generic", func(t *testing.T) {
 			target := route.path + "?include=steps&key=" + url.QueryEscape(rig.issue.Key)
-			mounted.check(t, target, rig.issue.Key, steps, generic, attempts, twins)
+			mounted.check(t, target, rig.issue.Key, steps, false, generic, attempts, twins)
 		})
 	}
 }
@@ -246,7 +245,7 @@ func (mounted mountedNativeStepPlans) preparedRuns(t *testing.T, phases []native
 	return runs
 }
 
-func (mounted mountedNativeStepPlans) check(t *testing.T, target, issue string, steps nativeParityStepPage, want nativeStepPlanSettings, attempts, twins int) bool {
+func (mounted mountedNativeStepPlans) check(t *testing.T, target, issue string, steps nativeParityStepPage, plain bool, want nativeStepPlanSettings, attempts, twins int) bool {
 	t.Helper()
 	request := func() ([]nativeStepPhase, []nativeStepPlanProbe, []explainedStatement) {
 		mounted.notices.take(t)
@@ -286,12 +285,17 @@ func (mounted mountedNativeStepPlans) check(t *testing.T, target, issue string, 
 		t.Fatalf("read effective settings for %d native statements, want %d", len(probes), len(phases)-1)
 	}
 	plainWorkMem := ""
-	if want.cacheMode == "force_custom_plan" {
+	if plain {
 		plainWorkMem = probes[0].settings.workMem
 		if plainWorkMem == "" || plainWorkMem == want.workMem {
 			t.Errorf("%s did not override the serving session's work_mem %q", target, want.workMem)
 		}
 		want.workMem = plainWorkMem
+		mode := probes[0].settings.cacheMode
+		if mode == "" || mode == want.cacheMode {
+			t.Errorf("%s did not override the serving session's plan_cache_mode %q", target, want.cacheMode)
+		}
+		want.cacheMode = mode
 	}
 	after := mounted.preparedRuns(t, phases)
 	allGeneric := true
@@ -312,8 +316,8 @@ func (mounted mountedNativeStepPlans) check(t *testing.T, target, issue string, 
 			delta := nativeStepPreparedRuns{now.generic - old.generic, now.custom - old.custom}
 			switch delta {
 			case nativeStepPreparedRuns{generic: 1}:
-				if want.cacheMode == "force_custom_plan" {
-					t.Errorf("%s used a generic plan under force_custom_plan", phase.name)
+				if plain {
+					t.Errorf("%s used a generic plan for a plain request with plan_cache_mode %q", phase.name, probe.settings.cacheMode)
 				}
 			case nativeStepPreparedRuns{custom: 1}:
 				allGeneric = false
