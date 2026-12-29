@@ -36,7 +36,7 @@ type Settings struct {
 	OmpLaunchPrefix                         []string                   `json:"omp_launch_prefix"`
 	ProviderKeys                            []string                   `json:"provider_keys"`
 	Instructions                            string                     `json:"instructions,omitempty"`
-	PlanGuidance                            string                     `json:"plan_guidance,omitempty"`
+	PlanGuidance                            string                     `json:"plan_guidance"`
 	PrivateNameRulesFile                    string                     `json:"private_name_rules_file,omitempty"`
 	WorkerBootTimeoutSeconds                int                        `json:"worker_boot_timeout_seconds"`
 	WorkerRPCTimeoutSeconds                 int                        `json:"worker_rpc_timeout_seconds"`
