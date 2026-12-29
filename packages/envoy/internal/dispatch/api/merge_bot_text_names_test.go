@@ -67,7 +67,7 @@ func holdMergeBotStagingPage(t *testing.T) {
 		seedExec(t, database, departure.name, `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test, named_pull_requests)
 			values ('acme/widgets', $1, 8, 'departed-head', '', $2, 41, $3, $4)`, id, departure.reason, departure.test, departure.named)
 	}
-	seedExec(t, database, "a target it retried", `update merge_bot_stagings set retried = array['//pkg:pr-#7007_test'] where id = $1::uuid`, stagings[0])
+	seedExec(t, database, "a target it retried", `update merge_bot_stagings set retried = '["//pkg:pr-#7007_test"]' where id = $1::uuid`, stagings[0])
 	seedExec(t, database, "a push of that retry", `insert into merge_bot_staging_pushes (repo, staging, n, ref, reason, retry, intended_at)
 		values ('acme/widgets', $1::uuid, 1, 'automation/merge-bot/staging/1', 'retry', '[{"Target":"//pkg:pr-#7007_test","Key":"input-key","Members":[8]}]', $2)`, stagings[0], day)
 	seedExec(t, database, "a job it saw cancelled", `insert into merge_bot_staging_cancels (repo, staging, n, run, work)
