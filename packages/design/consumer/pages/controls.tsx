@@ -65,10 +65,10 @@ export function Page() {
       </Section>
       <Section heading="Decision">
         <div className={CONTROL_ROW} data-row="decision">
-          <Button onClick={press} variant="success">
+          <Button onClick={press} variant="success-outline">
             Approve
           </Button>
-          <Button onClick={press} variant="danger">
+          <Button onClick={press} variant="danger-outline">
             Decline
           </Button>
         </div>

@@ -57,19 +57,19 @@ test.each([
 );
 
 test.each(["success", "danger"] as const)(
-  "a %s button has a line and words in its colour, no fill, and the size of the other buttons",
-  (variant) => {
+  "a %s-outline button has a line and words in its colour, no fill, and the size of the other buttons",
+  (role) => {
     render(
       <>
-        <Button variant={variant}>Decide</Button>
+        <Button variant={`${role}-outline`}>Decide</Button>
         <Button variant="ghost">Later</Button>
       </>
     );
     const words = [...screen.getByRole("button", { name: "Decide" }).classList];
     const other = [...screen.getByRole("button", { name: "Later" }).classList];
     expect(words.filter((word) => !other.includes(word))).toEqual([
-      `border-${variant}-line`,
-      `text-${variant}`,
+      `border-callout-${role}-line`,
+      `text-${role}`,
     ]);
     expect(other.filter((word) => !words.includes(word))).toEqual([
       "border-transparent",

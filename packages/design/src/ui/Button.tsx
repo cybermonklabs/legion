@@ -5,7 +5,12 @@ import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
 import { useTooltipsOn } from "./TooltipsOff";
 
-type StandardButtonVariant = "primary" | "secondary" | "ghost" | "success" | "danger";
+type StandardButtonVariant =
+  | "primary"
+  | "secondary"
+  | "ghost"
+  | "success-outline"
+  | "danger-outline";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 
@@ -13,8 +18,9 @@ const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   primary: "border-transparent bg-primary text-on-primary",
   secondary: "border-border-strong bg-surface text-text hover:bg-surface-hover",
   ghost: "border-transparent bg-transparent text-text hover:bg-surface-hover",
-  success: "border-success-line bg-transparent text-success hover:bg-surface-hover",
-  danger: "border-danger-line bg-transparent text-danger hover:bg-surface-hover",
+  "success-outline":
+    "border-callout-success-line bg-transparent text-success hover:bg-surface-hover",
+  "danger-outline": "border-callout-danger-line bg-transparent text-danger hover:bg-surface-hover",
 };
 
 const COMPACT_SECONDARY =

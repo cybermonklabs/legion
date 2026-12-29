@@ -4,7 +4,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
-import { armHeldClick, heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -651,18 +651,24 @@ export function ThreadCard({
                 {root.anchor === null ? null : (
                   <Button
                     aria-label="Accept suggestion"
-                    onClick={heldPress(pendingAction, () => onAction(root.id, "accept")).onClick}
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "accept");
+                    }}
                     pending={pendingAction}
-                    variant="success"
+                    variant="success-outline"
                   >
                     Accept
                   </Button>
                 )}
                 <Button
                   aria-label="Reject suggestion"
-                  onClick={heldPress(pendingAction, () => onAction(root.id, "reject")).onClick}
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onAction(root.id, "reject");
+                  }}
                   pending={pendingAction}
-                  variant="danger"
+                  variant="danger-outline"
                 >
                   Reject
                 </Button>
