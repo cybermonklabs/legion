@@ -6,31 +6,34 @@ package_dir=${2:?package directory}
 staging=${3:?staging directory}
 previous=${4:?previous version}
 
-# The pack-decision stamps version and repository.url in the main
-# package.json (claude-envoy's).  Stamp the remaining manifests the
+# package_dir is the codex subdirectory (e.g. packages/claude-envoy/codex).
+# The build scripts and host manifests live in the claude-envoy parent.
+claude_dir="$isolated/$(dirname "$package_dir")"
+codex_dir="$isolated/$package_dir"
+
+# The pack-decision stamps version and repository.url in the codex
+# package.json (the pack root).  Stamp the remaining manifests the
 # publisher touches, mirroring release-claude-envoy-version.sh and
 # release-claude-envoy-manifest-repository.sh.
 url=$("$isolated/.github/scripts/repo-paths.sh" repository_url)
-claude_dir="$isolated/$package_dir"
 for host in "$claude_dir/.claude-plugin/plugin.json" \
             "$claude_dir/.omp-plugin/plugin.json" \
-            "$claude_dir/codex/.codex-plugin/plugin.json"; do
+            "$codex_dir/.codex-plugin/plugin.json"; do
   [ -f "$host" ] || continue
   jq --arg v "$previous" '.version = $v' "$host" > "$host.tmp"
   mv "$host.tmp" "$host"
 done
-codex_manifest="$claude_dir/codex/package.json"
-if [ -f "$codex_manifest" ]; then
+claude_manifest="$claude_dir/package.json"
+if [ -f "$claude_manifest" ]; then
   jq --arg v "$previous" --arg u "$url" '.version = $v | .repository.url = $u' \
-    "$codex_manifest" > "$codex_manifest.tmp"
-  mv "$codex_manifest.tmp" "$codex_manifest"
+    "$claude_manifest" > "$claude_manifest.tmp"
+  mv "$claude_manifest.tmp" "$claude_manifest"
 fi
 
 contract=$(bash "$isolated/scripts/daemon-contract.sh")
-manifest="$claude_dir/package.json"
 jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract' \
-  "$manifest" > "$manifest.tmp"
-mv "$manifest.tmp" "$manifest"
+  "$claude_manifest" > "$claude_manifest.tmp"
+mv "$claude_manifest.tmp" "$claude_manifest"
 
 build_out="$staging/claude-build"
 (cd "$claude_dir" && bun scripts/build.ts --out "$build_out")
