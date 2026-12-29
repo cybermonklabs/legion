@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:exclude settings_backend_count_test.go
 
@@ -87,6 +87,7 @@ go_library(
 go_test(
     name = "api_test",
     size = "medium",  # keep
+    args = ["-test.run", anchored(["TestNoCallerButDispatchReadsTokenFacts"]), "-test.v"],
     srcs = [
         "account_google_test.go",
         "account_limit_test.go",

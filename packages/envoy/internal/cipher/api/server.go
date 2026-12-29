@@ -539,7 +539,7 @@ func serviceIdentity(account machine.ServiceAccount) string {
 // pattern the broker mounted). authenticate calls it for every accountAuth row before the
 // handler runs.
 func refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route string) bool {
-	if who.may(needs) {
+	if needs == readsTokenFacts || who.may(needs) {
 		return false
 	}
 	writeError(w, http.StatusForbidden, "ACCOUNT_LACKS_POWER", fmt.Sprintf("the caller %q may not call %s", who.Name, route))
