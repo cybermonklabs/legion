@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -204,9 +205,16 @@ func TestAnUnansweredTestHookCallNamesNoneOfItsFailuresWords(t *testing.T) {
 	logged := captureDebugLog(t)
 	fanout := &testHookFanout{server: directServer(Deps{})}
 	const disconnect = "/api/v1/live/_test/disconnect"
+	hooked := readOnlyTable()
 	for _, pattern := range []string{disconnect, testHookV2Pattern(disconnect)} {
 		t.Run(pattern, func(t *testing.T) {
-			holdPlantedRefusal(t, logged, tableRoute(t, http.MethodPost+" "+pattern), canary,
+			index := slices.IndexFunc(hooked, func(route apiRoute) bool {
+				return route.Method == http.MethodPost && route.Pattern == pattern
+			})
+			if index < 0 {
+				t.Fatalf("the route table with test hooks holds no POST %s", pattern)
+			}
+			holdPlantedRefusal(t, logged, hooked[index], canary,
 				"dispatch: a test-hook call was not answered", apicode.TestHookUnavailable,
 				func(w http.ResponseWriter, r *http.Request) {
 					status, body := fanout.unanswered(r.Context(), errors.New("closed pool: "+canary), "the call was not sent")

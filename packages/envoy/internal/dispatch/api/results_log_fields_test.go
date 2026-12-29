@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -321,11 +322,8 @@ func TestALinkedReadGitHubFailedNamesNoneOfGitHubsWords(t *testing.T) {
 			if strings.Contains(logs, canary) {
 				t.Errorf("the API's log names GitHub's words: %s", logs)
 			}
-			for _, field := range []string{"code=GITHUB_UNREADABLE", fmt.Sprintf("operation=%q", "POST /api/"+version+"/issues/{key}/results")} {
-				if !strings.Contains(logs, field) {
-					t.Errorf("the API's log lacks %s: %s", field, logs)
-				}
-			}
+			holdConversionLine(t, logs, "dispatch: GitHub could not say whether a linked repository holds a recorded result's commit",
+				apicode.GitHubUnreadable.Name(), "POST /api/"+version+"/issues/{key}/results")
 		})
 	}
 }
