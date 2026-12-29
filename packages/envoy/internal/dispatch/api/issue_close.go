@@ -897,7 +897,7 @@ func (read *verifiedCloseCheckRead) lockDeployInputs(ctx context.Context, tx pgx
 	if len(ids) == 0 {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, `select id from deploys where id = any($1) order by id for share`, ids); err != nil {
+	if _, err := store.LockRows(ctx, tx, `select id from deploys where id = any($1) order by id for share`, ids); err != nil {
 		return err
 	}
 	// Fan-out skips locked rows. Wake it after this transaction releases any
