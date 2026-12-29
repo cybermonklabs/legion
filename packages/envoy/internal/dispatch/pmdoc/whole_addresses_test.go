@@ -192,6 +192,35 @@ func TestATypedAddressBesideABlankOrALineBreakKeepsBoth(t *testing.T) {
 	typedRow{"a blank at the end of italic text before a word", paragraph, []*Node{typedText(address+" ", typedItalic), typedText("next")}, "*<" + address + ">&#32;*next\n", nil}.stores(t)
 }
 
+func TestALastBlankThatNoLinkKeepsOutOfATypedAddressIsLeftOut(t *testing.T) {
+	t.Parallel()
+	const address = "https://x.test/a"
+	linked, blank := typedLink(address, address), typedText(" ")
+	storesAndReadsBack(t, []typedRow{
+		{"italic text right before the address, and a last line break", "x\n", []*Node{typedText("e", typedItalic), typedText(address + " "), typedLineBreak}, "*e*" + address + "\n", []*Node{typedText("e", typedItalic), linked}},
+		{"italic text right before the address in a heading", "# x\n", []*Node{typedText("e", typedItalic), typedText(address + "\t"), typedLineBreak}, "# *e*" + address + "\n", []*Node{typedText("e", typedItalic), linked}},
+		{"a word right before an address in italic text, and a last line break", "x\n", []*Node{typedText("b"), typedText(address, typedItalic), blank, typedLineBreak}, "b*" + address + "*\n",
+			[]*Node{typedText("b"), typedLink(address, address, typedItalic)}},
+		{"italic and bold text that meet before the address", "x\n", []*Node{typedText("so", typedItalic), typedText("see", typedBold), typedText(" " + address + " ")}, "*so***see** " + address + "\n",
+			[]*Node{typedText("so", typedItalic), typedText("see", typedBold), blank, linked}},
+	})
+}
+
+func TestTildesAroundATypedAddressStayText(t *testing.T) {
+	t.Parallel()
+	const address = "https://x.test/a"
+	linked, bold := typedLink(address, address), typedLink(address, address)
+	bold.Marks = append(bold.Marks, typedBold)
+	storesAndReadsBack(t, []typedRow{
+		{"tildes, and a last line break", "x\n", []*Node{typedText("~" + address + "~"), typedLineBreak}, `\~` + address + "~\n", []*Node{typedText("~"), linked, typedText("~")}},
+		{"tildes around words and the address", "x\n", []*Node{typedText("~see " + address + "~")}, `\~see ` + address + "~\n", []*Node{typedText("~see "), linked, typedText("~")}},
+		{"tildes around brackets", "x\n", []*Node{typedText("~(" + address + ")~")}, `\~(` + address + ")~\n", []*Node{typedText("~("), linked, typedText(")~")}},
+		{"stars right after a bold address, and a last line break", "x\n", []*Node{typedText(address, typedBold), typedText("*b*"), typedLineBreak}, "**<" + address + `>**\*b\*` + "\n",
+			[]*Node{bold, typedText("*b*")}},
+	})
+	typedRow{"a tilde before an address and bold text that opens with a blank", "x\n", []*Node{typedText("~www.x.test/a"), typedText(" s", typedBold)}, `\~[www.x.test/a](http://www.x.test/a)**&#32;s**` + "\n", nil}.stores(t)
+}
+
 func TestAnUnderscoreThatEndsATypedAddressIsStoredAsTyped(t *testing.T) {
 	t.Parallel()
 	const address, second = "https://x.test/a.html#object.__init__", "https://x.test/a.html#object.__del__"
@@ -230,8 +259,13 @@ func TestTextBesideATypedAddressKeepsItsBackslash(t *testing.T) {
 		{"a last blank after another word", paragraph, []*Node{typedText("https://x.test/a now ")}, "https://x.test/a now&#32;\n", nil},
 		{"two last blanks", paragraph, []*Node{typedText("https://x.test/a  ")}, "https://x.test/a &#32;\n", nil},
 		{"a last blank after a link", paragraph, []*Node{typedLink("https://x.test/a", "https://x.test/a"), typedText(" ")}, "<https://x.test/a>&#32;\n", nil},
-		{"a last blank in a paragraph whose italic and bold text meet", paragraph, []*Node{typedText("so", typedItalic), typedText("see", Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}), typedText(" https://x.test/a ")},
-			"*so***see** https://x.test/a&#32;\n", nil},
+		{"tildes that open nothing", paragraph, []*Node{typedText("~/a and ~/b, see https://x.test/a now")}, "~/a and ~/b, see https://x.test/a now\n", nil},
+		{"a tilde before an address that holds one", paragraph, []*Node{typedText("~https://x.test/a~b")}, "~https://x.test/a~b\n", nil},
+		{"one tilde before an address and two behind it", paragraph, []*Node{typedText("~https://x.test/a~~")}, "~https://x.test/a~~\n", nil},
+		{"tildes right behind a mail address", paragraph, []*Node{typedText("_g@a.test~a~ and https://x.test/a now")}, `\_g@a.test~a~ and https://x.test/a now` + "\n", nil},
+		{"tildes in a word that only the reader takes for an address", paragraph, []*Node{typedText("https://a.b_.test/~a~ https://x.test/a now")}, `https://a.b\_.test/~a~ https://x.test/a now` + "\n", nil},
+		{"a star and a last blank behind an address that italic text touches", paragraph, []*Node{typedText("so", typedItalic), typedText("https://x.test/a* ")}, `*so*https://x.test/a\*&#32;` + "\n", nil},
+		{"a star that nothing closes", paragraph, []*Node{typedText("f(a, *, b) and *so* https://x.test/a now")}, `f(a, *, b) and \*so\* https://x.test/a now` + "\n", nil},
 		{"a word right before an address and a blank in italic text", paragraph, []*Node{typedText("so"), typedText("https://x.test/a ", typedItalic)}, "so*https://x.test/a&#32;*\n", nil},
 		{"a word right after an address in italic text", paragraph, []*Node{typedText("https://x.test/a", typedItalic), typedText("next")}, "*https://x.test/a*next\n", nil},
 		{"brackets in an address", paragraph, []*Node{typedText("https://x.test/[a](b)")}, `https://x.test/\[a]\(b)` + "\n", nil},

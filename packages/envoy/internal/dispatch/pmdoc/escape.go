@@ -9,6 +9,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/util"
 )
 
 type escapeContext struct {
@@ -487,6 +488,7 @@ type typedAddresses struct {
 	url, taken     bool
 	openLabels     int
 	bareUnderscore bool
+	openingTildes  map[int]bool
 	found          []typedAddress
 }
 
@@ -518,6 +520,11 @@ func holdsBlankOrBreak(written string) bool {
 	return strings.Contains(written, escaped(' ')) || strings.Contains(written, escaped('\t')) || strings.Contains(written, "\\\n")
 }
 
+func needsALink(taken string) bool {
+	behind := strings.TrimLeft(taken, "*~")
+	return holdsBlankOrBreak(taken) || behind != taken && strings.HasPrefix(behind, `\`)
+}
+
 func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten string, escape bool) bool {
 	if HasMark(node, "link") {
 		return escape
@@ -525,6 +532,7 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 	typed := r.addresses
 	if offset == 0 {
 		typed.reader, typed.text, typed.end = parser.NewContext(), []byte(node.Text), 0
+		typed.openingTildes = tildesThatOpenAPair(typed.text, r.characterBefore(unwritten))
 	}
 	if offset >= typed.end && typed.openLabels == 0 && gfmAtext(typed.text[offset]) {
 		length, kind, www := literalAddress(typed.text[offset:], r.characterBefore(unwritten), typed.reader, offset)
@@ -543,6 +551,9 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 		}
 	}
 	inside := offset < typed.end
+	if char == '~' && !inside && !escape {
+		escape = typed.openingTildes[offset]
+	}
 	switch {
 	case escape && inside && typed.url && (char == '*' || char == '_' || char == '~'):
 		typed.taken = typed.taken || r.addressTakes(unwritten, escaped(char))
@@ -558,6 +569,43 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 	return escape
 }
 
+func tildesThatOpenAPair(text []byte, previous rune) map[int]bool {
+	openers, waiting, reader := map[int]bool{}, map[int][]int{}, parser.NewContext()
+	inWord := !util.IsSpaceRune(previous)
+	for start, end := 0, 0; start < len(text); start = end {
+		if start > 0 {
+			previous, _ = utf8.DecodeLastRune(text[:start])
+		}
+		end = start + 1
+		if text[start] != '~' {
+			inWord = !isLineWhitespace(text[start]) && (inWord || isASCIIAlphaNumeric(text[start]))
+			if gfmAtext(text[start]) {
+				if length, _, _ := literalAddress(text[start:], previous, reader, start); length != 0 {
+					end, inWord = start+length, true
+				}
+			}
+			continue
+		}
+		for end < len(text) && text[end] == '~' {
+			end++
+		}
+		after, _ := utf8.DecodeRune(text[end:])
+		opens, closes := flanks(previous, after)
+		if closes {
+			for _, opener := range waiting[end-start] {
+				for at := opener; at < opener+end-start; at++ {
+					openers[at] = true
+				}
+			}
+			waiting[end-start] = nil
+		}
+		if opens && !inWord {
+			waiting[end-start] = append(waiting[end-start], start)
+		}
+	}
+	return openers
+}
+
 func (r *renderer) addressTakes(unwritten, next string) bool {
 	at, written := r.addresses.found[len(r.addresses.found)-1].at, r.b.Bytes()
 	word := string(written[min(at, len(written)):]) + unwritten[max(0, at-len(written)):]
@@ -567,26 +615,33 @@ func (r *renderer) addressTakes(unwritten, next string) bool {
 func (r *renderer) writeBesideAddresses(nodes []*Node, prefix string, context inlineContext, held delimiterEscapes) {
 	from := r.b.Len()
 	r.addresses = newTypedAddresses(nodes)
-	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
-	written := string(r.b.Bytes()[from:])
-	for index := range r.addresses.found {
-		if _, _, taken := r.addresses.takenBy(index, written, from); fused || !holdsBlankOrBreak(taken) {
+	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{tildeBackslash: true})
+	written, addresses := string(r.b.Bytes()[from:]), r.addresses
+	for index := range addresses.found {
+		if _, _, taken := addresses.takenBy(index, written, from); fused || !needsALink(taken) {
 			continue
 		}
-		var spelling runSpelling
+		spelling := runSpelling{tildeBackslash: true}
 		if held != delimitersAsRuled {
 			spelling.escapes = delimitersAll
 		}
 		r.b.Truncate(from)
 		r.addresses = &typedAddresses{}
 		r.writeInlineRun(nodes, prefix, context, spelling)
-		if !r.linkAddressesThatTakeAnEscape(from, context.tableCell) {
-			r.b.Truncate(from)
-			r.b.WriteString(written)
+		if r.linkAddressesThatTakeAnEscape(from, context.tableCell) {
+			r.addresses = nil
+			return
 		}
+		r.b.Truncate(from)
+		r.b.WriteString(written)
 		break
 	}
 	r.addresses = nil
+	if last := len(addresses.found) - 1; last >= 0 {
+		if _, end, taken := addresses.takenBy(last, written, from); end+len(taken) == len(written) && !strings.Contains(taken, `\`) {
+			r.b.Truncate(from + len(strings.TrimSuffix(strings.TrimSuffix(written, escaped(' ')), escaped('\t'))))
+		}
+	}
 }
 
 func (a *typedAddresses) takenBy(index int, written string, from int) (start, end int, taken string) {
