@@ -1,0 +1,15 @@
+# nats-read-unmounted-configmap-passes: the reads judge a ConfigMap that the hub's pods do not mount as the hub's own file.
+# package: ./infra/barrierread/
+# must fail: TestTheReadsRefuseAConfigMapThatTheHubDoesNotMount/barrier-read
+# must fail: TestTheReadsRefuseAConfigMapThatTheHubDoesNotMount/step-read
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -258,7 +258,7 @@
+ 		return StatefulSet{}, &Refusal{Rule: RuleUnreadable, Object: in.HubStatefulSet, Err: err,
+ 			message: fmt.Sprintf("cannot read the hub's StatefulSet: %v", err)}
+ 	}
+-	if !slices.Contains(sts.ConfigMaps, in.HubConfigMap) {
++	if len(sts.ConfigMaps) == 0 && !slices.Contains(sts.ConfigMaps, in.HubConfigMap) {
+ 		return StatefulSet{}, &Refusal{Rule: RuleConfigMapNotMounted, Object: in.HubConfigMap,
+ 			message: fmt.Sprintf("the pods of the StatefulSet %s mount no ConfigMap %s, so its auth.conf is not the hub's; they mount %q", in.HubStatefulSet, in.HubConfigMap, sts.ConfigMaps)}
+ 	}

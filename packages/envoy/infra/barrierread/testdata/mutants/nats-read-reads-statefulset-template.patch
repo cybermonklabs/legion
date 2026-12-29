@@ -3,15 +3,15 @@
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/lagging-generation
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -97,6 +97,7 @@
- 	FirstOrdinal       int
+@@ -102,6 +102,7 @@
  	Replicas           int
  	UpdateRevision     string
+ 	ConfigMaps         []string
 +	TemplateAnnotations map[string]string
  }
  
  // ControllerRevision is the annotations of the pod template a revision of the StatefulSet holds.
-@@ -305,7 +306,7 @@
+@@ -313,7 +314,7 @@
  }
  
  func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool) error {
@@ -20,7 +20,7 @@
  		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
  			message: fmt.Sprintf("the StatefulSet %s is at generation %d and its controller has observed generation %d: its status is not current",
  				in.HubStatefulSet, sts.Generation, sts.ObservedGeneration)}
-@@ -314,7 +315,7 @@
+@@ -322,7 +323,7 @@
  	if err != nil {
  		return invalidAuthConf(in, err)
  	}

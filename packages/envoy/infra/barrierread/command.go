@@ -33,6 +33,7 @@ const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulse
     only users that refuse the same four subjects.
   --deny and --rule name a further deny or sign-in rule that the caller rests on, as a login level's
   record names it. --hold-id is the id of the caller's own writer hold, which must stand.
+  --configmap must be one that the pods of --statefulset mount, or each command refuses it.
   Each command starts one census, which creates and deletes the Job nats-census-read, and reads the
   hub through the same --kubeconfig; step-read also reads GitHub through gh api. Exit 0 when its
   prerequisites passed, which proves no effective flow-control protection; 1 when it refuses, naming

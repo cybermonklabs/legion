@@ -116,6 +116,22 @@ func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a-refused-client-that-tries-again-all-the-time", func(t *testing.T) {
+		reading := levelReading()
+		reading.Servers = reading.Servers[:1]
+		server := &reading.Servers[0]
+		server.Name = "hub-2"
+		server.VarzBefore.GitCommit, server.VarzAfter.GitCommit = "", ""
+		for i := range 200 {
+			server.Connections = append(server.Connections, census.Connection{CID: fmt.Sprint(i + 1), State: "closed", AuthorizedUser: "session/refused", Class: census.ClassNoUser,
+				Reason: "Authentication Failure", Start: "2026-12-23T11:59:00Z", Stop: "2026-12-23T11:59:30Z"})
+		}
+		server.Connections = append(server.Connections, census.Connection{CID: "201", State: "open", Class: census.ClassNoUser, Start: "2026-12-23T11:59:59Z"})
+		server.Login = nil
+		result := startCensus(t, reading)
+		require.Empty(t, result.Reading.Servers[0].Login.Clients)
+		require.Empty(t, OldClients(*result.Reading, 2))
+	})
 	t.Run("six-thousand-six-hundred-ended-and-two-thousand-two-hundred-open", func(t *testing.T) {
 		reading := levelReading()
 		reading.Servers = reading.Servers[:1]

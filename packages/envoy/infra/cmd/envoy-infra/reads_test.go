@@ -49,7 +49,7 @@ func (f *fakeStack) AuthConf(ctx context.Context, ns, name string) ([]byte, erro
 }
 func (f *fakeStack) StatefulSet(_ context.Context, ns, name string) (barrierread.StatefulSet, error) {
 	f.reads = append(f.reads, "statefulset "+ns+"/"+name)
-	return barrierread.StatefulSet{UID: "hub-uid", Generation: 1, ObservedGeneration: 1, Replicas: 1, FirstOrdinal: 2, UpdateRevision: "hub-update"}, nil
+	return barrierread.StatefulSet{UID: "hub-uid", Generation: 1, ObservedGeneration: 1, Replicas: 1, FirstOrdinal: 2, UpdateRevision: "hub-update", ConfigMaps: []string{"hub-config"}}, nil
 }
 func (f *fakeStack) ControllerRevision(_ context.Context, _, _ string) (barrierread.ControllerRevision, error) {
 	d, err := core.DenyRenderDigestOf(f.authConf)
@@ -217,7 +217,7 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 				case "/api/v1/namespaces/hub/pods/hub-2":
 					answer = map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "hub-2", "labels": map[string]string{"controller-revision-hash": "hub-update"}}, "status": map[string]string{"phase": "Running"}}
 				case "/apis/apps/v1/namespaces/hub/statefulsets/hub":
-					answer = json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","generation":1},"spec":{"replicas":1,"ordinals":{"start":2}},"status":{"replicas":1,"observedGeneration":1,"updateRevision":"hub-update"}}`)
+					answer = json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","generation":1},"spec":{"replicas":1,"ordinals":{"start":2},"template":{"spec":{"volumes":[{"name":"config","configMap":{"name":"hub-config"}}]}}},"status":{"replicas":1,"observedGeneration":1,"updateRevision":"hub-update"}}`)
 				default:
 					if strings.Contains(r.URL.Path, "deployments") || strings.Contains(r.URL.Path, "replicasets") {
 						forbidden = append(forbidden, r.URL.Path)
@@ -306,6 +306,12 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 			}
 			require.Equal(t, 9, fixture.Effects().Jobs)
 			require.Equal(t, 9, fixture.Effects().Deletes)
+			fixture.SetKubernetesReadStatus("cronjob", http.StatusNotFound)
+			stdout, stderr, code := runBinary(t, binary, env, args...)
+			require.Equal(t, 1, code, "a stack without a census")
+			require.Empty(t, stdout)
+			require.Contains(t, stderr, "nats-census")
+			require.Equal(t, 9, fixture.Effects().Jobs)
 			require.Empty(t, forbidden)
 		})
 	}

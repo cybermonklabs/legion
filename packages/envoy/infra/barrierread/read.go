@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/infra/census"
@@ -91,8 +92,8 @@ type Source interface {
 }
 
 // StatefulSet is what the reads take of the hub's StatefulSet: its generation, the generation its
-// controller has observed, the servers it declares, Replicas of them from FirstOrdinal on, and the
-// revision its pods roll onto.
+// controller has observed, the servers it declares, Replicas of them from FirstOrdinal on, the
+// revision its pods roll onto, and the names of the ConfigMaps that its pod template mounts.
 type StatefulSet struct {
 	UID                string
 	Generation         int64
@@ -100,6 +101,7 @@ type StatefulSet struct {
 	FirstOrdinal       int
 	Replicas           int
 	UpdateRevision     string
+	ConfigMaps         []string
 }
 
 // ControllerRevision is the annotations of the pod template a revision of the StatefulSet holds.
@@ -255,6 +257,10 @@ func readHub(ctx context.Context, src Source, in Inputs) (StatefulSet, error) {
 	if err != nil {
 		return StatefulSet{}, &Refusal{Rule: RuleUnreadable, Object: in.HubStatefulSet, Err: err,
 			message: fmt.Sprintf("cannot read the hub's StatefulSet: %v", err)}
+	}
+	if !slices.Contains(sts.ConfigMaps, in.HubConfigMap) {
+		return StatefulSet{}, &Refusal{Rule: RuleConfigMapNotMounted, Object: in.HubConfigMap,
+			message: fmt.Sprintf("the pods of the StatefulSet %s mount no ConfigMap %s, so its auth.conf is not the hub's; they mount %q", in.HubStatefulSet, in.HubConfigMap, sts.ConfigMaps)}
 	}
 	return sts, nil
 }
