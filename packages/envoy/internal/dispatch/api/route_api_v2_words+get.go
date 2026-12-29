@@ -23,5 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    readerWordsQuery{},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[store.ReaderWord]{}},
 		Refusals: listRefusals(readerUnnamedRefusal, readerWordsForbiddenRefusal),
+
+		RefusalForm: RefusalProblem,
 	}
 })

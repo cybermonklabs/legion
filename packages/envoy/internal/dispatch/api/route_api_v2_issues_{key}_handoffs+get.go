@@ -30,5 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 		List:     v2HandoffList,
 		Shape:    routeShape{Status: http.StatusOK, Response: page[handoffV2]{}},
 		Refusals: listRefusals(issueMissingRefusal, handoffInputRefusal),
+
+		RefusalForm: RefusalProblem,
 	}
 })

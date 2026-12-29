@@ -25,5 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Status: http.StatusUnprocessableEntity, Body: issueMapTooLarge{}},
 		}},
 		Refusals: []apicode.Refusal{issueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
+
+		RefusalForm: RefusalProblem,
 	}
 })

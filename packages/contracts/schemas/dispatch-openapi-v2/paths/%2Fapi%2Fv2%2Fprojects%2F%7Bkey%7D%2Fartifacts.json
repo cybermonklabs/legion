@@ -92,11 +92,11 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -117,14 +117,14 @@
       "400": {
         "description": "Bad Request",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -165,6 +165,7 @@
       "PROJECT_NOT_FOUND": 404,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
@@ -245,11 +246,11 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -261,20 +262,25 @@
             "schema": {
               "$ref": "#/components/schemas/ArtifactUploadV2WithDocumentWriteAdvice"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
       "400": {
         "description": "Bad Request",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -284,14 +290,31 @@
       "409": {
         "description": "Conflict",
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/EditPreconditionError"
+                  "$ref": "#/components/schemas/EditPreconditionErrorProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -317,6 +340,7 @@
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_DELETED_SINCE_READ": 409,
+      "DOCUMENT_RETIRED": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,

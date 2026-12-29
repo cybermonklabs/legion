@@ -25,5 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		GoingExempt: goingWriteLegionRecord,
 		Refusals:    attestationWriteRefusals(),
+
+		RefusalForm: RefusalProblem,
 	}
 })

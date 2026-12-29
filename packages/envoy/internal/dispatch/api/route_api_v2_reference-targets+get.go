@@ -53,5 +53,7 @@ var _ = declareRow(func(s *server) routeRow {
 		List:     listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.ReferenceTarget]{}},
 		Refusals: listRefusals(referenceInvalidRefusal, valuePastBoundRefusal),
+
+		RefusalForm: RefusalProblem,
 	}
 })

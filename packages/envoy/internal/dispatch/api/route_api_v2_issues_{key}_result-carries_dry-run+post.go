@@ -14,5 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: checkResultDryRun{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: carryResultRefusals(),
+
+		RefusalForm: RefusalProblem,
 	}
 })

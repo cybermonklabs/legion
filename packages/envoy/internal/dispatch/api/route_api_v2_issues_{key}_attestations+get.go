@@ -24,5 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "attestations", Kind: kindReport,
 		Shape:    routeShape{Status: http.StatusOK, Response: model.IssueAttestations{}},
 		Refusals: []apicode.Refusal{issueMissingRefusal},
+
+		RefusalForm: RefusalProblem,
 	}
 })

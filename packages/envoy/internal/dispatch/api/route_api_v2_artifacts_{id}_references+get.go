@@ -22,5 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:    routeShape{Status: http.StatusOK, Response: page[artifactReferenceV2]{}},
 		IDs:      v2DocumentIDs(),
 		Refusals: listRefusals(documentMissingRefusal),
+
+		RefusalForm: RefusalProblem,
 	}
 })

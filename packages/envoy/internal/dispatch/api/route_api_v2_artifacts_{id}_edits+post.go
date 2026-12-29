@@ -39,7 +39,7 @@ var routePostArtifactsIdEdits = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		WritesContent: true,
 		IDs:           v2DocumentIDs(),
-		Refusals: documentRefusals(
+		Refusals: documentWriteRefusals(
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentPreconditionRefusal, quoteAmbiguousRefusal, editLostRefusal, targetMissingRefusal, earlierPageRefusedRefusal,
 			deletedSinceReadRefusal, askBlockRefusedRefusal, ciCheckRuleBrokenRefusal, checkBranchesInvalidRefusal, documentPastSizeBoundRefusal,
@@ -52,6 +52,8 @@ var routePostArtifactsIdEdits = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			apicode.Refusal{Condition: apicode.ConditionalEditsQueued, Code: apicode.EditQueueFull},
 		),
+
+		RefusalForm: RefusalProblem,
 	}
 })
 

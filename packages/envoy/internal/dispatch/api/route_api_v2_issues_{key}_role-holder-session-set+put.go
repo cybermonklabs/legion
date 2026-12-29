@@ -57,5 +57,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

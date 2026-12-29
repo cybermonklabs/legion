@@ -51,5 +51,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.AcceptOfFailedAttempt, Code: apicode.AcceptFailed},
 			{Condition: apicode.AcceptOfStaleAttempt, Code: apicode.AcceptStale},
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

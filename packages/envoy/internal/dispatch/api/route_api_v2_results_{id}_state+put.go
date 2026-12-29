@@ -32,5 +32,7 @@ var routePutResultsIdState = declareRow(func(s *server) routeRow {
 			{Condition: apicode.RetractionByOther, Code: apicode.RetractionForbidden},
 			{Condition: apicode.RetractionReasonBlank, Code: apicode.RetractionInput},
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

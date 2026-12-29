@@ -20,5 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "role-holder-session-set", Kind: kindSingleton,
 		Shape:    routeShape{Status: http.StatusOK, Response: issueRoleHolderSet{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
+
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -139,11 +141,14 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a quote the spec does not hold", Change: refusalBody("ops", []map[string]any{{"op": "replace", "find": "words the tour never wrote", "with": "new words"}}), Code: apicode.TargetNotFound},
 		{Name: "a quote the spec holds in several places", Change: refusalBody("ops", []map[string]any{{"op": "replace", "find": "a", "with": "the"}}), Code: apicode.TargetAmbiguous},
 		{Name: "a check block that breaks a rule of a check CI proves", Change: refusalBody("ops", []map[string]any{{"op": "insert", "after": "end", "markdown": tourCICheckBroken}}), Code: apicode.InvalidCICheck},
+		{Name: "an edit of a retired document", Change: refusalOnRetiredDocument, Code: apicode.DocumentRetired},
+		{Name: "an edit of a retired decisions document", Change: refusalOnRetiredDecisions, Code: apicode.DecisionsAreNodes},
 	},
 	"POST /api/v2/artifacts/{id}/comments": {
 		{Name: "a quote the document does not hold", Change: refusalDocumentAnchor("quote", "words the tour never wrote"), Code: apicode.TargetNotFound},
 		{Name: "a quote the document holds in several places", Change: refusalDocumentAnchor("quote", "a"), Code: apicode.TargetAmbiguous},
 		{Name: "a mark_id the document does not hold", Change: refusalDocumentAnchor("mark_id", "mark-the-tour-never-made"), Code: apicode.AnchorMissing},
+		{Name: "a quote in a retired document", Change: refusalQuoteInRetiredProjectDocument, Code: apicode.DocumentRetired},
 	},
 	"POST /api/v2/artifacts/{id}/asks": {
 		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
@@ -188,6 +193,11 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a check that breaks a rule of a check CI proves", Change: refusalBody("content", tourCICheckBroken), Code: apicode.InvalidCICheck},
 		{Name: "a precondition behind the document it replaces", Change: refusalStaleIssueUpload, Code: apicode.PreconditionFailed},
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/issues/{key}/artifacts"), Code: apicode.PreconditionFailed},
+		{Name: "a document named decisions.md", Change: refusalBody("name", "decisions.md"), Code: apicode.DecisionsAreNodes},
+		{Name: "an upload over a retired document", Change: refusalUploadOverRetired(false), Code: apicode.DocumentRetired},
+		{Name: "a file upload under a retired document's name", Change: refusalUploadOverRetired(true), Code: apicode.DocumentRetired},
+		{Name: "a markdown file that is not UTF-8", Change: refusalUploadedFile("tour-notes.md", "text/markdown", "# a\xffb\n"), Code: apicode.InvalidUTF8},
+		{Name: "a markdown file holding U+0000", Change: refusalUploadedFile("tour-notes.md", "text/markdown", "a\x00b"), Code: apicode.NULCharacter},
 	},
 	"POST /api/v2/projects/{key}/artifacts": {
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
@@ -241,6 +251,24 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
 		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
 	},
+	"GET /api/v2/issues/{key}/checks": {
+		{Name: "an at that is no commit", Change: refusalQuery("at", "not-a-commit"), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/issues/{key}/events": {
+		{Name: "ids naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/artifacts/{id}/events": {
+		{Name: "ids naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.InvalidQuery},
+	},
+	"POST /api/v2/issues/{key}/handoffs": {
+		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},
+	},
+	"PATCH /api/v2/artifacts/{id}": {
+		{Name: "a rename to a decisions document", Change: refusalBody("name", "decisions.md"), Code: apicode.DecisionsAreNodes},
+	},
+	"POST /api/v2/artifacts/{id}/versions": {
+		{Name: "a version of a retired document", Change: refusalOnRetiredDocument, Code: apicode.DocumentRetired},
+	},
 }
 
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRoute) {
@@ -275,22 +303,38 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRout
 			}
 		})
 	}
-	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
+	tour.walkRefusals(t, "tourRefusals", tourRefusals, first, tour.stepRoute, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal) {
+		if refusal.ExplicitResponse && openAPIAt(contract.document, "paths", route.Pattern,
+			strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
+			t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())
+		}
+		contract.holdRefusal(t, route, tour, request, refusal.Code)
+	})
+}
+
+func refusalGroup(refusals map[string][]tourRefusal, group, groups int) map[string][]tourRefusal {
+	routes := slices.Sorted(maps.Keys(refusals))
+	walk := map[string][]tourRefusal{}
+	for index := group; index < len(routes); index += groups {
+		walk[routes[index]] = refusals[routes[index]]
+	}
+	return walk
+}
+
+func (tour *routeTour) walkRefusals(t *testing.T, table string, refusals map[string][]tourRefusal, first map[string]tourStep,
+	routeOf func(*testing.T, tourStep) apiRoute, hold func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest, refusal tourRefusal)) {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(refusals)) {
 		step, stepped := first[name]
 		if !stepped {
-			t.Errorf("tourRefusals names %s, which no step of the route tour calls", name)
+			t.Errorf("%s names %s, which no step calls", table, name)
 			continue
 		}
-		for _, refusal := range tourRefusals[name] {
+		for _, refusal := range refusals[name] {
 			t.Run(name+": "+refusal.Name, func(t *testing.T) {
-				route := tour.stepRoute(t, step)
+				route := routeOf(t, step)
 				tour, setup := step.setup(t, tour)
-				request := refusal.Change(t, tour, setup)
-				if refusal.ExplicitResponse && openAPIAt(contract.document, "paths", route.Pattern,
-					strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
-					t.Errorf("%s does not declare a response at %d", name, refusal.Code.Status())
-				}
-				contract.holdRefusal(t, route, tour, request, refusal.Code)
+				hold(t, tour, route, refusal.Change(t, tour, setup), refusal)
 			})
 		}
 	}
@@ -298,7 +342,11 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRout
 
 func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
 	t.Helper()
-	response := tour.send(t, route, request, "")
+	contract.holdRefusalAnswer(t, route, tour.send(t, route, request, ""), want)
+}
+
+func (contract *tourContract) holdRefusalAnswer(t *testing.T, route apiRoute, response *httptest.ResponseRecorder, want apicode.Code) {
+	t.Helper()
 	code, words := refusalOf(t, response)
 	if code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
@@ -318,10 +366,7 @@ func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *ro
 		contract.hold(t, route, response)
 		return
 	}
-	mediaType := "application/json"
-	if route.refusalForm() == apirefusal.V2Problem {
-		mediaType = apirefusal.ProblemContentType
-	}
+	mediaType := route.refusalForm().ContentType()
 	if openAPIAt(operation, "responses", "default", "content", mediaType) == nil {
 		t.Fatalf("%s %s answered the refusal %s %s, and declares neither a response at %s nor a default %s one",
 			route.Method, route.Pattern, status, code, status, mediaType)
@@ -497,6 +542,61 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 			update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2::int
 		`, request.Path["id"], request.Path["number"], markdown)
 		request.Query = withQueryValue(request.Query, "include", "blocks")
+		return request
+	}
+}
+
+func eventIDsPastCap() string {
+	ids := make([]string, maxEventIDs+1)
+	for i := range ids {
+		ids[i] = strconv.Itoa(i + 1)
+	}
+	return strings.Join(ids, ",")
+}
+
+func refusalOnRetiredDocument(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	document := tour.issueDocument(t, tour.issue(t).Key, "notes.md", "# Notes\n\nWhat a conversion retired.\n")
+	retireTestDocument(t, tour.database, document.ID)
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = document.ID
+	return request
+}
+
+func refusalOnRetiredDecisions(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	decisions := seedDecisionsDocument(t, tour.database, tour.served.deps.Docs.(contentWriteRecorder).Service, tour.issue(t).Key,
+		"# Decisions\n\n## The tour retires this\n\nThe spec holds this decision now.\n")
+	retireTestDocument(t, tour.database, decisions)
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = decisions
+	return request
+}
+
+func refusalQuoteInRetiredProjectDocument(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	retireTestDocument(t, tour.database, request.Path["id"])
+	return refusalDocumentAnchor("quote", "passage")(t, tour, request)
+}
+
+func refusalUploadOverRetired(file bool) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+		t.Helper()
+		const name = "notes.md"
+		document := tour.issueDocument(t, request.Path["key"], name, "# Notes\n\nWhat a conversion retired.\n")
+		retireTestDocument(t, tour.database, document.ID)
+		if file {
+			request.Body = tourUpload{Fields: map[string]string{"name": name}, Filename: name, ContentType: "text/plain", Content: []byte("plain text\n")}
+		} else {
+			request.Body = map[string]any{"name": name, "content": "# Notes\n\nNew words for a retired document.\n"}
+		}
+		return request
+	}
+}
+
+func refusalUploadedFile(name, contentType, content string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		request.Body = tourUpload{Fields: map[string]string{"name": name}, Filename: name, ContentType: contentType, Content: []byte(content)}
 		return request
 	}
 }

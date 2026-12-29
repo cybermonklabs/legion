@@ -28,5 +28,7 @@ var routePostArtifactsIdPlanReviews = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
 			{Condition: apicode.NotThePlan, Code: apicode.NotPlanDocument},
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

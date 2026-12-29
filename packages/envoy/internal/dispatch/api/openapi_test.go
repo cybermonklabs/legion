@@ -210,10 +210,10 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	checked := 0
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		paths := documents[route.Version]
-		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
-		mediaType, plain := "application/json", SchemaPrefix+"ErrorBody"
+		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.shape()
+		mediaType, plain := route.refusalForm().ContentType(), SchemaPrefix+"ErrorBody"
 		if route.refusalForm() == apirefusal.V2Problem {
-			mediaType, plain = apirefusal.ProblemContentType, SchemaPrefix+"Problem"
+			plain = SchemaPrefix + "Problem"
 		}
 		for _, refusal := range route.richRefusals(shape) {
 			status := fmt.Sprint(refusal.Status)

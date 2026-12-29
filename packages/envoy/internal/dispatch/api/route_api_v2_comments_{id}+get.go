@@ -25,5 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:    routeShape{Status: http.StatusOK, Response: commentReadV2{}},
 		IDs:      v2CommentIDs(),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal},
+
+		RefusalForm: RefusalProblem,
 	}
 })

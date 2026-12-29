@@ -275,7 +275,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, prepared.err, nil)
 			return
 		case prepared.err != nil:
-			s.refuseKeyed(w, r, route, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", prepared.err), nil)
+			s.refuseKeyed(w, r, route, unreadableBody(requestRefusalForm(r), prepared.err), nil)
 			return
 		case prepared.size > mounted.BodyLimit.Bytes:
 			s.refuseKeyed(w, r, route, bodyLimitRefusal(mounted.BodyLimit), nil)
@@ -626,6 +626,9 @@ func (prepared *preparedKeyedRequest) restoreBody(r *http.Request) error {
 	body, err := prepared.body.reader()
 	if err != nil {
 		return fmt.Errorf("reread a keyed request's body: %w", err)
+	}
+	if requestRefusalForm(r) == apirefusal.V2Problem {
+		body = fixedTextBody{body}
 	}
 	r.Body = io.NopCloser(body)
 	return nil

@@ -51,5 +51,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

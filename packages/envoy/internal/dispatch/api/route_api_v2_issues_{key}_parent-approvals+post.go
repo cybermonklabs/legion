@@ -48,5 +48,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.ParentApprovalNotOwningArchitect, Code: apicode.ParentApproverRequired},
 			{Condition: apicode.ParentApprovalExceedsAuthority, Code: apicode.ParentApprovalNeedsPerson},
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

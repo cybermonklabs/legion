@@ -23,5 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "coverage", Kind: kindReport,
 		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
 		Refusals: documentRefusals(undeclaredKeyRefusal, issueMissingRefusal),
+
+		RefusalForm: RefusalProblem,
 	}
 })

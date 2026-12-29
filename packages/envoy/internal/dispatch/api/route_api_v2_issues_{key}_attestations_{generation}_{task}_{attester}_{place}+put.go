@@ -37,5 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: attestationWriteRefusals(),
+
+		RefusalForm: RefusalProblem,
 	}
 })

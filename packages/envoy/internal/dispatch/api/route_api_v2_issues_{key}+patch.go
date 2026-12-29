@@ -111,13 +111,14 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 				{Status: http.StatusConflict, Body: statusChangeConflict{}},
-				// or the status change itself answers one at (refuseStatusChangeKey,
 				{Status: http.StatusConflict, Body: statusChangeRefusal{}},
+				{Status: http.StatusOK, Body: statusChangeRefusal{}},
 				{Status: http.StatusBadRequest, Body: statusChangeRefusal{}},
 				{Status: http.StatusUnauthorized, Body: statusChangeRefusal{}},
 				{Status: http.StatusForbidden, Body: statusChangeRefusal{}},
 				{Status: http.StatusNotFound, Body: statusChangeRefusal{}},
 				{Status: http.StatusUnprocessableEntity, Body: statusChangeRefusal{}},
+				{Status: http.StatusRequestEntityTooLarge, Body: statusChangeRefusal{}},
 				{Status: http.StatusTooManyRequests, Body: statusChangeRefusal{}},
 				{Status: http.StatusInternalServerError, Body: statusChangeRefusal{}},
 				{Status: http.StatusServiceUnavailable, Body: statusChangeRefusal{}},
@@ -126,7 +127,7 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		KeyedFor: s.patchIssueKeyedFor(),
 		Refusals: documentRefusals(issueFieldRefusals(
-			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
+			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal, documentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -146,5 +147,7 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 		)...),
+
+		RefusalForm: RefusalProblem,
 	}
 })

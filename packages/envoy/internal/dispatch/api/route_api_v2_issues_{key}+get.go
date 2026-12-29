@@ -59,5 +59,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    issueReadV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: issueReadV2{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
+
+		RefusalForm: RefusalProblem,
 	}
 })

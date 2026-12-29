@@ -44,5 +44,7 @@ var _ = declareRow(func(s *server) routeRow {
 			mentionInvalidRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,
 			targetMissingRefusal, quoteAmbiguousRefusal,
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -42,7 +42,10 @@ var routePostIssuesKeyHandoffs = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
+			{Condition: apicode.HandoffBodyPastCap, Code: apicode.CapExceededTooLarge},
 		},
 		DecisionBlockExempt: handoffExemption,
+
+		RefusalForm: RefusalProblem,
 	}
 })

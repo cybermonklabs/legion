@@ -24,5 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:    routeShape{Status: http.StatusOK, Response: handoffRead{}},
 		IDs:      &idRoute{Reason: "a handoff id: one phase's record on an issue"},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, handoffMissingRefusal},
+
+		RefusalForm: RefusalProblem,
 	}
 })

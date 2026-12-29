@@ -355,10 +355,10 @@ func (r *specFormRefusal) Error() string {
 	return r.words().String()
 }
 
-func (r *specFormRefusal) body(code string) specFormError {
+func (r *specFormRefusal) body(name string) specFormError {
 	words := r.words()
 	body := specFormError{
-		Code:          code,
+		Code:          name,
 		Error:         words.String(),
 		Refusal:       words.Refusal,
 		NextStep:      words.NextStep,

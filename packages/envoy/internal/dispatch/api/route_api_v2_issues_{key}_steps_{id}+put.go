@@ -37,5 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		IDs:      &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 		Refusals: stepWriteRefusals(),
+
+		RefusalForm: RefusalProblem,
 	}
 })

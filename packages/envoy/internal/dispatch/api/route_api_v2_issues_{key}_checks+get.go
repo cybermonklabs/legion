@@ -4,7 +4,10 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
+
+var issueChecksAtRefusal = apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -177,6 +180,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "checks", Kind: kindCollection,
 		Query:    issueChecksV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals: documentRefusals(listRefusals(issueMissingRefusal)...),
+		Refusals: documentRefusals(listRefusals(issueMissingRefusal, issueChecksAtRefusal)...),
+
+		RefusalForm: RefusalProblem,
 	}
 })

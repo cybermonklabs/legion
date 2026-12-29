@@ -26,5 +26,7 @@ var routePostArtifactsIdRestores = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, documentMissingRefusal, deletedKindRefusal,
 			{Condition: apicode.RestoreWithheld, Code: apicode.RestoreNotAvailable},
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

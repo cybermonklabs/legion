@@ -20,5 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    blockLinksV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: blockLinksV2{}},
 		Refusals: listRefusals(documentMissingRefusal, referenceInvalidRefusal),
+
+		RefusalForm: RefusalProblem,
 	}
 })

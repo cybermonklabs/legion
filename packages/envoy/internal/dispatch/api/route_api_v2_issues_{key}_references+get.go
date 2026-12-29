@@ -35,5 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    issueReferencesV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[referenceRowV2]{}},
 		Refusals: listRefusals(issueMissingRefusal, apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
+
+		RefusalForm: RefusalProblem,
 	}
 })

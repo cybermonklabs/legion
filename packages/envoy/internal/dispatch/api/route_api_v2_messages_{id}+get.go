@@ -29,7 +29,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: messageReadV2{}},
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal,
+			undeclaredKeyRefusal, messageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, envoyUnreachableRefusal,
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

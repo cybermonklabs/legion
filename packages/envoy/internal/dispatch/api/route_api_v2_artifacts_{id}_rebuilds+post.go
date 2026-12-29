@@ -24,11 +24,13 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		WritesContent: true,
 		IDs:           v2DocumentIDs(),
-		Refusals: markdownWriteRefusals(
+		Refusals: retiredWriteRefusals(markdownWriteRefusals(
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentServiceDownRefusal, documentNewerContentRefusal, earlierPageRefusedRefusal, deletedSinceReadRefusal,
 			apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive},
 			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},
-		),
+		)...),
+
+		RefusalForm: RefusalProblem,
 	}
 })

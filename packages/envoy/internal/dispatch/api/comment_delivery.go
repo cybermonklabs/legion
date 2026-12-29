@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -105,7 +106,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	}
 	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
 	if err != nil {
-		slog.Error("dispatch: filter session delivery audience", "error", err)
+		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
 		return sendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
@@ -240,7 +241,8 @@ func (s *server) keptRoleHolder(ctx context.Context, target string) (keptRoleRep
 		return keptRoleReplier{}, nil
 	}
 	if err != nil {
-		return keptRoleReplier{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+		slog.Warn("dispatch: the Envoy listener did not say who holds a role", append([]any{"role", role}, apirefusal.LogFields(err)...)...)
+		return keptRoleReplier{}, errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
 	}
 	if holder.State != dispatchenvoy.StateLive {
 		return keptRoleReplier{}, nil

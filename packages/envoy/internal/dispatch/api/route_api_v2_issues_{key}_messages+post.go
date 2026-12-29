@@ -25,5 +25,7 @@ var routePostIssuesKeyMessages = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Replay:   replayRecovered(s, s.replayIssueMessage),
 		Refusals: messageWriteRefusals(issueMissingRefusal, recoveryUnreadableRefusal),
+
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -42,5 +42,7 @@ var _ = declareRow(func(s *server) routeRow {
 			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal, commentBodyMovedRefusal,
 			documentPastSizeBoundRefusal,
 		),
+
+		RefusalForm: RefusalProblem,
 	}
 })

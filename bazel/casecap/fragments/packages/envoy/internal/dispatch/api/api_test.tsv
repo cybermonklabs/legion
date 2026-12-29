@@ -192,7 +192,6 @@
 ["TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen"]	300
 ["TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft"]	300
 ["TestAComponentsEditThatKeepsItsRowRecomputesNoSubtree"]	300
-["TestAConditionThatNegatesReadsTheOrderedScans"]	300
 ["TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText"]	300
 ["TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans"]	300
 ["TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan"]	300
@@ -1720,7 +1719,6 @@
 ["TestAnAnswerThroughTheV2StateRouteRecordsTheAgentsItsTextNames"]	300
 ["TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk"]	300
 ["TestAnAnswerToAnAskOfADeletedDocumentIsRefused"]	300
-["TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion"]	300
 ["TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine"]	300
 ["TestAnAnswerUnderTheThresholdIsNotCompressed"]	300
 ["TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused"]	300

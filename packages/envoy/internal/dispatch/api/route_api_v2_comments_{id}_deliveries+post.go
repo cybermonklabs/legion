@@ -24,5 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:      v2CommentIDs(),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal, mentionInvalidRefusal, postDeletedRefusal},
+
+		RefusalForm: RefusalProblem,
 	}
 })

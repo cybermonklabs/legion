@@ -37,5 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -27,7 +27,9 @@ func TestARouteOffersProblemContentOnlyInTheProblemForm(t *testing.T) {
 		t.Parallel()
 		tree, _ := readOpenAPITreeOf(t, apiV2)
 		document, _ := tree.(map[string]any)
-		holdV2Problems(t, document, openAPIRoutes(apiV2))
+		if bound, other, _ := holdV2Problems(t, document, openAPIRoutes(apiV2)); bound+other == 0 {
+			t.Fatal("the document the table renders held no /api/v2 operation, so this read nothing")
+		}
 		for _, name := range []string{"Problem", "ProblemStep"} {
 			if openAPIAt(document, "components", "schemas", name) == nil {
 				t.Errorf("the document declares no component %s", name)
@@ -118,6 +120,9 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []apiRoute) (b
 			continue
 		}
 		bound++
+		if def := openAPIAt(responses, "default", "content"); referenceOf(def, apirefusal.ProblemContentType) != "Problem" || len(def) != 1 {
+			t.Errorf("%s is in the problem form, and its default answer lists %v, want Problem under %s alone", name, def, apirefusal.ProblemContentType)
+		}
 		for _, status := range slices.Sorted(maps.Keys(responses)) {
 			code, err := strconv.Atoi(status)
 			numeric := err == nil
@@ -146,12 +151,13 @@ func holdV2Problems(t *testing.T, document map[string]any, routes []apiRoute) (b
 			continue
 		}
 		deleted++
-		holds := slices.ContainsFunc(components(openAPIAt(responses, "410", "content", apirefusal.ProblemContentType, "schema")), func(component map[string]any) bool {
+		schema := openAPIAt(responses, "410", "content", apirefusal.ProblemContentType, "schema")
+		rich := slices.ContainsFunc(components(schema), func(component map[string]any) bool {
 			properties, _ := component["properties"].(map[string]any)
 			return properties["deleted_at"] != nil && properties["deleted_by"] != nil
 		})
-		if !holds {
-			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 holds no schema with deleted_at and deleted_by", name)
+		if !rich || !slices.Contains(openAPIAnyOfRefs(schema), SchemaPrefix+"Problem") {
+			t.Errorf("%s declares ARTIFACT_DELETED, and its 410 lists %v, want the schema with deleted_at and deleted_by beside Problem", name, schema)
 		}
 	}
 	return bound, other, deleted

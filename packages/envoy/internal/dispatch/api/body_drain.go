@@ -61,7 +61,7 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		body := &drainedBody{ReadCloser: r.Body}
+		body := &drainedBody{ReadCloser: r.Body, fixedText: form == apirefusal.V2Problem}
 		r.Body = body
 		handler(&drainingWriter{
 			ResponseWriter: w,
@@ -78,9 +78,10 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 
 type drainedBody struct {
 	io.ReadCloser
-	read    int64
-	touched bool
-	ended   bool
+	read      int64
+	touched   bool
+	ended     bool
+	fixedText bool
 }
 
 func (b *drainedBody) Read(p []byte) (int, error) {
@@ -90,7 +91,43 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 	if err != nil {
 		b.ended = true
 	}
+	if b.fixedText {
+		return n, withFixedText(err)
+	}
 	return n, err
+}
+
+type fixedTextBody struct{ io.Reader }
+
+func (b fixedTextBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	return n, withFixedText(err)
+}
+
+func withFixedText(err error) error {
+	if err == nil || err == io.EOF {
+		return err
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return io.ErrUnexpectedEOF
+	}
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return tooLarge
+	}
+	return bodyReadFailure{cause: err}
+}
+
+type bodyReadFailure struct{ cause error }
+
+func (bodyReadFailure) Error() string { return "could not read the request body" }
+
+func (f bodyReadFailure) Unwrap() error { return f.cause }
+
+func unreadableBody(form apirefusal.Form, err error) *apiError {
+	if form == apirefusal.V2Problem {
+		return errorf(apicode.RequestBodyUnreadable, "could not read the request body")
+	}
+	return errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 }
 
 type drainingWriter struct {

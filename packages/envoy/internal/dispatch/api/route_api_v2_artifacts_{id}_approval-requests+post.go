@@ -45,5 +45,7 @@ var routePostArtifactsIdApprovalRequests = declareRow(func(s *server) routeRow {
 			{Condition: apicode.SummaryBlank, Code: apicode.SummaryInput},
 			specFormBrokenRefusal,
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })

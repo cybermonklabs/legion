@@ -190,6 +190,7 @@ _TEST_MEMBERSHIP = {
         "board_telemetry",
         "contracts",
         "cut_bounds",
+        "decode_cap",
         "dispatch_cli",
         "either_ranker",
         "issue_list_filters",
@@ -345,6 +346,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
@@ -848,6 +850,23 @@ go_test_part(
         DISPATCH_API_ISSUE_LIST_CORPORA = "production",
         DISPATCH_ISSUE_LIST_SCALE_TESTS = "1",
     ),
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_decode_cap_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["decode_cap"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    env = _API_ENV,
     shared = True,
     tags = _API_PART_TAGS,
 )

@@ -31,5 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    issueStepTasksV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[model.StepTask]{}},
 		Refusals: listRefusals(issueMissingRefusal),
+
+		RefusalForm: RefusalProblem,
 	}
 })

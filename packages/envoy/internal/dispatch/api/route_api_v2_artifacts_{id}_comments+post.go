@@ -24,5 +24,7 @@ var routePostArtifactsIdComments = declareRow(func(s *server) routeRow {
 		IDs:      v2DocumentIDs(),
 		Replay:   replayRecovered(s, s.replayComment),
 		Refusals: commentWriteRefusals(projectDocumentRefusals()...),
+
+		RefusalForm: RefusalProblem,
 	}
 })

@@ -26,5 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:    issueDecisionsV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: issueDecisionsV2{}},
 		Refusals: documentRefusals(listRefusals(issueMissingRefusal)...),
+
+		RefusalForm: RefusalProblem,
 	}
 })

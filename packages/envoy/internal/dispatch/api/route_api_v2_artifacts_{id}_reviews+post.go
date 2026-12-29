@@ -41,5 +41,7 @@ var _ = declareRow(func(s *server) routeRow {
 			specFormBrokenRefusal,
 		},
 		DecisionBlockExempt: reviewExemption,
+
+		RefusalForm: RefusalProblem,
 	}
 })

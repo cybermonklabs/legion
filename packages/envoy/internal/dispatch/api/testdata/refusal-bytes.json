@@ -379,7 +379,7 @@
         "\u003c/api/v2/comments/{id}/replies\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"envoy listener unavailable: listener returned 503: the listener is draining\"}\n"
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds legion-test-test-1-reviewer\"}\n"
   },
   "v1/kept-source-sync-access-replayed": {
     "status": 409,
@@ -412,7 +412,7 @@
         "\u003c/api/v2/messages/{id}/replies\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds role:golden-reviewer, so Dispatch cannot tell whether this session may answer this delivery: envoy listener unavailable: listener returned 503: the listener is draining\"}\n"
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds role:golden-reviewer, so Dispatch cannot tell whether this session may answer this delivery\"}\n"
   },
   "v1/message-reply-successors-envoy-unavailable": {
     "status": 503,
@@ -422,7 +422,7 @@
         "\u003c/api/v2/messages/{id}/replies\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say which sessions replaced ses_previous, so Dispatch cannot tell whether this session may answer this delivery: envoy listener unavailable: GET /v1/sessions/ses_previous/successors returned 503: the listener is draining\"}\n"
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say which sessions replaced ses_previous, so Dispatch cannot tell whether this session may answer this delivery\"}\n"
   },
   "v1/parent-status-conflict": {
     "status": 409,
@@ -472,7 +472,7 @@
         "\u003c/api/v2/issues/RELL-1/results\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for whether acme/tools, a repository the issue links a pull request in, holds commit 9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f: fetch acme/tools PR #7: GET /repos/acme/tools/pulls/7: status 500: Server Error. Nothing was recorded: record the result again\"}\n"
+    "body": "{\"code\":\"GITHUB_UNREADABLE\",\"error\":\"GitHub could not be read for whether acme/tools, a repository the issue links a pull request in, holds commit 9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f. Nothing was recorded: record the result again\"}\n"
   },
   "v1/results-only-token": {
     "status": 403,
@@ -605,9 +605,9 @@
   },
   "v2/artifact-deleted": {
     "status": 410,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"ARTIFACT_DELETED\",\"deleted_at\":\"2026-01-01T00:00:00Z\",\"deleted_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"error\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#artifact_deleted\",\"title\":\"Gone\",\"status\":410,\"detail\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\",\"code\":\"ARTIFACT_DELETED\",\"deleted_at\":\"2026-01-01T00:00:00Z\",\"deleted_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"error\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\"}\n"
   },
   "v2/broker-declared": {
     "status": 403,
@@ -623,15 +623,15 @@
   },
   "v2/claim-contended": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-two\",\"origin\":{\"session_title\":\"worker session-two\"}},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"CLAIM_CONTENDED\",\"error\":\"session session-two (worker session-two) holds the claim on TEST-2 as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#claim_contended\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"session session-two (worker session-two) holds the claim on TEST-2 as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again\",\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-two\",\"origin\":{\"session_title\":\"worker session-two\"}},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"CLAIM_CONTENDED\",\"error\":\"session session-two (worker session-two) holds the claim on TEST-2 as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again\"}\n"
   },
   "v2/decode": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"invalid JSON body: unexpected EOF\",\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
   },
   "v2/deploys-only-token": {
     "status": 403,
@@ -647,15 +647,15 @@
   },
   "v2/edit-lost-suggestion": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the accepted suggestion's text was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}],\"suggestion\":\"Changed.\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#edit_lost_to_concurrent_change\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"the accepted suggestion's text was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the accepted suggestion's text was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}],\"suggestion\":\"Changed.\"}\n"
   },
   "v2/file-upload-precondition": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
   },
   "v2/infra979/as-of-not-served": {
     "status": 400,
@@ -773,9 +773,9 @@
   },
   "v2/map-too-large": {
     "status": 422,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 2 issues, above the limit of 1\",\"found\":2,\"limit\":1}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#map_too_large\",\"title\":\"Unprocessable Entity\",\"status\":422,\"detail\":\"issue map walk found 2 issues, above the limit of 1\",\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 2 issues, above the limit of 1\",\"found\":2,\"limit\":1}\n"
   },
   "v2/mark-stale": {
     "status": 409,
@@ -785,15 +785,15 @@
   },
   "v2/plain": {
     "status": 404,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"ISSUE_NOT_FOUND\",\"error\":\"no issue NOPE-1\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"no issue NOPE-1\",\"code\":\"ISSUE_NOT_FOUND\",\"error\":\"no issue NOPE-1\"}\n"
   },
   "v2/query-key-unknown": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"QUERY_KEY_UNKNOWN\",\"error\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"key\":\"unknown\",\"declared\":[\"exclude\",\"include\",\"session\"]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#query_key_unknown\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"code\":\"QUERY_KEY_UNKNOWN\",\"error\":\"this route does not declare the query key \\\"unknown\\\"; it declares exclude, include, session\",\"key\":\"unknown\",\"declared\":[\"exclude\",\"include\",\"session\"]}\n"
   },
   "v2/test-hook-failed": {
     "status": 500,
@@ -817,19 +817,19 @@
     "status": 503,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock: closed pool\"}"
+    "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock\"}"
   },
   "v2/upload-issue-closed": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"ISSUE_CLOSED\",\"error\":\"issue is closed\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_closed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"issue is closed\",\"code\":\"ISSUE_CLOSED\",\"error\":\"issue is closed\"}\n"
   },
   "v2/upload-precondition": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
   },
   "ws/deploys-only-token": {
     "status": 403,

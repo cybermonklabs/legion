@@ -33,5 +33,7 @@ var routeDeleteMessagesId = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, messageMissingRefusal, notAuthorRefusal, correctionOfDirectRefusal, postDeletedRefusal,
 			deleteRacedSendRefusal,
 		},
+
+		RefusalForm: RefusalProblem,
 	}
 })
