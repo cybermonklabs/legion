@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -324,6 +326,53 @@ func TestClaimClearsItsMarkOwner(t *testing.T) {
 			}
 			if exists {
 				t.Fatalf("%s left a mark-owner row for %s", action, key)
+			}
+		})
+	}
+}
+
+func TestABrokerRecheckKeepsAWriterWhoseAuthorityNamesAnotherMarkOwner(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                      string
+		first, second             string
+		firstAbsent, secondAbsent bool
+		otherSession, refused     bool
+	}{
+		{name: "named then absent", first: "legion-test", secondAbsent: true},
+		{name: "absent then named", firstAbsent: true, second: "legion-test"},
+		{name: "one owner then another", first: "legion-test", second: "theorem-session"},
+		{name: "control: another session", first: "legion-test", second: "legion-test", otherSession: true, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerTokenRig(t)
+			caller := newBrokerCaller(t)
+			answer := func(owner string, absent bool, session string) oauthwire.Introspection {
+				a := personScopedTokenAnswer(caller.jkt)
+				if session != "" {
+					a.Session = session
+				}
+				if !absent {
+					a.Authority = issueClaimAuthority(t, a, owner)
+				}
+				return a
+			}
+			rig.broker.Says("recheck-token", answer(tc.first, tc.firstAbsent, ""))
+			r := caller.presenting(t, http.MethodPost, "/api/v1/issues/RECHECK-1/claim", "recheck-token", map[string]any{})
+			prior, _, err := rig.served.brokerTokenActor(r)
+			if err != nil || prior.Credential == nil {
+				t.Fatalf("first answer: actor %+v, err = %v", prior, err)
+			}
+			session := ""
+			if tc.otherSession {
+				session = "ses_73a1e4b92c60"
+			}
+			rig.broker.Says("recheck-token", answer(tc.second, tc.secondAbsent, session))
+			err = rig.served.recheckBrokerWriter(r, rig.database.Pool, prior)
+			var refusal *apiError
+			if tc.refused != (err != nil) || (err != nil && (!errors.As(err, &refusal) || refusal.code != apicode.BrokerTokenNotASession)) {
+				t.Fatalf("recheck error = %v, want refused with BROKER_TOKEN_NOT_A_SESSION = %t", err, tc.refused)
 			}
 		})
 	}
