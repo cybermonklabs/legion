@@ -653,9 +653,9 @@ const READ_MESSAGE_RULE =
 const READ_COMMENT_RULE =
   "Use comment without issue, project, artifact, ref or message to read a conversation.";
 const READ_HISTORY_RULE = "For history, use ref to name one comment or issue message.";
-const READ_VIEWS = ["plan"] as const;
+const READ_VIEWS = ["plan", "conversation"] as const;
 const READ_VIEW_RULE =
-  "Use view plan with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
+  "Use view plan or conversation with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
 const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
@@ -3033,7 +3033,10 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Each can be at most 3,750,000 bytes, and the read shows at most 10 MiB total. " +
       "Open pictures listed by reference with dispatch doc-read. For a picture over 3,750,000 bytes, use the printed download path with dispatch api --path. " +
       "Use --view plan with issue alone to read every page of its Plan in place of the issue summary. " +
-      "Each task line gives the task's issue, block and text. Tasks follow the tasks they need. Each issue has a line for its start and done positions.",
+      "Each task line gives the task's issue, block and text. Tasks follow the tasks they need. Each issue has a line for its start and done positions. " +
+      "Use --view conversation with issue alone to read every page of the issue's conversation tree as an outline before you write a requirement or check. " +
+      "Each node gives its kind, state, address, writer, revision where it has one, and words, indented under the node it stands under. " +
+      "An ask is open or answered, with the answer. A rejected requirement or check keeps its place, with what stands under it.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -3089,7 +3092,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .describe(
           "Use plan with issue alone to read its Plan and the Plans of its descendants. " +
             "Each task appears once with its issue, after the tasks it needs. Each issue shows its start and done positions. " +
-            "The read groups and labels tasks in a cycle. Unscheduled tasks have no position."
+            "The read groups and labels tasks in a cycle. Unscheduled tasks have no position. " +
+            "Use conversation with issue alone to read the issue's conversation tree as an outline: its asks, comments and messages, and the requirements and checks under them."
         )
         .optional(),
       as_of: asOfArgument(

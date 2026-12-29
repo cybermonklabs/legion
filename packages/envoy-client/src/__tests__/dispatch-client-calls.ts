@@ -36,7 +36,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
         },
       ],
     }),
-  issuePlanPage: (client) => client.issuePlanPage("DSP-1", "next-page"),
+  issueTreeViewPage: (client) => client.issueTreeViewPage("DSP-1", "plan", "next-page"),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
