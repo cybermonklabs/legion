@@ -3,6 +3,7 @@ package delivery
 
 import (
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type intakeTuning struct {
@@ -38,6 +40,7 @@ type intakeTuning struct {
 	awaitingSettings        atomic.Pointer[func()]
 	settingsWaiting         atomic.Pointer[func(retrying bool)]
 	recordWatchAttached     atomic.Pointer[func()]
+	metrics                 *intakeMetrics
 	log                     *slog.Logger
 }
 
@@ -118,6 +121,76 @@ func WithTestStandbyReports(enabled bool) IntakeOption {
 // advanced it.
 func WithFencedHold() IntakeOption {
 	return func(tuning *intakeTuning) { tuning.fencedHold = true }
+}
+
+// WithMetrics counts the intake's parked envelopes, its durables' starts past the stream's end and
+// the age of their ack floors on registry. Without it, or with a nil registry, nothing is counted.
+func WithMetrics(registry *metrics.Registry) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.metrics = newIntakeMetrics(registry) }
+}
+
+// intakeMetrics is what the GitHub intake and its held durables count. Its methods count nothing
+// on a nil *intakeMetrics.
+type intakeMetrics struct {
+	parked       *metrics.Counter
+	startPastEnd *metrics.Counter
+
+	mu        sync.Mutex
+	floorAges map[string]int64
+}
+
+// One registry gets one set of series however many intakes or tunings count on it.
+var intakeMetricsByRegistry sync.Map
+
+func newIntakeMetrics(registry *metrics.Registry) *intakeMetrics {
+	if registry == nil {
+		return nil
+	}
+	made, _ := intakeMetricsByRegistry.LoadOrStore(registry, sync.OnceValue(func() *intakeMetrics {
+		m := &intakeMetrics{
+			parked: registry.NewCounter("dispatch_delivery_envelopes_parked_total",
+				"Rows the GitHub intake wrote in delivery_owed_envelopes for the reconcile, one per envelope not applied in the deliveries allowed, by kind; it counts the row written, not the acknowledgement that follows it"),
+			startPastEnd: registry.NewCounter("dispatch_delivery_start_past_end_total",
+				"Creations of a durable a take-over moved to the stream's first message, by durable; moved_to is always first: the start lay past one read of the stream's end (a recorded start of a durable that was gone, or a durable's floor), or that read showed the stream was created after the durable; counted after the creation succeeds"),
+			floorAges: map[string]int64{},
+		}
+		registry.NewGaugeSetFunc("dispatch_delivery_ack_floor_age_seconds",
+			"Seconds a held durable's ack floor has stood while messages waited, from the first check that saw them wait, by durable; 0 when none is pending, when this process holds no durable, and after it stops or loses its hold; a check whose read of the durable fails keeps the last sample",
+			m.floorAgeSamples)
+		return m
+	}))
+	return made.(func() *intakeMetrics)()
+}
+
+func (m *intakeMetrics) parkedEnvelope(kind string) {
+	if m != nil {
+		m.parked.Inc([2]string{"kind", kind})
+	}
+}
+
+func (m *intakeMetrics) startedPastEnd(name string) {
+	if m != nil {
+		m.startPastEnd.Inc([2]string{"name", name}, [2]string{"moved_to", "first"})
+	}
+}
+
+func (m *intakeMetrics) ackFloorAge(name string, age time.Duration) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.floorAges[name] = int64(age / time.Second)
+}
+
+func (m *intakeMetrics) floorAgeSamples() []metrics.GaugeSample {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	samples := make([]metrics.GaugeSample, 0, len(m.floorAges))
+	for name, age := range m.floorAges {
+		samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"name", name}}, Value: age})
+	}
+	return samples
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {

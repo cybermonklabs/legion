@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -14,6 +15,7 @@ import (
 
 type streamEnds struct {
 	first, last uint64
+	created     time.Time
 }
 
 func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {

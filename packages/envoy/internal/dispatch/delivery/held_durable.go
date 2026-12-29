@@ -213,11 +213,16 @@ func (d *heldDurable) run(ctx context.Context) {
 				(*hook)()
 			}
 		case <-lost:
-			d.tuning.log.Warn(intakeHoldLost, "name", d.name)
-			d.stopDeliveringWithin(intakeHoldMargin)
-			d.hold, d.settled, d.subject = nil, nil, ""
+			d.letGoOfLostHold()
 		}
 	}
+}
+
+// letGoOfLostHold is main's handling of a lost hold, a red stub; the fix also resets the floor-age gauge.
+func (d *heldDurable) letGoOfLostHold() {
+	d.tuning.log.Warn(intakeHoldLost, "name", d.name)
+	d.stopDeliveringWithin(intakeHoldMargin)
+	d.hold, d.settled, d.subject = nil, nil, ""
 }
 
 func (d *heldDurable) stopDeliveringWithin(budget time.Duration) {
@@ -351,6 +356,9 @@ func (d *heldDurable) check(ctx context.Context) {
 	d.stopDeliveringWithin(intakeHoldRenew)
 	d.subject = ""
 }
+
+// observeAckFloor is a red stub; the fix sets the floor-age gauge here.
+func (d *heldDurable) observeAckFloor(info *natsgo.ConsumerInfo) {}
 
 func (d *heldDurable) recordLoss(ctx context.Context) {
 	d.tuning.log.Error(durableLost, "name", d.name, "start_seq", d.resumeAt)
