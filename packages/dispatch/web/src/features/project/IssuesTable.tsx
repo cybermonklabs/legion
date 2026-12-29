@@ -331,6 +331,7 @@ export function IssuesTable({
   // (`viewAnsweredByRead`) draws no row. Nothing counts the rows after the whole read failed
   // either: it would count part of the listing as the whole.
   const loadingRest = paged && loaded && !issues.allIn;
+  const unread = loadingRest && issues.error !== undefined ? ISSUES_NOT_LOADED : undefined;
   const rowsIn = issues.data?.length ?? 0;
   const waitingForRows =
     loadingRest &&
@@ -920,6 +921,7 @@ export function IssuesTable({
               size="compact"
               stackColumn="title"
               trailingWidth={actions}
+              unread={unread}
               waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
             />
           </OpenedLabelsContext.Provider>
@@ -941,6 +943,7 @@ export function IssuesTable({
             epics={epics}
             busy={busy}
             unansweredEpic={unansweredEpic}
+            unread={unread}
             startNext={startNext}
             moveTo={moveTo}
             newEpic={newEpic}
