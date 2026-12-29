@@ -47,8 +47,10 @@ const (
 // set takes node and fields, serves or both, serves replacing the whole list and an empty field
 // value clearing the field; move takes node, under and after; settle, unsettle, delete and restore
 // take node. after is the address of the node that stands right above the node's place under its
-// parent, or the parent's own address for the first place; a create without it stands after every
-// node under the parent made before it, and a move without it after every node under the parent.
+// parent, or the parent's own address for the first place, a rejected or withdrawn node included,
+// since it stays on the page; a create without it stands after every node under the parent made
+// before it, and a move without it after every node under the parent, but a move to the parent the
+// node already has, without it, changes nothing.
 // Every op but create takes the node's revision, and a revision that is not the node's current
 // one refuses the write.
 type NodeOperation struct {
