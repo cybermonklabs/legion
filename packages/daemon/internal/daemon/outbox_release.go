@@ -166,8 +166,7 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 		// fails does not say no start is coming: the delivery waits and reads again.
 		starts, err := r.taskBootStarts(ctx, issue.Key)
 		if err != nil {
-			return time.Time{}, false, wait.Routine(wait.Errorf("%s's %s waits for a read of whether the boot's task reconcile starts it again after the project release: %v",
-				held.Issue, held.Role, err))
+			return time.Time{}, false, nil
 		}
 		return time.Time{}, starts[held.Token], nil
 	}
