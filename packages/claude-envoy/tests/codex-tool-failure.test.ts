@@ -18,6 +18,22 @@ function outputLine(callId: string, kind: string, output: unknown): string {
   })
 }
 
+function callLine(callId: string, kind: string, name: string, namespace?: string): string {
+  return JSON.stringify({
+    ordinal: 1,
+    payload: {
+      call_id: callId,
+      name,
+      type: kind,
+      ...(namespace === undefined ? {} : { namespace }),
+    },
+    timestamp: "2026-12-28T21:29:21.400Z",
+    type: "response_item",
+  })
+}
+
+const EXEC_CALL = callLine("exec_1", "custom_tool_call", "exec")
+
 function itemLine(item: object): string {
   return JSON.stringify({
     ordinal: 3,
@@ -75,11 +91,10 @@ describe("a Codex call the rollout records as failed", () => {
   })
 
   test("the failure comes before the call's result on the line that holds both", () => {
+    const read = transcriptReader()
+    read(EXEC_CALL)
     const line = outputLine("exec_1", "custom_tool_call_output", codeModeOutput("Script failed"))
-    expect(transcriptReader()(line).map((event) => event.kind)).toEqual([
-      "tool-failed",
-      "tool-result",
-    ])
+    expect(read(line).map((event) => event.kind)).toEqual(["tool-failed", "tool-result"])
   })
 
   test("a code-mode exec whose script failed is a failed call", () => {
@@ -88,28 +103,69 @@ describe("a Codex call the rollout records as failed", () => {
       "custom_tool_call_output",
       codeModeOutput("Script failed", "Script error:\nReferenceError: missing is not defined"),
     )
-    expect(failedCalls(line)).toEqual(["exec_1"])
+    expect(failedCalls(EXEC_CALL, line)).toEqual(["exec_1"])
   })
 
-  test("a wait on a cell whose script failed is a failed call", () => {
-    const line = outputLine("wait_1", "function_call_output", codeModeOutput("Script failed"))
-    expect(failedCalls(line)).toEqual(["wait_1"])
-  })
+  test.each([
+    ["no namespace", undefined],
+    ["the default namespace", "functions"],
+  ])(
+    "a wait on a cell whose script failed, called with %s, is a failed call",
+    (_case, namespace) => {
+      const call = callLine("wait_1", "function_call", "wait", namespace)
+      const line = outputLine("wait_1", "function_call_output", codeModeOutput("Script failed"))
+      expect(failedCalls(call, line)).toEqual(["wait_1"])
+    },
+  )
 
   test.each([
     ["completed", codeModeOutput("Script completed", "Script failed\nWall time 0.1 seconds")],
     ["terminated, which Codex counts as a success", codeModeOutput("Script terminated")],
     ["is still running", codeModeOutput("Script running with cell ID 7")],
   ])("a code-mode exec whose script %s is not a failed call", (_case, output) => {
-    expect(failedCalls(outputLine("exec_1", "custom_tool_call_output", output))).toEqual([])
+    const line = outputLine("exec_1", "custom_tool_call_output", output)
+    expect(failedCalls(EXEC_CALL, line)).toEqual([])
   })
 
   test("a result in plain text that opens with a script's failure is not a failed call", () => {
     const line = outputLine(
-      "call_1",
-      "function_call_output",
+      "exec_1",
+      "custom_tool_call_output",
       "Script failed\nWall time 0.1 seconds",
     )
-    expect(failedCalls(line)).toEqual([])
+    expect(failedCalls(EXEC_CALL, line)).toEqual([])
   })
+
+  test("a failed script whose header gives the code-mode share of the wall time is a failed call", () => {
+    const header =
+      "Script failed\nWall time 1.250 seconds (code-mode 0.750 seconds; overhead 0.500 seconds)\nOutput:\n"
+    const line = outputLine("exec_1", "custom_tool_call_output", [
+      { text: header, type: "input_text" },
+    ])
+    expect(failedCalls(EXEC_CALL, line)).toEqual(["exec_1"])
+  })
+
+  test("an exec result whose first text is not a status header is not a failed call", () => {
+    const line = outputLine("exec_1", "custom_tool_call_output", [
+      { text: "Script failed\nThis is a report about an earlier script.", type: "input_text" },
+    ])
+    expect(failedCalls(EXEC_CALL, line)).toEqual([])
+  })
+
+  test("a dynamic tool's result that opens like a failed script is not a failed call, whether the call succeeded or failed", () => {
+    expect(failedCalls(...recorded("dynamic-script-text-0.174.0.jsonl"))).toEqual([])
+  })
+
+  test.each([
+    ["a function call named exec", callLine("call_1", "function_call", "exec")],
+    ["a custom call named wait", callLine("call_1", "custom_tool_call", "wait")],
+    ["a wait in another namespace", callLine("call_1", "function_call", "wait", "mcp__tools")],
+    ["no call the reader saw", undefined],
+  ])(
+    "a result that opens like a failed script, answering %s, is not a failed call",
+    (_case, call) => {
+      const line = outputLine("call_1", "function_call_output", codeModeOutput("Script failed"))
+      expect(failedCalls(...(call === undefined ? [] : [call]), line)).toEqual([])
+    },
+  )
 })

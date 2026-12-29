@@ -10,6 +10,7 @@ import {
 } from "@legion/contracts"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
+import { rememberBounded } from "../bounded-set"
 import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
 import {
@@ -173,12 +174,21 @@ function outputText(output: unknown): string {
   return contentText(output)
 }
 
-const SCRIPT_FAILED = /^Script failed\n/
+const SCRIPT_FAILED = /^Script failed\nWall time [^\n]+\nOutput:\n$/
 
 const FAILED_ITEM_STATUSES: ReadonlyMap<string, readonly string[]> = new Map([
   ["CommandExecution", ["failed", "declined"]],
   ["McpToolCall", ["failed"]],
 ])
+
+const CODE_MODE_CALLS_MAX = 512
+
+const DEFAULT_NAMESPACES: readonly unknown[] = [undefined, "", "functions"]
+
+function codeModeCall(kind: string, payload: Json): boolean {
+  const name = kind === "custom_tool_call" ? "exec" : "wait"
+  return payload["name"] === name && DEFAULT_NAMESPACES.includes(payload["namespace"])
+}
 
 function scriptFailed(output: unknown): boolean {
   return Array.isArray(output) && SCRIPT_FAILED.test(text(record(output[0])?.["text"]) ?? "")
@@ -740,10 +750,15 @@ function millis(value: unknown): number | undefined {
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,
 ): (raw: string) => CodexTranscriptEvent[] {
-  return (raw) => lineEvents(raw, deliveries)
+  const codeModeCalls = new Set<string>()
+  return (raw) => lineEvents(raw, deliveries, codeModeCalls)
 }
 
-function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEvent[] {
+function lineEvents(
+  raw: string,
+  deliveries: CodexDeliveries,
+  codeModeCalls: Set<string>,
+): CodexTranscriptEvent[] {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -876,6 +891,7 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
       if (kind === "function_call" || kind === "custom_tool_call") {
         const callId = text(payload["call_id"])
         if (callId === undefined) return []
+        if (codeModeCall(kind, payload)) rememberBounded(codeModeCalls, callId, CODE_MODE_CALLS_MAX)
         const args = payload["arguments"] ?? payload["input"]
         return [
           {
@@ -935,7 +951,8 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
               })
             : outputText(payload["output"])
         const result: CodexTranscriptEvent = { at, callId, kind: "tool-result", output }
-        return scriptFailed(payload["output"])
+        const codeMode = codeModeCalls.delete(callId)
+        return codeMode && scriptFailed(payload["output"])
           ? [{ at, callId, kind: "tool-failed" }, result]
           : [result]
       }
