@@ -201,8 +201,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 		return status, status == nats.CONNECTED
 	})
 	receive(t, pub, nc, own, a.id, "after the service is back")
-	// The service counts a user's life from the whole second that the hub stamps on the sign-in, so the user
-	// can end before its token, by as long as the sign-in took from that second on.
 	earliest := time.Unix(expiry.Load(), 0).Add(-connected.Sub(dialled.Truncate(time.Second)))
 	var expired []uint64
 	for _, conn := range server.Connections(t) {
