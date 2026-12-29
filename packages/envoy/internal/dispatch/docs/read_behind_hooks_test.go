@@ -7,11 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,10 +88,83 @@ func TestAReadBehindTheHeadSurvivesARebuild(t *testing.T) {
 	})
 }
 
+func TestAReadBehindTheHeadLeavesOutAnEditThatIsBeingRefused(t *testing.T) {
+	t.Parallel()
+	for name, replaced := range map[string]bool{"of a room that only stands behind": false, "of a room whose history was replaced": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "refusing")
+			history := newProofHistory(t, 723)
+			appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"))
+			reader := newBehindReader(t, database)
+			var revoked atomic.Bool
+			refusing, rolledBack := make(chan struct{}, 1), make(chan struct{})
+			reader.loads.VersionedStore.(*PgVersioned).beforeAppendRollback = func(string, *pgxpool.Conn) {
+				if !revoked.Load() {
+					return
+				}
+				select {
+				case refusing <- struct{}{}:
+				default:
+				}
+				<-rolledBack
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				check := func(context.Context, store.Queryer, string) (bool, error) { return !revoked.Load(), nil }
+				reader.ServeHTTP(w, r.WithContext(WithDecidedSocketCaller(r.Context(), PersonCaller("alice"), check)))
+			}))
+			testcleanup.Add(t, server.Close)
+			writer := mustDialPage(t, server.URL, artifactID, countFreePage())
+			testcleanup.Add(t, func() { close(rolledBack) })
+			requireTokenWritable(t, writer, artifactID, "before the writer's access is revoked")
+			waitForLandedAppends(t, reader.Service, artifactID)
+			appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
+
+			refuse := func(string) {
+				revoked.Store(true)
+				sendUpdate(t, writer, artifactID, typedParagraph(t, "Refused."))
+				testwait.Receive(t, "the append of the refused edit to wait for its rollback", refusing)
+			}
+			if replaced {
+				reader.beforeRowsBehindRead = func(room string) {
+					replaceStoredHistory(t, database, room, "The rebuilt text.\n")
+					storeParagraph(t, database, room, 724, "The first row after the rebuild.")
+					storeParagraph(t, database, room, 725, "The second row after the rebuild.")
+					refuse(room)
+				}
+			} else {
+				reader.beforeRowsBehindDecode = refuse
+			}
+			reader.requireReadsTheStore(t, database, artifactID, 1)
+			if live := reader.srv.GetDoc(artifactID); live == nil || len(reader.unstoredSnapshot(artifactID, live)) == 0 {
+				t.Fatal("the room lists no pending edit, so nothing here is tested")
+			}
+		})
+	}
+}
+
 func TestReadsBehindTheHeadDecodeAFewAtATimeAndHoldNoConnection(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	reader := newBehindReader(t, database)
+	for name, options := range map[string][]store.OpenOption{
+		"on a pool of the default size":  nil,
+		"on a pool of the smallest size": {store.WithPoolBudget(store.MinBudget())},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			second, err := store.Open(context.Background(), database.Pool.Config().ConnString(), options...)
+			if err != nil {
+				t.Fatalf("open the reader's store: %v", err)
+			}
+			testcleanup.Add(t, second.Pool.Close)
+			requireReadsBehindDecodeAFewAtATime(t, database, newBehindReaderOn(t, second), int(second.Pool.Sizes().DocumentChecks))
+		})
+	}
+}
+
+func requireReadsBehindDecodeAFewAtATime(t *testing.T, database *store.Store, reader behindReader, connections int) {
+	t.Helper()
 	writer := NewPgVersioned(database)
 	current := createDocument(t, database, "current")
 	appendUpdates(t, writer, current, newProofHistory(t, 801).write("A room at the head.\n"))
@@ -95,7 +172,7 @@ func TestReadsBehindTheHeadDecodeAFewAtATimeAndHoldNoConnection(t *testing.T) {
 	cached := createDocument(t, database, "cached")
 	appendUpdates(t, writer, cached, newProofHistory(t, 802).write("A cached document.\n"))
 	readText(t, reader.Service, cached)
-	behind := make([]string, store.DocumentChecksPoolSize+1)
+	behind := make([]string, connections+1)
 	for index := range behind {
 		behind[index] = createDocument(t, database, fmt.Sprintf("behind %d", index))
 		history := newProofHistory(t, crdt.ClientID(810+index))

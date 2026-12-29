@@ -43,8 +43,6 @@ func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID strin
 	return stored, deletes, nil
 }
 
-// roomHoldsHead compares the generation too: a history that was pruned and appended to again can
-// stand at a version the room already counts, with other text.
 func (s *Service) roomHoldsHead(live *crdt.Doc, stored historyHead) bool {
 	cursor := s.cursorOf(live)
 	return cursor == nil || (cursor.historyGeneration() >= stored.generation && cursor.heldThrough() >= stored.head)

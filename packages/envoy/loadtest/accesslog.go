@@ -187,10 +187,54 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	return l, true, nil
 }
 
-func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
-	var lines []accessLine
+func logScanner(r io.Reader) *bufio.Scanner {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	return scanner
+}
+
+func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
+	f, err := os.Open(logPath)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	scanner := logScanner(f)
+	for n := 1; scanner.Scan(); n++ {
+		if !strings.Contains(scanner.Text(), `"`+accesslog.RolesMessage+`"`) {
+			continue
+		}
+		fields, err := lineFields(scanner.Text())
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: %w", logPath, n, err)
+		}
+		if fields["msg"] != accesslog.RolesMessage {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, fields["time"])
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: a process's start whose time %q does not read: %w", logPath, n, fields["time"], err)
+		}
+		if !to.IsZero() && at.After(to) {
+			continue
+		}
+		if connections, err = strconv.Atoi(fields["shared"]); err != nil {
+			return 0, fmt.Errorf("%s: line %d: a process's start whose shared pool %q does not read", logPath, n, fields["shared"])
+		}
+	}
+	return connections, scanner.Err()
+}
+
+func sharedPoolText(connections int) string {
+	if connections == 0 {
+		return fmt.Sprintf("%d connections by default: the log names no size", dispatchSharedPool)
+	}
+	return fmt.Sprintf("%d connections", connections)
+}
+
+func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
+	var lines []accessLine
+	scanner := logScanner(r)
 	for n := 1; scanner.Scan(); n++ {
 		l, ok, err := parseAccessLine(scanner.Text())
 		if err != nil {
@@ -431,6 +475,9 @@ func runV1Forms(logPath string, mix *routeMix, summaryPath, countsPath, samplesP
 	if err != nil {
 		return err
 	}
+	if rep.sharedPool, err = sharedPoolOf(logPath, to); err != nil {
+		return err
+	}
 	rep.coresWhy = "no samples.json was given"
 	if samplesPath != "" {
 		samples, err := readSamples(samplesPath)
@@ -560,6 +607,9 @@ func runAccessLog(args []string) error {
 					}
 				}
 			}
+		}
+		if rep.SharedPool, err = sharedPoolOf(*logPath, to); err != nil {
+			return err
 		}
 		rep.coresFrom(samples, *samplesPath != "")
 		fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))

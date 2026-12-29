@@ -67,17 +67,11 @@ type Pool struct {
 	// so that each separate pool reports under its own name (ConfigNamed).
 	onPgError        pgconn.PgErrorHandler
 	idleSessionEnded func(EndedSession)
-	// mu guards the separate pools (rooms, documentChecks, roomAppends, health, listen, leases,
-	// outbox, compaction, textTrees, horizon and the GitHub GraphQL lanes) and leaseCallers, so that each
-	// one's creation and this pool's close take one lock and a caller that loses the race is told
-	// the pool is closed rather than opening one nothing will ever close. It also guards
-	// leaseExit, closed, healthClosed and healthRetirements, and each healthRetirementsDone.Add,
-	// which releaseOrRetireHealthConn makes in the same hold of mu that counts the retirement.
-	mu             sync.Mutex
-	rooms          *pgxpool.Pool
-	documentChecks *pgxpool.Pool
-	roomAppends    *pgxpool.Pool
-	health         *pgxpool.Pool
+	mu               sync.Mutex
+	rooms            *pgxpool.Pool
+	documentChecks   *pgxpool.Pool
+	roomAppends      *pgxpool.Pool
+	health           *pgxpool.Pool
 	// healthRetirements is how many failed health connections are finishing cleanup outside the
 	// health pool (finishHealthRetirement), never more than healthRetirementAllowance.
 	// healthRetirementsDone counts the same retirements: releaseOrRetireHealthConn adds each one
@@ -257,8 +251,6 @@ const roomsApplicationName = "dispatch-rooms"
 // document.
 const DocumentChecksPoolSize = 3
 
-// documentChecksApplicationName is how a connection of the document checks' pool
-// (Pool.DocumentChecks) names itself in pg_stat_activity.
 const documentChecksApplicationName = "dispatch-document-checks"
 
 // roomAppendsPoolSize bounds the connections the document rooms' browser updates are stored on

@@ -638,7 +638,7 @@ func New(deps Deps) *Service {
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,
 		reads:             newDocumentReads(readBudget),
-		readsBehind:       make(chan struct{}, store.DocumentChecksPoolSize),
+		readsBehind:       make(chan struct{}, deps.Store.Pool.Sizes().DocumentChecks),
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
@@ -1404,7 +1404,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		appended = flush.appended(nil)
 		advanced = len(appended) > 0
 		if advanced {
-			inFlight = recordInFlightRun(inFlight, flush.cursor, appended)
+			inFlight = recordInFlightRun(inFlight, flush.cursor, appended, inFlightHeld)
 		}
 		captures = append(captures, flushCapture(flush))
 	}

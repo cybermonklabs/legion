@@ -443,7 +443,6 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 			return
 		}
 		if !s.roomHoldsHead(doc, stored) {
-			// Its rows are fetched once Apply returns, so that no connection is waited for inside the room.
 			behind = doc
 			return
 		}

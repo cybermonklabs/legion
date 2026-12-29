@@ -10,19 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The rows at or before the version it starts from are those that still hold an edit waiting for a
-// missing one: a copy of the room leaves such an edit out (crdt.ApplyView.Clone). A document with no
-// such edit costs one probe of doc_guarded_ranges. It sends no row where the history starts after
-// the version it starts from, since that reader loads the whole document on another pool.
 const rowsBehindStatement = catchUpBounds + `,
 	guards as (
 		select retained.version, jsonb_agg(array[g.client, g.clock, g.length]) as markers
-		from doc_guarded_ranges g
-		cross join lateral (
-			select version from doc_updates
-			where artifact_id = g.artifact_id and version >= g.version
-			order by version limit 1
-		) retained
+		from ` + retainedGuardsSQL + `
 		where g.artifact_id = (select $1::uuid)
 		group by retained.version
 	),
@@ -44,9 +35,6 @@ func readBehind(ctx context.Context, q store.Queryer, room string, from int64) (
 	return queryCatchUp(ctx, q, rowsBehindStatement, room, from, func(row *storedRow) any { return &row.markers })
 }
 
-// treeBehindHead reads the document at the stored head for an open room that stands behind it. The
-// room itself is left to the catch-up lane, so the read neither waits for the lane nor sends a peer
-// anything.
 func (s *Service) treeBehindHead(ctx context.Context, room string, live *crdt.Doc) (*pmdoc.Node, error) {
 	tree, whole, err := s.treeOfRoomAndRows(ctx, room, live)
 	if err != nil || !whole {
@@ -56,12 +44,12 @@ func (s *Service) treeBehindHead(ctx context.Context, room string, live *crdt.Do
 	if err != nil {
 		return nil, err
 	}
+	if s.cursorOf(live).droppedRefusal() {
+		unstored = nil
+	}
 	return s.storedWithUpdates(ctx, room, unstored)
 }
 
-// treeOfRoomAndRows answers whole where only a load of the whole document can tell what the store
-// holds. Its slot is taken before the rows are fetched, so it bounds the rows in memory as well as
-// the decodes, and given back before that load, which can wait on the rooms pool.
 func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt.Doc) (tree *pmdoc.Node, whole bool, err error) {
 	select {
 	case s.readsBehind <- struct{}{}:
@@ -92,11 +80,12 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 		s.beforeRowsBehindDecode(room)
 	}
 	doc, err := copyWithRows(live, rows)
-	// The room can take a version, or drop a refused edit, up to the moment it is copied, so its
-	// cursor is judged after the copy. A room that held nothing when the rows were fetched can by
-	// then hold text of a history that a rebuild replaced, and the generation does not tell where a
-	// server of the release before it made the rebuild.
-	if err != nil || cursor.droppedRefusal() || (from == 0 && cursor.countsBelow(bounds.low)) {
+	if err != nil {
+		s.log().Warn("dispatch: add the newer stored updates to a copy of a document's room; the read loads the whole document",
+			"room", room, "from", from, "head", bounds.high, "error", LoggedError(err))
+		return nil, true, nil
+	}
+	if cursor.droppedRefusal() || (from == 0 && cursor.countsBelow(bounds.low)) {
 		return nil, true, nil
 	}
 	tree, err = treeOf(doc)
@@ -112,7 +101,7 @@ func copyWithRows(live *crdt.Doc, rows []storedRow) (*crdt.Doc, error) {
 	live.View(func(view *crdt.ApplyView) {
 		doc = view.Clone(documentCopyOptions(maxUpdateItems)...)
 	})
-	if len(kept) > 0 {
+	if len(rows) > 0 {
 		if err := crdt.ApplyUpdateV1(doc, kept, nil); err != nil {
 			return nil, fmt.Errorf("apply stored updates to a copy of a room: %w", err)
 		}
@@ -123,8 +112,6 @@ func copyWithRows(live *crdt.Doc, rows []storedRow) (*crdt.Doc, error) {
 	return doc, nil
 }
 
-// cutStoredRows merges the rows, and apart from them the parts that wait for an edit the document
-// lacks, which are applied after every row (crdt.Doc.ApplyGuardedUpdateV1).
 func cutStoredRows(rows []storedRow) (kept, guarded []byte, err error) {
 	if len(rows) == 0 {
 		return nil, nil, nil

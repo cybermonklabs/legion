@@ -108,7 +108,7 @@ func (load *roomLoad) took(runs []inFlightRun, generation int64, versions []pers
 	defer load.mu.Unlock()
 	if load.instance != nil {
 		if load.instance.cursor.historyGeneration() == generation {
-			return recordUnpublishedRun(runs, &load.instance.cursor, versions)
+			return recordInFlightRun(runs, &load.instance.cursor, versions, inFlightUnpublished)
 		}
 		return runs
 	}
@@ -121,7 +121,7 @@ func (load *roomLoad) resolve(reservation *loadReservation, stored bool) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	reservation.resolved, reservation.stored = true, stored
-	resolveInFlight(reservation.cursor, reservation.versions, stored, true)
+	resolveInFlight(reservation.cursor, reservation.versions, inFlightUnpublished.ifStored(stored))
 }
 
 func (load *roomLoad) start(deletes int64) *roomInstance {
@@ -159,7 +159,7 @@ func (s *Service) tookResidentVersions(room string, generation int64, versions [
 		runs = load.took(runs, generation, versions)
 	}
 	if live := s.srv.GetDoc(room); live != nil && s.roomAtGeneration(room, live, generation) {
-		runs = recordUnpublishedRun(runs, s.cursorOf(live), versions)
+		runs = recordInFlightRun(runs, s.cursorOf(live), versions, inFlightUnpublished)
 	}
 	return runs
 }
@@ -244,10 +244,6 @@ func advanceRoomCursor(cursor *roomCursor, version persistence.Version) {
 	cursor.advanceLocked(int64(version))
 }
 
-// takeUnpublishedVersion counts a version of this process's own live write, whose text the room's
-// document takes only once the write is published. It marks a version once at most, and none that
-// the cursor counts already, since more than one path takes a write's version and one publish
-// clears it.
 func takeUnpublishedVersion(cursor *roomCursor, version persistence.Version) {
 	if cursor == nil {
 		return
@@ -303,33 +299,38 @@ func recordInFlight(cursor *roomCursor, versions []persistence.Version) {
 	}
 }
 
-func recordInFlightRun(runs []inFlightRun, cursor *roomCursor, versions []persistence.Version) []inFlightRun {
-	if cursor == nil || len(versions) == 0 {
-		return runs
+type inFlightOutcome int
+
+const (
+	inFlightDropped inFlightOutcome = iota
+	inFlightHeld
+	inFlightUnpublished
+)
+
+func (landing inFlightOutcome) ifStored(stored bool) inFlightOutcome {
+	if stored {
+		return landing
 	}
-	recordInFlight(cursor, versions)
-	return append(runs, inFlightRun{cursor: cursor, versions: versions})
+	return inFlightDropped
 }
 
-// recordUnpublishedRun is recordInFlightRun for a live write's own versions, which count as
-// unpublished once they land (takeUnpublishedVersion).
-func recordUnpublishedRun(runs []inFlightRun, cursor *roomCursor, versions []persistence.Version) []inFlightRun {
+func recordInFlightRun(runs []inFlightRun, cursor *roomCursor, versions []persistence.Version, landing inFlightOutcome) []inFlightRun {
 	if cursor == nil || len(versions) == 0 {
 		return runs
 	}
 	recordInFlight(cursor, versions)
-	return append(runs, inFlightRun{cursor: cursor, versions: versions, unpublished: true})
+	return append(runs, inFlightRun{cursor: cursor, versions: versions, landing: landing})
 }
 
 func landInFlight(cursor *roomCursor, versions []persistence.Version) {
-	resolveInFlight(cursor, versions, true, false)
+	resolveInFlight(cursor, versions, inFlightHeld)
 }
 
 func dropInFlight(cursor *roomCursor, versions []persistence.Version) {
-	resolveInFlight(cursor, versions, false, false)
+	resolveInFlight(cursor, versions, inFlightDropped)
 }
 
-func resolveInFlight(cursor *roomCursor, versions []persistence.Version, stored, unpublished bool) {
+func resolveInFlight(cursor *roomCursor, versions []persistence.Version, outcome inFlightOutcome) {
 	if cursor == nil || len(versions) == 0 {
 		return
 	}
@@ -340,13 +341,12 @@ func resolveInFlight(cursor *roomCursor, versions []persistence.Version, stored,
 			cursor.inFlight = slices.Delete(cursor.inFlight, index, index+1)
 		}
 	}
-	if stored {
-		for _, version := range versions {
-			if unpublished {
-				cursor.takeUnpublishedLocked(int64(version))
-			} else {
-				cursor.advanceLocked(int64(version))
-			}
+	for _, version := range versions {
+		switch outcome {
+		case inFlightHeld:
+			cursor.advanceLocked(int64(version))
+		case inFlightUnpublished:
+			cursor.takeUnpublishedLocked(int64(version))
 		}
 	}
 	if len(cursor.inFlight) == 0 {
@@ -359,7 +359,7 @@ type inFlightRun struct {
 	load        *roomLoad
 	reservation *loadReservation
 	versions    []persistence.Version
-	unpublished bool
+	landing     inFlightOutcome
 }
 
 func resolveInFlightRuns(runs []inFlightRun, stored bool) {
@@ -368,7 +368,7 @@ func resolveInFlightRuns(runs []inFlightRun, stored bool) {
 			run.load.resolve(run.reservation, stored)
 			continue
 		}
-		resolveInFlight(run.cursor, run.versions, stored, run.unpublished)
+		resolveInFlight(run.cursor, run.versions, run.landing.ifStored(stored))
 	}
 }
 
@@ -416,8 +416,6 @@ func (cursor *roomCursor) heldThrough() int64 {
 	return cursor.through
 }
 
-// heldInDocument is the version through which the room's document holds every stored update, which
-// is less than heldThrough while a write of this process is committed and not yet published.
 func (cursor *roomCursor) heldInDocument() int64 {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()

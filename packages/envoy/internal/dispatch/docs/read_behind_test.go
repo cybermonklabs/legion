@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,10 +20,13 @@ type behindReader struct {
 	loads *loadCountingStore
 }
 
-// It runs no room sync, so an open room stays behind the commits of other processes.
 func newBehindReader(t *testing.T, database *store.Store) behindReader {
 	t.Helper()
-	second := storetest.SecondProcess(t, database)
+	return newBehindReaderOn(t, storetest.SecondProcess(t, database))
+}
+
+func newBehindReaderOn(t *testing.T, second *store.Store) behindReader {
+	t.Helper()
 	loads := &loadCountingStore{VersionedStore: NewPgVersioned(second)}
 	reader := behindReader{Service: newReadCacheService(t, second, loads), loads: loads}
 	holdRoomsResident(t, reader.Service)
@@ -122,6 +126,26 @@ func TestAReadShowsAHistoryPrunedAndAppendedToAgainAtTheRoomsOwnVersion(t *testi
 	}
 	if storedToken := tokenOfStored(t, database, artifactID); text != "Appended.\n" || token != storedToken {
 		t.Fatalf("the read = %q (token %s), want the stored document %q (token %s)", text, token, "Appended.\n", storedToken)
+	}
+}
+
+func TestAReadBehindAnUnreadableNewerRowFailsAsALoadDoes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "unreadable")
+	writer := NewPgVersioned(database)
+	appendUpdates(t, writer, artifactID, newProofHistory(t, 611).write("Kept.\n"))
+	reader := newBehindReader(t, database)
+	reader.open(t, artifactID)
+	appendUpdates(t, writer, artifactID, []byte{})
+	if !roomBehind(t, reader.Service, artifactID) {
+		t.Fatal("the reader's room stands at the head, so nothing here is tested")
+	}
+	if _, err := writer.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+		t.Fatalf("a load of a history that ends with an empty update ended with %v, want %v", err, ErrDocumentUnloadable)
+	}
+	if text, _, _, err := reader.TextWithTokenAndBlocks(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+		t.Fatalf("the read of a room behind an empty update = %q, %v; want %v, as a load ends", text, err, ErrDocumentUnloadable)
 	}
 }
 

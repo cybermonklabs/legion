@@ -49,7 +49,6 @@ func (g *rowFetchGate) open() {
 	}
 }
 
-// A check of a document's head binds the document alone. A fetch of rows binds the version it starts from too.
 func (g *rowFetchGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if len(data.Args) < 2 || !strings.Contains(conn.Config().RuntimeParams["application_name"], documentChecksName) {
 		return ctx
@@ -94,7 +93,6 @@ func newShortReadFixture(t *testing.T, bigRooms int) *shortReadFixture {
 	gate := &rowFetchGate{}
 	second := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = gate
-		// A held load sits idle in its transaction for the whole test.
 		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "0"
 	})
 	f := &shortReadFixture{
@@ -371,7 +369,6 @@ func TestAJoinedReadNeverShowsARowThatRolledBack(t *testing.T) {
 		t.Fatalf("begin the transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	// Before the join, since a joined append stays queued until its ledger runs.
 	if _, err := pair.reader.persistence.AppendUpdateTx(ctx, tx, pair.artifactID, update, true); err != nil {
 		t.Fatalf("append in the transaction: %v", err)
 	}
