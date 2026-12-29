@@ -379,6 +379,7 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
   }
 });
 
+// SLOW(>=2s): an Agent thread read twice, before and after the session answers the taken reply
 test("a reply the session takes as its own turn says it is not yet confirmed until the session answers it, and links the live view", async ({
   browser,
 }) => {
