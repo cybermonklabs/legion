@@ -253,7 +253,7 @@ export type SessionInput = {
   asks: Read<readonly (AskSpan | AskGap)[]>;
   /** The pipeline's call rows that touch the window, uncut. */
   toolCalls: Read<readonly ToolCall[]>;
-  covered: { jobs: Span; admission: Span };
+  covered: { jobs: Span; admission: Span; callClasses?: ReadonlySet<string> };
 };
 
 type SliceFields = { member: Member; group: Group; rule: string };
@@ -889,6 +889,11 @@ class Session {
       callId = launch.callId;
     }
     if (missing(callClasses)) return unread("callClasses", callClasses, commandMembers);
+    if (covered.callClasses?.has(callId) === false)
+      return gap(
+        commandMembers,
+        reason("callClasses", callId, "unread", `the call class read did not request ${callId}`)
+      );
     const cls = callClasses.get(callId);
     if (cls === undefined)
       return gap(

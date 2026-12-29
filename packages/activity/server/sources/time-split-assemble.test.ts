@@ -110,6 +110,51 @@ test("assembly preserves unrequested, refused, answered-empty and host-qualified
   expect(input(answers).messages).toEqual({ missing: "not read for this session" });
 });
 
+test("a class read distinguishes an unrequested launch from a requested class with no row", () => {
+  const answers = base();
+  answers.intervals = answer([
+    {
+      ...hostRow,
+      set_version: 1,
+      classifier_version: "r6-2026-12-22.2",
+      classified_from: 0,
+      classified_to: 2000,
+      in_window: [
+        ["message_wait", 0, 100, "command", [["command", "foreground", "known"]]],
+        ["message_wait", 100, 2000, "command", [["command", "bg_3", "wait"]]],
+      ],
+    },
+  ]);
+  answers.jobs = answer([{ ...hostRow, at_ms: 50, job: "bg_3", launch_call: "launch" }]);
+  const known = { ...hostRow, call_id: "known", call_class: "lean build" };
+  answers.callClasses = answer([known], ["known"]);
+  expect(decisionAt(answers, 25)).toMatchObject({ member: "build_wait", sources: [] });
+  expect(decisionAt(answers, 125)).toMatchObject({
+    member: "cause_unknown",
+    sources: [{ input: "callClasses", key: "launch", defect: "unread" }],
+  });
+  answers.callClasses = {
+    ...answer([known], [key, '["other-host","s"]']),
+    callIdsBySession: new Map([
+      [key, new Set(["known"])],
+      ['["other-host","s"]', new Set(["launch"])],
+    ]),
+  };
+  expect(decisionAt(answers, 25)).toMatchObject({ member: "build_wait", sources: [] });
+  expect(decisionAt(answers, 125)).toMatchObject({
+    member: "cause_unknown",
+    sources: [{ input: "callClasses", key: "launch", defect: "unread" }],
+  });
+  answers.callClasses = {
+    ...answer([known]),
+    callIdsBySession: new Map([[key, new Set(["known", "launch"])]]),
+  };
+  expect(decisionAt(answers, 125)).toMatchObject({
+    member: "cause_unknown",
+    sources: [{ input: "callClasses", key: "launch", defect: "absent" }],
+  });
+});
+
 test("assembly passes the source of an unread, absent or corrupt span into the split", () => {
   const answers = base();
   const split = () => splitSession(input(answers), answers.window);

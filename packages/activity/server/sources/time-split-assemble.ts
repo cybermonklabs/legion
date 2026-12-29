@@ -72,7 +72,9 @@ export type TimeSplitAnswers = {
   last: Answer<LastRow>;
   calls: Answer<KeyedCallRow>;
   jobs: Answer<KeyedJobRow>;
-  callClasses: Answer<CallClassRow>;
+  callClasses: Answer<CallClassRow> & {
+    callIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
+  };
   toolCalls: Answer<ToolCallRow>;
   workerEvents: Answer<WorkerEventRow>;
   stateChanges: Answer<StateChangeRow>;
@@ -271,14 +273,21 @@ export function assembleSessions(answers: TimeSplitAnswers): Map<string, Session
     const readJobs = mapRead(jobs(key), (rows) => rows.map(jobFromRow));
     const knownJobs = "missing" in readJobs ? [] : readJobs;
     const targets = "missing" in set ? [] : set.intervals.flatMap((interval) => interval.targets);
+    const callIdsBySession = answers.callClasses.callIdsBySession;
+    const requestedClassIds = callIdsBySession
+      ? callIdsBySession.get(key)
+      : classScope.has(key)
+        ? undefined
+        : classScope;
     const classRows = (classes.get(key) ?? []).filter(
-      (row) => classScope.has(row.call_id) || classScope.has(key)
+      (row) => requestedClassIds?.has(row.call_id) ?? true
     );
     const askedClasses =
-      classScope.has(key) ||
-      classRows.length > 0 ||
-      targets.some((target) => classScope.has(target.callId)) ||
-      knownJobs.some((job) => "callId" in job && classScope.has(job.callId));
+      callIdsBySession?.has(key) ??
+      (requestedClassIds === undefined ||
+        classRows.length > 0 ||
+        targets.some((target) => requestedClassIds.has(target.callId)) ||
+        knownJobs.some((job) => "callId" in job && requestedClassIds.has(job.callId)));
     const callClasses = !askedClasses
       ? unrequested
       : "refused" in answers.callClasses
@@ -315,6 +324,7 @@ export function assembleSessions(answers: TimeSplitAnswers): Map<string, Session
       covered: {
         jobs: "covered" in answers.jobs ? answers.jobs.covered : unavailableExtent,
         admission: admissionCovered,
+        ...(requestedClassIds === undefined ? {} : { callClasses: requestedClassIds }),
       },
     });
   }
