@@ -251,6 +251,7 @@ func parkPlansStop(prior, status string) bool {
 var issueEligibilityActor = model.Actor{Kind: "system", ID: "issue-eligibility"}
 
 type issueWriteRead struct {
+	plannedFrom *string
 	changesBlockers               bool
 	waits                         issueWaitsInput
 	blockerAdds, blockerRemoves   []string
@@ -400,6 +401,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	read.plannedFrom = new(string)
 	labels, repo, repoProvided := read.labels, read.repo, read.repoProvided
 	key, parent, parentProvided, p0 := call.key, read.parent, read.parentProvided, read.p0
 	read.fold, err = parseIssueFold(input, key, read.status)
@@ -541,7 +543,10 @@ func (s *server) openIssueWrite(ctx context.Context, tx pgx.Tx, call issueWriteC
 			return opened, err
 		}
 	}
-	mayPark := input.Status != nil && parkPlansStop(prior, status)
+	if *read.plannedFrom == "" {
+		*read.plannedFrom = prior
+	}
+	mayPark := input.Status != nil && parkPlansStop(*read.plannedFrom, status)
 	mayRemoveLegion := false
 	if input.Labels != nil && !carriesLegion(labels) {
 		var current []string
