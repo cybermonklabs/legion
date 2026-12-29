@@ -1,8 +1,4 @@
-function metadataQuery(
-  params: URLSearchParams,
-  collectionOwner?: string,
-  legacy = false
-): boolean {
+function metadataQuery(params: URLSearchParams, collectionOwner?: string, legacy = false): boolean {
   // A cut selects the snapshot. Inventory flags select rows, not their contents.
   let allowed = params.get("as_of") ? 1 : 0;
   if (
