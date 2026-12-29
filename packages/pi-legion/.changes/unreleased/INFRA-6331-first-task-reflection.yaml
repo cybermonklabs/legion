@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A role in a Legion memory tree calls the session's reflect tool before its first model request and includes any recalled text in the conversation.
-  The session records the attempt's outcome with the task.
-time: 2026-12-28T00:15:46Z
-custom:
-  Issue: INFRA-6331

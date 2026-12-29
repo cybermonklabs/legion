@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  The Dispatch task release response can include retired outside launches that still need their exact recorded process end.
-time: 2026-12-26T23:37:23Z
-custom:
-  Issue: INFRA-3570

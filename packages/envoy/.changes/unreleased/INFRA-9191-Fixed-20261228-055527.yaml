@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `agent-secrets enroll --pod` no longer exits when the broker answers `409 ALREADY_ENROLLED` to a key it made while an enrollment of another key for the pod is live, as after a restart of the pod's microVM empties its in-memory key directory while the lost key's enrollment is still live. It names the new key, when it was made and the run's projects in `enrollment.wait`, then removes any `enrollment` of the lost key, then writes the key; it asks again every minute until that lease ends, for at most an hour from when it made the key, and says so on stderr and in `enrollment.error`. A later run on the same directory keeps every call and wait inside the rest of that hour. A key that `enrollment.wait` does not name, one beside an `enrollment`, or one a run asks for under other projects still exits at the refusal. `agent-secrets` commands, and the TypeScript client, now treat a key directory holding `enrollment.wait` and no `key.pem` as an enrollment that did not finish. `enroll --pod` now reads the pod token again before every ask and retry, logs in again when its login nears its end or the broker refuses it `LAUNCHER_INVALID`, and waits out a `429 RATE_LIMITED` answer's `Retry-After`, as it waits out a 503's.
-time: 2026-12-28T05:55:27Z
-custom:
-  Issue: INFRA-9191

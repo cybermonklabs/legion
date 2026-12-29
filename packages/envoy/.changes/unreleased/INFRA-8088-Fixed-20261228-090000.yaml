@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The operator token minters test no longer runs out of its 60 seconds on a busy machine. Rows whose
-  planted facts do not touch each other share one audit, and the rows are dealt evenly to the 28 shards.
-time: 2026-12-28T09:00:00Z
-custom:
-  Issue: INFRA-8088

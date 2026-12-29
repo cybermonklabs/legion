@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  The daemon no longer serves the pod release confirmation and records routes, so the controller's `legion` tool cannot record a pod release confirmation. `replace_pod` still gives running roles a chance to push before the daemon replaces a due pod without checking its workspace.
-time: 2026-12-26T22:19:42Z
-custom:
-  Issue: INFRA-3570

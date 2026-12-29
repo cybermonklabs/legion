@@ -1,5 +1,0 @@
-kind: Added
-body: Close requests accept a reason, and the close state and event can report the cancelled disposition.
-time: 2026-12-26T16:48:36Z
-custom:
-  Issue: INFRA-3570

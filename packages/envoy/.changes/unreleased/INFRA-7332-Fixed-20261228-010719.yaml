@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An issue page left open in Dispatch while a check's CI could not be read now shows the result once CI can be read again, with no event and no reload. While an answer holds such a check, the page reads the results again after 30 seconds, then after waits that double up to 5 minutes, and it stops at the first answer without one. A page that is not visible sends no such read, and neither does an opened list of earlier results while another tab is shown. The new issue page now says "Could not read" for such a check, where it said "No result".
-time: 2026-12-28T01:07:19Z
-custom:
-  Issue: INFRA-7332
