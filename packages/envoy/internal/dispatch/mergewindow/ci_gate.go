@@ -104,6 +104,11 @@ func (e *Evaluator) gated(repo string) bool {
 	return e.Labels != nil && slices.ContainsFunc(e.CIGate, func(r string) bool { return strings.EqualFold(r, repo) })
 }
 
+type decisionOrigin struct {
+	decidedAt *time.Time
+	passID    *int64
+}
+
 type labelWrite struct {
 	number  int
 	head    string
@@ -111,6 +116,7 @@ type labelWrite struct {
 	had     []string
 	outcome string
 	labels  []string
+	sentAt  time.Time
 }
 
 func (w labelWrite) action() string {
@@ -120,7 +126,7 @@ func (w labelWrite) action() string {
 	return "remove"
 }
 
-func (e *Evaluator) setLabels(ctx context.Context, lease *pgxpool.Conn, repo string, s Snapshot, decisions []decision, budget *labelBudget) {
+func (e *Evaluator) setLabels(ctx context.Context, lease *pgxpool.Conn, repo string, s Snapshot, decisions []decision, origin decisionOrigin, budget *labelBudget) {
 	if !e.gated(repo) {
 		return
 	}
@@ -139,7 +145,7 @@ func (e *Evaluator) setLabels(ctx context.Context, lease *pgxpool.Conn, repo str
 			writes = append(writes, labelWrite{number: d.number, head: d.head, add: want, had: p.Labels})
 		}
 	}
-	e.writeLabels(ctx, lease, repo, writes, budget)
+	e.writeLabels(ctx, lease, repo, writes, origin, budget)
 }
 
 func (e *Evaluator) setRecordedLabels(ctx context.Context, lease *pgxpool.Conn, m *member, budget *labelBudget) {
@@ -159,7 +165,7 @@ func (e *Evaluator) setRecordedLabels(ctx context.Context, lease *pgxpool.Conn, 
 			return d, err
 		})
 		if err == nil {
-			e.setLabels(ctx, lease, m.repo, m.snapshot, decisions, budget)
+			e.setLabels(ctx, lease, m.repo, m.snapshot, decisions, decisionOrigin{}, budget)
 			return
 		}
 	}
@@ -212,11 +218,11 @@ func (e *Evaluator) removeOwnLabels(ctx context.Context, lease *pgxpool.Conn, bu
 		byRepo[o.repo] = append(byRepo[o.repo], labelWrite{number: o.number, head: o.head})
 	}
 	for _, repo := range repos {
-		e.writeLabels(ctx, lease, repo, byRepo[repo], budget)
+		e.writeLabels(ctx, lease, repo, byRepo[repo], decisionOrigin{}, budget)
 	}
 }
 
-func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo string, writes []labelWrite, budget *labelBudget) {
+func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo string, writes []labelWrite, origin decisionOrigin, budget *labelBudget) {
 	if len(writes) == 0 {
 		return
 	}
@@ -239,6 +245,7 @@ func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo s
 				return
 			}
 			var err error
+			w.sentAt = e.clock().Now()
 			if w.add {
 				w.labels, err = e.Labels.AddHeld(sendCtx, repo, w.number)
 			} else {
@@ -269,8 +276,9 @@ func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo s
 			continue
 		}
 		sent++
-		if _, err := lease.Exec(ctx, `insert into merge_window_label_writes (repo, number, head, action, outcome) values ($1, $2, $3, $4, $5)`,
-			repo, w.number, w.head, w.action(), w.outcome); err != nil {
+		if _, err := lease.Exec(ctx, `insert into merge_window_label_writes
+			(repo, number, head, action, outcome, decided_at, sent_at, pass_id) values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			repo, w.number, w.head, w.action(), w.outcome, origin.decidedAt, w.sentAt, origin.passID); err != nil {
 			log.Error("dispatch: merge window: journal a write of the held label", "number", w.number, "action", w.action(), "error", err)
 		}
 		if w.labels == nil {

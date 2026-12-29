@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "complete": {
+      "type": "boolean"
+    },
+    "decided_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "decision": {
+      "$ref": "#/components/schemas/MergeWindowPassDecisionV2"
+    },
+    "decision_count": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "input": {
+      "type": "string"
+    },
+    "pass_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "previous_pass_id": {
+      "type": "integer"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pass_id",
+    "input",
+    "decided_at",
+    "recorded_at",
+    "decision_count",
+    "complete"
+  ],
+  "type": "object"
+}
