@@ -1,0 +1,3 @@
+build started
+step 2 of 3: compile
+build finished in 4 s

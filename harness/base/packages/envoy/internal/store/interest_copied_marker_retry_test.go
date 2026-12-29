@@ -1,0 +1,78 @@
+package store
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+type countedUpdates struct {
+	natsgo.KeyValue
+
+	mu   sync.Mutex
+	last []uint64
+}
+
+func (kv *countedUpdates) Update(key string, value []byte, last uint64) (uint64, error) {
+	kv.mu.Lock()
+	kv.last = append(kv.last, last)
+	kv.mu.Unlock()
+	return kv.KeyValue.Update(key, value, last)
+}
+
+func (kv *countedUpdates) fences() []uint64 {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	return append([]uint64(nil), kv.last...)
+}
+
+func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg := openRegistry(t, conn)
+	ctx := context.Background()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	kv, err := js.KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.InterestBucket, err)
+	}
+	counted := &countedUpdates{KeyValue: kv}
+	useKV(t, reg, counted)
+	victim := "ses_copied_marker_retry_planned"
+	source := victim + "_source"
+	if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil); err != nil {
+		t.Fatalf("register %s: %v", victim, err)
+	}
+	putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}}, reg.now)
+	if err := kv.Delete(source); err != nil {
+		t.Fatalf("delete %s: %v", source, err)
+	}
+	reported := testnats.LastSequence(t, conn, bus.InterestBucket, source)
+	stored := testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
+	awaitInterestApplied(t, reg, victim, stored)
+
+	before := len(counted.fences())
+	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
+	if err != nil {
+		t.Fatalf("%s for %s over the marker copied at %d: %v (writes fenced on %v)", plannedWrite, victim, stored, err, counted.fences()[before:])
+	}
+	requireOwnRow(t, row, victim, plannedWrite)
+	fences := counted.fences()[before:]
+	if len(fences) != 2 || fences[0] != reported || fences[1] != stored {
+		t.Fatalf("%s for %s sent writes fenced on %v, want two: one at the source's sequence %d a direct get reports for the copy, which the bucket refused, then one at the marker's own sequence %d read from the stream's leader",
+			plannedWrite, victim, fences, reported, stored)
+	}
+	own, revision, err := reg.RefreshAt(ctx, victim)
+	if err != nil || revision <= stored {
+		t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the marker copied at %d", victim, own, revision, err, stored)
+	}
+	requireOwnRow(t, own, victim, "the bucket's row of "+victim)
+}

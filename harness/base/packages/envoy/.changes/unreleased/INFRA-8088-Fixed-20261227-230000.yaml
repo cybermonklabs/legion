@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `TestABrokerOutageLongerThanALease` no longer fails on a machine that runs its renewer or
+  its broker late: it measures no time between two renewals. A test on a held clock wants
+  the renewer to wait a third of the lease it was granted, as a number.
+time: 2026-12-27T23:00:00Z
+custom:
+  Issue: INFRA-8088
