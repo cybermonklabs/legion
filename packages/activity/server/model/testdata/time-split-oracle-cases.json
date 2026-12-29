@@ -1,0 +1,478 @@
+{
+  "base": {
+    "host": "example-host",
+    "session": "example-session",
+    "kind": "worker",
+    "role": "builder",
+    "issue": "EXAMPLE-1",
+    "repository": "example/project",
+    "window_ns": ["0", "2000000000"],
+    "span": { "span_from": 0, "span_to": 2000 },
+    "intervals": {
+      "classifier_version": "r6-2026-12-22.2",
+      "classified_from": 0,
+      "classified_to": 2000,
+      "in_window": [["message_wait", 0, 2000, "unknown", []]]
+    },
+    "workerEvents": [{ "at_ms": 0, "event_kind": "launch" }],
+    "stateChanges": [
+      {
+        "at_ms": 0,
+        "seq": 1,
+        "event": "{\"changes\":[{\"kind\":\"claim\",\"role\":\"builder\",\"new\":\"idle\"},{\"kind\":\"phase\",\"new\":\"reviewer\"}]}"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "C-CI5-witnessed-queue",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 2000]], "last_end": 2000, "open": 0 }]
+      },
+      "points": [["0", "merge_queue_wait", "7", []], ["1750000000", "merge_queue_wait", "7", []]]
+    },
+    {
+      "id": "C-CI5-observed-merge",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          { "pr": 7, "queue": [[0, 1500]], "last_end": 1500, "open": 0, "merged_ats": [1500] }
+        ]
+      },
+      "points": [["1499999999", "merge_queue_wait", "7", []], ["1500000000", "idle", "10", []]],
+      "fields": { "parts.merge_queue_wait": "1500000000", "parts.idle": "500000000" }
+    },
+    {
+      "id": "C-CI5-missing-merge",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1500]], "last_end": 1500, "open": 0 }]
+      },
+      "points": [
+        ["1499999999", "merge_queue_wait", "7", []],
+        ["1750000000", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]]
+      ]
+    },
+    {
+      "id": "C-CI5-disputed-merge",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          { "pr": 7, "queue": [[0, 1500]], "last_end": 1500, "open": 0, "merged_ats": [1400] }
+        ]
+      },
+      "points": [
+        ["1399999999", "merge_queue_wait", "7", []],
+        ["1400000000", "cause_unknown", "gap", [["pullRequests", "7", "conflict"]]]
+      ]
+    },
+    {
+      "id": "C-CI5-merge-only",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [{ "pr": 7, "queue": [], "merged_ats": [1500] }]
+      },
+      "points": [
+        ["1499999999", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]],
+        ["1500000000", "idle", "10", []]
+      ]
+    },
+    {
+      "id": "C-CI7-reopened",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "fresh-subscribe",
+            "newest": [
+              "envoy_subscribe",
+              1700,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          {
+            "pr": 7,
+            "queue": [[0, 1500], [1600, 1900]],
+            "last_end": 1900,
+            "open": 1,
+            "close_received_ats": [1500]
+          }
+        ]
+      },
+      "points": [["1699999999", "idle", "10", []], ["1750000000", "merge_queue_wait", "7", []]]
+    },
+    {
+      "id": "C-CI7-later-state-does-not-cover",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "fresh-subscribe",
+            "newest": [
+              "envoy_subscribe",
+              1700,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          {
+            "pr": 7,
+            "queue": [[0, 1500], [1800, 1900]],
+            "last_end": 1900,
+            "open": 1,
+            "close_received_ats": [1500]
+          }
+        ]
+      },
+      "points": [
+        ["1750000000", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]],
+        ["1850000000", "merge_queue_wait", "7", []]
+      ]
+    },
+    {
+      "id": "C-CI7-witnessed-close-ends-subscription",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "old-subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          {
+            "pr": 7,
+            "queue": [[0, 1500], [1600, 1900]],
+            "last_end": 1900,
+            "open": 1,
+            "close_received_ats": [1500],
+            "close_occurred_ats": [1500]
+          }
+        ]
+      },
+      "points": [["1499999999", "merge_queue_wait", "7", []], ["1750000000", "idle", "10", []]]
+    },
+    {
+      "id": "C-CI8-delayed-delivery",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "fresh-subscribe",
+            "newest": [
+              "envoy_subscribe",
+              1700,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          },
+          {
+            "call_id": "renew-subscribe",
+            "newest": [
+              "envoy_subscribe",
+              1860,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          {
+            "pr": 7,
+            "queue": [[0, 1500], [1600, 1900]],
+            "last_end": 1900,
+            "open": 1,
+            "close_received_ats": [1800]
+          }
+        ]
+      },
+      "points": [
+        ["1750000000", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]],
+        ["1850000000", "cause_unknown", "gap", [["pullRequests", "7", "absent"]]],
+        ["1870000000", "merge_queue_wait", "7", []]
+      ]
+    },
+    {
+      "id": "C-CI8-delayed-delivery-with-occurrence",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "fresh-subscribe",
+            "newest": [
+              "envoy_subscribe",
+              1700,
+              false,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": [
+          {
+            "pr": 7,
+            "queue": [[0, 1500], [1600, 1900]],
+            "last_end": 1900,
+            "open": 1,
+            "close_received_ats": [1800],
+            "close_occurred_ats": [1500]
+          }
+        ]
+      },
+      "points": [
+        ["1750000000", "merge_queue_wait", "7", []],
+        ["1850000000", "merge_queue_wait", "7", []]
+      ]
+    },
+    {
+      "id": "C-CI8-direct-wait-without-subscription",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            ["message_wait", 0, 2000, "envoy", [["envoy", "github.example.project.pr.7.>", ""]]]
+          ]
+        },
+        "pullRequestSpans": [
+          {
+            "pr": 7,
+            "queue": [[0, 1500], [1600, 1900]],
+            "last_end": 1900,
+            "open": 1,
+            "close_received_ats": [1800]
+          }
+        ]
+      },
+      "points": [
+        ["1750000000", "merge_queue_wait", "6", []],
+        ["1850000000", "merge_queue_wait", "6", []]
+      ]
+    },
+    {
+      "id": "C-MODEL1-failed-request",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [["model", 0, 900, "", []], ["tool_work", 900, 2000, "", []]]
+        },
+        "marks": [
+          {
+            "at_ms": 900,
+            "row_role": "assistant",
+            "row_kind": "error",
+            "body": "stopReason: error\nprovider failed"
+          }
+        ],
+        "toolCalls": [{ "from_ms": 900, "to_ms": 2000, "class": "example-tool", "call_id": "a" }]
+      },
+      "fields": {
+        "parts.failed_request_in_model": "900000000",
+        "parts.waiting": "0",
+        "parts.work": "2000000000",
+        "parts.model_work": "0",
+        "sums_ns.tool_work": "1100000000",
+        "tools": [["example-tool", "1100000000"]]
+      }
+    },
+    {
+      "id": "C-MODEL1-unread-marks",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [["model", 0, 900, "", []], ["stalled", 900, 2000, "", []]]
+        },
+        "marks": { "refused": "example refusal" }
+      },
+      "points": [
+        ["0", "cause_unknown", "gap", [["messages", "read", "unread"]]],
+        ["900000000", "stalled", "L1", []]
+      ],
+      "fields": {
+        "parts.failed_request_in_model": null,
+        "parts.waiting": "0",
+        "parts.work": "900000000",
+        "parts.model_work": null
+      }
+    },
+    {
+      "id": "C-SOURCES1-compound",
+      "rows": {
+        "calls": [
+          {
+            "call_id": "subscribe",
+            "newest": [
+              "envoy_subscribe",
+              0,
+              null,
+              "{\"topics\":[\"github.example.project.pr.7.>\"]}",
+              false
+            ]
+          }
+        ],
+        "pullRequestSpans": { "refused": "example refusal" }
+      },
+      "points": [
+        [
+          "0",
+          "cause_unknown",
+          "gap",
+          [["envoyCalls", "subscribe", "outcome_unknown"], ["pullRequests", "read", "unread"]]
+        ]
+      ]
+    },
+    {
+      "id": "C-OPEN1-unread",
+      "rows": { "span": { "refused": "example refusal" } },
+      "fields": { "open_ns": null, "open_unknown": ["span", "read", "unread"], "slices": [] }
+    },
+    {
+      "id": "C-TOOL2-negative-epoch",
+      "rows": {
+        "span": { "span_from": -1, "span_to": 0 },
+        "window_ns": ["-3", "0"],
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": -1,
+          "classified_to": 0,
+          "in_window": [["tool_work", -1, 0, "", []]]
+        },
+        "toolCalls": [
+          { "from_ms": -1, "to_ms": 0, "class": "c", "call_id": "c" },
+          { "from_ms": -1, "to_ms": 0, "class": "b", "call_id": "b" },
+          { "from_ms": -1, "to_ms": 0, "class": "a", "call_id": "a" }
+        ]
+      },
+      "fields": {
+        "open_ns": "3",
+        "tools": [["a", "1"], ["b", "1"], ["c", "1"]],
+        "drill": [[0, ["a", "b", "c"]]]
+      }
+    },
+    {
+      "id": "C-WIN3-mixed",
+      "rows": {
+        "window_ns": ["550000000", "650000000"],
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 1200,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              1200,
+              "mixed",
+              [["build", "example-target", ""], ["ci", "example-target", ""]]
+            ]
+          ]
+        }
+      },
+      "fields": {
+        "open_ns": "100000000",
+        "parts.build_wait": "50000000",
+        "parts.ci_wait": "50000000"
+      },
+      "points": [["599999999", "build_wait", "6", []], ["600000000", "ci_wait", "6", []]]
+    },
+    {
+      "id": "C-CUT1-unnamed",
+      "rows": { "calls": [{ "call_id": "cut", "newest": ["eval", 0, false, "{", true] }] },
+      "fields": {
+        "parts.idle": "2000000000",
+        "cut_call_ns": "2000000000",
+        "cut_subscription_wait_ns": "0",
+        "parts_may_include": [
+          ["idle", ["an eval cell cut at 4,000 characters may hold an Envoy call"]]
+        ]
+      }
+    },
+    {
+      "id": "C-CUT2-gap-has-no-note",
+      "rows": {
+        "calls": [{ "call_id": "cut", "newest": ["eval", 0, false, "{", true] }],
+        "stateChanges": [{ "at_ms": 0, "seq": 1, "event": "{" }]
+      },
+      "fields": {
+        "parts.idle": null,
+        "cut_call_ns": "0",
+        "cut_subscription_wait_ns": "0",
+        "parts_may_include": []
+      },
+      "points": [
+        ["0", "cause_unknown", "gap", [["legion", "Legion state event at 0 seq 1", "corrupt"]]]
+      ]
+    }
+  ]
+}
