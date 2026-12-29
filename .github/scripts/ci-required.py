@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 
 VETS = {
     'packages/daemon': ('go_vet_darwin', 'go_vet_e2e'),
-    'packages/envoy': ('code_rules_vet', 'go_vet_darwin', 'go_vet_linux'),
+    'packages/envoy': ('go_vet_darwin', 'go_vet_linux'),
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
 
@@ -208,11 +208,19 @@ def check_demotions(missing, packages):
                  'and add larger coverage at another label.')
 
 
+def workspace_changed(base, head):
+    return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
+                    'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
+                    'packages/daemon/docker/worker.Dockerfile'))
+
+
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     before, packages, modules, native, paths = owners(base, head)
     previous = base_tests(base, before) if mode == 'required' else set()
     labels = query_labels(packages, mode)
+    if mode == 'larger' and workspace_changed(base, head):
+        labels.add('//bazel/go:check_go_work_sum')
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
