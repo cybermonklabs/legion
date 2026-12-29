@@ -1,68 +1,36 @@
 package api
 
 import (
-	"context"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestEveryV2CreateStoresItsNode holds each /api/v2 route v2CreateCalls holds to leaving no row of
-// a project-owned kind without its node in the project, or between the parties, the row belongs
-// to. On a server seeded (seedEveryKind), it calls each route v2CreateCalls holds with its
-// request, held to a 2xx where it creates; it settles every document the calls left owing a
-// settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
-// any row left without a node, with no project, or with another than its row's.
+// v2CreatesBesidePosts names the /api/v2 writes that are no POST and can still create a row, apart
+// from their requests, so that the walk misses the route whose request is deleted.
+var v2CreatesBesidePosts = []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/comments/{id}/state"}
+
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	t.Parallel()
-	rig := newStoreWriterRig(t)
-	ctx := context.Background()
-	fixture := seedEveryKind(t, rig)
-
-	calls := v2CreateCalls
-	names := slices.Sorted(maps.Keys(calls))
-
-	var blocks []string
-	for _, name := range names {
-		call := calls[name]
-		method, pattern, _ := strings.Cut(name, " ")
-		if call.id != nil {
-			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
-		}
-		response := call.sendAs(t, rig, fixture, method, pattern)
-		if call.succeeds && (response.Code < 200 || response.Code > 299) {
-			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
-			continue
-		}
-		if call.askBlock != "" {
-			blocks = append(blocks, call.askBlock)
-		}
-	}
-	asks := settledAskBlocks(t, rig, blocks)
-
-	incomplete, err := graphcensus.ProjectComplete(ctx, rig.database.Pool)
-	if err != nil {
-		t.Fatalf("read the rows whose node names no project: %v", err)
-	}
-	if len(incomplete) != 0 {
-		t.Errorf("after every /api/v2 create, these rows have no node in their project: %v", incomplete)
-	}
-	t.Logf("called %d /api/v2 routes; the settlements opened the asks %v", len(names), asks)
+	createsStoreTheirNodes(t, v2CreateCalls, func(route apiRoute) bool {
+		return route.Method == http.MethodPost && route.Version == apiV2 || slices.Contains(v2CreatesBesidePosts, composedName(route))
+	})
 }
 
-type v2CreateCall struct {
+type createCall struct {
 	postCall
 	id           func(everyKindFixture) string
 	daemon       bool
 	sendPrepared func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder
 }
 
-func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+func (c createCall) sendAs(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 	t.Helper()
 	if c.sendPrepared != nil {
 		return c.sendPrepared(t, rig, fixture, method, pattern)
@@ -91,7 +59,7 @@ func (r *storeWriterRig) asProjectDaemon(t *testing.T, method, path, project str
 	return response
 }
 
-var v2CreateCalls = map[string]v2CreateCall{
+var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
 	"POST /api/v2/projects/{key}/artifacts":         {postCall: postCalls["POST /api/v1/projects/{key}/artifacts"]},
@@ -124,6 +92,41 @@ var v2CreateCalls = map[string]v2CreateCall{
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
 	},
+	"POST /api/v2/issues/{key}/close": {
+		postCall: postCall{succeeds: true, askBlock: "every-create-close"},
+		sendPrepared: func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			parent := asOfIssue(t, rig.handler, map[string]any{
+				"project": fixture.project, "title": "The parent cancelling a pending decision", "labels": []string{"legion"},
+			})
+			request, document := parentApprovalCreateRequest(t, rig.handler, parent.Key, rig.broker.Says)
+			issue := request.Path["key"]
+			edit := askBlockEdit("every-create-close", "Does the close's settlement give this ask its project?")
+			requireTaken(t, "write the close's pending ask block",
+				edit.send(t, rig.handler, "/api/v2/artifacts/"+document+"/edits"), http.StatusOK)
+			if id := findBlockAsk(t, rig.handler, issue, document, edit.askBlock); id != "" {
+				t.Fatalf("the close's pending ask block already has ask %s before the close", id)
+			}
+			path := strings.Replace(pattern, "{key}", issue, 1)
+			closeIssue := func() *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request.As.Broker.presenting(t, method, path, request.As.Token, map[string]any{
+					"request_id":        uuid.NewString(),
+					"expected_revision": readMarkedIssueState(t, rig.database, issue).lastSeq,
+					"reason":            "The parent cancels the work with its pending decision.",
+				}))
+				return response
+			}
+			wantCloseRefused(t, closeIssue(), apicode.CloseRevisionStale)
+			ask := requireBlockAsk(t, rig.handler, issue, document, edit.askBlock)
+			response := closeIssue()
+			wantClosed(t, response, closeOutcomeClosed)
+			if held := readBlockAsk(t, rig.handler, ask); held.State != "resolved" {
+				t.Fatalf("the completed close left its new ask %s in state %s, want resolved", ask, held.State)
+			}
+			return response
+		},
+	},
 	"POST /api/v2/issues/{key}/parent-approvals": {
 		postCall: postCall{succeeds: true},
 		sendPrepared: func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
@@ -136,10 +139,43 @@ var v2CreateCalls = map[string]v2CreateCall{
 			return response
 		},
 	},
-	"POST /api/v2/artifacts/{id}/restores":         {postCall: noObject},
-	"POST /api/v2/agents/{session_id}/interrupts":  {postCall: noObject},
-	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
-	"POST /api/v2/issues/{key}/status-writes":      {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/restores":                   {postCall: noObject},
+	"POST /api/v2/agents/{session_id}/interrupts":            {postCall: noObject},
+	"POST /api/v2/search-records/{id}/opened-hits":           {postCall: noObject},
+	"POST /api/v2/issues/{key}/status-writes":                {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close":   {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open":    {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/take":            {postCall: noObject},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/plan-reviews":               {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/reviews":                    {postCall: noObject},
+	"POST /api/v2/asks/{id}/instructed-rewrites":             {postCall: noObject},
+	"POST /api/v2/asks/{id}/rewrites":                        {postCall: noObject},
+	"POST /api/v2/comments/{id}/deliveries":                  {postCall: noObject},
+	"POST /api/v2/definitions":                               {postCall: noObject},
+	"POST /api/v2/delivery-rank":                             {postCall: noObject},
+	"POST /api/v2/deploys":                                   {postCall: noObject},
+	"POST /api/v2/going-requests":                            {postCall: noObject},
+	"POST /api/v2/issues/{key}/handoffs":                     {postCall: noObject},
+	"POST /api/v2/issues/{key}/lenses":                       {postCall: noObject},
+	"POST /api/v2/issues/{key}/result-carries":               {postCall: noObject},
+	"POST /api/v2/issues/{key}/result-carries/dry-run":       {postCall: noObject},
+	"POST /api/v2/issues/{key}/results":                      {postCall: noObject},
+	"POST /api/v2/issues/{key}/results/dry-run":              {postCall: noObject},
+	"POST /api/v2/machine-login-lookups":                     {postCall: noObject},
+	"POST /api/v2/markdown-file-round-trips":                 {postCall: noObject},
+	"POST /api/v2/markdown-round-trips":                      {postCall: noObject},
+	"POST /api/v2/me/agent-tokens":                           {postCall: noObject},
+	"POST /api/v2/me/push-subscriptions":                     {postCall: noObject},
+	"POST /api/v2/messages/{id}/deliveries":                  {postCall: noObject},
+	"POST /api/v2/priorities":                                {postCall: noObject},
+	"POST /api/v2/projects":                                  {postCall: noObject},
+	"POST /api/v2/projects/{key}/architecture-syncs":         {postCall: noObject},
+	"POST /api/v2/projects/{key}/delivery-rank":              {postCall: noObject},
+	"POST /api/v2/projects/{key}/related-searches":           {postCall: noObject},
+	"POST /api/v2/session-moves":                             {postCall: noObject},
+	"POST /api/v2/session-moves/assign":                      {postCall: noObject},
+	"POST /api/v2/session-moves/consume":                     {postCall: noObject},
 	"POST /api/v2/projects/{key}/legion-outages": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"action": "join", "item": 1, "effect": 1, "kind": "step",

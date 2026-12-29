@@ -92,11 +92,12 @@ func refusesEveryBrowserLate(rule callerRule) bool {
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
-	table := fixture.rig.served.routes()
+	table := composedOf(fixture.rig.served)
 	mounted := len(fixture.rig.served.routeIndex) + len(fixture.rig.served.routeIndexV2)
 	walk := func(t *testing.T, hiddenPrivate bool) {
 		t.Helper()
 		walked, ran := 0, 0
+		visits := visitsOf(t, fixture.rig.served.deps.TestHooksEnabled, everyRoute)
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
 			row, addressed := sightStatements[route.ProjectOf]
@@ -125,6 +126,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
+					visits.add(route)
 					if answersEveryBrowserItsRule(route) {
 						if runs != 0 || !answersCode(gateRefusalOf(response).Code, callerRuleRefusalCode(route.Caller)) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
@@ -228,9 +230,11 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		{"/api/v2/messages/" + fixture.hidden.message + "/replies", "/api/v2/messages/" + uuid.NewString() + "/replies"},
 	}
 	body := map[string]any{"body": "A write that reaches nothing."}
+	admitsABearerAlone := func(route apiRoute) bool { return callerRuleAuth(route.Caller) == "bearer" && route.Sight == sightPath }
+	visits := visitsOf(t, fixture.rig.served.deps.TestHooksEnabled, admitsABearerAlone)
 	bearerOnly := 0
-	for _, route := range fixture.rig.served.routes() {
-		if callerRuleAuth(route.Caller) != "bearer" || route.Sight != sightPath {
+	for _, route := range composedOf(fixture.rig.served) {
+		if !admitsABearerAlone(route) {
 			continue
 		}
 		bearerOnly++
@@ -241,6 +245,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		}
 		hiddenAnswer := dispatchRequest(t, handler, route.Method, hidden, body, sightOutsider)
 		missingAnswer := dispatchRequest(t, handler, route.Method, missing, body, sightOutsider)
+		visits.add(route)
 		if hiddenAnswer.Code != missingAnswer.Code || gateRefusalOf(hiddenAnswer).Code != gateRefusalOf(missingAnswer).Code {
 			t.Errorf("%s %s by %s's cookie: %d %s, and at a row nobody holds %d %s; want one refusal", route.Method, hidden,
 				sightOutsider, hiddenAnswer.Code, hiddenAnswer.Body.String(), missingAnswer.Code, missingAnswer.Body.String())
@@ -488,14 +493,17 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	}
 }
 
+func readsTheViewer(route apiRoute) bool {
+	return route.Sight != sightOwn && route.Sight != sightDeployment && route.Caller.Kind != callerBearer
+}
+
 // TestTheGateRefusesACallerWhoseLookupFails: every row of the table whose class reads the caller's
 // viewer (all but sightOwn and sightDeployment; a bearer-only row refuses a browser first), its
 // handler replaced by a counter, is sent its probe at a browser while every read of the sign-in
 // fails (flakyIdentity): no handler runs, and the gate answers the lookup's own 503
-// SIGNIN_UNAVAILABLE (requestViewerOf) on at least one row of each such class. Before the document
-// check's own tests found it, the gate took a failed lookup for a caller that did not authenticate
-// and passed the request on for a layer behind to refuse, so a handler that reads no caller of its
-// own served it.
+// SIGNIN_UNAVAILABLE (requestViewerOf) on at least one row of each such class. A gate that takes a
+// failed lookup for a caller that did not authenticate passes the request on for a layer behind to
+// refuse, and a handler that reads no caller of its own serves it.
 func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -503,8 +511,9 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	flaky := &flakyIdentity{inner: served.deps.Identity}
 	served.deps.Identity = flaky
 	refusedBy := map[sightClass]int{}
+	visits := visitsOf(t, true, readsTheViewer)
 	for _, route := range readOnlyTable() {
-		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Caller.Kind == callerBearer {
+		if !readsTheViewer(route) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -530,6 +539,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 		flaky.failures.Store(1 << 30)
 		alone.ServeHTTP(response, request)
 		flaky.failures.Store(0)
+		visits.add(route)
 		if ran.Load() != 0 {
 			t.Errorf("%s (%s) at %s: the handler ran while the caller's lookup failed (answered %d %s), want the gate to refuse",
 				name, route.Sight, path, response.Code, response.Body.String())
@@ -561,8 +571,9 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	createArtifactIssue(t, handler)
 	nobody := resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}}
 	classes := map[sightClass]int{}
+	visits := visitsOf(t, true, readsTheViewer)
 	for _, route := range readOnlyTable() {
-		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Caller.Kind == callerBearer {
+		if !readsTheViewer(route) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -586,6 +597,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 		request.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
 		alone.ServeHTTP(response, request)
+		visits.add(route)
 		switch {
 		case ran.Load() != 0:
 			t.Errorf("%s (%s) at %s with a caller that carries no credential: the handler ran %d times (answered %d %s), want no run",

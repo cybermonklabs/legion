@@ -11,9 +11,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // A task plan the plan holder's current architect selects through its own proven session, not
@@ -75,7 +76,7 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 // after. It reads the stream only once every event after after that is about issue - one the issue
 // owns, or a record no issue owns that names it - is published: only such an event can wake the
 // issue itself.
-func ownIssueWakesAfter(t *testing.T, tour *routeTour, client *bus.Client, project, issue string, after int64) []int64 {
+func ownIssueWakesAfter(t *testing.T, tour *routeTour, client *envoybustest.Client, project, issue string, after int64) []int64 {
 	t.Helper()
 	var committed []int64
 	if err := tour.database.Pool.QueryRow(t.Context(), `
@@ -94,7 +95,7 @@ func ownIssueWakesAfter(t *testing.T, tour *routeTour, client *bus.Client, proje
 		return unpublished, unpublished == 0
 	})
 	js := client.JS()
-	stream, err := js.StreamInfo(bus.Stream)
+	stream, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
@@ -104,7 +105,7 @@ func ownIssueWakesAfter(t *testing.T, tour *routeTour, client *bus.Client, proje
 	subject := contracts.DispatchIssueSubject(project, issue, report.TaskDependencyChangedEvent)
 	var woke []int64
 	for seq := stream.State.FirstSeq; seq <= stream.State.LastSeq; seq++ {
-		message, err := js.GetMsg(bus.Stream, seq)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatalf("read notification stream message %d: %v", seq, err)
 		}

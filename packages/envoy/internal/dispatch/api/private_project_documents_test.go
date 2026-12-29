@@ -279,8 +279,10 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	rig := newPrivateDocumentRig(t, testServerOptions{})
 	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
 	compared, residuals := 0, 0
+	visits := visitsOf(t, false, func(route apiRoute) bool { return route.Method == http.MethodGet && namesADocument(route) })
+	table := composedTable(false)
 	for _, caller := range callers {
-		for _, route := range (&server{}).routes() {
+		for _, route := range table {
 			if route.Method != http.MethodGet || !namesADocument(route) {
 				continue
 			}
@@ -293,6 +295,7 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 				inputs = append(inputs, struct{ name, number, query string }{"at version 0", "0", ""})
 			}
 			notFound := rig.answer(callers[0], route.Method, missingPlace.path(route.Pattern), "", "")
+			visits.add(route)
 			for _, spelling := range spellings {
 				for _, input := range inputs {
 					compared++
@@ -365,8 +368,10 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	rig := newPrivateDocumentRig(t, testServerOptions{})
 	callers := append(rig.deniedCallers(t), rig.credentialCallers(t)...)
 	compared, residuals := 0, 0
+	visits := visitsOf(t, false, func(route apiRoute) bool { return route.Method != http.MethodGet && namesADocument(route) })
+	table := composedTable(false)
 	for sent, caller := range callers {
-		for index, route := range (&server{}).routes() {
+		for index, route := range table {
 			if route.Method == http.MethodGet || !namesADocument(route) || caller.writesByIDAlone && !readsDocumentByID(route, documentPathOf(route)) {
 				continue
 			}
@@ -385,6 +390,7 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 			}
 			notFoundKey := fmt.Sprintf("not-found-%d-%d", sent, index)
 			notFound := rig.answer(callers[0], route.Method, missingPlace.path(route.Pattern), cmp.Or(taken, string(routeProbeBody(route))), notFoundKey)
+			visits.add(route)
 			for written, body := range bodies {
 				for spelled, spelling := range spellings {
 					compared++

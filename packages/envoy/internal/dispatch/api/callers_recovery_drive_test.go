@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -22,7 +22,7 @@ type failedCIReads struct {
 	failed chan error
 }
 
-func (r failedCIReads) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+func (r failedCIReads) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
 	state, held, err := r.CIRecords.Head(ctx, owner, repo, number, sha)
 	if err != nil {
 		r.failed <- err
@@ -36,7 +36,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	listener := newListenerCIRig(t)
 	hold := testnats.StartReplyHold(t, listener.uri)
 	testcleanup.Add(t, hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bustest.Held(t, bus.WithReconnectWait(10*time.Millisecond))...)
+	client, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.Held(t, envoybustest.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	rig.owe(t, rig.issue)
 
 	after := lastEventID(t, rig.database)
-	held := hold.Hold("$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket)
+	held := hold.Hold("$JS.API.STREAM.INFO.KV_" + cievidence.BucketName)
 	began := databaseNow(t, rig.database.Pool)
 	settled := make(chan [3]bool, 1)
 	go func() {
@@ -88,7 +88,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	if !outcome[0] || outcome[1] {
 		t.Fatalf("the settle whose MaxAge read the drop lost answered ran, failed, owed = %v, want a settle that ran and did not fail", outcome)
 	}
-	if err := testwait.Receive(t, "the error of the settle's read of the CI record", records.failed); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+	if err := testwait.Receive(t, "the error of the settle's read of the CI record", records.failed); !errors.Is(err, envoybustest.ErrRequestLostWithConnection) {
 		t.Fatalf("the settle's read of the CI record whose MaxAge read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 	}
 	retryMarks := marksHeld(t, rig.database, rig.issue)
