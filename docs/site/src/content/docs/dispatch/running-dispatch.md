@@ -371,7 +371,7 @@ with Docker, Bun, and Go installed:
    PostgreSQL 18 is the version Dispatch's tests and dev databases run.
    It starts or reuses that container when it is already there.
    Dispatch needs PostgreSQL 17 or later, with `vector` and `btree_gin` (a contrib extension that PostgreSQL includes), which its migrations create.
-   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
+   Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not; the boot creates the extension itself where the server loads it in `shared_preload_libraries` and Dispatch's login may create it, and logs which ranking it took ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
    With `pg_textsearch` below 1.6.0, also set `pg_textsearch.compress_segments` to `off` before starting Dispatch.
    The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
@@ -1742,8 +1742,10 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v51.5.9`, the rollback floor: an earlier release reads tables that this version drops,
-so it does not start or never becomes ready. Dispatch can start against a
+`legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor: a build without #14683 takes the owner
+lock of an issue that a write names before it looks for that issue
+([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
+`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready. Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load

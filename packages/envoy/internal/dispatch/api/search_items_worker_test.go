@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -625,6 +626,8 @@ func queuedInTransaction(ctx context.Context, tx pgx.Tx, key searchItemKey) (boo
 //
 // Last, a write through a store opened on a database whose own client_min_messages is warning logs
 // its line too: the notice that names the item reaches the store at whatever level the database sets.
+// A migration's warning, raised on that write's connection, is logged beside it under the
+// migration's name: the write stamps and pgmigrate.LogWarning share the connection's one notice handler.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the store writes its lines to.
 func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
@@ -747,12 +750,19 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 	quiet := storetest.SecondProcess(t, database)
 	heard := searchItemKey{"comment", uuid.NewString()}
 	if err := pgx.BeginFunc(ctx, quiet.Pool, func(tx pgx.Tx) error {
-		return searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")})
+		if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")}); err != nil {
+			return err
+		}
+		return pgmigrate.Exec(ctx, tx, pgmigrate.Migration{Version: 1, Name: "0001_warns.up.sql",
+			SQL: `do $$ begin raise warning 'two transactions are still open'; end $$;`}, nil)
 	}); err != nil {
-		t.Fatalf("write a comment on a database that sends no notice: %v", err)
+		t.Fatalf("write a comment, then run a migration that warns, on a database that sends no notice: %v", err)
 	}
 	if stamps := committed(heard); len(stamps) != 1 {
 		t.Errorf("the comment written on a database whose client_min_messages is warning logged %v, want one line", stamps)
+	}
+	if warning := `"migration":"0001_warns.up.sql","warning":"two transactions are still open"`; !strings.Contains(logged.String(), warning) {
+		t.Errorf("the migration's warning was not logged as %s", warning)
 	}
 }
 

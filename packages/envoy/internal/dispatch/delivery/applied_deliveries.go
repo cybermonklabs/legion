@@ -27,6 +27,11 @@ const (
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
+// PullRequestEventsHeardWithin is how recent a pull request delivery must be for
+// PullRequestEventsArrive to answer yes, so that an answer naming no pull request headed at its
+// commit may be held up to CommitPullHeldMost: the events that end such a hold are arriving.
+const PullRequestEventsHeardWithin = 24 * time.Hour
+
 func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
 	var arrive bool
 	if err := q.QueryRow(ctx, `
@@ -34,7 +39,7 @@ func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error)
 			select 1 from applied_deliveries
 			where effect = $1 and applied_at > now() - $2::interval
 		)
-	`, effectPullRequestHead, CommitPullHeldMost).Scan(&arrive); err != nil {
+	`, effectPullRequestHead, PullRequestEventsHeardWithin).Scan(&arrive); err != nil {
 		return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
 	}
 	return arrive, nil
