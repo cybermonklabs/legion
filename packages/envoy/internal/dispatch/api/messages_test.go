@@ -2353,8 +2353,9 @@ func issueMessageRows(t *testing.T, handler http.Handler, issueKey string) []mes
 // through a message route, one row per thread root, oldest first: a reply belongs inside its root's
 // thread rather than beside it, a targeted root carries its delivery attempts, and each row is what
 // the per-message read hands back. A comment of the issue is not listed, with a mention or without,
-// nor is another issue's message: a page of the release before draws the comment list beside this
-// one, and showed such a comment twice.
+// nor is another issue's message, nor a thread whose first post a message route wrote to nobody: a
+// page of the release before draws the comment list beside this one, and showed such a thread
+// twice. The issue's comment list holds every one of these threads, at both versions.
 func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T) {
 	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1",` +
@@ -2398,6 +2399,14 @@ func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T)
 	createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Can you look?", "mentions": []map[string]any{{"target": "session:s1", "delivery": "steer"}},
 	}, "alice")
+	answer := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "It can, once the canary is green.", "in_reply_to": targeted.ID,
+	}, "bob")
+	toNobody := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The canary takes an hour."}, "alice")
+	underIt := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "Two, with the smoke run.", "in_reply_to": toNobody.ID,
+	}, "bob")
+	awaitIntentsSettled(t, database, targeted.ID, answer.ID)
 
 	rows := issueMessageRows(t, handler, issue.Key)
 	if len(rows) != 2 {
@@ -2416,8 +2425,8 @@ func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T)
 		got[0].SessionID != "s1" || got[0].State != "sent" {
 		t.Fatalf("targeted root deliveries = %#v, want its one sent attempt to s1", got)
 	}
-	if len(rows[1].Replies) != 0 {
-		t.Fatalf("targeted root replies = %#v, want none", rows[1].Replies)
+	if len(rows[1].Replies) != 1 || rows[1].Replies[0].ID != answer.ID {
+		t.Fatalf("targeted root replies = %#v, want the one reply %s inside its root", rows[1].Replies, answer.ID)
 	}
 	for _, row := range rows {
 		if row.Message.ID == elsewhere.ID {
@@ -2432,6 +2441,22 @@ func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T)
 		}
 		if expected := decodeBody[messageRead](t, read); !reflect.DeepEqual(rows[index], expected) {
 			t.Fatalf("listed row for %s = %#v, want the message read's %#v", id, rows[index], expected)
+		}
+	}
+
+	path, leftOut := "/issues/"+issue.Key, []string{toNobody.ID, underIt.ID}
+	for target, absent := range map[string][]string{
+		"/api/v1" + path + "/messages":                leftOut,
+		"/api/v1" + path + "/messages?order=activity": leftOut,
+		"/api/v2" + path + "/messages":                leftOut,
+		"/api/v1" + path + "/comments":                nil,
+		"/api/v2" + path + "/comments":                nil,
+	} {
+		body := string(getRaw(t, handler, target))
+		for _, id := range []string{root.ID, reply.ID, targeted.ID, answer.ID, toNobody.ID, underIt.ID} {
+			if held, want := strings.Contains(body, id), !slices.Contains(absent, id); held != want {
+				t.Errorf("GET %s holds post %s: %t, want %t", target, id, held, want)
+			}
 		}
 	}
 

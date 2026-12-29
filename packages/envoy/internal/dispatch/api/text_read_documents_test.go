@@ -669,9 +669,11 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *liveSocketRig, f *scopedRe
 	cannotHold := map[string]string{}
 	for reason, places := range map[string][]string{
 		firstMessage: {
+			"GET /api/v1/agents/{session_id}/messages [].message.reply_block",
 			"GET /api/v1/broadcasts/{id} recipients[].message.reply_block",
 			"GET /api/v1/issues/{key}/messages [].message.reply_block",
 			"GET /api/v1/issues/{key}/messages threads[].message.reply_block",
+			"GET /api/v2/agents/{session_id}/messages items[].reply_block",
 			"GET /api/v2/broadcasts/{id} recipients[].message.reply_block",
 			"GET /api/v2/issues/{key}/messages items[].reply_block",
 		},

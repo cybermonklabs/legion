@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -332,8 +333,9 @@ func requireBaseShapedNode(t *testing.T, rig *directPostRig, post string) {
 // without the person scope that proves no session. Where a prefix S's post shares with another post
 // is ambiguous, the answer names the post's first line to the same readers, and not to T, nor to the
 // successor while the listener cannot answer, whose 409 then lists the post with its line left out;
-// T that names S in its session parameter is 403 ACTOR_SESSION_MISMATCH. No read by the person scope
-// asks the listener.
+// T that names S in its session parameter is 403 ACTOR_SESSION_MISMATCH. A prefix that a post of the
+// conversation shares with an ordinary comment of an issue is ambiguous in the same way, and names
+// the comment's first line to every reader. No read by the person scope asks the listener.
 //
 // (b) With a private project, in c-direct-post's fixture: the session pairs are filled, S is tied
 // to alice alone, S acted in the private project, which alice owns, and main's message rule admits
@@ -341,6 +343,9 @@ func requireBaseShapedNode(t *testing.T, rig *directPostRig, post string) {
 // person scope read the post by id, through the id-prefix answer and by reference; bob's person
 // scope, W, the successor, T, the shared agent token and alice's tokens, which list no private
 // project, each get the route's not-found answer, as main's gate gives each of them for the message.
+// A prefix that a post of the conversation shares with an ordinary comment of an issue is ambiguous
+// to S and alice's person scope, and to each of the others it is the ordinary comment's alone, with
+// nothing of the post.
 // In the same fixture a direct post to S whose node
 // has the base's shape (no project and no parties) is read, before the comment pass restates it,
 // by S and alice by id, by its reply's id, through the id-prefix answer and by reference.
@@ -351,8 +356,10 @@ func requireBaseShapedNode(t *testing.T, rig *directPostRig, post string) {
 // person scope passing every direct post answers bob 200 in (b); a session credential passing the
 // gate answers W and the successor 200 in (b); a reference rule that drops the confirmed successor
 // refuses the successor by reference in (a), and one that knows the person scope on a browser alone
-// refuses alice's tokens; a prefix read that drops the credential leaves the line out for them; the
-// rule over the parties the node stores refuses S the base-shaped post in (b).
+// refuses alice's tokens; a prefix read that drops the credential leaves the line out for them; one
+// that passes every direct post by the private project's rule lists the post beside the ordinary
+// comment to bob in (b), which a prefix of the post alone does not show, since the gate then refuses
+// its whole id; the rule over the parties the node stores refuses S the base-shaped post in (b).
 func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -424,6 +431,47 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 	targeted := []string{reference, "dispatch://" + rig.issue + "/comment/" + post[:13]}
 	ok := directAnswer{http.StatusOK, ""}
 	notFound := directAnswer{http.StatusNotFound, ""}
+
+	mixed := reply[:13]
+	ordinary, ordinaryText := mixed+"-4000-8000-000000000000", directText("An ordinary comment on the issue")
+	seedExec(t, rig.database, "write an ordinary comment whose id starts as W's answer's",
+		`insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', $3)`,
+		ordinary, rig.issue, ordinaryText)
+	requireMixedPrefixLists := func(t *testing.T, reader sightReader, named bool) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/comments/" + mixed
+			response := reader.read(t, path)
+			if response.Code != http.StatusConflict || refusalCode(response.Body.Bytes()) != "ID_AMBIGUOUS" {
+				t.Errorf("GET %s as %s: status=%d body=%s, want 409 ID_AMBIGUOUS", path, reader.name, response.Code, response.Body.String())
+				continue
+			}
+			lines := map[string]bool{}
+			for _, candidate := range decodeBody[ambiguousIDError](t, response).Candidates {
+				lines[candidate.ID] = candidate.FirstLine != ""
+			}
+			if want := map[string]bool{ordinary: true, reply: named}; !maps.Equal(lines, want) {
+				t.Errorf("GET %s as %s lists %v (true with a first line), want %v", path, reader.name, lines, want)
+			}
+			if !named && strings.Contains(response.Body.String(), replyText) {
+				t.Errorf("GET %s as %s: the refusal holds the conversation's text: %s", path, reader.name, response.Body.String())
+			}
+		}
+	}
+	requireMixedPrefixIsOrdinary := func(t *testing.T, reader sightReader) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/comments/" + mixed
+			response := reader.read(t, path)
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, ordinary) || !strings.Contains(body, ordinaryText) {
+				t.Errorf("GET %s as %s: status=%d body=%s, want 200 the ordinary comment %s", path, reader.name, response.Code, body, ordinary)
+			}
+			if strings.Contains(body, reply) || strings.Contains(body, replyText) {
+				t.Errorf("GET %s as %s names the direct post %s: %s", path, reader.name, reply, body)
+			}
+		}
+	}
 
 	t.Run("(a) with no private project", func(t *testing.T) {
 		for _, row := range []struct {
@@ -521,6 +569,31 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 				requireDirectRefusal(t, "GET "+path+" by T's own token", outside.read(t, path), http.StatusForbidden, "ACTOR_SESSION_MISMATCH", text)
 			}
 		})
+		for _, row := range []struct {
+			reader sightReader
+			down   bool
+			named  bool
+		}{
+			{s, false, true}, {sShared, false, true}, {w, false, true}, {successor, false, true}, {successorShared, false, true},
+			{alice, true, true}, {aliceToken, true, true}, {aliceAgent, true, true},
+			{outside, false, false}, {outsideShared, false, false}, {unscoped, false, false}, {shared, false, false}, {successor, true, false},
+		} {
+			name := "a prefix an ordinary comment shares/" + row.reader.name
+			if row.down {
+				name += ", while the listener cannot answer"
+			}
+			t.Run(name, func(t *testing.T) {
+				if row.down {
+					rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{unavailable: true})
+					defer rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{successors: []string{successorSession}, principal: named})
+				}
+				requireMixedPrefixLists(t, row.reader, row.named)
+			})
+		}
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/comments/" + mixed + "?session=" + directSession
+			requireDirectRefusal(t, "GET "+path+" by T's own token", outside.read(t, path), http.StatusForbidden, "ACTOR_SESSION_MISMATCH", replyText)
+		}
 		for _, reader := range referenceReaders {
 			t.Run("reference-targets/"+reader.name, func(t *testing.T) {
 				requireNoReferenceTarget(t, reader, targeted...)
@@ -608,6 +681,13 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 			}
 			t.Run("by id/"+row.reader.name, func(t *testing.T) {
 				requireDirectPostReads(t, row.reader, reads, want, text, replyText)
+			})
+			t.Run("by a prefix an ordinary comment shares/"+row.reader.name, func(t *testing.T) {
+				if row.reads {
+					requireMixedPrefixLists(t, row.reader, true)
+					return
+				}
+				requireMixedPrefixIsOrdinary(t, row.reader)
 			})
 			if row.reference {
 				t.Run("by reference/"+row.reader.name, func(t *testing.T) {

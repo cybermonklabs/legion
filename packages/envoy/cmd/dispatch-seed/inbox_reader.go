@@ -282,7 +282,7 @@ func readerConversationNodes(reader model.Actor) ([]graphstore.Node, []graphstor
 	authors := map[string]bool{}
 	for k := range inboxReaderConversations {
 		session, at, root, reply := readerConversation(k)
-		_, parties := graphstore.CommentScope("", "", session, "", reader)
+		_, parties := graphstore.CommentScope("", "", session, reader)
 		for _, post := range []struct {
 			id     string
 			author model.Actor

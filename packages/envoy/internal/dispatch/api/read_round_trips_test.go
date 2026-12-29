@@ -87,7 +87,7 @@ func (r roundTripRoute) target(c threadCorpus) string {
 
 var (
 	sightGateStages    = []readStage{{"access.VisibleProjectsSQL"}}
-	commentGuardStages = []readStage{{"server.ownerlessRefusal"}, {"server.answerMessageIDAsMissing"}}
+	commentGuardStages = []readStage{{"server.directPostOwner"}}
 )
 
 var (
@@ -131,7 +131,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, inboxRoute, "project=RDOC", true, inboxStages()},
 	{http.MethodGet, v1CommentRoute, "", true, slices.Concat(commentGuardStages, []readStage{readCommentStage, readReplySides})},
 	{http.MethodGet, v2CommentRoute, "", true, slices.Concat(commentGuardStages, []readStage{readCommentStage, readReplySides})},
-	{http.MethodGet, v2CommentRoute, "include=blocks", true, slices.Concat(commentGuardStages, []readStage{{beginSnapshot}, readCommentStage, readReplySides, {"itemBlockRowsQueries(comment)"}, {"refs.loadCommentNodes"}, {"refs.BlockEmbeddingStatesQuery"}, {commitRead}})},
+	{http.MethodGet, v2CommentRoute, "include=blocks", true, slices.Concat(commentGuardStages, []readStage{{beginSnapshot}, readCommentStage, readReplySides, {"itemBlockRowsQuery"}, {"refs.loadCommentNodes"}, {"refs.BlockEmbeddingStatesQuery"}, {commitRead}})},
 }
 
 func (r roundTripRoute) missingRootStages() []readStage {
@@ -258,8 +258,8 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"failedAttemptTimesSQL":        failedAttemptTimesSQL,
 		"inboxsql.GateReviews":         inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
-		"itemBlockRowsQueries(comment)": itemBlockRowsQueries[refs.ItemComment],
-		"readerIssueAsksQueryAll":       readerIssueAsksQueryAll, "readerArtifactAsksQueryAll": readerArtifactAsksQueryAll,
+		"itemBlockRowsQuery":      itemBlockRowsQuery,
+		"readerIssueAsksQueryAll": readerIssueAsksQueryAll, "readerArtifactAsksQueryAll": readerArtifactAsksQueryAll,
 		"askThreadPageQueryAll": askThreadPageQueryAll, "askThreadRowsQuery": askThreadRowsQuery,
 		"issueHeldQuery":      issueHeldQuery,
 		"askSnapshotV2Query":  askSnapshotV2Query,
@@ -278,11 +278,6 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	} {
 		add(name, sql)
 	}
-	add("server.ownerlessRefusal", `select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1`)
-	add("server.answerMessageIDAsMissing", `
-			select (select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1),
-			       exists (select 1 from public.messages m where m.id = $1)
-		`)
 	add(clockRead, selectNowQuery)
 	for _, sql := range []string{beginRead, beginSnapshot, commitRead, rollbackRead} {
 		add(sql, sql)
@@ -515,6 +510,8 @@ func (m readMeasurement) counts() readCounts {
 	return readCounts{[4]int{m.executing, m.preparing, m.describing, m.other}, m.statements}
 }
 
+const directPostOwnerMarker = "coalesce(reply_to, id)::text\n\t\tfrom comments where id = $1"
+
 func measureRead(t *testing.T, names map[string]string, descriptions map[string]bool, read sentRead) readMeasurement {
 	t.Helper()
 	result := readMeasurement{largestArgumentBytes: read.largestArgumentBytes}
@@ -530,6 +527,9 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 	name := func(sql string) string {
 		if known := names[sql]; known != "" {
 			return known
+		}
+		if strings.Contains(sql, directPostOwnerMarker) {
+			return "server.directPostOwner"
 		}
 		compact := strings.Join(strings.Fields(sql), " ")
 		compact = compact[:min(len(compact), 160)]

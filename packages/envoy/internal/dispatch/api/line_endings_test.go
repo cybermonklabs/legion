@@ -158,6 +158,18 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 		created := createInteractionIssue(t, handler, fmt.Sprintf("MB%c%c", 'A'+projects/26, 'A'+projects%26), "line endings of a body", "Intro.\n")
 		return created.Key
 	}
+	onlyComment := func(t *testing.T, key string) string {
+		t.Helper()
+		listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list comments: status=%d body=%s", listed.Code, listed.Body.String())
+		}
+		comments := decodeBody[[]model.Comment](t, listed)
+		if len(comments) != 1 {
+			t.Fatalf("the issue lists %d comments, want the one written", len(comments))
+		}
+		return comments[0].Body
+	}
 	const body = "Lead **bold**\n\n:::a\nbody words\n:::\n\nAfter"
 	for _, entry := range []struct {
 		name  string
@@ -169,11 +181,7 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 			if posted.Code != http.StatusCreated {
 				t.Fatalf("create message: status=%d body=%s", posted.Code, posted.Body.String())
 			}
-			rows := issueMessageRows(t, handler, key)
-			if len(rows) != 1 {
-				t.Fatalf("the issue lists %d messages, want the one sent", len(rows))
-			}
-			return rows[0].Message.Body
+			return onlyComment(t, key)
 		}},
 		{"a comment's body", func(t *testing.T, sent string) string {
 			key := issueKey(t)
@@ -181,15 +189,7 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 			if written.Code != http.StatusCreated {
 				t.Fatalf("create comment: status=%d body=%s", written.Code, written.Body.String())
 			}
-			listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
-			if listed.Code != http.StatusOK {
-				t.Fatalf("list comments: status=%d body=%s", listed.Code, listed.Body.String())
-			}
-			comments := decodeBody[[]model.Comment](t, listed)
-			if len(comments) != 1 {
-				t.Fatalf("the issue lists %d comments, want the one written", len(comments))
-			}
-			return comments[0].Body
+			return onlyComment(t, key)
 		}},
 		{"an edited comment's body", func(t *testing.T, sent string) string {
 			key := issueKey(t)
@@ -202,15 +202,7 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit comment: status=%d body=%s", edited.Code, edited.Body.String())
 			}
-			listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments", nil, "alice")
-			if listed.Code != http.StatusOK {
-				t.Fatalf("list comments: status=%d body=%s", listed.Code, listed.Body.String())
-			}
-			comments := decodeBody[[]model.Comment](t, listed)
-			if len(comments) != 1 {
-				t.Fatalf("the issue lists %d comments, want the one written", len(comments))
-			}
-			return comments[0].Body
+			return onlyComment(t, key)
 		}},
 		{"an edited message's body", func(t *testing.T, sent string) string {
 			key := issueKey(t)
@@ -223,11 +215,7 @@ func TestAMessageAndACommentBodyAreStoredWithLineFeeds(t *testing.T) {
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit message: status=%d body=%s", edited.Code, edited.Body.String())
 			}
-			rows := issueMessageRows(t, handler, key)
-			if len(rows) != 1 {
-				t.Fatalf("the issue lists %d messages, want the one sent", len(rows))
-			}
-			return rows[0].Message.Body
+			return onlyComment(t, key)
 		}},
 	} {
 		t.Run(entry.name, func(t *testing.T) {

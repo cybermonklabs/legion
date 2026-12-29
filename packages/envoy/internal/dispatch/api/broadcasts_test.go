@@ -774,8 +774,9 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 				recipient.SessionID, recipient.Message.Deliveries)
 		}
 		attempt := recipient.Message.Deliveries[0]
-		if attempt.Attempt != 1 || attempt.State != "pending" || attempt.Delivery != "btw" || attempt.SessionID != "" {
-			t.Fatalf("%s attempt = %#v, want attempt 1 pending in the broadcast's mode, naming no session yet",
+		if attempt.Attempt != 1 || attempt.State != "pending" || attempt.Delivery != "btw" ||
+			attempt.SessionID != recipient.SessionID {
+			t.Fatalf("%s attempt = %#v, want attempt 1 pending in the broadcast's mode",
 				recipient.SessionID, attempt)
 		}
 	}

@@ -379,7 +379,7 @@ func (b *readSize) commentThread(call askSizeCall) {
 
 	call.route = v2CommentRoute + "?include=blocks"
 	kind := refs.ItemComment
-	b.stage(call, "itemBlockRowsQueries(comment)", itemBlockRowsQueries[kind], id)
+	b.stage(call, "itemBlockRowsQuery", itemBlockRowsQuery, id)
 	who := call.who
 	who.Credential = &model.Credential{}
 	viewer, err := access.Resolve(b.t.Context(), b.conn, who)

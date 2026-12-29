@@ -290,11 +290,11 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	}
 	commentPage := getThreadPageRead(handler, "/api/v1/issues/"+issue+"/comments?order=activity")
 	commentPostReads := append([]quoteRead{commentPage}, commentReads...)
-	messageReads := func(event string) []quoteRead {
+	messageReads := func(list, event string) []quoteRead {
 		return []quoteRead{
 			getRead(handler, "GET /api/v1/issues/{key}/messages/{id}", "/api/v1/issues/"+issue+"/messages/{id}"),
-			getRead(handler, "GET /api/v1/issues/{key}/messages", "/api/v1/issues/"+issue+"/messages"),
-			getThreadPageRead(handler, "/api/v1/issues/"+issue+"/messages?order=activity"),
+			getRead(handler, "GET /api/v1/issues/{key}/"+list, "/api/v1/issues/"+issue+"/"+list),
+			getThreadPageRead(handler, "/api/v1/issues/"+issue+"/"+list+"?order=activity"),
 			eventRead(handler, issueFeed, event),
 		}
 	}
@@ -350,12 +350,12 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 		{
 			name: "POST /api/v1/issues/{key}/messages",
 			send: post(issueMessages, withQuote(map[string]any{"body": "On the message's second alpha.", "in_reply_to": message}, "in_reply_to_block", "b1", quotedWord, 1)),
-			want: quoting(quotedWord, 1), reads: messageReads("comment.created"), edited: true,
+			want: quoting(quotedWord, 1), reads: messageReads("comments", "comment.created"), edited: true,
 		},
 		{
 			name: "POST /api/v1/messages/{id}/reply",
 			send: bearer("/api/v1/messages/"+targeted+"/reply", withQuote(map[string]any{"body": "The session on the second alpha."}, "in_reply_to_block", "b1", quotedWord, 1)),
-			want: quoting(quotedWord, 1), reads: messageReads("comment.answered"), edited: true,
+			want: quoting(quotedWord, 1), reads: messageReads("messages", "comment.answered"), edited: true,
 		},
 		{
 			name: "POST /api/v1/agents/{session_id}/messages",
@@ -390,7 +390,7 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 		{
 			name: "a quote past the 480th character of a message block",
 			send: post(issueMessages, withQuote(map[string]any{"body": "On the far word.", "in_reply_to": message}, "in_reply_to_block", "b2", "zarquonfar", -1)),
-			want: quoting("zarquonfar", 0), reads: messageReads("comment.created"), edited: true,
+			want: quoting("zarquonfar", 0), reads: messageReads("comments", "comment.created"), edited: true,
 		},
 		{
 			name: "a reply naming a block and quoting none of it",

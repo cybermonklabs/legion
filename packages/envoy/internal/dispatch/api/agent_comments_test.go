@@ -78,9 +78,9 @@ func TestTheAgentListFollowsTheSessionRule(t *testing.T) {
 // TestTheAgentListShowsNoCommentTheCallerCannotRead: an issue's or a document's comment that
 // mentions the session is listed under its own project's read rule: a token of another project
 // and a person whose project list leaves the private project out list the public project's
-// comment and none of the private project's, while its owner lists both. The comment-backed GET
-// /agents/{session_id}/messages applies the same rule. A list that checked the person scope alone,
-// as the message list does today, lists the private comments to the restricted reader.
+// comment and none of the private project's, while its owner lists both. A list that checked the
+// person scope alone lists the private comments to the restricted reader. The session's message
+// list holds none of the three, to their owner either, since no message route wrote them.
 func TestTheAgentListShowsNoCommentTheCallerCannotRead(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -152,13 +152,13 @@ func TestTheAgentListShowsNoCommentTheCallerCannotRead(t *testing.T) {
 				t.Errorf("%s: the private project's owner's list lacks %q", version, text)
 			}
 		}
-		messages := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/agents/"+directSession+"/messages", nil, "bob")
-		if messages.Code != http.StatusOK || !strings.Contains(messages.Body.String(), publicText) {
-			t.Errorf("%s: the restricted person's message list: status=%d body=%s, want 200 with the public issue's comment", version, messages.Code, messages.Body.String())
+		messages := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/agents/"+directSession+"/messages", nil, "alice")
+		if messages.Code != http.StatusOK {
+			t.Errorf("%s: the private project's owner's message list: status=%d body=%s, want 200", version, messages.Code, messages.Body.String())
 		}
-		for _, text := range hidden {
+		for _, text := range append(hidden, publicText) {
 			if strings.Contains(messages.Body.String(), text) {
-				t.Errorf("%s: the restricted person's message list holds a private comment: %s", version, text)
+				t.Errorf("%s: the private project's owner's message list holds %q, which a comment route wrote", version, text)
 			}
 		}
 	}

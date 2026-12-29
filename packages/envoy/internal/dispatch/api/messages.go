@@ -376,6 +376,9 @@ func (s *server) readMessageThread(ctx context.Context, who model.Actor, id stri
 	if err != nil {
 		return messageRead{}, err
 	}
+	if err := loadAnswerTargets(ctx, s.deps.Store.Pool, comments); err != nil {
+		return messageRead{}, err
+	}
 	reads := s.shapeMessageThreads(ctx, comments[:1], map[string][]model.Comment{comments[0].ID: comments[1:]}, trees)
 	messagesAtTheCut(ctx, reads, func(int) string { return "" }, trees)
 	return reads[0], nil

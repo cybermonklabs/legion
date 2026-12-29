@@ -135,7 +135,7 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 	commentID := decodeBody[model.Comment](t, comment).ID
 
 	message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
-		map[string]any{"body": messageBody}, "alice")
+		map[string]any{"body": messageBody, "target": "session:s1", "delivery": "btw"}, "alice")
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create message: status=%d body=%s", message.Code, message.Body.String())
 	}

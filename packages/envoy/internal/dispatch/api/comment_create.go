@@ -1032,11 +1032,11 @@ type issueComment struct {
 func (s *server) queueIssueComment(
 	ctx context.Context, tx pgx.Tx, queue writeQueue, owner owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	return s.queueIssueCommentAs(ctx, tx, ledger, commentRowID(), owner, author, body)
+	return s.queueIssueCommentAs(ctx, tx, queue, commentRowID(), owner, author, body)
 }
 
 func (s *server) queueIssueCommentAs(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, owner owner, author model.Actor, body string,
+	ctx context.Context, tx pgx.Tx, queue writeQueue, id string, owner owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
 	body = lineending.ToLF(body)
 	if strings.TrimSpace(body) == "" {

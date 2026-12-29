@@ -43,8 +43,9 @@ func newMessageRouteRig(t *testing.T) *messageRouteRig {
 }
 
 // postKind is how a post the message routes are called on was written: as a base process wrote
-// a message, which the bridge makes a comment under its id, or by release 1 through a
-// comment route.
+// a message, which the bridge makes a comment under its id, or by release 1, through a comment
+// route, and through a message route where the row reads a message list, which holds no post that
+// a comment route wrote.
 type postKind string
 
 const (
@@ -86,6 +87,19 @@ func (rig *messageRouteRig) issuePost(t *testing.T, kind postKind) written {
 		values ($1, 1, 'steer', $2, 'sent', 'envelope-moved', '{"kind":"user","id":"alice"}')`, id, directSession); err != nil {
 		t.Fatalf("write the attempt of the base issue message %s: %v", id, err)
 	}
+	return written{id: id, body: body}
+}
+
+func (rig *messageRouteRig) listedPost(t *testing.T, kind postKind) written {
+	t.Helper()
+	if kind == movedPost {
+		return rig.issuePost(t, kind)
+	}
+	body := directText("An issue message to S")
+	id := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
+		"body": body, "target": "session:" + directSession, "delivery": "steer",
+	}, "alice").ID
+	awaitIntentsSettled(t, rig.database, id)
 	return written{id: id, body: body}
 }
 
@@ -215,7 +229,7 @@ func messageRouteFiles() []messageRouteRow {
 		rows = append(rows,
 			messageRouteRow{version: version, method: http.MethodGet, pattern: prefix + "/agents/{session_id}/messages",
 				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
-					posted, recorded = rig.directPostTo(t, kind, directSession), rig.issuePost(t, kind)
+					posted, recorded = rig.directPostTo(t, kind, directSession), rig.listedPost(t, kind)
 					return dispatchRequest(t, rig.handler, http.MethodGet, prefix+"/agents/"+directSession+"/messages", nil, "alice")
 				},
 				check: func(t *testing.T, rig *messageRouteRig, answer any) {
@@ -262,7 +276,7 @@ func messageRouteFiles() []messageRouteRow {
 			},
 			messageRouteRow{version: version, method: http.MethodGet, pattern: prefix + "/issues/{key}/messages",
 				call: func(t *testing.T, rig *messageRouteRig, kind postKind) *httptest.ResponseRecorder {
-					recorded = rig.issuePost(t, kind)
+					recorded = rig.listedPost(t, kind)
 					return dispatchRequest(t, rig.handler, http.MethodGet, prefix+"/issues/"+rig.issue+"/messages", nil, "alice")
 				},
 				check: func(t *testing.T, rig *messageRouteRig, answer any) {

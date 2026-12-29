@@ -43,6 +43,9 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	tour.documentAsk(t, f.hidden.document)
 	tour.documentComment(t, f.hidden.document)
 	tour.ask(t, issue)
+	createIssueMessage(t, tour.handler, issue.Key, map[string]any{
+		"body": "HIDDEN's note to a session.", "target": "session:" + tourRecipient, "delivery": "btw",
+	}, "alice")
 	tour.decision(t, issue)
 	tour.writeTwoTasks(t, issue)
 	tour.publishRoleHolders(t, issue, tourHolders)

@@ -365,8 +365,9 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 
 // TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen: an issue message its author edits
 // before the cut, to a body longer than an event carries whole (32,000 UTF-16 units), and again
-// after the cut reads at the cut, on every message route, with the text of the first edit and
-// that edit's time, and its history at the cut holds the one body that edit replaced.
+// after the cut reads at the cut, by its id on the message routes and in the issue's comment list,
+// with the text of the first edit and that edit's time, and its history at the cut holds the one
+// body that edit replaced.
 func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOE")
@@ -387,7 +388,7 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 
 	issue := "/api/v1/issues/" + world.issue
 	for _, read := range []struct{ name, target string }{
-		{"the issue's messages", issue + "/messages"},
+		{"the issue's comments", issue + "/comments"},
 		{"the message under its issue", issue + "/messages/" + message},
 		{"the message's own read", "/api/v1/messages/" + message},
 	} {
@@ -641,8 +642,9 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 // or message, the target and the attempt) and what an unsettled attempt holds (no error, no
 // duplicate) are given. An attempt its receipt dates is given whole. The comment is a reply in an
 // open ask's thread, so the ask's read, the issue's ask list with its threads and the inbox leave
-// out the same members of it. A message route's post is a comment, so the message's attempt is
-// stored as the comment's is.
+// out the same members of it. A message is a comment, so the message's attempt is stored as the
+// comment's is, and the message is marked moved, as the bridge marks each message of the release
+// before, so the issue's message list holds it.
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOS")
@@ -665,6 +667,9 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 		`, post, asOfListenerSession); err != nil {
 			t.Fatalf("store post %s's attempt with no event: %v", post, err)
 		}
+	}
+	if _, err := database.Pool.Exec(context.Background(), `update comments set moved = true where id = $1`, message); err != nil {
+		t.Fatalf("mark %s as a message of the release before: %v", message, err)
 	}
 	cut := takeCut()
 
@@ -1469,13 +1474,12 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 		target  string
 		leftOut []string
 	}{
-		{"the issue's comments", issue + "/comments", []string{onEdited, onKept, onAsk, onKeptAsk}},
+		{"the issue's comments", issue + "/comments", []string{onEdited, onKept, onMessage, onAsk, onKeptAsk}},
 		{"the reply to the comment edited after the cut", "/api/v1/comments/" + onEdited, []string{onEdited}},
 		{"the comment edited after the cut", "/api/v1/comments/" + edited, []string{onEdited}},
 		{"the comment not edited after the cut", "/api/v1/comments/" + kept, []string{onKept}},
 		{"the reply to the ask answered after the cut", "/api/v1/comments/" + onAsk, []string{onAsk}},
 		{"the reply to the ask not answered after the cut", "/api/v1/comments/" + onKeptAsk, []string{onKeptAsk}},
-		{"the issue's messages", issue + "/messages", []string{onMessage}},
 		{"the reply to the message under its issue", issue + "/messages/" + onMessage, []string{onMessage}},
 		{"the message edited after the cut", "/api/v1/messages/" + message, []string{onMessage}},
 		{"the ask answered after the cut", "/api/v1/asks/" + ask, []string{onAsk}},
@@ -1566,11 +1570,10 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 		target  string
 		replies []string
 	}{
-		{"the issue's comments", issue + "/comments", []string{onTarget, onWithdrawn}},
+		{"the issue's comments", issue + "/comments", []string{onTarget, onWithdrawn, onMessage}},
 		{"the comment re-indexed after the cut", "/api/v1/comments/" + target, []string{onTarget}},
 		{"the reply to the re-indexed comment", "/api/v1/comments/" + onTarget, []string{onTarget}},
 		{"the reply to the comment deleted after the cut", "/api/v1/comments/" + onWithdrawn, []string{onWithdrawn}},
-		{"the issue's messages", issue + "/messages", []string{onMessage}},
 		{"the message re-indexed after the cut", "/api/v1/messages/" + message, []string{onMessage}},
 		{"the reply to the re-indexed message under its issue", issue + "/messages/" + onMessage, []string{onMessage}},
 	}

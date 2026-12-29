@@ -56,6 +56,13 @@ var (
 	issuePosts = readPost{storetest.ShapeIssueMessage, func(t *testing.T, rig *releaseOneRig) string {
 		return rig.untargetedMessage(t)
 	}}
+	messagePosts = readPost{storetest.ShapeIssueMessage, func(t *testing.T, rig *releaseOneRig) string {
+		message := rig.answeredID(t, "an issue message to s-alpha", rig.alice(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages", map[string]any{
+			"body": inventoryBody("An issue message to s-alpha"), "target": "session:s-alpha", "delivery": "steer",
+		}))
+		rig.sent(t, message)
+		return message
+	}}
 	directPosts = readPost{storetest.ShapeDirectFollowUp, func(t *testing.T, rig *releaseOneRig) string {
 		root := rig.direct(t, "s-alpha", "steer")
 		rig.sent(t, root)
@@ -128,8 +135,8 @@ var postReaders = []postReader{
 	{http.MethodGet, "/api/v2/comments/{id}/followers", issuePosts, readByID("/api/v2/comments/%s/followers", "")},
 	{http.MethodGet, "/api/v1/issues/{key}/comments", issuePosts, readIssue("/api/v1/issues/%s/comments")},
 	{http.MethodGet, "/api/v2/issues/{key}/comments", issuePosts, readIssue("/api/v2/issues/%s/comments")},
-	{http.MethodGet, "/api/v1/issues/{key}/messages", issuePosts, readIssue("/api/v1/issues/%s/messages")},
-	{http.MethodGet, "/api/v2/issues/{key}/messages", issuePosts, readIssue("/api/v2/issues/%s/messages")},
+	{http.MethodGet, "/api/v1/issues/{key}/messages", messagePosts, readIssue("/api/v1/issues/%s/messages")},
+	{http.MethodGet, "/api/v2/issues/{key}/messages", messagePosts, readIssue("/api/v2/issues/%s/messages")},
 	{http.MethodGet, "/api/v1/issues/{key}/messages/{id}", issuePosts, func(t *testing.T, rig *releaseOneRig, id string) any {
 		return rig.read(t, "/api/v1/issues/"+rig.issue+"/messages/"+id)
 	}},

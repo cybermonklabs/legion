@@ -1132,6 +1132,8 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	message("mSr", f.issue, "bob", map[string]any{"body": say("Shipping #q2 too."), "in_reply_to": f.id("mS")})
 	message("mR", f.reservedIssue, "alice", map[string]any{"body": say("A note on the kept passage.")})
 	message("mRr", f.reservedIssue, "bob", map[string]any{"body": say("Kept."), "in_reply_to": f.id("mR")})
+	seedExec(t, database, "the first posts of two threads as messages of the release before",
+		`update comments set moved = true where id = any($1::uuid[])`, []string{f.id("mS"), f.id("mR")})
 	comment("cB2", "alice", map[string]any{"body": say("A first paragraph on #n1.") + cites, "anchor": onNotes})
 	comment("cB3", "alice", map[string]any{"body": say("A first paragraph on the private passage.") + cites, "anchor": onPrivate})
 	message("mB", f.issue, "alice", map[string]any{"body": say("A first paragraph on #q1.") + cites})
