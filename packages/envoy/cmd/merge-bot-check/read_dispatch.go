@@ -218,7 +218,7 @@ func readDispatchJournal(source string, raw []byte) ([]dispatchJournalEntry, gap
 	return journal.Entries, append(g, repeated.from(source)...)
 }
 
-// The target-report route, legion#14048 at 41cfdd26. failure and missing_output are omitted when
+// The target-report route, as this repository's pull request 14048 defined it at 41cfdd26. failure and missing_output are omitted when
 // empty, so their absence is no gap; every other field is required and the objects are closed.
 
 type dispatchTargetReports struct {

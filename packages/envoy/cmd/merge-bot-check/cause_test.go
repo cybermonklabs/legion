@@ -64,7 +64,9 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 	const actions = `{"workflow":"verify-change.yml","verdictJob":"Summary verdict","failedTargetsStep":"Evaluate the shard"}`
 	stagingRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentRun)
 	baseRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentBaseRun)
-	branch := "automation/merge-bot/" + incidentStaging + "/1"
+	// A second operator's staging prefix: the command reads the bot's own tail, the staging and
+	// the push number, and never the prefix the operator gave the bot.
+	branch := "operator/verify/" + incidentStaging + "/1"
 	var origin string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

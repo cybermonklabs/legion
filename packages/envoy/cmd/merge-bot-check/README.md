@@ -7,18 +7,18 @@ go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID"
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before ruleset-before.json --workflow .github/workflows/verify.yml \
-  --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID \
+  --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
   --ci-job "$CI_JOB" --ci-check "$CI_CHECK" --merge-bot-check "$MERGE_BOT_CHECK" --ref-prefix "$STAGING_REF_PREFIX"
-git fetch origin "$BRANCH" && go run ./cmd/merge-bot-check writer --repo OWNER/REPO --day YYYY-MM-DD \
-  --branch "$BRANCH" --ruleset-id "$RULESET_ID" --merge-bot-app-id MERGE_BOT_APP_ID \
+git fetch origin "$BRANCH" && go run ./cmd/merge-bot-check writer --repo OWNER/REPO --day "$day" \
+  --branch "$BRANCH" --ruleset-id "$RULESET_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
   --merge-bot-check "$MERGE_BOT_CHECK" --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID"
 go run ./cmd/merge-bot-check private-names --repo OWNER/REPO --day "$day" --check-name "$check" --record private-names.json
 go run ./cmd/merge-bot-check goal --repo OWNER/REPO --from "$window_start" --days 7 \
   --branch "$BRANCH" --bot-login "$BOT_LOGIN" \
   --actions-config actions.json --main-record-workflow .github/workflows/publish-record.yml \
   --main-cache-workflow trunk-tests.yml --main-cache-job "Verify trunk"
-go run ./cmd/merge-bot-check verdict-time --repo OWNER/REPO --day YYYY-MM-DD \
-  --branch "$BRANCH" --merge-bot-app-id MERGE_BOT_APP_ID --labels-from "$LABELS_FROM" \
+go run ./cmd/merge-bot-check verdict-time --repo OWNER/REPO --day "$day" \
+  --branch "$BRANCH" --merge-bot-app-id "$MERGE_BOT_APP_ID" --labels-from "$LABELS_FROM" \
   --source-manifest sources.json --record verdict-time.json
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json \
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" \
@@ -60,7 +60,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 ## The released writer and its executed inputs
 
-Each `legion-envoy-vX.Y.Z` release holds `merge-bot-check-amd64.tar.gz` and
+Each release of the repository this command ships from holds `merge-bot-check-amd64.tar.gz` and
 `merge-bot-check-arm64.tar.gz`. Each holds the static binary `merge-bot-check` and its
 `THIRD_PARTY_NOTICES`, and the release's `SHA256SUMS` lists its SHA-256. The archive is for
 Dispatch's build-service part Jobs to download by that digest and run the writer from, so that a
@@ -68,7 +68,7 @@ staging commit that breaks the writer's own build still gets its failed-target f
 archive by hand:
 
 ```sh
-gh release download legion-envoy-vX.Y.Z --repo cybermonklabs/legion \
+gh release download "$RELEASE" --repo OWNER/REPO \
   --pattern merge-bot-check-amd64.tar.gz --pattern SHA256SUMS
 grep ' merge-bot-check-amd64.tar.gz$' SHA256SUMS | sha256sum --check
 ```
@@ -80,7 +80,7 @@ Every command supports `--record path.json` and `--from-file path.json`:
 ```sh
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before before.json --workflow .github/workflows/verify.yml \
-  --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID \
+  --ci-app-id "$CI_APP_ID" --merge-bot-app-id "$MERGE_BOT_APP_ID" \
   --ci-job "$CI_JOB" --ci-check "$CI_CHECK" --merge-bot-check "$MERGE_BOT_CHECK" \
   --ref-prefix "$STAGING_REF_PREFIX" --record ruleset.json
 go run ./cmd/merge-bot-check required-set --from-file ruleset.json
