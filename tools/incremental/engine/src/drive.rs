@@ -285,25 +285,21 @@ impl<'a, 'b> Drive<'a, 'b> {
     fn settle(mut self) -> Result<BTreeMap<String, End>> {
         self.list(None)?;
         loop {
-            while !self.is_late && self.engine.can_ask() && self.decide()? {}
-            if !self.is_late && !self.busy.is_empty() && self.ask_at <= Instant::now() && self.engine.can_ask() {
+            if self.waits_for_others() && self.ask_at <= Instant::now() && self.engine.can_ask() {
                 self.claim_busy()?;
-                continue;
             }
+            while !self.is_late && self.engine.can_ask() && self.decide()? {}
             if !self.is_late {
                 self.start()?;
             }
-            if !self.open.is_empty() {
+            if !self.open.is_empty() || self.waits_for_others() {
                 self.wait()?;
                 continue;
             }
-            if !self.is_late && !self.busy.is_empty() {
-                // Another run may wait for what is not written yet.
-                self.engine.flush()?;
-                std::thread::sleep(self.ask_at.saturating_duration_since(Instant::now()));
-                continue;
-            }
             if self.is_late {
+                // Another run may wait for one of these, and this one for that run in its next pass.
+                let queued: Vec<&str> = self.queue.iter().map(|(unit, _)| unit.unit.as_str()).collect();
+                self.engine.let_go(&queued)?;
                 return Ok(self.settled.into_iter().map(|(unit, one)| (unit, one.end)).collect());
             }
             if let Some((unit, need)) = self.plan.waiting().next() {
@@ -319,6 +315,11 @@ impl<'a, 'b> Drive<'a, 'b> {
                 return Ok(ends.map(|(unit, one)| (unit, one.end)).collect());
             }
         }
+    }
+
+    /// Whether a unit waits for another run in this project.
+    fn waits_for_others(&self) -> bool {
+        !self.is_late && !self.busy.is_empty()
     }
 
     fn list(&mut self, maker: Option<&str>) -> Result<()> {
@@ -373,7 +374,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             self.plan.settle(&maker, true)?;
             return Ok(true);
         }
-        let ready = self.plan.take(self.open.is_empty() && self.queue.is_empty());
+        let ready = self.plan.take(self.open.is_empty() && self.queue.is_empty() && self.busy.is_empty());
         if ready.is_empty() {
             return Ok(false);
         }
@@ -556,7 +557,7 @@ impl<'a, 'b> Drive<'a, 'b> {
     fn wait(&mut self) -> Result<()> {
         let late = self.open.values().filter_map(|open| open.until).min();
         let write = self.engine.write_by();
-        let ask = Some(self.ask_at).filter(|_| !self.busy.is_empty() && !self.is_late);
+        let ask = self.waits_for_others().then_some(self.ask_at);
         let until = late.into_iter().chain(write).chain(ask).min();
         match self.engine.event(until)? {
             Some(heard) => self.hear(heard)?,

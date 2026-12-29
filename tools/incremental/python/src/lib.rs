@@ -385,16 +385,20 @@ fn whole(
         .starting(Some(asked.given.clone()), asked.command.clone());
     // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
     let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
-    let lock = match world.lock() {
-        Err(_) if claims || !asked.does_run => None,
-        lock => Some(lock?),
-    };
+    let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
-    let left = lock
-        .as_ref()
-        .map(|_| store.put_back(world.root()))
-        .transpose()?;
-    for (path, was) in left.unwrap_or_default() {
+    let left = match world.lock() {
+        Ok(_alone) => store.put_back(world.root())?,
+        Err(_) if claims || !asked.does_run => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let _lock = match (claims, asked.does_run) {
+        (true, true) => Some(world.lock_shared()?),
+        (false, true) => Some(world.lock()?),
+        (_, false) => None,
+    };
+    drop(begins);
+    for (path, was) in left {
         eprintln!(
             "{} was changed by a check that was killed, and since; it was {}",
             path.display(),

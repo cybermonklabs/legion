@@ -581,6 +581,13 @@ impl Store {
         Ok(place)
     }
 
+    /// Lets one engine at a time begin that shares a project with others. The lock ends with the file that this gives.
+    pub fn begins_alone(&self) -> Result<fs::File> {
+        let dir = self.dir.join("originals");
+        let lock = || fs::File::open(&dir).and_then(|file| file.lock().map(|()| file));
+        lock().on(dir.display())
+    }
+
     /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
     /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
     pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {

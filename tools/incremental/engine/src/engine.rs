@@ -776,8 +776,11 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether an output of a settled unit was no longer there when this was looked at last ([`Engine::look_again`]). Says it
-    /// once.
+    /// once, and forgets which units are settled: the next pass settles them again.
     pub fn takes_old(&mut self) -> bool {
+        if self.is_old {
+            self.settled.clear();
+        }
         std::mem::take(&mut self.is_old)
     }
 
