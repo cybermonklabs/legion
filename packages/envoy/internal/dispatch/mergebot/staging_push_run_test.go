@@ -155,10 +155,14 @@ func TestStagingPushRunLandsWhenTheReportJobAloneFailed(t *testing.T) {
 	if s.Verdict != mergebot.StagingLands || len(s.Pushes) != 1 || len(s.Cancels) != 0 || len(recoveryLeft(t, r)) != 0 {
 		t.Fatalf("a run failed in its report job alone did not land: %+v; %s", s, r.logs.String())
 	}
-	var verdict string
-	err := r.p.QueryRow(t.Context(), `select verdict from merge_bot_run_causes where repo=$1 and run=100 and attempt=1`, stagingRepo).Scan(&verdict)
+	var verdict, reportJob, reportConclusion string
+	err := r.p.QueryRow(t.Context(), `select verdict, coalesce(report_job,''), coalesce(report_conclusion,'')
+		from merge_bot_run_causes where repo=$1 and run=100 and attempt=1`, stagingRepo).Scan(&verdict, &reportJob, &reportConclusion)
 	if err != nil || verdict != "lands" {
 		t.Fatalf("run cause = %q, err=%v; want the failed run recorded as lands", verdict, err)
+	}
+	if reportJob != "report" || reportConclusion != "failure" {
+		t.Fatalf("run cause names the report job %q concluded %q; want report, failure", reportJob, reportConclusion)
 	}
 }
 

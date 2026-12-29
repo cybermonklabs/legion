@@ -65,6 +65,17 @@ func (c StagingConfig) reportJobs(jobs []RunJob) int {
 // the jobs without the report job are judged exactly as any run is (JudgeRun), so a verdict job
 // that is missing, skipped, repeated, unfinished or run at another head lands nothing, and any
 // other job that did not pass, the exempt job too, keeps the staging red with the report job's
+// reportFailure names the report job that did not pass, and how it ended, for a run that
+// failedOnlyInReport answers for: the cause of such a run keeps which job failed.
+func (c StagingConfig) reportFailure(jobs []RunJob) (name, conclusion string) {
+	for _, job := range jobs {
+		if c.reports(job.Name) && cievidence.Conclusion(job.Conclusion).Class() != cievidence.ClassPass {
+			return job.Name, job.Conclusion
+		}
+	}
+	return "", ""
+}
+
 // failure beside it.
 func (c StagingConfig) failedOnlyInReport(jobs []RunJob, head string) bool {
 	if c.ReportJob == "" {

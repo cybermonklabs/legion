@@ -402,6 +402,7 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		{"the configured job beside ci", workflow + "  report: {runs-on: ubuntu-24.04}\n", nil, 0, ""},
 		{"the configured job under its display name", workflow + "  publish:\n    name: report\n    runs-on: ubuntu-24.04\n", nil, 0, ""},
 		{"the configured key under another display name", workflow + "  report:\n    name: Unrelated gate\n    runs-on: ubuntu-24.04\n", nil, 1, `has the job "Unrelated gate"; a staging push's run lists ci, and may list "report", and no other job`},
+		{"two jobs GitHub lists as the configured job", workflow + "  report: {runs-on: ubuntu-24.04}\n  publish:\n    name: report\n    runs-on: ubuntu-24.04\n", nil, 1, `has two jobs GitHub lists as "report"; a staging push's run lists that job once, and nothing tells two of them apart`},
 		{"a matrix of the configured job", workflow + "  report:\n    strategy:\n      matrix:\n        part: [1, 2]\n    runs-on: ubuntu-24.04\n", nil, 1, `job "report" takes a strategy, so its run lists one job for each entry of the matrix`},
 		{"a second pull-request job beside ci", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 1, `has the job "other"; a staging push's run lists ci, and may list "report", and no other job`},
 		{"renaming the pull-request check fails", strings.Replace(workflow, "  ci:\n", "  ci:\n    name: other\n", 1), nil, 1, `job "ci" must keep the check name "ci"`},
