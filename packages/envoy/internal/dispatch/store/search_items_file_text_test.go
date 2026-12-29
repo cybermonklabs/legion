@@ -285,12 +285,13 @@ func TestTheLimitEndsABatchOfTextFiles(t *testing.T) {
 }
 
 // TestAFileThatCannotBeWrittenLosesItsOlderVersionsItem: a limit of the server ends the batch of a file
-// alone, after a new version of one file and after a rename of another. The item of the older version
-// goes. The renamed file's item holds the text of its latest version, so it stays. Both files stay
-// queued.
+// alone, after a new version of two files and after a rename of a third. The item of the older version
+// goes, also where the new version carries the same time. The renamed file's item holds the text of its
+// latest version, so it stays. All three files stay queued.
 //
-// Negative control: a batch that deletes the item whatever its version takes the renamed file out of
-// the search.
+// Negative controls: a batch that deletes the item whatever its version takes the renamed file out of
+// the search, and one that compares the item's time with the latest version's keeps the old item of the
+// file whose versions share a time.
 func TestAFileThatCannotBeWrittenLosesItsOlderVersionsItem(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []struct{ name, message, code string }{
@@ -302,24 +303,31 @@ func TestAFileThatCannotBeWrittenLosesItsOlderVersionsItem(t *testing.T) {
 			ctx := testwait.Context(t)
 			store := searchItemsTheLimitEnds(t, 2)
 			seedFileTextIssue(t, store)
-			files := seedQueuedTextFiles(t, store, "slow-replaced.log", "slow-renamed.log")
+			files := seedQueuedTextFiles(t, store, "slow-replaced.log", "slow-same-time.log", "slow-renamed.log")
+			replaced, renamed := files[:2], files[2]
 			drainSearchItems(t, store)
 			seedFaultOfSlowItems(t, store, 0, limit.message, limit.code)
 			seedSearchItemsExec(t, store, "the limit on an update", `create trigger limit_ends_an_update after update on search_items
 				referencing new table as written for each statement execute function limit_ends_a_batch()`)
-			storeFileVersion(t, store, nil, files[0], 2, []byte("the quokka\n"), true)
+			for _, file := range replaced {
+				storeFileVersion(t, store, nil, file, 2, []byte("the quokka\n"), true)
+			}
+			seedSearchItemsExec(t, store, "one time of both versions", `update artifact_versions v set created_at = first.created_at
+				from artifact_versions first where first.artifact_id = v.artifact_id and first.number = 1 and v.number = 2 and v.artifact_id = $1`, replaced[1])
 			extractFileTexts(t, store, nil)
-			seedSearchItemsExec(t, store, "the rename", `update artifacts set name = 'slow-moved.log' where id = $1`, files[1])
+			seedSearchItemsExec(t, store, "the rename", `update artifacts set name = 'slow-moved.log' where id = $1`, renamed)
 
 			for range files {
 				if _, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm); !ReadSQLState(err).Is(limit.code) {
 					t.Fatalf("the drain over a file that cannot be written answered %v, want the limit", err)
 				}
 			}
-			if text, _, ok := readSearchItemOf(t, store, files[0]); ok {
-				t.Errorf("the replaced file keeps the item of its first version, %q", text)
+			for _, file := range replaced {
+				if text, _, ok := readSearchItemOf(t, store, file); ok {
+					t.Errorf("a replaced file keeps the item of its first version, %q", text)
+				}
 			}
-			if text, _, ok := readSearchItemOf(t, store, files[1]); !ok || !strings.Contains(text, "wombat") {
+			if text, _, ok := readSearchItemOf(t, store, renamed); !ok || !strings.Contains(text, "wombat") {
 				t.Errorf("the renamed file's item is %q (there: %v), want the one of its latest version", text, ok)
 			}
 			var waiting int
@@ -327,7 +335,7 @@ func TestAFileThatCannotBeWrittenLosesItsOlderVersionsItem(t *testing.T) {
 				t.Fatal(err)
 			}
 			if waiting != len(files) {
-				t.Errorf("%d of the files wait in the queue, want both", waiting)
+				t.Errorf("%d of the files wait in the queue, want all %d", waiting, len(files))
 			}
 		})
 	}

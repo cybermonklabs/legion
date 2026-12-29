@@ -95,12 +95,18 @@ type searchItemKey struct{ kind, id string }
 
 const moveSearchItemToQueueEndQuery = `update search_items_queue set id = default where kind = $1 and item_id = $2`
 
-// An item's written_at is the time of the version that it was built from, so an item of the latest
-// version stays, as after a rename whose batch the time limit ended.
+// An item names the version that it was built from by its time alone, written_at, and two versions of a
+// file can carry one time: created_at is when the upload's transaction began, before it waited for the
+// owner lock. So the item goes where any version but the latest carries its time. An older version's
+// item always does, since a version's row stays as long as its file and keeps its time. An item of the
+// latest version stays, as after a rename whose batch the time limit ended, unless an older version
+// shares its time; then it is written again with the queued retry.
 const deleteObsoleteFileItemQuery = `
 	delete from search_items s
-	 using file_text f join artifact_versions v on v.artifact_id = f.artifact_id and v.number = f.number
-	 where s.kind = 'document' and s.id = $1::text and f.artifact_id = $1::text::uuid and s.written_at <> v.created_at`
+	 using file_text f
+	 where s.kind = 'document' and s.id = $1::text and f.artifact_id = $1::text::uuid
+	   and exists (select from artifact_versions v
+	                where v.artifact_id = f.artifact_id and v.number <> f.number and v.created_at = s.written_at)`
 
 const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran into a limit of the database server; the worker goes on with fewer rows"
 

@@ -274,8 +274,8 @@ func TestOnePassOfTheWorkerWritesEveryLargeFile(t *testing.T) {
 // Seven files wait, and a pass of the worker writes them in batches of one, two and four. The last one
 // is full and leaves the queue empty, so the pass ends at its read of the queue and sends no batch that
 // comes back short. Three files that wait later still start at one, whatever size the first ones
-// reached. A stall makes the batches smaller and never larger, so the test asks that the first batch
-// took one file, and logs the batches.
+// reached. A stall makes the batches smaller and never larger, so the test asks that the batch of the
+// oldest file took it alone, and logs the batches in their order.
 //
 // Negative control: a size of files that outlives the read of an empty queue writes the later three in
 // one batch.
@@ -306,13 +306,13 @@ func TestAWorkerThatFindsItsQueueEmptyStartsTheNextFilesAtOne(t *testing.T) {
 		}
 		pass(fmt.Sprintf("%d files", burst))
 		var batches []int
-		if err := database.Pool.QueryRow(ctx, `select array_agg(files order by files)
-			from (select count(*) as files from search_items where id = any($1) group by xmin::text) batches`, ids).Scan(&batches); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select array_agg(files order by oldest)
+			from (select count(*) as files, min(array_position($1::text[], id)) as oldest from search_items where id = any($1) group by xmin::text) batches`, ids).Scan(&batches); err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("the pass wrote %d files in batches of %v", burst, batches)
 		if len(batches) == 0 || batches[0] != 1 {
-			t.Errorf("the pass wrote %d files in batches of %v, want the first of one file", burst, batches)
+			t.Errorf("the pass wrote %d files in batches of %v, want the oldest file alone in the first", burst, batches)
 		}
 	}
 }
