@@ -41,6 +41,7 @@ _SOURCES = (".py", ".pyc", ".so")
 _IMPORT_NAME = opcode.opmap["IMPORT_NAME"]
 _MESSAGES = ("/warnings.py", "/traceback.py")
 _OF_LINES = ("/inspect.py", "/traceback.py")
+_LOGGING = os.path.join(os.path.dirname(os.__file__), "logging", "")
 _OF_PATHS = (
     *(os.path.dirname(pathlib.__file__), glob.__file__),
     *("<frozen genericpath>", "<frozen posixpath>"),
@@ -87,6 +88,9 @@ class Listener(Protocol):
     def read(self, path: str) -> None: ...
     def load(self, path: str) -> None: ...
     def write(self, path: str, *, anew: bool) -> None: ...
+    def append(self, path: str, *, is_log: bool) -> None:
+        """It writes at the end of the file and can't read it. `is_log` is for one of `logging`."""
+
     def hand_on(self, path: str) -> None:
         """What is in the file goes on under another name."""
 
@@ -147,7 +151,7 @@ def install(host: tuple[str, ...]) -> None:
         return
     _is_installed = True
     sys.addaudithook(_hear)
-    for name in ("stat", "lstat", "access", "readlink"):
+    for name in ("stat", "lstat", "access", "readlink", "statvfs", "pathconf"):
         _put_before(name)
     _put_before_open()
     _put_before_entries()
@@ -262,6 +266,15 @@ def _is_for_a_message(told: Listener) -> bool:
     return bool(message)
 
 
+def _is_for_a_log() -> bool:
+    frame: types.FrameType | None = caller(2)
+    while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
+        if frame.f_code.co_filename.startswith(_LOGGING):
+            return True
+        frame = frame.f_back
+    return False
+
+
 def _is_for_a_line() -> bool:
     """Whether the project's own code asks where in its source it is."""
     frame: types.FrameType | None = caller(2)
@@ -365,9 +378,10 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 at = there(path, follow=False)
             if (reason := _fails_for(path, flags, is_there=at is not None)) is not None:
                 told.ask(reason)
+            elif flags & os.O_APPEND and not flags & (os.O_RDWR | _ANEW):
+                told.append(path, is_log=_is_for_a_log())
             else:
-                goes_on = flags & os.O_RDWR or flags & os.O_APPEND
-                told.write(path, anew=bool(flags & _ANEW or not goes_on))
+                told.write(path, anew=bool(flags & _ANEW or not flags & os.O_RDWR))
         elif event in {"os.listdir", "os.scandir"}:
             path = given[0]
             if type(path) is int:
@@ -398,7 +412,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 told.remove(source)
         elif event in {"os.remove", "os.rmdir"}:
             path = _whole_from(given[1], given[0])
-            if there(path, follow=False) is None:
+            at = there(path, follow=False)
+            if at is None or stat.S_ISDIR(at.st_mode) != (event == "os.rmdir"):
                 _fails(told, path)
             else:
                 told.remove(path)
@@ -558,6 +573,7 @@ def _looked_for() -> str | None:
     return None
 
 
+AT_ITS_END = "it wrote at the end of {}; where that was, and so what was there, is not compared"
 REPLACED = "something else stands for {}; what was asked there is unknown"
 
 
@@ -584,11 +600,12 @@ def _put_before(name: str) -> None:
 
     @functools.wraps(real)
     def look(path: Any, *args: Any, **named: Any) -> Any:
-        told = listening()
+        if (told := listening()) is None:
+            return real(path, *args, **named)
         is_path = isinstance(path, str | bytes | os.PathLike)
         if is_path:
             path = os.fspath(path)
-        if told is None or not is_path or args[1:]:
+        if not is_path or args[1:]:
             return real(path, *args, **named)
         place = None
         try:
@@ -746,7 +763,7 @@ class DirEntry(metaclass=_KindOfEntry):
         return getattr(self, "_entry", self).inode()
 
 
-DirEntry.__module__ = _Entry.__module__
+DirEntry.__module__ = "os"  # where pickle finds it
 
 
 def _hear_entry(entry: DirEntry, answer: object, *, is_file: bool = False) -> None:

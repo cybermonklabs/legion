@@ -11,6 +11,8 @@ import textwrap
 
 import pytest
 
+from incremental_watch import _hooks
+
 HOST = """
 import importlib, json, os, sys
 import incremental_watch as watch
@@ -105,6 +107,8 @@ def root(tmp_path: pathlib.Path) -> pathlib.Path:
         ("open('/proc/self/cwd/data.txt').read()", {"file": ["data.txt"]}),
         ("import sqlite3; sqlite3.connect('data.txt')", {"file": ["data.txt"]}),
         ("os.chdir('sub')", {"link": ["sub"]}),
+        ("os.statvfs('sub')", {"link": ["sub"]}),
+        ("try: os.rmdir('sub')\nexcept OSError: pass", {"dir": ["sub"]}),
     ],
 )
 def test_what_the_load_read(root: pathlib.Path, line: str, kinds: dict[str, list[str]]) -> None:
@@ -146,6 +150,17 @@ def test_a_root_that_is_a_link_is_the_place_where_it_leads(root: pathlib.Path) -
         print({"file": "data.txt"} in watch.questions()[0])
     """
     assert in_a_process(root, program) == "True\n"
+
+
+def test_a_file_at_whose_end_a_load_only_writes_does_not_count(root: pathlib.Path) -> None:
+    """Else what the stages log would load the project again in each run."""
+    lines = "import logging\nlogging.FileHandler('run.log').close()\n"
+    (root / "project.py").write_text(lines + "open('notes.txt', 'a').write('one')\n")
+    ((found, _),), missed = load(root)
+    assert (found, [one for one in missed if "C code" not in one]) == (
+        {},
+        [_hooks.AT_ITS_END.format("notes.txt")],
+    )
 
 
 def test_without_the_library_a_program_of_the_load_is_said(root: pathlib.Path) -> None:

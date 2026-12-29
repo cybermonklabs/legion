@@ -16,6 +16,7 @@ the stage is kept. `missed` in its record, or `explain`, names each of the first
   `python -m tool`, where `tool.py` has `os.environ["LEVEL"]`;
 - what an earlier stage of the same process read and left in C code, or in a library that got it
   after it was read: `random.seed(open("seed.txt").read())`, then `random.random()` in a later one;
+- where the end of a file was at which it only writes: `open("log.txt", "a").tell()`;
 - the number of a line in the source: `work.__code__.co_firstlineno`, when a line is put above it;
 - all variables at once: `dict(os.environ)`;
 - the names in a directory above the project, where a program lists them, but for the four that bun
@@ -33,13 +34,15 @@ Nothing names these:
 
 - a file of the system or of what is installed: `open("/etc/hosts")`;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
+- what only one of its own changes needs, without which the stage would fail: the directory of what
+  it makes or removes, `os.remove("logs/old.txt")`, and that no other thing is in the same place;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
 - the size of a file that a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
 - a look past `os`, or by a name that was taken from it before `install`: `posix.stat("maybe.txt")`;
 - the rights of a file or directory: `os.access("tool", os.X_OK)`, when a `chmod` follows;
 - the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
-- the file system that a path is on: `shutil.disk_usage("data")`, `os.statvfs("data")`;
+- the file system that a path is on: `shutil.disk_usage("data").free`;
 - a file that Python's own `ssl` reads: `context.load_verify_locations("ca.pem")`;
 - a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
 - the content of a module that was imported before the stage and that a library or a pickle takes by
@@ -49,7 +52,7 @@ Nothing names these:
 - a call of the kernel whose number C code computes, or that is another one than `openat`:
   `syscall(SYS_openat2, ...)`;
 - the line of a class: `Table.__firstlineno__`;
-- what a thread, a forked process or a started program does when its stage is over.
+- what a thread does when its stage is over.
 
 One thing counts that the stage does not use: the name that it gives to `open` beside an `opener`,
 as a path from the working directory, whatever the opener takes it for.

@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _hooks, _kept, _stage
+from incremental_watch import _c_code, _hooks, _kept, _stage
 
 type Work = Callable[[], object]
 type Finish = Callable[[Work], watch.Record]
@@ -162,6 +162,8 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
 
 @pytest.fixture
 def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finish]:
+    monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
+    monkeypatch.setattr(_c_code, "_owners", {})
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
     monkeypatch.setattr(_stage, "_kept", _kept.Kept(_hooks.is_of_project))
     watch.install(own=[root / "host"])
@@ -638,7 +640,7 @@ def test_what_a_stage_declared_and_did_not_leave_is_not_said(
     root: pathlib.Path, stage: Finish
 ) -> None:
     declares(root, read_own, "own.txt")
-    assert not any("own.txt" in said for said in stage(lambda: None)["missed"])
+    assert stage(lambda: None)["missed"] == []
 
 
 def test_what_two_stages_left_is_as_the_first_one_saw_it(

@@ -15,6 +15,7 @@ import ctypes
 import functools
 import importlib.machinery
 import os
+import stat
 import sys
 import time
 from collections.abc import Collection
@@ -23,7 +24,14 @@ from typing import Any
 import incremental_watch._c_code as _c_code
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
-from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, names_of_modules, normal, places
+from incremental_watch._places import (
+    PACKAGES,
+    STANDARD_LIBRARY,
+    names_of_modules,
+    normal,
+    places,
+    there,
+)
 
 _INSTALLED = f"{os.sep}site-packages{os.sep}"
 _HERE = os.path.join(os.path.dirname(__file__), "")
@@ -95,6 +103,10 @@ class _Load:
     def write(self, path: str, *, anew: bool) -> None:
         self.note("file", path)
 
+    def append(self, path: str, *, is_log: bool) -> None:
+        if not is_log:
+            _missed[_hooks.AT_ITS_END.format(self._places.short(path))] = None
+
     def list(self, path: str) -> None:
         self.note("dir", path)
 
@@ -117,7 +129,12 @@ class _Load:
 
     def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
-    def remove(self, path: str) -> None: ...
+
+    def remove(self, path: str) -> None:
+        at = there(path, follow=False)
+        if at is not None and stat.S_ISDIR(at.st_mode):  # it goes only where nothing is in it
+            self.list(path)
+
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
@@ -224,6 +241,8 @@ def _end_notes(load: _Load) -> None:
             _missed[_library.OWN_CALLS.format(text)] = None
         if kind == "I":
             _missed[_library.MODULES.format(text)] = None
+        if kind == "a":
+            load.append(normal(text), is_log=False)
         if kind == "i":
             folder, _, module = normal(text).rpartition("/")
             load.modules.setdefault((folder, module), {})
