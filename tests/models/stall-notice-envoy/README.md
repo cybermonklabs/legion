@@ -244,14 +244,21 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
 - Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session refreshes an existing clean record, and so does a session that returns after
-  its topic record expired while the record's own interest lapsed too. A listener start refreshes
-  once each record whose live subscriber its interest cache then holds; a record already owed keeps
-  its sequence, and a record owed by any writer since the start's first listing is covered, also
-  for a retried start. Its scans owe no second read of a covered record, nor of a record discovery
-  made after the start. The first scan sends each topic to discovery, which owes only a record it
-  creates. A retained record the start missed, a standing conflict included, owes one read at the
-  first scan that sees its subscriber, and keeps a read it already owes. Confirmation
-  of a returning conflict restores `Standing` even when that head's original session was told.
+  its topic record expired while the record's own lease lapsed too and it owes no read; a record
+  whose last read found the pull request closed has no lease, so no lapse. A scan writes each
+  record of a topic before the topic record that owes discovery, and writes the topic record only
+  when each of those writes succeeded, and a subscribed topic record is never pruned, so discovery
+  cannot hide a join or a return. A listener start owes each record at most one read: a record
+  covers the start when it owed a read at the start's first listing (a topic record: discovery
+  pending), also when that read settles before the start writes it, or was owed by any writer since
+  that listing, also for a retried start. The start refreshes once each other record whose live
+  subscriber its interest cache then holds, and renews the lease of each subscribed record. Its
+  scans owe no second read of a covered record, nor of a record discovery made after the start.
+  The first scan sends each topic without a pending discovery to discovery, which owes only a
+  record it creates. A retained record the start missed, a standing conflict included, owes one
+  read at the first scan that sees its subscriber, and keeps a read it already owes. A NATS
+  reconnect owes no read. Confirmation of a returning conflict restores `Standing` even when that
+  head's original session was told.
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
 - A head or base push also updates a known record while no session subscribes. Its read has

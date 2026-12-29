@@ -15,13 +15,17 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
 - A read is owed only for a pull request with a live subscriber.
-  A listener start owes one read of each retained record with a live subscriber that its interest cache then holds; a record that already owes a read keeps its owed read, so an answer already on its way still settles it.
-  A record owed a read after the start first listed the bucket, by the start, a webhook or discovery, counts as covered: a start retried after a partial failure skips it, also when an earlier write was stored but not acknowledged.
+  A listener start owes each retained record at most one read.
+  A record covers the start when it owed a read when the start first listed the bucket (a topic's record: its discovery was still pending), since that read is made after the listener started, also when it settles before the start writes the record; or when it was owed a read after that listing, by the start, a webhook or discovery, so a start retried after a partial failure skips it, also when an earlier write was stored but not acknowledged.
+  The start owes one read of each other record whose live subscriber its interest cache then holds, and renews the 90-second interest lease of each record with a live subscriber, so a covered record whose lease lapsed while the listener was down is read at once.
   The listener's scans owe no second read of a covered record that already holds each of its sessions, nor of a record discovery made after the start, which a scan first sees then.
   A retained record the start missed, because its subscriber was not yet in the interest cache, owes one read at the first scan that sees the subscriber, also when it holds a confirmed conflict, since a push may have changed the pull request while the listener could record nothing; a read it already owes stays as it is.
-  The first scan also sends each topic to discovery once, since one repository's record cannot show that its topic names no other repository.
-  A session new to a record owes it a read, and so does a session that returns after its topic's record expired, when the record's own interest lapsed too; a confirmed conflict is copied to such a session instead.
-  A same-process NATS reconnect only moves the interest caches to the new connection: it owes no read.
+  The first scan also sends each topic whose record had no discovery pending at that listing to discovery once, since one repository's record cannot show that its topic names no other repository.
+  A session new to a record owes it a read, and so does a session that returns after its topic's record expired, when the record's own lease lapsed too and it owes no read; a confirmed conflict is copied to such a session instead.
+  A record whose last read found the pull request closed has no lease, so it has no lapse either.
+  A scan writes each record of a topic before the topic's record, which owes the discovery, and writes the topic's record only when each of those writes succeeded; and a topic's record with a live subscriber is never removed.
+  So discovery, which adds the topic's sessions to those records and extends their leases, cannot hide a new or returning session from a scan, and a failed write leaves the return for the next scan.
+  A same-process NATS reconnect only moves the interest caches to the new connection: it owes no read, also when the outage outlasted the leases.
   A second listener start owes again each record already read.
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
@@ -74,7 +78,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.
   For each topic that owes a discovery, the reader lists the App's installations and each matching installation's repositories from GitHub (`githubapp.Client.ReadInstallations`, `githubapp.Client.ReadInstallationRepositoriesByID`), once for all of a pass's discoveries, past the client's ten-minute caches and leaving them as they were.
-  It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes a read only to a repository it makes a new record for: the scan that owed the discovery has already owed the reads that the topic's existing records need for the sessions it sees, and a topic record can still hold sessions that left.
+  It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes a read only to a repository it makes a new record for: the scan that owed the discovery wrote the topic's existing records first and owed the reads they need for the sessions it sees, and a topic record can still hold sessions that left.
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).
   A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or at the next pass after a new session subscribes to it.
 
@@ -92,7 +96,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   First the NATS permissions, from `packages/envoy/infra` or, on a hub whose auth service admits the clients, from the secrets broker's own build: the nine ordinary permissions of the `envoy_merge_state` bucket, which Dispatch's grant takes from the listener's, and `$JS.API.STREAM.PURGE.KV_envoy_merge_state` for each listener with a NATS user of its own, except an edge one.
   Update the listeners' grants, not only Dispatch's user.
   Then the listener, and then Dispatch, since a Dispatch that runs before any upgraded listener finds no bucket and logs that at every pass.
-  A listener whose new permissions lag keeps its webhook routes open, accepts the webhooks that ask for a merge-state read and retries its store in the background; once the store opens, it owes a fresh read of every retained record whose live subscriber its interest cache then holds.
+  A listener whose new permissions lag keeps its webhook routes open, accepts the webhooks that ask for a merge-state read and retries its store in the background; once the store opens, its start covers each retained record as above.
   A grant that lacks only the purge delays the retirement of closed records and loses no sent identity.
   Notices need both the listener's store and this reader.
 

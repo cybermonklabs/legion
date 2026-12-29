@@ -1,17 +1,21 @@
 kind: Fixed
 body: |-
-  A listener start owes one merge-state read of each subscribed pull request, and its scans no
-  longer owe a second read of a record the start covered: on 2026-12-28 one start cost 2.7 reads of
-  each record. A record that already owes a read keeps it, so an answer on its way still counts, and
-  a record owed by any writer since the start listed the bucket is not owed again, also by a
-  retried start. Topic discovery owes only a record it creates, and a scan owes no read of that
-  record for being new to the listener, so a repository added behind a topic while the listener was
-  down is read once. A retained record the start missed, because the listener did not yet see its
-  subscriber, gets one read at the first scan that sees it, also when it holds a confirmed conflict.
-  A session that returns after its topic record expired gets a fresh read. A new session, a
-  conflict's confirmation, retries and each further start still add reads. At its first query sent
-  to GitHub 10 minutes or more after its window began, the merge-state reader logs `merge state
-  read counts`: its queries and reads, split by record and by what GitHub answered.
+  A listener start owes at most one merge-state read of each subscribed pull request, and its
+  scans no longer owe a second read of a record the start covered: on 2026-12-28 one start cost 2.7
+  reads of each record. A record that owed a read when the start listed the bucket is covered by
+  that read, also when the read settles before the start writes the record, and a record owed by
+  any writer since that listing is not owed again, also by a retried start. A topic whose discovery
+  was pending at that listing is not sent to discovery again. Topic discovery owes only a record it
+  creates, and a scan owes no read of that record for being new to the listener, so a repository
+  added behind a topic while the listener was down is read once. A retained record the start
+  missed, because the listener did not yet see its subscriber, gets one read at the first scan that
+  sees it, also when it holds a confirmed conflict. A scan writes a topic's records before the topic
+  record, so discovery cannot hide a new session or a session that returns after its topic record
+  expired; each gets a fresh read, also after a failed write. A read that found the pull request
+  closed no longer makes the next scan read it again, and a NATS reconnect owes no read. A new
+  session, a conflict's confirmation, retries and each further start still add reads. At its first
+  query sent to GitHub 10 minutes or more after its window began, the merge-state reader logs `merge
+  state read counts`: its queries and reads, split by record and by what GitHub answered.
 time: 2026-12-28T19:13:15Z
 custom:
   Issue: INFRA-3663
