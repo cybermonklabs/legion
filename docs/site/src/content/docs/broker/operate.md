@@ -1016,10 +1016,8 @@ it replaced where it put another key on a live registration.
 
 A name held with no expiry, as the broker holds a session an exchange entry fixes or the actor
 pilot's session while its binding is live, is refused that `409` too, and writes nothing, when
-this broker cannot tell whom its holder acts for: a replica that a rollout of those settings has
-not reached yet does not know the holder, so it fails closed rather than let another person's
-machine bind the name. The WARN line then names that holder as `holder`, with `binding` true and
-an empty `holder_person`.
+this broker cannot tell whom its holder acts for. The WARN line then names that holder as
+`holder`, with `binding` true and an empty `holder_person`.
 
 The pane trades with `subject_token_type` `urn:envoy:params:oauth:token-type:pane-session`, the
 registration's `machine` as its `subject_token`, its `session` and a DPoP proof of the registered
@@ -2171,6 +2169,11 @@ To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof
 
 To end a generation, the registrar sends `POST /v1/oauth/exchange/actor-bindings/end` with that actor UID, session and generation. The broker refuses future mints and marks the issued tokens inactive.
 End the live binding before changing the configured actor UID, account, session, registrar or owner. The end request must match the live binding while the current settings still name it.
+If every broker whose settings do not fix the pilot's session ran its one reservation pass before
+the binding ended, as when the settings changed first, that session's hold keeps no expiry after
+the end. To give it its 90-day expiry, restart a pod of such a broker after the end with
+`kubectl -n <namespace> delete pod <broker pod>`: the pod that replaces it runs the pass at its
+first token exchange or delegation.
 A change of the configured person or project does not change a live binding's grant. To change the grant, end the binding and register the next generation.
 Introspection of an active actor token names `actor_uid`, `owner` and `binding_generation`.
 

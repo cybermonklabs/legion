@@ -34,7 +34,7 @@ type PaneSessionHeldError struct {
 func (e *PaneSessionHeldError) Error() string {
 	switch {
 	case e.Bound && e.Person == "":
-		return fmt.Sprintf("%s: %s is held by %s with no expiry, and this broker cannot tell whom it acts for", ErrPaneSessionHeld, e.Session, e.Holder)
+		return fmt.Sprintf("the pane session name %s is held by %s with no expiry, and this broker cannot tell whom it acts for", e.Session, e.Holder)
 	case e.Bound:
 		return fmt.Sprintf("%s: %s is held by %s, which acts for %s, under its live session binding", ErrPaneSessionHeld, e.Session, e.Holder, e.Person)
 	case e.Person == "":

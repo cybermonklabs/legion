@@ -316,11 +316,11 @@ func (s *Store) PairedWith(principal string) []string {
 }
 
 // ReserveSessions holds each session name reserved maps to its principal with no expiry, unless
-// another principal holds it live, and answers those it left with their holders. It gives every
-// other hold with no expiry a SessionRetention expiry, so a name an earlier configuration fixed
-// lapses in time, but not a hold of a session a live actor binding holds: the binding's
-// registration made that hold, and a replica whose settings do not name the actor pilot, during a
-// rollout of those settings, must not shorten it.
+// another principal holds it live, and answers the names it left that it read as held, with the
+// holders it read. It gives every other hold with no expiry a SessionRetention expiry, so a name
+// an earlier configuration fixed lapses in time, but not a hold of a session a live actor binding
+// holds: the binding's registration made that hold, and a replica whose settings do not name the
+// actor pilot, during a rollout of those settings, must not shorten it.
 //
 // It is one read-committed transaction of its own, so a ctx already carrying a transaction is
 // refused; no caller passes one. It first takes a transaction-level advisory lock that every pass
