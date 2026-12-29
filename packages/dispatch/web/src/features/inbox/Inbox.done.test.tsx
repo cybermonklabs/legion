@@ -1095,7 +1095,7 @@ test("Show more reads the next page of answers and draws it", async () => {
   }
 });
 
-test("filtering Done by a proven session keeps its answers, including a corrected answer", async () => {
+test("Done distinguishes a proved session from a shared personal token", async () => {
   const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
@@ -1103,7 +1103,7 @@ test("filtering Done by a proven session keeps its answers, including a correcte
         answerEntry({
           answer: {
             ...SHIP_ANSWER,
-            act: { session: "proxy-session", session_proven: true },
+            act: { session: "proxy-session", session_proven: true, token_id: "shared-token" },
           },
           ask_id: "ask-proxy",
           event_id: 401,
@@ -1128,22 +1128,66 @@ test("filtering Done by a proven session keeps its answers, including a correcte
         answerEntry({
           answer: {
             ...SHIP_ANSWER,
-            act: { session: "cover-session", session_proven: true, token_id: "shared-token" },
+            act: { session: "other-session", session_proven: true, token_id: "shared-token" },
+          },
+          ask_id: "ask-same-token",
+          event_id: 402,
+          question: "Ship the other session’s review?",
+        }),
+        answerEntry({
+          answer: {
+            ...SHIP_ANSWER,
+            act: { session: "cover-session", session_proven: true },
           },
           ask_id: "ask-cover",
-          event_id: 402,
-          question: "Ship the cover’s review?",
+          event_id: 405,
         }),
         answerEntry({ ask_id: "ask-owner", event_id: 403 }),
       ]),
-    dismissed: [replyRow("dismissed", { dismissed_at: "2026-10-08T00:00:00Z" })],
+    dismissed: [
+      replyRow("dismissed", { dismissed_at: "2026-10-08T00:00:00Z" }),
+      {
+        ...replyRow("proxy-dismissal", { dismissed_at: "2026-10-08T00:00:00Z" }),
+        dismissal: {
+          act: { session: "proxy-session", session_proven: true, token_id: "shared-token" },
+          event_id: 406,
+        },
+      },
+    ],
   });
-  const { unmount } = renderInbox("/?show=done&answered_by=session%3Aproxy-session");
+  const cases = [
+    {
+      filter: "",
+      rows: [
+        "ask-corrected",
+        "ask-cover",
+        "ask-owner",
+        "ask-proxy",
+        "ask-same-token",
+        "reply:dismissed",
+        "reply:proxy-dismissal",
+      ],
+    },
+    {
+      filter: "&answered_by=token%3Ashared-token",
+      rows: ["ask-corrected", "ask-proxy", "ask-same-token", "reply:proxy-dismissal"],
+    },
+    {
+      filter: "&answered_by=session%3Aproxy-session",
+      rows: ["ask-corrected", "ask-proxy", "reply:proxy-dismissal"],
+    },
+  ];
   try {
-    await waitFor(() => expect(rowIds().sort()).toEqual(["ask-corrected", "ask-proxy"]));
-    expect(row("ask-proxy").querySelector("[data-done-token]")).not.toBeNull();
+    for (const { filter, rows } of cases) {
+      const { unmount } = renderInbox(`/?show=done${filter}`);
+      try {
+        await waitFor(() => expect(rowIds().sort()).toEqual(rows));
+        expect(row("ask-proxy").querySelector("[data-done-token]")).not.toBeNull();
+      } finally {
+        unmount();
+      }
+    }
   } finally {
-    unmount();
     restoreViewport();
   }
 });
