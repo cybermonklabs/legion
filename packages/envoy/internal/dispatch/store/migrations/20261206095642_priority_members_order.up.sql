@@ -1,42 +1,5 @@
 -- replaces: 20261206095642_priority_members_order.up.sql sha256:bca043814f79f85f13e2735728f7397fde5fc74ce5d7a4c88762247334590f33
--- 20261206095642_priority_members_order.up.sql — the two issue fields a priority's issue list is
--- ordered by beyond the status 20261206010100 stores, stored on each row of `priority_members`
--- (20261203101732), the recompute that writes them with the row, and the function of the trigger
--- 20261206095643 creates to keep the rank.
---
--- GET /api/v1/issues orders its rows by the lifecycle status, the rank, the creation time and the
--- key (api/issue_queries.go, issueListOrder), and a priority's page of its issues read every member
--- issue's `issues` row to sort them all before it cut the page. 20261206010100 stores the status
--- and the close of each member issue; this migration stores `rank`, in the byte order `issues.rank`
--- compares in (`collate "C"`, 0049), and `created_at`. With the key, which the row has, the four
--- are the listing's order, and 20261206095645's index on them serves a page of one priority in that
--- order with no sort (api/priority_page.go, priorityPageQuery). A row holds its issue's two values,
--- the same on every row of the issue.
---
--- `priority_members_recompute`, the table's one writer of rows, writes the two with each row it
--- inserts, from the issue as it reads it under the table's advisory lock, so every row a trigger or
--- a fill writes from now on carries them. `created_at` is written when an issue is made and never
--- again, so the recompute and the fill write it and no trigger keeps it. `rank` moves with a write
--- of the board's order, which `issues_priority_members_rank` (20261206095643) writes onto the
--- issue's rows in place. A row written before this migration holds both null until the fill whose
--- progress row 20261206095644 creates writes them, and the listing reads them only once that fill
--- has recorded itself done (api/priority_queries.go, priorityMembersOrderFilled).
---
--- `issues_priority_members_rank`, the function of 20261206095643's trigger, takes the table's lock
--- shared, as the triggers of 20261206010101 take it, through `priority_members_trigger_lock`: it
--- writes only the rows of the one issue whose `issues` row the write that fired it holds, so it
--- needs no immediate twin (20261206010101_priority_members_fields_trigger.up.sql, the common
--- priority_members lock commentary).
---
--- The release before names its own columns of `priority_members` in every statement it sends, and
--- writes no row of it, so it serves beside these columns. A rollback to it leaves them, and its
--- writes still fire the triggers, which keep them.
---
--- Locks: the `alter table` adds nullable columns with no default, which writes the catalog alone
--- and reads and rewrites no row; the rest are `create function`. It holds `priority_members`
--- ACCESS EXCLUSIVE for the catalog write alone, under this migration's `lock_timeout`, shorter than
--- `deadlock_timeout`, and locks no other existing table, for the reason 20261206010100 gives: the
--- trigger is therefore 20261206095643's, a migration of its own.
+-- replaces: 20261206095642_priority_members_order.up.sql sha256:f838e92919710b84010b24fa7c73f0eeb5fc1490f2fe294a8c51dca66dfc0b9d
 set local lock_timeout = '500ms';
 
 alter table priority_members

@@ -418,7 +418,7 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	failing := madeUpRow()
-	failing.Pattern, failing.Versions, failing.Caller = "/widgets-failing-after-etag", onlyV2, callerRule{Kind: callerNone}
+	failing.Pattern, failing.Versions, failing.Caller = "/widgets-failing-after-etag", OnlyV2, Caller{Kind: CallerNone}
 	failing.Handler = func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Dispatch-User") != "" {
 			if _, _, err := served.optionalActor(r); err != nil {

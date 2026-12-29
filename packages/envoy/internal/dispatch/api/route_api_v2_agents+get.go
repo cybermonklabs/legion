@@ -28,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Retry-After where the listener answered and Dispatch could not store that answer, since a page is read " +
 			"from the stored copy and is never one of an older answer.",
 		Handler:  s.listAgentsV2,
-		Resource: "agents", Kind: kindLog, Key: "{session_id}", Position: lastSeenPosition,
+		Resource: "agents", Kind: KindLog, Key: "{session_id}", Position: lastSeenPosition,
 		Query:    agentsV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[agentResponse]{}},
 		Refusals: listRefusals(envoyListenerRefusals(positionRefusal, agentRosterNotStoredRefusal)...),

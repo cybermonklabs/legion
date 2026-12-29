@@ -169,7 +169,7 @@ type v2DecoderKey struct {
 	optional        bool
 	textChecked     bool
 	list            listBounds
-	position        positionField
+	position        PositionField
 	bodyLimit       routeBodyLimit
 	delegation      delegationWrite
 	delegationState string
