@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "person": {
+      "description": "The expected owner label or full login.",
+      "type": "string"
+    },
+    "sandbox_uid": {
+      "description": "The uid of the Sandbox the move staged for this session.",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "The session id the watch expects this reservation to name.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sandbox_uid",
+    "session_id",
+    "person"
+  ],
+  "type": "object"
+}

@@ -17,9 +17,6 @@ import (
 
 func TestTailPrintsEnvelopesOnTheSubject(t *testing.T) {
 	server, url := testnats.Start(t)
-	// The deadline bounds the tail, not the server's start: the server runs in this process and
-	// is accepting connections by the time Start returns, so the only thing left to outlive its
-	// deadline is the tail itself.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -64,11 +61,6 @@ func TestTailPrintsEnvelopesOnTheSubject(t *testing.T) {
 	}
 }
 
-// The listener's connection probe (cmd/listener/connection_probe.go) is a header-only core
-// request on notifications.envoy.deliver.<session>, so an operator's natstail on notifications.>
-// meets one at every send to a session with consumer delivery. The probe's own comment names
-// exactly that tail as a subscriber that stays silent: it must pass the probe over and go on
-// tailing, rather than end on a message that carries no envelope.
 func TestTailPassesOverTheListenersConnectionProbe(t *testing.T) {
 	server, url := testnats.Start(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

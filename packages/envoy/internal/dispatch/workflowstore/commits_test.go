@@ -13,19 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The commits of a run: the commit its task's head was at when it started and when it ended, and
-// for a fix, a run that fixes a CI check failed at that head, the block id of that check. The
-// daemon writes them onto the run's record beside its start and its end, in any order with them.
-
-// Three commits of one task's head, in the order the head moved.
 const (
 	commitX = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 	commitY = "b2c3d4e5f60718293a4b5c6d7e8f9012345678a1"
 	commitZ = "c3d4e5f60718293a4b5c6d7e8f9012345678a1b2"
 )
 
-// commitsOf is the write of a run's commits and fix check: its identity and each of the three that
-// is not "".
 func commitsOf(identity StepWrite, start, end, check string) StepWrite {
 	for _, field := range []struct {
 		value  string
@@ -38,9 +31,6 @@ func commitsOf(identity StepWrite, start, end, check string) StepWrite {
 	return identity
 }
 
-// A run's record takes the commit it started at and the commit it ended at, each once: the start
-// at X and the end at Y land beside the run's own start and end, and a second end at Z changes
-// nothing, appends nothing, and the read lists X and Y.
 func TestAStepRecordTakesItsCommitsOnce(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -76,10 +66,6 @@ func TestAStepRecordTakesItsCommitsOnce(t *testing.T) {
 	}
 }
 
-// A fix names the check it fixes, once: the second run of the implementer's step takes the block
-// id k-ci, a later write of another check leaves it, and the read lists it on that run alone; the
-// first run, written without a check, names none. Commits written before the run's start make the
-// record, as a rating does, and the start that lands after fills the rest.
 func TestAFixRecordNamesItsCheck(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	first, fix := uuid.NewString(), uuid.NewString()
@@ -117,11 +103,6 @@ func TestAFixRecordNamesItsCheck(t *testing.T) {
 	}
 }
 
-// A commit is 40 lowercase hexadecimal digits, a fix_check has the form of a block id (any text
-// but one holding U+0000), and only a run of kind step takes a fix_check, by the kind the write
-// names and by the kind the record holds. Each refusal names the field and writes nothing. The
-// same write with the values in their forms lands, which is the control: a block id holding a
-// space and a colon is one.
 func TestACommitsWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	retro := uuid.NewString()
@@ -129,8 +110,6 @@ func TestACommitsWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	before := wholeLog(t, pool)
 	merge := retroOf(uuid.NewString())
 	merge.Kind = new(StepKindMerge)
-	// The retro's record, by its task, role and run alone: the write names no kind, so the kind the
-	// record holds is the one judged.
 	heldRetro := implementer(retro)
 	heldRetro.Kind, heldRetro.Place, heldRetro.Type = nil, nil, nil
 	for name, write := range map[string]StepWrite{
@@ -166,11 +145,6 @@ func TestACommitsWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	}
 }
 
-// The read of a project counts each issue's fixes, the runs that name a fix_check, beside its
-// failed steps: an issue whose implementer's step ran twice more as a fix of k-ci, after its tester
-// failed once, reads two fixes and one failed step. The control is the same issue with the
-// second fix written without its check, which reads one fix: a count of the step's runs, of its
-// later attempts or of anything but the check would read two there too.
 func TestTheProjectReadCountsFixes(t *testing.T) {
 	for _, row := range []struct {
 		name          string
@@ -208,5 +182,56 @@ func TestTheProjectReadCountsFixes(t *testing.T) {
 				t.Fatalf("LEG-1 reads fixes %d, failed steps %d, want fixes %d, failed steps 1", got.Fixes, got.FailedSteps, row.fixes)
 			}
 		})
+	}
+}
+
+func TestTheProjectReadCountsNativeAndImportedFixesOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	closed := t0.Add(2 * time.Hour)
+	seedIssues(t, pool, "LEG", seededIssue{"LEG-1", "done", &closed},
+		seededIssue{"LEG-2", "done", &closed}, seededIssue{"LEG-3", "todo", nil})
+	legacy := func() string {
+		t.Helper()
+		id := stepRun(t, pool, "LEG-1", StepKindStep, "implementer", 2, 1, new(minute(0)), new(minute(10)), ResultPassed)
+		write := commitsOf(implementer(id), commitX, commitY, "required-unit")
+		write.Type, write.Agent = nil, nil
+		put(t, pool, write, minute(10))
+		return id
+	}
+	imported := legacy()
+	legacy() // An earlier legacy fix with no native row.
+	for _, row := range []struct {
+		issue, task, run, check string
+	}{
+		{"LEG-1", "imported", imported, "required-unit"},
+		{"LEG-1", "native", uuid.NewString(), "required-unit"},
+		{"LEG-1", "ordinary", uuid.NewString(), ""},
+		{"LEG-2", "other", uuid.NewString(), ""},
+		{"LEG-3", "unfinished", uuid.NewString(), "required-unit"},
+	} {
+		if _, err := pool.Exec(ctx, `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)`,
+			row.issue, row.task); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			insert into workflow_task_attempts (issue_key,id,task_key,task_id,team_run,team_project,plan_id,plan_version,task,fix_check)
+			values ($1,$2::uuid,$3,$3,gen_random_uuid(),'LEG','native-plan',1,'{}'::jsonb,nullif($4,''))`,
+			row.issue, row.run, row.task, row.check); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read, err := ProjectPlans(ctx, pool, "LEG", Window{}, PlansFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]int, len(read.Issues))
+	for _, issue := range read.Issues {
+		got[issue.Issue] = issue.Fixes
+	}
+	want := map[string]int{"LEG-1": 3, "LEG-2": 0}
+	if read.Total != 2 || len(read.Issues) != 2 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the finished project read counts native, imported and legacy fixes as %v across %d rows; want %v", got, read.Total, want)
 	}
 }

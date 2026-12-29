@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-// procNetTCPFixture is /proc/net/tcp as a Linux kernel writes it, with Dispatch listening on
-// 127.0.0.1:10101 (0x2775) and 131 (0x83) connections waiting for its accept, another listener on
-// 10102 with none, and the two ends of one accepted connection to 10101: the server's end has local
-// port 10101 too, and is no LISTEN socket.
 const procNetTCPFixture = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100007F:2775 00000000:0000 0A 00000000:00000083 00:00000000 00000000  1000        0 3218795 1 0000000000000000 100 0 0 10 0
    1: 0100007F:2776 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 3218799 1 0000000000000000 100 0 0 10 0
@@ -20,7 +16,6 @@ const procNetTCPFixture = `  sl  local_address rem_address   st tx_queue rx_queu
    3: 0100007F:A2C4 0100007F:2775 01 00000000:00000000 00:00000000 00000000  1000        0 3220002 1 0000000000000000 20 4 30 10 -1
 `
 
-// procNetTCP6Fixture is /proc/net/tcp6 with one LISTEN socket on [::]:8080 (0x1F90).
 const procNetTCP6Fixture = `  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000007 00:00000000 00000000     0        0 18764 1 0000000000000000 100 0 0 10 0
 `
@@ -81,8 +76,9 @@ func acceptFixture(t *testing.T, version string) (*acceptSampler, func(tcp strin
 	}
 	write("somaxconn", "1024\n")
 	write("version", version)
-	a := &acceptSampler{tcpFiles: []string{path("tcp")}, snmpFile: path("snmp"), somaxconnFile: path("somaxconn"), versionFile: path("version")}
-	a.prepare("http://127.0.0.1:10101")
+	a := newAcceptSamplerWithReader("http://127.0.0.1:10101", func(name string) ([]byte, error) {
+		return os.ReadFile(path(filepath.Base(name)))
+	})
 	return a, func(tcp string, active, passive int64) {
 		write("tcp", tcp)
 		write("snmp", snmpFixture(active, passive))
@@ -109,21 +105,19 @@ func TestAcceptSamplerSummarizesTheWindow(t *testing.T) {
 		}
 	}
 	s := a.summary()
-	if s.Port != 10101 || s.Readings != 4 || *s.BacklogMax != 700 || *s.BacklogLimit != 1024 || *s.SecondsAboveHalf != 2 {
+	if s.Port != 10101 || s.Readings != 4 || s.BacklogMax == nil || *s.BacklogMax != 700 ||
+		s.BacklogLimit == nil || *s.BacklogLimit != 1024 || s.SecondsAboveHalf == nil || *s.SecondsAboveHalf != 2 {
 		t.Errorf("summary %s; want port 10101, 4 readings, max 700 of 1,024, 2 s above half (the warm-up's 900 left out)", s.text())
 	}
-	if *s.ActiveOpensMaxPerS != 3540 || s.BacklogError != "" || s.OpensError != "" {
-		t.Errorf("ActiveOpens max %v/s, errors %q %q; want 3,540 and none", *s.ActiveOpensMaxPerS, s.BacklogError, s.OpensError)
+	if s.ActiveOpensMaxPerS == nil || *s.ActiveOpensMaxPerS != 3540 || s.BacklogError != "" || s.OpensError != "" {
+		t.Errorf("accept summary %+v; want 3,540 active opens/s and no read errors", s)
 	}
-	if got := a.file(); got.Limit == nil || *got.Limit != 1024 || len(got.Readings) != 5 || *got.Readings[0].RxQueue != 900 || got.Readings[0].InWindow {
+	if got := a.file(); got.Limit == nil || *got.Limit != 1024 || len(got.Readings) != 5 ||
+		got.Readings[0].RxQueue == nil || *got.Readings[0].RxQueue != 900 || got.Readings[0].InWindow {
 		t.Errorf("accept-backlog.json %+v; want limit 1,024 and 5 readings, the first the warm-up's 900", got)
 	}
 }
 
-// TestAcceptSamplerSaysWhyItReadNoBacklog: on a gVisor kernel the queue is not read at all, since
-// its LISTEN lines read 0 whatever waits, and the summary says so rather than holding a measured
-// 0, while the opens are still read; on a box where the port has no LISTEN socket, each reading
-// says so and so does the summary; a table shows - for either.
 func TestAcceptSamplerSaysWhyItReadNoBacklog(t *testing.T) {
 	at := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	winStart, winEnd := at, at.Add(time.Hour)
@@ -154,9 +148,23 @@ func TestAcceptSamplerSaysWhyItReadNoBacklog(t *testing.T) {
 	if s.BacklogMax != nil || !strings.Contains(s.BacklogError, "no LISTEN socket on port 10101") {
 		t.Errorf("no listener: backlog max %v, error %q", s.BacklogMax, s.BacklogError)
 	}
-	md := renderTables([]stepData{{name: "gvisor", sum: summary{Config: summaryConfig{Step: "gvisor"}, Accept: &s}}})
-	pace := section(md, "Generator pacing and accept backlog")
-	if !strings.Contains(pace, "| gvisor | - | - | - | - | - | - | - | - |") || !strings.Contains(pace, "- gvisor: no reading in the window read the queue") {
-		t.Errorf("the table shows a backlog it did not read, or not why:\n%s", pace)
+	md := renderTables([]stepData{{name: "missing socket", sum: summary{Config: summaryConfig{Step: "missing socket"}, Accept: &s}}})
+	_, backlog, found := strings.Cut(md, "Generator pacing and accept backlog")
+	metrics, _, _ := strings.Cut(backlog, "\n## ")
+	var row []string
+	for line := range strings.Lines(metrics) {
+		cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+		if strings.TrimSpace(cells[0]) == "missing socket" {
+			row = cells[1:]
+			break
+		}
+	}
+	if !found || len(row) == 0 || !strings.Contains(metrics, "no reading in the window read the queue") {
+		t.Fatalf("the backlog table did not report why the queue is unknown:\n%s", metrics)
+	}
+	for _, cell := range row {
+		if strings.TrimSpace(cell) != "-" {
+			t.Errorf("unknown backlog row reports a number: %v", row)
+		}
 	}
 }

@@ -9,18 +9,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A new start and every reader of that stored run agree, with one task or several. Reports from
-// another task do not change the worker. A planned step of its agent's own role starts on its
-// stored name's claim however the name is spelled: a keyed name such as impl-x, and another role's
-// numbered name that an agent of this role holds. A keyed agent's step of another role than that
-// of the first step it works in the plan (record.PlanStep.OfAnotherRole) starts on the step role's
-// own claim, and every reader then reads that claim from the run. A legacy plan row that holds no
-// name starts on its role's own claim too, and its stored run keeps the claim it names: the
-// record's TestStepWorkerOfRunningMatchesTheClaimOfItsPlace covers it.
 func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -93,8 +84,6 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	}
 }
 
-// A release-before run can name a different claim than a future start. Neither a matching report
-// nor another task's newer report can change that run's worker or mint a replacement identity.
 func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -123,25 +112,26 @@ func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
 	})
 }
 
-// Reservation comes from the engine's deployment, not the roles present in this plan. Both
-// tasks must start independently, and tester:k keeps its logical name without taking that
-// other role's canonical claim. Control: dropping configured reservations starts checker on
-// the tester's work, while restoring the broad spelling rule breaks arbitrary-name cases above.
-func TestARetainedConfiguredRoleNameStartsOnItsStepsOwnClaim(t *testing.T) {
+func TestOnlyBuiltInRoleNamesAreReservedForAnIssue(t *testing.T) {
 	t.Parallel()
-	for _, reserved := range []claim.Role{claim.RoleImplementer, "checker"} {
-		t.Run(string(reserved), func(t *testing.T) {
+	for _, tc := range []struct {
+		retained claim.Agent
+		want     claim.Agent
+	}{
+		{retained: "implementer", want: "tester"},
+		{retained: "checker", want: "checker"},
+	} {
+		t.Run(string(tc.retained), func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			cfg := returnEngine().cfg
-			cfg.Deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
-			engine := New(record.NewStore(), cfg, nil)
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"tester:k"}, agents: []claim.Agent{claim.Agent(reserved)}, state: record.TaskWaiting},
+				planTask{id: "a", steps: []string{"tester:k"}, agents: []claim.Agent{tc.retained}, state: record.TaskWaiting},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			ranBefore(t, pool, root.Key, root.Generation, "a", "earlier-a")
 
 			firstStep(t, pool, engine, root.Key)
 
@@ -152,9 +142,8 @@ func TestARetainedConfiguredRoleNameStartsOnItsStepsOwnClaim(t *testing.T) {
 			}
 			tester := startClaim(t, root.Key, testerStarts[0])
 			worker := startClaim(t, root.Key, workStarts[0])
-			if tester != agentClaim(t, root.Key, "tester") || tester == agentClaim(t, root.Key, claim.Agent(reserved)) || tester == worker {
-				t.Fatalf("tester/implementer claims = %s/%s; want the tester's own claim and distinct roles, never %s",
-					tester, worker, reserved)
+			if want := agentClaim(t, root.Key, tc.want); tester != want || tester == worker {
+				t.Fatalf("tester/implementer claims = %s/%s; want tester on %s and a separate implementer claim", tester, worker, want)
 			}
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)

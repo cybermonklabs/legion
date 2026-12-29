@@ -1,0 +1,14 @@
+# nats-flow-control-string-equality: the flow-control rule takes an allow for a form only when it is that form's string, so an allow of one consumer's flow control gets no deny.
+# package: ./natsgrant/
+# must fail: TestEveryGrantOverlappingAFlowControlFormDeniesBoth/one-consumer
+--- a/packages/envoy/natsgrant/flow_control.go
++++ b/packages/envoy/natsgrant/flow_control.go
+@@ -29,7 +29,7 @@
+ // crossing row that spells the domain token as * is judged against the _ forms as any other
+ // subject is.
+ func OverlapsFlowControlForm(subject string) bool {
+-	return slices.ContainsFunc(flowControlForms[:], func(form string) bool { return SubjectsOverlap(subject, form) })
++	return slices.ContainsFunc(flowControlForms[:], func(form string) bool { return subject == form })
+ }
+ 
+ // WithFlowControlDeny is p with each flow-control form its publish deny lacks added after the

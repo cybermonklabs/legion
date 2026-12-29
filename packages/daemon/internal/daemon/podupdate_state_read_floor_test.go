@@ -1,23 +1,6 @@
 package daemon
 
-// Contract entry 20261130025255 (state-read-credential) refuses a read of the state or of an
-// issue's record that presents no credential of the daemon. A Claude Code role in a pod an older
-// daemon made runs that pod's own claude-envoy, which reads its issue's record with no credential
-// before each handoff_complete, so it cannot complete a step under this release (internal/api's
-// TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon, the row of a plugin of the release
-// before), and no relaunch reaches that plugin (noPluginInstall). The entry raised the floor to
-// itself, and a later entry may raise it further (api.DaemonAPIFloor), so the drift read gives such
-// a pod the floor kind, which breaks
-// (sandbox.Contracts.Below), the sweep opens an update round over it (reconcileIssuePodUpdate), and
-// the round replaces the pod: once its role answered, which the old plugin's ready_for_update does
-// with no read of the state, or at the round's bound whatever the role does (completePodUpdate).
-// The pod built in its place records this daemon's contract and runs the plugin of this release's
-// worker image. Under the floor before this entry the same pod's drift is its image's alone, which
-// drains, so no round opens and nothing replaces the pod: the role stays on the plugin the daemon
-// refuses.
-
 import (
-	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// contractEntryNumber is the number this build gives the contract entry named slug.
 func contractEntryNumber(t *testing.T, slug string) int {
 	t.Helper()
 	for _, entry := range api.NumberedEntries() {
@@ -42,16 +24,12 @@ func contractEntryNumber(t *testing.T, slug string) int {
 	return 0
 }
 
-// olderPodRig is a rig over one implementer that runs on Claude Code in state, registered on the
-// plugin of contract made, in a pod recorded at made whose image moved (a drift that drains), read
-// by the floor rule under contracts: the floor's reason joins the image's where contracts.Below
-// reads the pod below the floor.
 func olderPodRig(t *testing.T, state supervise.ClaimState, made int, contracts sandbox.Contracts) *podUpdateRig {
 	t.Helper()
 	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: state, session: true, inPod: true, contract: made})
 	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
-	if exempt, err := noPluginInstall(context.Background(), rig.s.cfg, nil, rig.claimOf(claim.RoleImplementer)); err != nil || !exempt {
-		t.Fatalf("noPluginInstall of the Claude Code implementer = %t, %v; want true: no relaunch reaches its pod's plugin", exempt, err)
+	if !noPluginInstall(rig.s.cfg)(rig.claimOf(claim.RoleImplementer)) {
+		t.Fatal("noPluginInstall of the Claude Code implementer = false, want true: no relaunch reaches its pod's plugin")
 	}
 	reasons := []runtime.DriftReason{{Kind: runtime.DriftImage, Text: podUpdateTwoReasons}}
 	if floor, below := contracts.Below(sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(made), Present: true}); below {
@@ -64,8 +42,6 @@ func olderPodRig(t *testing.T, state supervise.ClaimState, made int, contracts s
 func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t *testing.T) {
 	t.Parallel()
 	entry := contractEntryNumber(t, "state-read-credential")
-	// made is the contract of a daemon before the entry, as the release before records its pods
-	// and its plugin states.
 	made := entry - 1
 	shipped := sandboxContracts()
 	if shipped.Floor < entry {

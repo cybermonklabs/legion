@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A pane cannot stop a boot through the boot's backfill of the records' repositories either. A
-// record written before the record carried its repository is filled at boot with the repository
-// Dispatch resolves it to, spelled as its shared clone spells it, so the backfill reads the names
-// below `repos/github.com`, which under a pane user that user writes at every level. There it
-// reads them as the boot's credential fix-up does (paneUsersSharedClones): it follows no symlink,
-// takes only a directory that holds a `.git` directory and is named for a repository, passes
-// every other entry with one line naming it, and fills the record from the clone beside it. It
-// reads nothing inside a clone, so an empty `.git` and a broken `.git/config` are clones to it,
-// which no line names. With no pane user every entry there is the daemon's own, and the backfill
-// stops the boot where its read of them stops.
 func TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones(t *testing.T) {
 	t.Parallel()
 	if _, err := os.Stat(realGit); err != nil {

@@ -1,9 +1,5 @@
 package store
 
-// A transaction opened inside an open one, a read-only transaction, the rollback after a caller's
-// cancel and the outcome read's own transaction, measured against the PostgreSQL
-// LEGION_TEST_PG_DSN names, through the fault proxy where a commit's reply is held or cut.
-
 import (
 	"context"
 	"errors"
@@ -24,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// joinedHooks records the order the hooks of a transaction ran in.
 type joinedHooks struct {
 	mu  sync.Mutex
 	ran []string
@@ -44,7 +39,6 @@ func (h *joinedHooks) order() []string {
 	return slices.Clone(h.ran)
 }
 
-// insertProbe inserts id into commit_probe and answers the transaction's id.
 func insertProbe(ctx context.Context, tx pgx.Tx, id int) (string, error) {
 	if _, err := tx.Exec(ctx, "insert into commit_probe values ($1)", id); err != nil {
 		return "", err
@@ -54,7 +48,6 @@ func insertProbe(ctx context.Context, tx pgx.Tx, id int) (string, error) {
 	return xid, err
 }
 
-// probeIDs is every id of commit_probe the observer sees committed.
 func (r *commitRig) probeIDs(t *testing.T) []int {
 	t.Helper()
 	rows, err := r.observer.Query(context.Background(), "select id from commit_probe order by id")
@@ -191,9 +184,6 @@ func TestATransactionOnAClosedScopeIsItsOwn(t *testing.T) {
 	}
 }
 
-// A joined write that fails is undone on its own, whatever its outer body does with the error: the
-// join runs under a savepoint that rolls back, and the hooks it registered are cut, so an outer
-// body that swallows the error commits neither the inner write's row nor its hook.
 func TestAJoinedWriteThatFailsKeepsNeitherItsWritesNorItsHooks(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -231,11 +221,6 @@ func TestAJoinedWriteThatFailsKeepsNeitherItsWritesNorItsHooks(t *testing.T) {
 	}
 }
 
-// A joined write that fails once its own context has ended is still rolled back to its savepoint:
-// the rollback runs on the commit's context, which outlives the joined context by
-// commitReplyBound, so it reaches the server. An outer body that then returns nil commits neither
-// the joined write's row nor its hook. On the joined context alone, pgconn sends no rollback once
-// that context has ended, and the whole transaction then fails (errSavepointNotEnded).
 func TestAJoinedWriteWhoseContextEndedBeforeItsRollbackKeepsNeitherItsRowsNorItsHooks(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -276,11 +261,6 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsRollbackKeepsNeitherItsRowsNorIts
 	}
 }
 
-// A joined write that succeeds once its own context has ended is still released: the release runs
-// on the commit's context, which outlives the joined context by commitReplyBound, so it reaches
-// the server and the join answers nil. The joined write's row and hook then commit with the outer
-// transaction's. On the joined context alone, pgconn sends no release once that context has ended,
-// and the join answers an error for a write whose row and hook commit.
 func TestAJoinedWriteWhoseContextEndedBeforeItsReleaseCommitsWithItsHooks(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -320,10 +300,6 @@ func TestAJoinedWriteWhoseContextEndedBeforeItsReleaseCommitsWithItsHooks(t *tes
 	}
 }
 
-// heldSavepoints is a pool whose savepoints each hold one statement, their rollback or, with
-// release set, their release, until that statement's context has ended, then hand it to the
-// driver: a statement whose goroutine was delayed past its grace before pgconn could send it, so
-// pgconn sends none and answers the ended context.
 type heldSavepoints struct {
 	pool    TxPool
 	t       *testing.T
@@ -370,14 +346,6 @@ func (s *heldSavepoint) Commit(ctx context.Context) error {
 	return s.Tx.Commit(ctx)
 }
 
-// A joined write whose savepoint was neither rolled back nor released answered an error while its
-// row may still be in the transaction, so the transaction does not commit, whatever its outer body
-// does with that error: here the body swallows it and returns nil, and TransactWith rolls back and
-// answers errSavepointNotEnded. Each row holds one savepoint statement until its grace has ended
-// (heldSavepoints), so it is never sent: the rollback of a joined write that fails, and the release
-// of one that succeeds. pgx's savepoint statement that fails leaves the outer transaction open, so
-// a commit there would keep the joined write's row, without its hook after a rollback and with it
-// after a release, for a join that answered an error.
 func TestAJoinedWriteWhoseSavepointWasNeverEndedFailsItsWholeTransaction(t *testing.T) {
 	t.Parallel()
 	innerFails := errors.New("the inner body fails once its context has ended")
@@ -431,9 +399,6 @@ func TestAJoinedWriteWhoseSavepointWasNeverEndedFailsItsWholeTransaction(t *test
 	}
 }
 
-// A join keeps its outer transaction's options, so a join that asks for others is refused before
-// its body runs: a repeatable-read read joined into a read-committed transaction would lose the
-// snapshot it asked for, and a read-only one would lose PostgreSQL's refusal of its writes.
 func TestAJoinThatAsksForOtherOptionsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -468,9 +433,6 @@ func TestAJoinThatAsksForOtherOptionsIsRefused(t *testing.T) {
 	}
 }
 
-// A goroutine a body starts runs beside the body, so its context (ForConcurrentWorker) holds no
-// commit scope: a transaction it opens is its own, and it registers no hook on the body's list,
-// which only the body's goroutine appends to.
 func TestAWorkerStartedInsideABodyJoinsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -518,10 +480,6 @@ func TestAJoinedHookWaitsForItsOuterOutcome(t *testing.T) {
 	rig.wantHooks(t, 1)
 }
 
-// A joined write's uncertainty hooks (OnCommitOutcomeUnknown) follow its savepoint as its commit
-// hooks do: a join that succeeds keeps them on the open transaction, which runs them once its own
-// commit's outcome is unknown, and a join that fails is rolled back with them cut, so an outer body
-// that swallows its error leaves no uncertainty of that write in the transaction.
 func TestAJoinedWritesUncertaintyHooksFollowItsSavepoint(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -589,7 +547,6 @@ func TestAJoinedWritesUncertaintyHooksFollowItsSavepoint(t *testing.T) {
 	}
 }
 
-// idReads is a pool whose transactions count the reads of their own id.
 type idReads struct {
 	pool  TxPool
 	reads atomic.Int32
@@ -638,8 +595,6 @@ func TestAReadOnlyTransactionReadsNoID(t *testing.T) {
 	}
 }
 
-// The database's half of the guard that refuses every statement outside the boundary: a read
-// runs read-only, and PostgreSQL refuses each write there, however its SQL is spelled.
 func TestAReadOnlyTransactionRefusesEveryWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

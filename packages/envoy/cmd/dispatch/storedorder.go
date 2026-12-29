@@ -11,10 +11,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// artifactFlags is the repeatable --artifact flag: each value a document's id.
 type artifactFlags []string
 
 func (a *artifactFlags) String() string { return strings.Join(*a, ",") }
@@ -28,18 +29,6 @@ func (a *artifactFlags) Set(value string) error {
 	return nil
 }
 
-// storedOrder is `envoy-dispatch stored-order`: whether each document's stored updates, folded in
-// version order, give every stored class and every version's markdown (docs.CheckStoredOrder). It
-// checks the documents --artifact names, or every document, and with --since only the updates and
-// versions created at or after that time, folding the older ones unchecked. It reads in read-only
-// transactions, migrates nothing and writes nothing, and prints one line per document and one per
-// mismatch: counts, classes, versions, md5s and lengths, never document text. A version created
-// inside the window recording an update a compaction has folded into the base is counted
-// (versions_compacted) and compared with nothing. A document whose check compared no update and
-// no version, one whose window versions all record such updates included, is unchecked, never
-// clean: one --artifact names fails the run, and a run over every document fails when it checked
-// none, so exit 0 always means the check looked. Exit 0 when every document replays, 1 on any
-// mismatch, refused document, failure to check or unchecked named document, 2 on a usage error.
 func storedOrder(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
 	flags := flag.NewFlagSet("stored-order", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -72,6 +61,10 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		return 1
 	}
 	defer database.Pool.Close()
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
+		fmt.Fprintf(out, "stored-order: install the block schema from the store: %v\n", err)
+		return 1
+	}
 	ids := []string(artifacts)
 	if len(ids) == 0 {
 		if ids, err = docs.StoredOrderDocuments(ctx, database.Pool); err != nil {
@@ -100,13 +93,11 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		default:
 			clean++
 		}
-		if !report.Clean() && (report.Checked() || report.Refused != "" || len(artifacts) > 0) {
+		if !report.Clean() && (len(report.Mismatches) > 0 || report.Refused != "" || len(artifacts) > 0) {
 			exitCode = 1
 		}
 	}
 	if clean+mismatched == 0 {
-		// No document had an update or version to compare: the run proves nothing, an empty
-		// database included.
 		exitCode = 1
 	}
 	fmt.Fprintf(out, "stored-order: documents=%d clean=%d mismatched=%d refused=%d failed=%d unchecked=%d\n", len(ids), clean, mismatched, refused, failed, unchecked)

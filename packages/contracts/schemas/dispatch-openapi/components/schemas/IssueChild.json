@@ -4,6 +4,12 @@
       "format": "date-time",
       "type": "string"
     },
+    "blockers": {
+      "items": {
+        "$ref": "#/components/schemas/IssueBlocker"
+      },
+      "type": "array"
+    },
     "claim": {
       "$ref": "#/components/schemas/IssueClaim"
     },
@@ -22,6 +28,12 @@
     "needs": {
       "items": {
         "type": "string"
+      },
+      "type": "array"
+    },
+    "plan_needs": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePlanNeed"
       },
       "type": "array"
     },
@@ -45,7 +57,8 @@
     "subtree_done",
     "subtree_total",
     "active_at",
-    "external_links"
+    "external_links",
+    "blockers"
   ],
   "type": "object"
 }

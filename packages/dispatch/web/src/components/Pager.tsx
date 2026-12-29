@@ -6,45 +6,23 @@ import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
 import { StepButton } from "./StepButton";
 
-/** What a pager takes from the page it belongs to beyond what its rows are called, which a
- *  table hands on unread. */
 export interface PagerOptions {
-  /** The page sizes the reader may choose, in the order they are offered. */
   readonly pageSizes: readonly number[];
-  /** The page size that means every row, which reads as `All rows` rather than a count per
-   *  page. Any size at least this big is that choice. */
   readonly allRows?: number;
   readonly testId: string;
 }
 
 export interface PagerProps<TData> extends PagerOptions {
-  /** What the table's rows are called, and the words its groups and its lines are counted in:
-   *  `3 of 40 issues in 4 groups`, `Rows 1–25 of 40`. The table's own `noun`. */
   readonly noun: RowNoun;
   readonly table: Table<TData>;
-  /** Whether the table's rows are still loading (`DataTable`'s `waits`): every count the pager
-   *  draws would count part of them as all of them, so it draws none, and names the page it
-   *  shows without how many there are. */
   readonly loading?: boolean;
-  /** Measured by `useTableLayout`, which gives the box the room left under this line. */
+  readonly unread?: string;
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
   readonly size?: ControlSize;
 }
 
-/** A caller's noun where a line starts with it: `rows` gives `Rows 1–25 of 40` and `Rows per
- *  page`, so the caller names its rows once rather than once per capitalisation. */
 const sentence = (word: string) => `${word.charAt(0).toLocaleUpperCase()}${word.slice(1)}`;
 
-/**
- * The one line under a table: how much of the listing it is showing, which page of it, the
- * steps between pages and how many rows a page holds. Every word it counts in is its caller's,
- * so the same pager serves a list of issues and a list of anything else.
- *
- * How many rows a page holds is picked from the shared single pick (`MultiSelect`), whose text
- * box narrows the page sizes. The list holds each size as a string, and a pick hands the table
- * the number back. A pick of the size a page holds sets nothing, as a `<select>` set to the value
- * it holds fires nothing.
- */
 export function Pager<TData>({
   allRows = Number.MAX_SAFE_INTEGER,
   loading = false,
@@ -54,6 +32,7 @@ export function Pager<TData>({
   size = "comfortable",
   table,
   testId,
+  unread,
 }: PagerProps<TData>): ReactNode {
   const [choosing, setChoosing] = useState(false);
   const { pageIndex, pageSize } = table.getState().pagination;
@@ -86,9 +65,8 @@ export function Pager<TData>({
             : `${sentence(line.many)} ${rowsOnPages === 0 ? 0 : pageIndex * pageSize + 1}–${Math.min((pageIndex + 1) * pageSize, rowsOnPages)} of ${rowsOnPages}`}
       </span>
       <StepButton
-        ariaDisabled={!table.getCanPreviousPage()}
         onClick={() => table.previousPage()}
-        size={size}
+        refused={table.getCanPreviousPage() ? undefined : "This is the first page."}
       >
         ‹ Previous
       </StepButton>
@@ -97,9 +75,13 @@ export function Pager<TData>({
         {loading ? null : ` of ${Math.max(table.getPageCount(), 1)}`}
       </span>
       <StepButton
-        ariaDisabled={!table.getCanNextPage()}
         onClick={() => table.nextPage()}
-        size={size}
+        pending={loading && unread === undefined && !table.getCanNextPage()}
+        refused={
+          table.getCanNextPage()
+            ? undefined
+            : (unread ?? (loading ? undefined : "This is the last page."))
+        }
       >
         Next ›
       </StepButton>

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,11 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// WaitRequest declares a wait for the authenticated session's current stored run.
 type WaitRequest struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	SessionID  string      `json:"sessionId"`
@@ -25,7 +26,6 @@ type WaitRequest struct {
 	WakeAt     string      `json:"wakeAt"`
 }
 
-// WaitView identifies the stored run as well as its declaration and work stamps.
 type WaitView struct {
 	ID            string      `json:"id"`
 	Issue         string      `json:"issue"`
@@ -40,9 +40,10 @@ type WaitView struct {
 	DeclaredAt    time.Time   `json:"declaredAt"`
 	TakenEntry    int64       `json:"takenEntry"`
 	TakenDelivery string      `json:"takenDelivery,omitempty"`
+	TaskAttempt   string      `json:"taskAttempt,omitempty"`
+	TaskLaunch    uint64      `json:"taskLaunch,omitempty"`
 }
 
-// WaitViewOf exposes the declaration on run without changing its stored identity.
 func WaitViewOf(run record.Run) *WaitView {
 	if run.Wait == nil || run.Wait.EndedAt != nil {
 		return nil
@@ -73,6 +74,9 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.declareTaskWait(w, r, held, strings.TrimSpace(req.WaitingOn), wakeAt) {
+		return
+	}
 	var run record.Run
 	var found bool
 	err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -92,7 +96,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	entry, delivery := takenWaitWork(held, run.Role)
 	id := uuid.NewString()
 	result, err := s.apply(r.Context(), "api", "wait-declared:"+id, intake.WaitDeclared{Run: run.Ref,
-		Claim: held.Token, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
+		Claim: held.Token, Generation: held.Generation, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
 		WakeAt: wakeAt.UTC().Truncate(time.Microsecond), At: s.now().UTC().Truncate(time.Microsecond),
 		TakenEntry: entry, TakenDelivery: delivery})
 	if err != nil {
@@ -135,18 +139,36 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if record.IsUpdateAskKey(held.Token, req.DeliveryKey) {
-		s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{UpdateAsk: true})
+	if key, updateAsk := record.CanonicalUpdateAskKey(held.Token, req.DeliveryKey); updateAsk {
+		if held.RecordedSessionBackend() == runtime.BackendCodex {
+			var err error
+			updateAsk, err = store.PublishedNoticeKeyKept(r.Context(), s.pool, key)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_READ_FAILED")
+				s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read whether the update ask was issued")
+				return
+			}
+		}
+		if updateAsk {
+			s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{UpdateAsk: true})
+			return
+		}
+	}
+	if s.endTaskWait(w, r, held, req.WaitID) {
 		return
 	}
-	result, err := s.apply(r.Context(), "api", "wait-news:"+string(held.Token)+":"+req.WaitID, intake.WaitNews{
-		Issue: held.Issue, Claim: held.Token, Session: held.Session, ID: req.WaitID})
+	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, held.Generation, req.WaitID), intake.WaitNews{
+		Issue: held.Issue, Claim: held.Token, Generation: held.Generation, Session: held.Session, ID: req.WaitID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the news report")
 		return
 	}
 	s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{Ended: result.WaitEnded})
+}
+
+func waitNewsFactID(token claim.Token, generation uint64, id string) string {
+	return "wait-news-gen:" + strconv.Itoa(len(token)) + ":" + string(token) + ":" + strconv.FormatUint(generation, 10) + ":" + id
 }
 
 func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string) (supervise.Claim, bool) {
@@ -171,8 +193,6 @@ func (s *server) waitClaim(w http.ResponseWriter, r *http.Request, token claim.T
 	return held, true
 }
 
-// waitFields refuses the first blank field of a wait route by its wire name, as requireFields
-// does, and logs the refusal (logWaitRefusal).
 func (s *server) waitFields(w http.ResponseWriter, r *http.Request, token claim.Token, fields ...field) bool {
 	for _, f := range fields {
 		if strings.TrimSpace(f.value) == "" {
@@ -183,16 +203,11 @@ func (s *server) waitFields(w http.ResponseWriter, r *http.Request, token claim.
 	return true
 }
 
-// refuseWait answers a refusal of a wait route in the Failure shape and logs it (logWaitRefusal).
 func (s *server) refuseWait(w http.ResponseWriter, r *http.Request, token claim.Token, status int, code, message string) {
 	s.logWaitRefusal(r, token, status, code, message)
 	s.writeFailure(w, r, status, code, message)
 }
 
-// logWaitRefusal is the one log line of a refusal of a wait route that no workflow judges: the
-// route, the claim the request names, and the refusal's code beside its sentence, where it has
-// one. The workflow logs each refusal of a declaration it judges (workflow's waitDeclared), and an
-// undecodable body and a stale plugin log their own line (refuseBadBody, logStaleRefusal).
 func (s *server) logWaitRefusal(r *http.Request, token claim.Token, status int, code, reason string) {
 	args := []any{"route", r.URL.Path, "claim", token, "status", status, "reason", reason}
 	if code != "" {
@@ -201,9 +216,6 @@ func (s *server) logWaitRefusal(r *http.Request, token claim.Token, status int, 
 	s.log.Info("api: refused a wait request", args...)
 }
 
-// takenWaitWork reads only work confirmed for this run's immutable role. A confirmed task of no
-// entry, such as a wake's or a wait time's, leaves the worker on the entry its role last served,
-// so that entry stays the one the declaration took.
 func takenWaitWork(c supervise.Claim, role claim.Role) (int64, string) {
 	entry := c.RoleEntries[role].Served
 	if supervise.OwnRole(c.Role, role) {

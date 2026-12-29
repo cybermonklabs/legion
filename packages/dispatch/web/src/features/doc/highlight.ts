@@ -6,26 +6,14 @@ export interface Highlight {
   quote: string;
 }
 
-/** Proof's comment mark. The editor draws it as a span carrying `data-id`, which is the span
- *  `focusMark` scrolls the reader to. */
 const COMMENT_MARK = "proofComment";
 
-/** One search of a document for a quote: the mark to draw over it, and how many times the
- *  document's text has held it so far. */
 interface Search {
   found: number;
   readonly mark: DocumentMarkJSON;
   readonly quote: string;
 }
 
-/** The consecutive text nodes of one inline row, with `search.quote` marked where it stands,
- *  counting every occurrence of it on the way. The row's nodes are returned as they came in when
- *  the quote is not in them, or when an earlier row already carried the one that is marked: a
- *  quote the document holds twice marks nothing at all (`embedHighlight`).
- *
- *  A row rather than a node at a time, because the quote a comment anchors to is the words a
- *  reader selected, and a link or an emphasis inside them splits those words across text nodes
- *  the reader never saw a seam in. */
 function markRow(row: readonly DocumentJSON[], search: Search): readonly DocumentJSON[] {
   const text = row.map((node) => node.text ?? "").join("");
   let at = text.indexOf(search.quote);
@@ -60,9 +48,6 @@ function markRow(row: readonly DocumentJSON[], search: Search): readonly Documen
   return marked;
 }
 
-/** `node` with `search.quote` marked wherever it stands in one row of its text, and every
- *  occurrence of it below counted. The node is returned as it came in where nothing changed, so
- *  a document holding no occurrence allocates nothing. */
 function markNode(node: DocumentJSON, search: Search): DocumentJSON {
   const children = node.content;
   if (children === undefined) return node;
@@ -90,17 +75,6 @@ function markNode(node: DocumentJSON, search: Search): DocumentJSON {
   return changed ? { ...node, content } : node;
 }
 
-/**
- * `tree` - the reading the server made of a stored text - with a comment mark of `highlight.id`
- * over the words `highlight.quote` names, so the editor draws the quote highlighted and
- * `focusMark` can scroll to it. `undefined` where the text does not hold those words exactly
- * once, which the reader is told as text that changed: a highlight drawn over the wrong words
- * would be worse than none.
- *
- * The mark goes into the tree rather than into the version's markdown: the past-version page
- * draws the tree the server sent and parses nothing, so markdown the editor would have to parse
- * is no longer part of drawing it.
- */
 export function embedHighlight(tree: DocumentJSON, highlight: Highlight): DocumentJSON | undefined {
   const search: Search = {
     found: 0,

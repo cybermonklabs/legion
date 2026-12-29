@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -26,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
-
-// githubCalls is the github_calls an access-log line writes.
-var githubCalls = regexp.MustCompile(` github_calls=(\d+)(?: |$)`)
 
 // The access line counts, as github_calls, the requests its request sent to GitHub on its own
 // context through Dispatch's GitHub clients, the App's (githubapp) and the account link's
@@ -145,11 +141,11 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 					case "GET /user":
 						fmt.Fprint(w, `{"id":42,"login":"octocat"}`)
 					case "GET " + moved:
-						http.Redirect(w, r, pull, http.StatusMovedPermanently)
+						http.Redirect(w, r, githubtest.URL(r, pull), http.StatusMovedPermanently)
 					case "POST /graphql":
 						fmt.Fprint(w, `{"data":{"viewer":{"login":"octocat"}}}`)
 					case "GET /repos/acme/widgets/actions/artifacts/9/zip":
-						http.Redirect(w, r, "/storage/artifact-9", http.StatusFound)
+						http.Redirect(w, r, githubtest.URL(r, "/storage/artifact-9"), http.StatusFound)
 					case "GET /storage/artifact-9":
 						fmt.Fprint(w, "zip")
 					default:
@@ -165,18 +161,18 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 			logged := &logtest.Buffer{}
 			accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				row.serve(t, r.Context(), app, link)
-			}), nil, slog.New(slog.NewTextHandler(logged, nil))).
+			}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil).
 				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 			lines := accesslogtest.Lines(logged.String())
 			if len(lines) != 1 {
 				t.Fatalf("want one access-log line, got %d: %q", len(lines), lines)
 			}
-			match := githubCalls.FindStringSubmatch(lines[0])
-			if match == nil {
+			field := accesslogtest.Field(lines[0], "github_calls")
+			if field == "" {
 				t.Fatalf("access-log line %q writes no github_calls", lines[0])
 			}
-			if calls, _ := strconv.Atoi(match[1]); calls != row.calls {
-				t.Errorf("github_calls = %d, want %d: %q", calls, row.calls, lines[0])
+			if calls, err := strconv.Atoi(field); err != nil || calls != row.calls {
+				t.Errorf("github_calls = %q, want %d: %q", field, row.calls, lines[0])
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -198,8 +194,18 @@ func (appHeld) Wait(_ context.Context, scope string) (time.Duration, time.Time, 
 	return 0, time.Time{}, nil
 }
 
-func (appHeld) Record(context.Context, string, time.Duration) error { return nil }
+func (h appHeld) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
+}
 
-func (appHeld) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (appHeld) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (appHeld) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (appHeld) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }

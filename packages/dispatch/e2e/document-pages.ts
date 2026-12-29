@@ -38,8 +38,6 @@ async function seedSpec(markdown: string): Promise<SeededDocument & { owner: { i
   };
 }
 
-/** A document named `name` of the issue `issueKey`, opened on its own page or on the issue's
- *  `tab`. */
 export async function seedIssueArtifact(
   issueKey: string,
   name: string,
@@ -62,7 +60,6 @@ function issueDocument(name: string, tab?: string) {
   };
 }
 
-/** The pages that edit a document on its own page, and the owner of its uploaded files. */
 export const DOCUMENT_PAGES = [
   { name: "Spec tab", seed: seedSpec },
   { name: "Plan tab", seed: issueDocument("plan.md", "plan") },
@@ -102,7 +99,6 @@ export function item(menu: Locator, name: string) {
   return menu.getByRole("menuitem", { exact: true, name });
 }
 
-/** Puts the caret after `text` and presses Enter, which leaves the caret on a new empty line. */
 export async function emptyLineAfter(page: Page, text: string) {
   await placeCaret(page, "after", text);
   await page.keyboard.press("Enter");
@@ -113,7 +109,6 @@ export async function openDocument(page: Page, document: SeededDocument, text?: 
   const editor = expect(documentEditor(page));
   if (text === undefined) await editor.toBeVisible();
   else await editor.toContainText(text);
-  // Plan and Verification embed the document without a toolbar connection indicator.
   await expect(page.getByRole("article", { name: "Document", exact: true })).toHaveAttribute(
     "data-document-drawn",
     "true"
@@ -146,7 +141,6 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
   },
 };
 
-/** Read the newest stored version, not a live read that can name an older matching version. */
 export async function savedDocument(page: Page, document: SeededDocument): Promise<string> {
   const version = await latestVersion(document.id);
   const path = artifactVersionPath(document.owner, document.slug, version);

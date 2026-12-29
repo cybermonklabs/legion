@@ -10,15 +10,6 @@ type Change struct {
 	What []string
 }
 
-// Changes is each statement whose text, parent, relations or checks differ between base and head,
-// and each statement that only one of them holds, sorted by id (R4). It reads the nodes and never
-// the files that hold them, so a statement that moves to another file is no change.
-//
-// "relations" is a new kind, serves or about. "checks" is a new set of digests of the checks that
-// serve the statement: a change to any part of one of its checks, or a check that comes, goes or
-// moves to another statement, changes its checks. A statement whose child changed is not changed
-// itself. An id that two statements of one tree hold is read at its first statement, as
-// StatementByID reads it.
 func Changes(base, head Tree) []Change {
 	before, after := statementsByID(base), statementsByID(head)
 	beforeChecks, afterChecks := checkDigests(base), checkDigests(head)

@@ -32,12 +32,12 @@ A write sent again may have been applied the first time:
 a Secret create refused as already existing, or an update refused as a conflict, is read and written once more, and a fenced relabel of the Sandbox refused as invalid is read again, failing the try when the Sandbox has not changed since.
 While the API server refuses the informers' own lists or watches as overloaded, a launch waiting for its role launcher waits on, within its deadline, until the informers list and watch again.
 Only a launch's requests wait the server out;
-a sweep, a claim's suspension or a hello's credential read fails on the answer and is tried again by its own caller.
+a sweep, a role's stop or a hello's credential read fails on the answer and is tried again by its own caller.
 A charged launch failure is followed by the supervisor's launch backoff ([Supervision](../site/src/content/docs/legion/concepts.md#supervision)).
 
 A role's launcher credential is read once however often its launcher says hello.
 The read is single-flight per Secret of a Sandbox and outlives the hello that began it:
-the hello waits for it up to 30 s and is then refused, and the launcher's next hello, a second later, joins the same read or finds what it stored.
+the hello waits for it up to 30 s and is then refused, and the launcher's next hello joins the same read or finds what it stored.
 A read that fails is logged (`sandbox runtime: a launcher Secret could not
 be read; …`, naming the Secret and the error) and is not repeated for that Sandbox for 10 s;
 a hello meanwhile is refused without a request, so three hundred launchers whose reads fail ask for at most thirty a second.

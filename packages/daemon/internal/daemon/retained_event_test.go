@@ -2,9 +2,13 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -25,13 +31,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// detailDispatch answers IssueRow with each issue's row as Dispatch shows it: in todo, handed
-// to Legion, at sequence seq, on its resolved repository, or, once withdrawn, moved to backlog with
-// the label off at the next sequence. It refuses the first failures reads with Dispatch's trouble,
-// and counts the reads. It answers the read-back of each event a row shelved before it published
-// it (events), and fails the test for any other, as outboxDispatch does.
 type detailDispatch struct {
 	outboxDispatch
 	mu        sync.Mutex
@@ -67,11 +69,6 @@ func (d *detailDispatch) readCount() int {
 	return d.reads
 }
 
-// retainedIssueEnvelope is Dispatch's issue event id of key at seq as JetStream retains it, under
-// the event id dispatch-<id>: written before Dispatch resolved repositories (resolvedRepo nil omits
-// the field) or after it (the field set). A row shelves its event in its fake Dispatch
-// (shelvedEvents.shelve) before it publishes it, as Dispatch stores an event before it publishes
-// it.
 func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status string, actor map[string]string, resolvedRepo *string) []byte {
 	t.Helper()
 	issue := map[string]any{"key": key, "status": status, "title": key, "rank": "A", "parent": nil, "labels": []string{"legion"}}
@@ -91,13 +88,88 @@ func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status strin
 	return envelope
 }
 
-// An event JetStream retained from before the Dispatch upgrade carries no resolved_repo, and keeps
-// its actor: a session writing backlog on an admitted root is refused by the workflow's session
-// fence whether its event names the repository or not. Neither event is terminated, so the boot
-// snapshot admission holds behind it never stands in for the event's own, actor-bearing write. The
-// daemon's preparation fills a recorded issue's missing repository from its record.
 func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	t.Parallel()
+	const project, session, repository = "LEGION", "outside-session", "acme/widgets"
+	const initialTitle, editedTitle = "Original issue title", "Title edited by the session"
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	scratchProject(t, board.base, project, repository)
+	key := createDispatchIssue(t, board.base, initialTitle, map[string]any{
+		"project": project, "title": initialTitle, "labels": []string{"legion"},
+	}, asPerson)
+	before := movedByPerson(t, board.base, key, "in_progress")
+	board.stop()
+	board.env = append(board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+project)
+	board.start()
+
+	proofKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, project, false, keyThumbprint(t, proofKey))
+	writer := &http.Client{Transport: cipherclient.NewDPoPTransport(proofKey, http.DefaultTransport)}
+	path := "/api/v1/issues/" + key
+	patchAsSession := func(fields map[string]any) (int, []byte) {
+		t.Helper()
+		return dispatchAnswerWithClient(t, writer, board.base, http.MethodPatch, path, fields, func(req *http.Request) {
+			req.Header.Set("Authorization", "DPoP "+token)
+		})
+	}
+	status, body := patchAsSession(map[string]any{"title": editedTitle, "expected_sequence": before.LastSeq})
+	var edited scratchIssue
+	if status != http.StatusOK || json.Unmarshal(body, &edited) != nil || edited.Status != before.Status || edited.LastSeq <= before.LastSeq {
+		t.Fatalf("the authenticated session's title edit = %d %s; want a committed edit of %s at %s", status, body, key, before.Status)
+	}
+	events := scratchEventsOf(t, board.base, key)
+	var edit scratchEvent
+	for _, event := range events {
+		if event.Seq == edited.LastSeq && event.Type == "issue.updated" {
+			edit = event
+			break
+		}
+	}
+	if edit.ID == 0 || edit.Actor != (scratchActor{Kind: "session", ID: session}) {
+		t.Fatalf("Dispatch stored the title edit as %+v; want an issue update by %s", edit, session)
+	}
+	status, body = patchAsSession(map[string]any{"status": "backlog", "expected_sequence": edited.LastSeq})
+	refusedAs(t, "the authenticated session's attempt to park the root", status, body, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
+	if after := scratchIssueOf(t, board.base, key); after.Status != edited.Status || after.LastSeq != edited.LastSeq {
+		t.Fatalf("the refused park left %s at %s with sequence %d, want %s at sequence %d", key, after.Status, after.LastSeq, edited.Status, edited.LastSeq)
+	}
+	requireEventsUnchanged(t, board.base, key, "the session's park was refused", events)
+
+	dispatchClient := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
+	source, found, err := dispatchClient.IssueEvent(t.Context(), key, edit.ID)
+	if err != nil || !found {
+		t.Fatalf("read the committed title edit %d of %s: found=%t, %v", edit.ID, key, found, err)
+	}
+	var stored struct {
+		Actor struct {
+			Proven bool `json:"proven"`
+		} `json:"actor"`
+	}
+	if err := json.Unmarshal(source, &stored); err != nil || !stored.Actor.Proven {
+		t.Fatalf("the committed edit has no proven session actor: %s, %v", source, err)
+	}
+
+	parked := movedByPerson(t, board.base, key, "backlog")
+	var park scratchEvent
+	for _, event := range scratchEventsOf(t, board.base, key) {
+		if event.Seq == parked.LastSeq && event.Type == "issue.updated" {
+			park = event
+			break
+		}
+	}
+	if park.ID == 0 {
+		t.Fatalf("Dispatch did not store the person's park of %s at sequence %d", key, parked.LastSeq)
+	}
+	change, _, err := intake.ReadTaskIssueLifecycle(t.Context(), dispatchClient.IssueEvent, intake.IssueHint{
+		Issue: key, Revision: park.Seq, Event: park.ID, Kind: park.Type, Lifecycle: true,
+	})
+	if err != nil || change != (intake.TaskIssueLifecycle{Parked: true}) {
+		t.Fatalf("the person's persisted park of %s gave lifecycle change %+v, %v", key, change, err)
+	}
+
 	for _, tc := range []struct {
 		name     string
 		retained bool
@@ -108,94 +180,89 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 		{"a retained event, prepared by the daemon", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := t.Context()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			root := record.Issue{Key: "LEGION-300", Tree: "LEGION-300", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress",
-				DispatchStatus: "in_progress", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true, LastDispatchSeq: 1}
+			root := record.Issue{Key: key, Tree: key, Project: project, Title: initialTitle, Phase: phase.Planning, Generation: 1, Status: before.Status,
+				DispatchStatus: before.Status, Rank: "A", Repo: repository, DefaultBranch: "main", GitHubRepo: repository, HandedOver: true, LastDispatchSeq: before.LastSeq}
 			if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := seedIssueAt(ctx, tx, records, root, phase.Planning); err != nil {
 					return err
 				}
-				if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()}); err != nil {
+				if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
 					return err
 				}
-				// The tree runs, which its open lifecycle is what says (record.TreeLive): without
-				// it admission would find a root at a running status with no tree of it running
-				// and take it out (admit's unslotted), which is not the fence this test is about.
-				return openTreeTx(ctx, tx, "LEGION", root.Tree)
+				return openTreeTx(ctx, tx, project, key)
 			}); err != nil {
 				t.Fatal(err)
 			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateOff.Steps()}, quietLogger())
-			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-			conn := testnats.Connect(t, workflowNATS(t))
-			js, err := jetstream.New(conn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// The consumers below read the event back from the fake, which serves the event the row
-			// shelves before it publishes it and fails t for any other.
-			client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{root.Key: "acme/gadgets"}}
-			// AckWait is a hang guard, not the subject: the daemon's preparation reads the
-			// issue's record from the store (prepareRepository, recordOf), and AckWait bounds that
-			// read. At 1 s a read a loaded runner made slower was cut and its event naked, here
-			// with the default 30 s NakDelay, so whether the event applied inside the row's wait
-			// was the machine's to decide. hangGuardAckWait is longer than that wait.
-			spec := intake.ConsumerSpec{Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 1, project, quietLogger())
+			js := workflowJetStream(t, workflowNATS(t))
+			client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{key: "acme/gadgets"}}
+			spec := intake.ConsumerSpec{Project: project,
 				AckWait: hangGuardAckWait(t), Logger: quietLogger(), ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent}
 			if tc.prepared {
-				w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: newRepositories("LEGION", ghrepo.Renames{})}
+				w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: newRepositories(project, ghrepo.Renames{})}
 				spec.PrepareRepository = w.prepareRepository
 			}
 			consumers, err := intake.OpenConsumers(ctx, js, pool, spec)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var resolved *string
-			if !tc.retained {
-				repo := "acme/widgets"
-				resolved = &repo
-			}
-			ack, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-300.issue.updated",
-				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
+			raw := retainedSessionEdit(t, source, repository, tc.retained)
+			subject := "notifications.dispatch.issue." + project + "." + key + ".issue.updated"
+			envelope, err := json.Marshal(dispatchEnvelope(subject, edit.ID, raw))
 			if err != nil {
 				t.Fatal(err)
 			}
-			reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{{Key: root.Key, Title: root.Title, Rank: "A", Status: "backlog", LastSeq: 2, HandedOver: true,
-				ResolvedRepo: "acme/widgets"}}, int64(ack.Sequence), intake.DispatchConsumerPosition{})
-			if !admission.Held() {
-				t.Fatal("the boot summary is not held behind the retained event")
+			ack, err := js.Publish(ctx, subject, client.events.shelve(t, envelope))
+			if err != nil {
+				t.Fatal(err)
 			}
+			seen := make(chan intake.DispatchIssue, 1)
+			observe := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+				if update, ok := fact.(intake.DispatchIssue); ok && update.Key == key {
+					select {
+					case seen <- update:
+					default:
+					}
+				}
+				return intake.Result{}, nil
+			})
 			run, cancel := context.WithCancel(ctx)
 			done := make(chan error, 1)
-			go func() { done <- consumers.Run(run, engine, admission) }()
+			go func() { done <- consumers.Run(run, observe, engine, admission) }()
 			t.Cleanup(func() {
 				cancel()
-				if err := <-done; err != nil {
+				if err := testwait.Receive(t, "the consumers to return after the cancel", done); err != nil {
 					t.Error(err)
 				}
 			})
-			var position intake.DispatchConsumerPosition
-			testwait.Eventually(t, "the event is applied", func() bool {
-				var err error
-				position, err = consumers.DispatchPosition(ctx)
-				return err == nil && position.Idle
-			})
-			if _, err := intake.ApplyFact(ctx, pool, "test", "release", position, engine, admission); err != nil {
-				t.Fatal(err)
+			update := testwait.Receive(t, "the committed session edit", seen)
+			if update.Seq != edit.Seq || update.Title != editedTitle || update.ActorSession != session ||
+				update.PersonActor != "" || update.DaemonActor || update.StatusChanged || update.Status != root.Status {
+				t.Fatalf("the retained edit was decoded as %+v; want the title edit by session %s at sequence %d", update, session, edit.Seq)
 			}
+			testwait.Eventually(t, "the Dispatch consumer to acknowledge the committed edit", func() bool {
+				position, err := consumers.DispatchPosition(ctx, 0)
+				return err == nil && position.AckFloorStream >= int64(ack.Sequence)
+			})
 			var got *record.Issue
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				got, err = records.Issue(ctx, tx, root.Key)
+				got, err = records.Issue(ctx, tx, key)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if got.Status != root.Status || got.Phase != root.Phase || got.LingerUntil != nil || got.Repo != "acme/widgets" {
-				t.Fatalf("after the session's backlog: status %s, phase %s, linger %v, repo %s; want the root running on acme/widgets",
-					got.Status, got.Phase, got.LingerUntil, got.Repo)
+			if got == nil || got.Title != editedTitle || got.LastDispatchSeq != edit.Seq || got.Status != root.Status ||
+				got.Phase != root.Phase || got.Generation != root.Generation || got.LingerUntil != nil || got.Repo != repository {
+				t.Fatalf("after the session's title edit: %+v; want the edit recorded at %d and the root still running on %s", got, edit.Seq, repository)
+			}
+			var holdsSlot bool
+			if err := pool.QueryRow(ctx, `select exists(select 1 from slots where issue = $1 and index = 0)`, key).Scan(&holdsSlot); err != nil || !holdsSlot {
+				t.Fatalf("the root's slot remains after the retained edit = %t, %v; want slot zero held", holdsSlot, err)
 			}
 			if reads := client.readCount(); reads != 0 {
 				t.Fatalf("Dispatch was read %d times for a recorded issue, want none", reads)
@@ -204,11 +271,37 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	}
 }
 
-// A retained event of an issue the daemon has not recorded is applied with the repository
-// Dispatch resolves for it now, read from the issue's row, and with the event's own actor. A
-// read Dispatch fails leaves the event unapplied and retried, and the retry applies the issue as
-// that row shows it, at its sequence; it is never applied with no repository, and never
-// dropped for the boot snapshot to stand in for.
+func retainedSessionEdit(t *testing.T, source json.RawMessage, repository string, omitRepository bool) json.RawMessage {
+	t.Helper()
+	var event map[string]json.RawMessage
+	var issue map[string]json.RawMessage
+	if err := json.Unmarshal(source, &event); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(event["payload"], &issue); err != nil {
+		t.Fatal(err)
+	}
+	if omitRepository {
+		delete(issue, "resolved_repo")
+	} else {
+		encoded, err := json.Marshal(repository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issue["resolved_repo"] = encoded
+	}
+	payload, err := json.Marshal(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event["payload"] = payload
+	raw, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -219,22 +312,15 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The consumers below read the event back from the fake, which serves the event the row shelves
-	// before it publishes it and fails t for any other.
 	client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{"LEGION-301": "acme/widgets"}, seq: 4, failures: 1}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@release/v7.1"})
 	repos := newRepositories("LEGION", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("acme/widgets"))
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos,
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now)}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	// AckWait is a hang guard, not the subject: it bounds the whole preparation, the store read of
-	// the issue's record (recordOf) and the Dispatch read this row counts among them, so at 1 s a
-	// preparation a loaded runner made slower was cut, naked and prepared again, and could read
-	// Dispatch once more than the failed read and its retry the row counts. hangGuardAckWait is
-	// longer than the row's wait.
-	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "LEGION",
 		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, Logger: quietLogger(), PrepareRepository: w.prepareRepository,
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent})
 	if err != nil {
@@ -249,7 +335,7 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	go func() { done <- consumers.Run(run, engine, admission) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers to return after the cancel", done); err != nil {
 			t.Error(err)
 		}
 	})
@@ -272,10 +358,6 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	}
 }
 
-// An admission event whose apply fails is delivered again behind the issue's newer events, as one
-// whose preparation failed is. A person who withdrew the issue in between (backlog, the label off)
-// is not overruled: the redelivery is applied as Dispatch now shows the issue, which records
-// nothing, whatever failed before.
 func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -286,18 +368,14 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The consumers below read the event back from the fake, which serves the event the row shelves
-	// before it publishes it and fails t for any other.
 	client := &detailDispatch{outboxDispatch: outboxDispatch{t: t}, resolved: map[string]string{"LEGION-310": "acme/widgets"}, seq: 5}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main"})
 	repos := newRepositories("LEGION", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("acme/widgets"))
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos,
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now)}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	// The first apply fails, as a database error would, while the person withdraws the issue; each
-	// apply's fact is kept.
 	var mu sync.Mutex
 	var applied []intake.DispatchIssue
 	failOnce := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -311,11 +389,7 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 		}
 		return intake.Result{}, nil
 	})
-	// AckWait is a hang guard, not the subject, for the reason of the row above: it bounds the
-	// preparation's store read of the issue's record (recordOf), so at 1 s whether the row's
-	// preparations were cut was the machine's to decide. hangGuardAckWait is longer than the
-	// row's wait.
-	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "LEGION",
 		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, Logger: quietLogger(), PrepareRepository: w.prepareRepository,
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent})
 	if err != nil {
@@ -333,7 +407,7 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	t.Cleanup(func() {
 		if !stopped {
 			cancel()
-			<-done
+			testwait.Receive(t, "the consumers to return after the cancel", done)
 		}
 	})
 	testwait.Eventually(t, "the event applied again after its failed apply", func() bool {
@@ -341,9 +415,8 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 		defer mu.Unlock()
 		return len(applied) >= 2
 	})
-	// Stopping the consumer waits for the redelivery's transaction to end.
 	cancel()
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the consumers to return after the cancel", done); err != nil {
 		t.Fatal(err)
 	}
 	stopped = true
@@ -366,22 +439,14 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	}
 }
 
-// hangGuardAckWait is the AckWait of a test's intake consumers whose preparation reads the store:
-// a hang guard that only a hung read reaches. It is all that is left of the test binary's
-// deadline, and under -timeout 0, which sets none, testwait.Remaining's span no wait reaches, so
-// it is always longer than a row's own wait for the event's effect, testwait.Eventually, which
-// gives up 30 s before that deadline: a read that hangs fails the row by the row's own line,
-// naming what it waited for, while the read is still held, and never by the guard cutting the
-// read and a nak bringing the event back.
 func hangGuardAckWait(t *testing.T) time.Duration {
 	deadline, bounded := t.Deadline()
 	if !bounded {
-		return testwait.Remaining(t)
+		return 2 * testwait.DefaultSpan
 	}
 	return time.Until(deadline)
 }
 
-// applyFunc is an intake.Handler of one function.
 type applyFunc func(context.Context, pgx.Tx, intake.Fact) (intake.Result, error)
 
 func (f applyFunc) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {

@@ -2,26 +2,24 @@ package envoy
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerconn/listenerconntest"
 )
 
-// TestTheListenerClientKeepsMoreThanTwoIdleConnections: the client New builds, given no
-// WithHTTPClient, makes ten Sessions reads at once, the most mentions one comment resolves at
-// once, twice over, and the second round opens no connection: each of the ten the first round
-// opened is kept idle (listenerIdleConnections) and taken again. The stand-in listener holds every
-// read of a round until all ten have arrived, so the ten are open together and each has a
-// connection of its own.
 func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	const atOnce = 10
 	var opened atomic.Int32
@@ -56,14 +54,10 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 	listener.Start()
 	t.Cleanup(listener.Close)
-	// Registered after the listener's Close, so it runs before it: a read a failed round left
-	// held at the stand-in ends, and Close does not wait on it.
 	t.Cleanup(func() { close(done) })
 	client := New(listener.URL)
 	t.Cleanup(client.httpClient.CloseIdleConnections)
 
-	// round makes atOnce reads at once, releases them once all have arrived, waits for every
-	// answer, and returns how many connections the round opened.
 	round := func(name string) int32 {
 		t.Helper()
 		before := opened.Load()
@@ -97,41 +91,86 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 }
 
-// The transport New builds bounds a dial, a TLS handshake and the wait for an answer's head by
-// the client's window, which it reads once every option has run: CallWindow, or what WithTimeout
-// names, on the real clock whether or not WithClock named it. A client whose window runs on a
-// test's clock or ends at a call deadline keeps the default transport's timeouts, so no real-time
-// timeout ends a call the test holds before its own clock does. A client WithHTTPClient names is
-// used as it is.
-func TestTheListenerTransportsTimeoutsAreTheWindowOnTheRealClockAlone(t *testing.T) {
-	defaults := http.DefaultTransport.(*http.Transport)
+func TestTheListenerClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T) {
+	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
+		client := New(baseURL)
+		return client.httpClient, func(ctx context.Context) error {
+			_, err := client.Sessions(ctx)
+			return err
+		}
+	})
+}
+
+func TestAReadTheTransportEndsAtItsWindowNamesTheWindow(t *testing.T) {
+	const reads, window = 20, 20 * time.Millisecond
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(listener.Close)
+	client := New(listener.URL, WithTimeout(window))
+	t.Cleanup(client.httpClient.CloseIdleConnections)
+	for read := range reads {
+		_, err := client.Sessions(context.Background())
+		if named, ok := EndedWindow(err); !ok || named != window.String() {
+			t.Fatalf("read %d, which its %v window ended, = %v, and EndedWindow reads %q, %v from it; want %q, true", read+1, window, err, named, ok, window)
+		}
+	}
+}
+
+type cancelledOnItsNextCheck struct {
+	context.Context
+	cancel context.CancelFunc
+	armed  atomic.Bool
+}
+
+func (c *cancelledOnItsNextCheck) Err() error {
+	err := c.Context.Err()
+	if c.armed.CompareAndSwap(true, false) {
+		c.cancel()
+	}
+	return err
+}
+
+type parentCancellingTransport struct {
+	parent        *cancelledOnItsNextCheck
+	beforeItsFail bool
+}
+
+func (f parentCancellingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if trace := httptrace.ContextClientTrace(r.Context()); trace != nil && trace.WroteRequest != nil {
+		trace.WroteRequest(httptrace.WroteRequestInfo{})
+	}
+	if f.beforeItsFail {
+		f.parent.cancel()
+	} else {
+		f.parent.armed.Store(true)
+	}
+	return nil, syscall.ECONNRESET
+}
+
+func TestAWrittenSendWhoseCallerEndedItIsNoWindowEnd(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
-		options       []Option
-		header, shake time.Duration
+		beforeItsFail bool
 	}{
-		{name: "no option", header: CallWindow, shake: CallWindow},
-		{name: "WithTimeout", options: []Option{WithTimeout(time.Second)}, header: time.Second, shake: time.Second},
-		{name: "WithClock(clock.Real()) and WithTimeout", options: []Option{WithClock(clock.Real()), WithTimeout(time.Second)}, header: time.Second, shake: time.Second},
-		{name: "WithClock on a fake", options: []Option{WithClock(clocktest.New(time.Time{}))}, header: defaults.ResponseHeaderTimeout, shake: defaults.TLSHandshakeTimeout},
-		{name: "WithCallDeadline", options: []Option{WithCallDeadline(clock.DeadlineAt(time.Time{}, false))}, header: defaults.ResponseHeaderTimeout, shake: defaults.TLSHandshakeTimeout},
+		{"the caller's context ended before the transport failed", true},
+		{"the caller's context ended while the client judged the failure", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			transport, ok := New("http://listener.invalid", row.options...).httpClient.Transport.(*http.Transport)
-			if !ok {
-				t.Fatal("New built no *http.Transport of its own")
+			t.Parallel()
+			base, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			parent := &cancelledOnItsNextCheck{Context: base, cancel: cancel}
+			client := New("http://listener.invalid", sendIdentity(t), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+				WithHTTPClient(&http.Client{Transport: parentCancellingTransport{parent: parent, beforeItsFail: row.beforeItsFail}}))
+			_, err := client.Send(parent, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
+			if err == nil || errors.Is(err, ErrReceiptTimeout) || errors.Is(err, ErrCallWindow) || !errors.Is(err, ErrUnreachable) {
+				t.Fatalf("a written send whose caller ended it = %v, want ErrUnreachable and neither ErrReceiptTimeout nor ErrCallWindow", err)
 			}
-			if transport.MaxIdleConnsPerHost != listenerIdleConnections {
-				t.Fatalf("the transport keeps %d idle connections per host, want %d", transport.MaxIdleConnsPerHost, listenerIdleConnections)
-			}
-			if transport.ResponseHeaderTimeout != row.header || transport.TLSHandshakeTimeout != row.shake {
-				t.Fatalf("the transport's ResponseHeaderTimeout = %v and TLSHandshakeTimeout = %v, want %v and %v",
-					transport.ResponseHeaderTimeout, transport.TLSHandshakeTimeout, row.header, row.shake)
+			if window, ended := EndedWindow(err); ended {
+				t.Fatalf("EndedWindow reads the window %q from a send whose caller ended it: %v", window, err)
 			}
 		})
-	}
-	given := &http.Client{}
-	if client := New("http://listener.invalid", WithHTTPClient(given)); client.httpClient != given {
-		t.Fatalf("a client given WithHTTPClient sends through %p, want the client it was given, %p", client.httpClient, given)
 	}
 }

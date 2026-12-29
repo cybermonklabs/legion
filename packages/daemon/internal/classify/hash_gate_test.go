@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The values the hash-gate fixtures carry (packages/contracts/fixtures/hash-gate): the document's
-// id, and the digests artifact-digest.json names, of the record of the version it is for
-// (content_sha256) and of the approved version's (approved_sha256), which match. The fixtures hold
-// no digest whose approval is not current: notCurrent's is artifact-digest.json with
-// approval_current false, no approved-version field and notCurrentDigest, a record's digest other
-// than the approved one, for its content_sha256.
 const (
 	hashGateArtifact   = "00000000-0000-4000-8000-000000000001"
 	currentDigest      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -39,15 +33,6 @@ func hashGateAt(n int64) record.EventMark {
 	return record.EventMark{At: hashGateBase.Add(time.Duration(n) * time.Second)}
 }
 
-// hashGateFact is the fact one event file of packages/contracts/fixtures/hash-gate, the wire
-// contract of Dispatch's hash gate (R1 of dispatch://INFRA-6065), comes to. The file holds the
-// event's type and payload alone: the payload, changed by change, is wrapped in the envelope the
-// boot catch-up decodes (intake.DecodeDispatchEvent), at sequence seq and the time that goes with
-// it (hashGateMark), made by Dispatch's fill (a system actor) for a digest and by the architect's
-// session for a version, and the fact is taken as the workflow takes a live DispatchArtifact
-// (gateFactOf): the verdict's digest is a digest's content_sha256, never an artifact.version's,
-// which is the digest of the version's text. A row whose fact the files hold but for its version
-// or its place is built from the file, so the file's shape is what the transition reads.
 func hashGateFact(t *testing.T, name string, seq int64, change func(payload map[string]any)) GateFact {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "hash-gate", name))
@@ -91,12 +76,6 @@ func hashGateFact(t *testing.T, name string, seq int64, change func(payload map[
 		Verdict: fact.Verdict, Digest: digest, ApprovedSHA256: fact.ApprovedSHA256}
 }
 
-// assertVerdictAfterReviews holds a row to the rule ApplyGateFact keeps of the verdict's mark
-// (verdictAfterReviews): no approval and no told changes request a row in hash mode holds is
-// marked after its verdict (record.EventMark.After), so a later fact of the verdict's version is
-// ordered after the newest review the row records. A changes request the fact applied (changed
-// says the fact changed the row) is recorded as told first, as the workflow records it
-// (applyArtifact, gateRegistered: RecordChangesTold).
 func assertVerdictAfterReviews(t *testing.T, gate record.DesignGate, fact GateFact, changed bool) {
 	t.Helper()
 	if fact.Kind == DesignGateChangesRequested && changed {
@@ -117,23 +96,6 @@ func assertVerdictAfterReviews(t *testing.T, gate record.DesignGate, fact GateFa
 	}
 }
 
-// TestHashGateAppliesFactsInOrder applies each fact of the plan's state table (rows C1 to C14 of
-// dispatch://INFRA-6065's plan) to the row it names, through the one transition function
-// (ApplyGateFact), by R3's rules: the entry into hash mode from a version, a digest and a read,
-// with the entry verdict's mark and the narrowed tie-breaker (D4), and the changes-request guard
-// (D5); the return to version mode; a version that owes its digest; a digest, stale, late, or
-// above the latest version; a review at, above and below the latest version; a read that records
-// its approval below the latest version and gives its verdict at its latest version, or none
-// where the digest is owed. Each row asserts the row after, its open, owed and told standing, and
-// what the caller must do. C3b/unmarked is the entry of a row whose review has no mark, C3e the
-// read that shows the approval not standing (the architect's addition 1,
-// dispatch://INFRA-6065/comment/6680734f-f581-444b-9c79-66e4a52e3e0a), C12b the person's approval
-// D5 still takes, C15a to C15c the rows that hold the verdict's mark no earlier than each review
-// the row records, and CB1 to CB7b the rows of a step on an ancestor's basis, CB7 and CB7b with
-// the basis closed after the fact as well (record.CloseBasis, as the workflow's endOpenBasis
-// closes it): the entry verdict of a step open on a basis is the root's own approval's, never
-// the basis's. C14 replays every classification fixture through the function with no digest
-// field, which is ApplyDesignGateEvent exactly.
 func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	m, at := hashGateMark, hashGateAt
 	owed, notOwed := new(true), new(false)
@@ -180,10 +142,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	review := func(kind DesignGateEventKind, number int, mark record.EventMark) GateFact {
 		return GateFact{Kind: kind, Version: number, Mark: mark}
 	}
-	// read is a read of Dispatch's approval, as artifact.json and artifact-owed.json show one
-	// (built by hand: classify reads no GET body): the review it shows (kind, version, its mark),
-	// its latest version, digest_owed and, where that is false, its verdict at the latest version
-	// with the read's mark of it and the latest version's digest (current_sha256).
 	read := func(kind DesignGateEventKind, number int, mark record.EventMark, latest int, owes *bool, verdict *bool, verdictMark record.EventMark) GateFact {
 		fact := GateFact{Kind: kind, Version: number, Mark: mark, Read: true, Latest: latest, DigestOwed: owes, Verdict: verdict, VerdictMark: verdictMark}
 		if owes != nil && !*owes {
@@ -195,9 +153,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	basis := record.GateBasis{Issue: "ACME-1", ArtifactID: "artifact-1", Version: 4, Approval: m(5), Approver: "user:person",
 		Reason: "the root's checks serve r1", Session: "ses_architect_7", RegisteredAt: hashGateBase}
 	onBasis := record.OpenOnBasis(approved(row(3), 2, m(9)), basis)
-	// CB1 to CB2b: version 4 of the root's own document owes its digest, then its digest settles it.
-	// The entry verdict at 3 is the root's own, false: the person approved 2, and only the basis
-	// opened the step at 3.
 	basisOwed := onBasis
 	basisOwed.LatestVersion = 4
 	basisOwed = hashed(basisOwed, 3, false, "", m(9), true)
@@ -211,9 +166,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	basisFalse.Verdict = &record.GateVerdict{Version: 3, Current: false, Digest: notCurrentDigest, Mark: m(30)}
 	reviewedOnBasis := hashed(approved(row(3), 3, m(40)), 3, true, "", m(40), true)
 	reviewedOnBasis.RestsOn = []string{"ACME-1"}
-	// CB4 and CB4b: a step pending on ACME-1's request, registered at root version 3 while the
-	// root's digest of 3 was owed: the root's verdict at 2 is false (an edit of the requirements
-	// after the person's approval of version 1, m9), so it was told closed.
 	pending := record.PendOnBasis(hashed(approved(row(3), 1, m(9)), 2, false, "", m(20), false), basis, "ask-1")
 	pendingOpened := withApprovedDigest(hashed(approved(row(3), 1, m(9)), 3, true, currentDigest, m(30), true), currentApproved)
 	pendingFalse := pending
@@ -223,12 +175,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	pendingOld.Basis.RootVersion = 0
 	pendingOldOwed := hashed(pendingOld, 3, false, "", m(9), false)
 	pendingOldOwed.LatestVersion = 4
-	// CB7 and CB7b: a step open on ACME-1's approval, registered at version 4 of the root's own
-	// document, in version mode, takes a replayed artifact.version of 4 with digest_owed false,
-	// which enters hash mode and raises nothing. The entry verdict at 4 is the root's own: false
-	// where the person approved 2 (m9), or approved nothing, true where the person approved 4
-	// (m9) before the basis, a row built by hand since OpenOnBasis leaves a step a person's
-	// approval of its latest version holds open as it is.
 	basisAt4 := record.OpenOnBasis(approved(row(4), 2, m(9)), basis)
 	basisAt4None := record.OpenOnBasis(row(4), basis)
 	basisAt4Kept := record.OpenOnBasis(row(4), basis)
@@ -240,19 +186,14 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	changesAt6 := hashed(changes(row(6), 6, m(50)), 6, false, "", m(50), false)
 
 	for _, tc := range []struct {
-		id     string
-		before record.DesignGate
-		fact   GateFact
-		want   record.DesignGate
-		// open, owed and told are record.GateOpen, record.DigestOwed and record.ToldStanding of
-		// the row after.
+		id               string
+		before           record.DesignGate
+		fact             GateFact
+		want             record.DesignGate
 		open, owed, told bool
 		seed, settled    bool
 		changed          bool
-		// closedOpen, where set, is record.GateOpen of the row after once its basis ends
-		// (record.CloseBasis), as the workflow's endOpenBasis ends it on the ancestor's verdict
-		// that its approval no longer stands.
-		closedOpen *bool
+		closedOpen       *bool
 	}{
 		{id: "C1", before: approved(row(5), 5, m(10)), fact: version(6, owed, 11),
 			want: hashed(approved(row(6), 5, m(10)), 5, true, "", m(10), true), owed: true, told: true, changed: true},
@@ -275,9 +216,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 			want: hashed(approved(row(8), 7, m(10)), 8, true, currentDigest, at(20), true), open: true, told: true, changed: true},
 		{id: "C3b/equal", before: approved(row(8), 7, m(10)), fact: read(DesignGateApproved, 7, m(10), 8, notOwed, new(true), at(10)),
 			want: hashed(approved(row(8), 7, m(10)), 8, true, currentDigest, at(10), true), open: true, told: true, changed: true},
-		// C3b/unmarked: the row holds its approval with no mark (a read that gave none), so its entry
-		// verdict has none, which EventMark.After would place after a read's time; no review stands
-		// to be after, and the read's verdict is taken (D4: no mark where the row holds none).
 		{id: "C3b/unmarked", before: approved(row(8), 7, record.EventMark{}),
 			fact: read(DesignGateApproved, 7, record.EventMark{}, 8, notOwed, new(true), at(20)),
 			want: hashed(approved(row(8), 7, record.EventMark{}), 8, true, currentDigest, at(20), true), open: true, told: true, changed: true},
@@ -318,15 +256,10 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 		{id: "C15a", before: hashed(approved(row(6), 6, m(20)), 6, true, "", m(20), true),
 			fact: read(DesignGateApproved, 7, m(40), 8, owed, nil, record.EventMark{}),
 			want: hashed(approved(row(8), 7, m(40)), 6, true, "", m(40), true), owed: true, told: true, changed: true},
-		// C15b: a review marked by its sequence alone is after a read's verdict marked by its time
-		// alone (EventMark.After), so the verdict takes the review's mark.
 		{id: "C15b", before: hashed(row(8), 8, false, "", m(5), false),
 			fact: read(DesignGateApproved, 8, record.EventMark{Seq: 30}, 8, notOwed, new(true), at(40)),
 			want: hashed(approved(row(8), 8, record.EventMark{Seq: 30}), 8, true, currentDigest, record.EventMark{Seq: 30}, true),
 			open: true, told: true, changed: true},
-		// C15c: the verdict a row that held no review entered with has no mark, which every mark
-		// is after; a read's changes request while the digest is owed, which the workflow records
-		// as told, gives the verdict its mark.
 		{id: "C15c", before: hashed(row(6), 5, false, "", record.EventMark{}, false),
 			fact: read(DesignGateChangesRequested, 6, m(40), 6, owed, nil, record.EventMark{}),
 			want: hashed(row(6), 5, false, "", m(40), false), owed: true, changed: true},
@@ -409,7 +342,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	})
 }
 
-// describeGate is a row as JSON, which follows its pointers, for a failure to show.
 func describeGate(gate record.DesignGate) string {
 	encoded, err := json.Marshal(gate)
 	if err != nil {

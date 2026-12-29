@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -16,14 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// These tests run the service's pause and resume over a real PostgreSQL through a proxy that cuts
-// one transaction's commit (testdb.CommitFaults). An act whose commit landed keeps its success
-// work once — its line, its flag and the daemon's Effects — whether its reply came back, the store
-// said later that it committed, or the store could not say until it answered again; an act whose
-// commit never landed does none of it, and its retry does.
-
-// faultedRig is a pause service over a store opened through the fault proxy, beside direct, the
-// same database opened without it, which reads what committed.
 type faultedRig struct {
 	*rig
 	direct *store.Store
@@ -34,16 +28,15 @@ func newFaultedRig(t *testing.T) *faultedRig {
 	t.Helper()
 	direct := testpg.CloneStore(t, "legion_pause")
 	proxied, fault := testdb.CommitFaults(t, direct.Pool().Config().ConnString())
-	faulted, err := store.Open(context.Background(), proxied)
+	faulted, err := testpg.OpenStore(context.Background(), proxied)
 	if err != nil {
 		t.Fatalf("open the store through the fault proxy: %v", err)
 	}
 	t.Cleanup(faulted.Close)
 	seedClaims(t, direct)
-	return &faultedRig{rig: rigOn(t, faulted, &testClock{at: pausedAt}, capable()), direct: direct, fault: fault}
+	return &faultedRig{rig: rigOn(t, faulted, &testClock{at: pausedAt}), direct: direct, fault: fault}
 }
 
-// openPause is the open pause the store holds, read directly, 0 for none.
 func (r *faultedRig) openPause(t *testing.T) int64 {
 	t.Helper()
 	open, found, err := r.direct.OpenPause(context.Background(), "LEGION")
@@ -56,7 +49,6 @@ func (r *faultedRig) openPause(t *testing.T) int64 {
 	return open.ID
 }
 
-// wantCounts fails the test for each kind of success work not counted as want says.
 func wantCounts(t *testing.T, got, want map[string]int, when string) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(want)) {
@@ -73,8 +65,6 @@ func oneIf(b bool) int {
 	return 0
 }
 
-// pauseWork counts a pause's success work: its line, the daemon's Effects.Paused, and a flag
-// holding the pause the store holds open.
 func (r *faultedRig) pauseWork(t *testing.T) map[string]int {
 	t.Helper()
 	open := r.openPause(t)
@@ -92,12 +82,6 @@ func each(n int) map[string]int {
 
 const pauseMatch = "insert into project_pauses"
 
-// A pause whose commit's reply is lost keeps its success work: the store says the transaction
-// committed, so its line, its flag and its Effects come once, and its retry, which the store
-// refuses as already paused, does none of them again. A pause whose commit never landed does
-// none of them, and its retry does. A pause whose outcome the store cannot say sets no flag and
-// runs no Effects; its line follows the store's answer, and the next Refresh sets the flag and
-// runs the Effects, once.
 func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	ctx := context.Background()
 	replyLost := func(t *testing.T, r *faultedRig) store.Pause {
@@ -169,7 +153,7 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		}
 		wantCounts(t, r.pauseWork(t), each(1), "after two Refreshes")
 		if calls := r.effects.pausedCalls(); len(calls) == 1 &&
-			(!slices.Equal(tokens(calls[0].asked), []claim.Token{implementer, tester}) || calls[0].flag != r.openPause(t)) {
+			(!slices.Equal(tokens(calls[0].asked), []claim.Token{claim.ControllerToken("legion"), implementer, tester}) || calls[0].flag != r.openPause(t)) {
 			t.Errorf("the Refresh's Effects.Paused asked %v with the flag at %d, want the claims the pause's transaction asked and the flag set",
 				tokens(calls[0].asked), calls[0].flag)
 		}
@@ -181,18 +165,8 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	})
 }
 
-// refreshReadHold is how long the treatment below holds a Refresh between its read of the open
-// pause and its act on that reading: long enough for the pause's commit on the direct store and its
-// hook's record to land inside it.
 const refreshReadHold = 3 * time.Second
 
-// A pause's commit hook that lands while a Refresh is between its read of the open pause and its
-// act on that reading keeps the pause's Effects owed. The reading was taken before the pause
-// committed, so it says nothing of the pause, and the Refresh after it, whose read holds the pause,
-// runs Effects.Paused once. The treatment holds the Refresh's read at its commit's reply
-// (testdb.CommitFault.HoldReply), commits the pause on the direct store while it waits, as a
-// commit that landed late does, and makes the record the pause's commit hook makes
-// (owedEffects.pauseCommitted). The control makes the same commit and record before the Refresh.
 func TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -226,10 +200,10 @@ func TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed(t *testing.T
 					defer close(recorded)
 					r.svc.owed.pauseCommitted(pause, asked)
 				}()
-				if err := <-refreshed; err != nil {
+				if err := testwait.Receive(t, "the held Refresh to return", refreshed); err != nil {
 					t.Fatalf("the held Refresh: %v", err)
 				}
-				<-recorded
+				testwait.Receive(t, "the pause's commit hook record to end", recorded)
 			} else {
 				pause, asked := commit()
 				r.svc.owed.pauseCommitted(pause, asked)
@@ -250,8 +224,6 @@ func TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed(t *testing.T
 	}
 }
 
-// resumeWork counts a resume's success work: its line, a line for each of the two rows the pause
-// held (counted as one set), the daemon's Effects.Resumed, and a flag that holds no pause.
 func (r *faultedRig) resumeWork(t *testing.T) map[string]int {
 	t.Helper()
 	_, flagged := r.svc.Paused()
@@ -269,8 +241,6 @@ func eachResume(n int) map[string]int {
 
 const resumeMatch = "update project_pauses"
 
-// pausedFaultedRig is a faulted rig whose project the service paused with no fault armed, holding
-// the two rows seedHeld queues.
 func pausedFaultedRig(t *testing.T) (*faultedRig, store.Pause) {
 	t.Helper()
 	r := newFaultedRig(t)
@@ -283,11 +253,6 @@ func pausedFaultedRig(t *testing.T) (*faultedRig, store.Pause) {
 	return r, pause
 }
 
-// A resume whose commit's reply is lost keeps its success work: its lines, its cleared flag and
-// its Effects come once, and its retry, which the store refuses as not paused, does none of them
-// again. A resume whose commit never landed does none of them, and its retry does. A resume whose
-// outcome the store cannot say clears no flag and runs no Effects; its lines follow the store's
-// answer, and the next Refresh clears the flag and runs the Effects for the pause it held, once.
 func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	ctx := context.Background()
 	replyLost := func(t *testing.T, r *faultedRig) {
@@ -335,6 +300,12 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	})
 	t.Run("unknown", func(t *testing.T) {
 		r, pause := pausedFaultedRig(t)
+		owed := store.PauseStopClaim{Claim: implementer, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}
+		if err := store.Transact(ctx, r.direct.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return store.OwePauseLaunchTx(ctx, tx, pause, owed, pausedAt.Add(time.Minute))
+		}); err != nil {
+			t.Fatalf("record the launch the pause owes: %v", err)
+		}
 		fired := r.fault.Cut(resumeMatch, testdb.CutAfterCommitRefusing)
 		_, _, err := r.svc.Resume(ctx, controller)
 		testdb.Met(t, fired)
@@ -358,8 +329,16 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 			}
 		}
 		wantCounts(t, r.resumeWork(t), eachResume(1), "after two Refreshes")
-		if calls := r.effects.resumedCalls(); len(calls) == 1 && (calls[0].ended.ID != pause.ID || !calls[0].ended.Ended() || calls[0].flagged) {
-			t.Errorf("the Refresh's Effects.Resumed got %+v, want pause %d as it ended, with the flag cleared", calls[0], pause.ID)
+		calls := r.effects.resumedCalls()
+		if len(calls) != 1 || calls[0].ended.ID != pause.ID || !calls[0].ended.Ended() || calls[0].flagged {
+			t.Fatalf("the Refresh's Effects.Resumed got %+v, want one call with pause %d as it ended, with the flag cleared", calls, pause.ID)
+		}
+		var launches []claim.Token
+		for _, l := range calls[0].owed {
+			launches = append(launches, l.Claim)
+		}
+		if !slices.Equal(launches, []claim.Token{implementer}) {
+			t.Errorf("the Refresh's Effects.Resumed got owed launches %v, want the one the pause owes, %s", launches, implementer)
 		}
 		var notPaused *store.NotPausedError
 		if _, _, err := r.svc.Resume(ctx, controller); !errors.As(err, &notPaused) {

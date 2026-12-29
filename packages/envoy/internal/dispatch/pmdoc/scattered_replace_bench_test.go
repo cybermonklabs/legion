@@ -42,8 +42,6 @@ func BenchmarkUpdateReplacingEveryOtherBlock(b *testing.B) {
 	}
 }
 
-// scatteredProse holds the size near a MiB by changing each block's length, not by adding
-// blocks. Count the input markdown bytes of the replaced blocks, including their separators.
 func scatteredProse(runs int) (old, next string, bytesReplaced int) {
 	var before, after strings.Builder
 	words := strings.Repeat(" words", ((1<<20)/(2*runs)-32)/len(" words"))
@@ -68,7 +66,6 @@ func scatteredSeed(markdown string) (*crdt.Doc, *crdt.YXmlFragment, error) {
 	return doc, fragment, updateDocument(doc, fragment, tree)
 }
 
-// alternatingDocument is a document of blocks blocks, headings and paragraphs in turn.
 func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
 	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
 }
@@ -86,8 +83,6 @@ func scatteredReplacement(t testing.TB, markdown string) ValidDocument {
 	return want
 }
 
-// replaceScattered writes want over the document fragment holds, judged against want itself: it
-// holds no typed block, so the judgement reads nothing.
 func replaceScattered(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocument) error {
 	return doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocument(txn, fragment, want, want.Node()) })
 }

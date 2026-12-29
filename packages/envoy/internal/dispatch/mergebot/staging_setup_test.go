@@ -37,8 +37,6 @@ func (g *setupEvidenceReads) FailedTargets(ctx context.Context, repo string, run
 	return g.evidence.FailedTargets(ctx, repo, run)
 }
 
-// Use the real job/artifact adapter: a step name alone cannot establish that a
-// failed-target file was absent, or that a different failed job was explained.
 func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, setupFile bool) *setupEvidenceReads {
 	t.Helper()
 	file := stagingFile(t, "staging-failed-targets.json")
@@ -138,7 +136,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.setup", PEM: pem}, base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.setup", PEM: pem}, base, ownTransport(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,13 +192,6 @@ func TestStagingSetupDoesNotEraseTestFailureAuthority(t *testing.T) {
 				testFailure = ""
 			}
 			setupEvidence(t, r, "Set up Bazel", testFailure, kind == "setup_file")
-			if kind == "unexplained" || kind == "flaky" {
-				record, err := mergebotgithub.DecodeMainRecord(stagingFile(t, "main-record.json"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				r.b.Flaky = &fixtureFlakyRecord{record: record}
-			}
 			r.step(t)
 			st := r.first(t)
 			if kind == "named" {
@@ -214,8 +205,8 @@ func TestStagingSetupDoesNotEraseTestFailureAuthority(t *testing.T) {
 			if kind == "unexplained" && (st.Verdict != mergebot.StagingSplits || len(st.Pushes) != 1) {
 				t.Fatalf("a setup recovery or retry erased the unexplained test failure: %+v; %s", st, r.logs.String())
 			}
-			if kind == "flaky" && (len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushRetry) {
-				t.Fatalf("setup erased a test's ordinary confirmed-flake retry: %+v", st)
+			if kind == "flaky" && (len(st.Pushes) != 1 || st.Verdict != mergebot.StagingLeaves) {
+				t.Fatalf("a failed input key alone started a retry or erased blame: %+v", st)
 			}
 			if kind == "unrelated" && (len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushRunsAgain || st.Cancels["setup shard"] != 1) {
 				t.Fatalf("unfinished setup work was not counted beside the unrelated test: %+v", st)
@@ -234,31 +225,27 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		recover bool
 	}{
 		{"Set up job", true},
-		// A service container that did not start: GitHub's own step, which no workflow names.
 		{"Initialize containers", true},
 		{"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
-		{"Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e", true},
+		{"Read the Go version go.work names", true},
 		{"Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", true},
 		{"Read what this leg's part needs", true},
+		{"Read whether this leg runs a test that reads the build graph", true},
+		{"Write the build graph for this leg's tests that read it", true},
 		{"Read the service's settings back", true},
 		{"Check the service allows the tests' Dispatch processes", true},
 		{"Install the prepush strace recorder", true},
 		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
-		// The runner's closing steps, which no workflow names either.
 		{"Stop containers", true},
 		{"Complete job", true},
-		// The cleanup half of a setup step, under GitHub's "Post <step>" name.
 		{"Post Set up Bazel", true},
 		{"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
 		{"Post Run ./.github/actions/setup-bun", true},
-		// Uploads of evidence earlier steps wrote: GitHub's artifact service fails them.
 		{"Keep this leg's evidence", true},
 		{"Warn that this leg's evidence was not kept", true},
-		// A Post step is setup only where its step is, and ci-leg.sh's evidence step is the leg's own.
 		{"Post Judge this leg", false},
 		{"Keep the ordinary run's evidence", false},
-		// Steps of retired workflows and retired legs, which the bot's push run does not run.
 		{"Install pinned Quint for model replay", false},
 		{"Upload the go test events", false},
 		{"Restore the previous build", false},

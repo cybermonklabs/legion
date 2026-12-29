@@ -33,7 +33,7 @@ import "github.com/sjawhar/legion/daemon/internal/phase"
 // No request body changes, and no pane reads these fields.
 //
 // Older strict readers receive neither key: this entry's issue band (withoutCompletionMetadata)
-// removes both fields, following the caller's stated contract, else the existing pod placement.
+// removes both fields based on the caller's stated contract.
 // completionPhase is the one enumerated field, at issues.*.completionPhase of the state and at
 // completionPhase of the record (withIssueRecordRows). Its fourteen stored-daemon phase values
 // arrive with the key, so the entire key is removed below the entry. The optional boolean has no
@@ -56,15 +56,11 @@ func init() {
 	})
 }
 
-// completionPhases names the field's fourteen values at its arrival. It deliberately does not
-// read phase.All: a phase a later release adds must arrive at its own entry.
 var completionPhases = valuesFrom(completionPhaseContract,
 	phase.Admitted, phase.AwaitingPerson, phase.AwaitingChildren, phase.Planning,
 	phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Accepting,
 	phase.Retro, phase.Merging, phase.Verifying, phase.Done, phase.Held)
 
-// withoutCompletionMetadata removes both completion metadata fields, including an explicit false
-// descriptor. It changes only its value copy, never the state the source supplied.
 func withoutCompletionMetadata(issue Issue) (Issue, bool) {
 	moved := issue.CompletionPhase != "" || issue.CompletionRetroReport != nil
 	issue.CompletionPhase = ""

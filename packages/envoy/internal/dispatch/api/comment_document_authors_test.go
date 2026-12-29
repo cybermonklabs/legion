@@ -49,11 +49,9 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
 	issue := createInteractionIssue(t, handler, "DOCS", "Document comments", "The issue's own spec.")
 
-	// upload writes a document as actor, a session's actor map or a person's login, and returns
-	// its id; a second upload of the same name is a new version crediting its uploader.
 	upload := func(t *testing.T, target, name, content string, actor any) string {
 		t.Helper()
 		body := map[string]any{"name": name, "content": content, "precondition": uploadBaseNamed(t, handler, target, name)}
@@ -73,7 +71,6 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			} `json:"artifact"`
 		}](t, response).Artifact.ID
 	}
-	// comment posts body to target as actor and returns the comment's id.
 	comment := func(t *testing.T, target string, body map[string]any, actor any) string {
 		t.Helper()
 		var response *httptest.ResponseRecorder
@@ -93,8 +90,6 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	passage := func(artifactID, quote string) map[string]any {
 		return map[string]any{"artifact": artifactID, "quote": quote}
 	}
-	// reached runs the outbox over the comment's event and returns whether it notified and the
-	// sessions' own topics it reached, each as often as it was published there.
 	reached := func(t *testing.T, commentID string) (bool, []string) {
 		t.Helper()
 		deliveries := eventDeliveries(t, database, "comment.created", commentID)

@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// countedCIStamps reads a CI bucket's records through a cistore.Reader and answers their stamps,
-// as cmd/dispatch's ciRecordStamps does, counting each read.
 type countedCIStamps struct {
 	reader *cistore.Reader
 	calls  atomic.Int64
@@ -121,8 +119,6 @@ func requireCIStamp(t *testing.T, response *httptest.ResponseRecorder, revision,
 	}
 }
 
-// requireNoCIStamp requires the read named what to answer status and code with no stamp: a refusal
-// that hides the head (404) or a read that failed (500).
 func requireNoCIStamp(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	answer := decodeBody[map[string]json.RawMessage](t, response)
@@ -132,6 +128,17 @@ func requireNoCIStamp(t *testing.T, what string, response *httptest.ResponseReco
 	}
 	if response.Code != status || gotCode != code || answer["verified_rev"] != nil || answer["verified_stream"] != nil {
 		t.Fatalf("%s: status=%d body=%s, want %d %s with no stamp", what, response.Code, response.Body.String(), status, code)
+	}
+}
+
+func TestCIVerificationReadsTheStampOfASHA256Head(t *testing.T) {
+	t.Parallel()
+	rig := newCIVerificationRig(t, testServerOptions{})
+	head := ciVerificationHead()
+	head.SHA = strings.Repeat("c7", 32)
+	rig.put(t, head)
+	for _, version := range []string{"v1", "v2"} {
+		requireCIStamp(t, rig.read(t, version, rig.issue, head), "18446744073709551615", "9007199254740993")
 	}
 }
 

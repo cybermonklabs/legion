@@ -1,18 +1,19 @@
+import { Field, Input } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import { projectDocumentsQuery } from "../../api/queries";
+import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   surfaceBg,
@@ -20,40 +21,23 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { formatArtifactBytes, versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadStatus,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import { CreateDocument } from "../artifacts/CreateDocument";
+import { formatArtifactBytes } from "../artifacts/file-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { documentRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 
-function documentUpdatedAt(document: Artifact): string {
-  return document.versions?.at(-1)?.created_at ?? document.created_at;
-}
-
-/** One document of the project's list. Its groups, in this order: Name (the document's link, its
- *  copy-reference button and its approval chip), Kind (the kind and the latest version's size),
- *  Issue (the issue it belongs to, when it has one) and Updated. From `sm` they are the four
- *  columns of a grid whose first column shrinks, the name truncating with its whole text as its
- *  title; on a phone Name takes a line of its own and the other three share the line under it,
- *  each moving to the next line whole when that line is too narrow. A project's document is not
- *  removed (`removalIsOffered`), so the row offers no Delete. */
-function DocumentRow({ document }: { document: Artifact }): ReactNode {
-  // The latest version's stored size (its markdown's bytes), so a document near the size cap
-  // shows in the list without being opened.
-  const size = versionsNewestFirst(document.versions)[0]?.size;
+function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
+  const size = document.latest_version_size;
   return (
     <li
       aria-label={document.name}
-      // From `sm` a four-column grid; on a phone the name takes its own line and the kind, the
-      // issue and the time share the line under it; a two-column grid would stack the kind
-      // over a blank cell and put the time a line below both.
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
       <div className="min-w-0 basis-full">
@@ -87,7 +71,7 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
       </div>
       <span className={`text-xs ${textSecondaryOnCanvas}`}>
         {document.kind}
-        {size === undefined ? null : ` · ${formatArtifactBytes(size)}`}
+        {size === null ? null : ` · ${formatArtifactBytes(size)}`}
       </span>
       <span className="text-xs max-sm:empty:hidden">
         {document.issue_key === null ? null : (
@@ -99,18 +83,17 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
           </Link>
         )}
       </span>
-      <Timestamp at={documentUpdatedAt(document)} className={`text-xs ${textMutedOnCanvas}`} />
+      <Timestamp
+        at={document.latest_version_at ?? document.created_at}
+        className={`text-xs ${textMutedOnCanvas}`}
+      />
     </li>
   );
 }
 
 export function DocumentList({ project }: { project: string }): ReactNode {
-  // Documents upload the moment a file is picked or dropped; there is no staging step here.
   const upload = useArtifactUpload({ project }, { immediate: true });
-  const documents = useQuery({
-    queryKey: ["project", project, "artifacts"],
-    queryFn: () => api.listProjectArtifacts(project, { unlinked: true }),
-  });
+  const documents = useQuery(projectDocumentsQuery(project));
 
   if (documents.isPending) {
     return <LoadingSkeleton label="Loading project documents" />;
@@ -123,18 +106,12 @@ export function DocumentList({ project }: { project: string }): ReactNode {
     <section aria-label="Project documents" className="space-y-4">
       <CreateDocument documents={documents.data ?? []} owner={{ project }} />
       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
-        <label
-          className={`block text-sm font-medium ${textSecondaryOnSurface}`}
-          htmlFor="artifact-summary"
-        >
-          Summary (optional)
-          <input
-            className={`mt-1 block w-full rounded-lg px-3 py-2 font-normal outline-none ${inputClasses(true)}`}
-            id="artifact-summary"
+        <Field label="Summary (optional)">
+          <Input
             onChange={(event) => upload.setSummary(event.target.value)}
             value={upload.summary}
           />
-        </label>
+        </Field>
         <ArtifactDropZone upload={upload}>
           <button
             className={`w-full rounded-xl border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}

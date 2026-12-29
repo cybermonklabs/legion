@@ -9,11 +9,6 @@ import (
 	"testing"
 )
 
-// TestValidDocumentRenderWithLayoutIsTheValidatingRender holds the render a write's fork takes
-// (readFork's validated tree, ValidDocument.RenderWithLayout, which does not validate again) to
-// RenderWithLayout's, which validates first: the same markdown, block offsets and layout, byte for
-// byte, over every fixture, every corpus file, a generated document of 400 KB holding every kind
-// of block and, where DISPATCH_RENDER_CORPUS names a directory, every real document in it.
 func TestValidDocumentRenderWithLayoutIsTheValidatingRender(t *testing.T) {
 	t.Parallel()
 	docs := map[string]*Node{"generated": generatedDocument(t, 400<<10)}

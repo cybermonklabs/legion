@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeWatcher is a jetstream.KeyWatcher the test drives: it delivers what the test hands it
-// (deliver) and ends when the test ends it (end), as nats.go's ends when its subscription does.
-// Stop counts its calls, closes stopped at the first and answers stopErr; it does not end the
-// watcher, so a test tells the stop apart from the end it would bring about, and a watcher stopped
-// but not yet ended still has to be read. ctx is the context the watch handed it, the one its
-// subscription would live in.
 type fakeWatcher struct {
 	updates chan jetstream.KeyValueEntry
 	stopErr error
@@ -52,21 +46,15 @@ func (f *fakeWatcher) Stop() error {
 	return f.stopErr
 }
 
-// end ends the watcher with no nil, as nats.go closes the updates when the subscription ends.
 func (f *fakeWatcher) end() {
 	f.endOne.Do(func() { close(f.updates) })
 }
 
-// deliver hands the watcher's reader entry (nil is the scan's end marker), returning once the
-// reader has taken it. It offers the entry at testwait's pace rather than blocking on the send, so
-// a wait that gives up leaves no send behind for the watcher's end to panic on, and only the test
-// binary's deadline ends it.
 func (f *fakeWatcher) deliver(t *testing.T, entry jetstream.KeyValueEntry) {
 	t.Helper()
 	offer(t, "the watcher's reader to take an entry", f.updates, entry)
 }
 
-// step is the watch that hands out f, keeping the context it was created in.
 func (f *fakeWatcher) step() watchStep {
 	return func(ctx context.Context, _ jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 		f.mu.Lock()
@@ -76,7 +64,6 @@ func (f *fakeWatcher) step() watchStep {
 	}
 }
 
-// stopCount fails the test unless f was stopped want times, naming when.
 func (f *fakeWatcher) stopCount(t *testing.T, want int32, when string) {
 	t.Helper()
 	if got := f.stops.Load(); got != want {
@@ -84,8 +71,6 @@ func (f *fakeWatcher) stopCount(t *testing.T, want int32, when string) {
 	}
 }
 
-// released fails the test unless the context f's watch was created in is cancelled, which is what
-// releases the goroutine nats.go parks on it for the subscription's life.
 func (f *fakeWatcher) released(t *testing.T, when string) {
 	t.Helper()
 	f.mu.Lock()
@@ -96,7 +81,6 @@ func (f *fakeWatcher) released(t *testing.T, when string) {
 	}
 }
 
-// fakeEntry is a put of key that no bucket holds, a record only a fake watcher delivers.
 type fakeEntry struct{ key string }
 
 func (e fakeEntry) Bucket() string                  { return testBucketName }
@@ -107,8 +91,6 @@ func (e fakeEntry) Created() time.Time              { return time.Time{} }
 func (e fakeEntry) Delta() uint64                   { return 0 }
 func (e fakeEntry) Operation() jetstream.KeyValueOp { return jetstream.KeyValuePut }
 
-// statusKV answers a read of its bucket's stream with info, the stream as an earlier read found
-// it, so a watch on it reads a stream older than the bucket's.
 type statusKV struct {
 	jetstream.JetStream
 	info *jetstream.StreamInfo
@@ -122,7 +104,6 @@ func (k statusKV) Stream(ctx context.Context, name string) (jetstream.Stream, er
 	return staleStream{Stream: stream, info: k.info}, nil
 }
 
-// staleStream is a stream whose info is the earlier read's.
 type staleStream struct {
 	jetstream.Stream
 	info *jetstream.StreamInfo
@@ -130,9 +111,6 @@ type staleStream struct {
 
 func (s staleStream) CachedInfo() *jetstream.StreamInfo { return s.info }
 
-// scanningFirst starts a watcher feeding into whose first watch is f, and returns once its consume
-// has taken a record of the scan f never ends, so the watcher installed f and is reading it
-// mid-scan.
 func scanningFirst(t *testing.T, kv bus.KeyValue, f *fakeWatcher, into kvwatch.Cache, options ...kvwatch.Option) *kvwatch.Watcher {
 	t.Helper()
 	options = append([]kvwatch.Option{kvwatch.WithStreamProbeInterval(0)}, options...)
@@ -143,12 +121,6 @@ func scanningFirst(t *testing.T, kv bus.KeyValue, f *fakeWatcher, into kvwatch.C
 	return w
 }
 
-// The jetstream watcher has no timer that could send once its subscription has ended, so a watch
-// that replaces a watcher still scanning, as the reconnect hook does after NATS restarts mid-scan,
-// stops it at once and cancels the context its subscription lives in, which releases nats.go's
-// goroutine on it. Stopped is not ended: the watcher is still read, what it delivers is dropped,
-// and its end, when nats.go closes it, records nothing and logs nothing. End, which ends what
-// kvwatch still holds, does not stop it again.
 func TestAReplacedWatcherStillScanningIsStoppedAtOnceAndReadUntilItEnds(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -177,23 +149,15 @@ func TestAReplacedWatcherStillScanningIsStoppedAtOnceAndReadUntilItEnds(t *testi
 	scanning.stopCount(t, 1, "after End")
 }
 
-// A watch that is discarded rather than installed -- its stream is older than the running
-// watcher's, or it re-reads a generation since overtaken -- is stopped at once, its context
-// cancelled, and read until it ends, what it delivers dropped. End does not stop it again.
 func TestADiscardedWatcherIsStoppedAtOnceAndReadUntilItEnds(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// older, when set, runs ahead of the watcher's start: it recreates the bucket and returns
-		// the old bucket's status, which the discarded watch then reads. Unset, the discarded
-		// watch is a re-read of a generation a newer watch overtook.
+		name  string
 		older func(t *testing.T, conn *natsgo.Conn, kv bus.KeyValue) *jetstream.StreamInfo
 	}{
 		{
 			name: "a watch of an older stream",
 			older: func(t *testing.T, conn *natsgo.Conn, kv bus.KeyValue) *jetstream.StreamInfo {
-				// The handle's stream client is the product's: the read takes the test's context,
-				// which ends near the test binary's deadline, not the client's own bound.
 				stream, err := kv.Streams().Stream(testwait.Context(t), "KV_"+kv.Bucket())
 				if err != nil {
 					t.Fatalf("stream: %v", err)

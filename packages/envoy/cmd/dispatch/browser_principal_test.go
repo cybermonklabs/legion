@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-// requireMachineRefused fails t unless both versions' GitHub account status and a same-origin link
-// start refuse a request headers and b describe with 403 BROWSER_SIGN_IN_REQUIRED, and the start
-// sends it nowhere and sets no flow cookie: the request names no browser principal.
 func requireMachineRefused(t *testing.T, what string, handler http.Handler, b browser, headers map[string]string) {
 	t.Helper()
 	send := func(method, path string) *httptest.ResponseRecorder {
@@ -43,11 +40,6 @@ func requireMachineRefused(t *testing.T, what string, handler http.Handler, b br
 	}
 }
 
-// A machine credential beside a verified browser's own cookies names no principal, whoever owns
-// it: the API reads a request carrying a bearer as the bearer's, and the deployment's shared token
-// is no verified browser sign-in, so the account status refuses it, and the link start refuses
-// every request that carries an Authorization header. The same browser without the bearer stays a
-// principal.
 func TestBrowserPrincipalABearerBesideAVerifiedBrowsersCookiesNamesNoPrincipal(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)
@@ -59,9 +51,6 @@ func TestBrowserPrincipalABearerBesideAVerifiedBrowsersCookiesNamesNoPrincipal(t
 	requirePrincipal(t, "the verified browser without the bearer", handler, verified)
 }
 
-// A header identity names a person and no principal: the header is no verified sign-in, so the
-// account status refuses its person and the link start, on a server that runs no sign-in to send
-// them to, refuses them too.
 func TestBrowserPrincipalAHeaderIdentityNamesNoPrincipal(t *testing.T) {
 	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(githubLinkSettings(nil))))

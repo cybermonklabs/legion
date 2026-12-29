@@ -3,6 +3,7 @@ package kmssign
 import (
 	"context"
 	"sync/atomic"
+	"time"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
 	gax "github.com/googleapis/gax-go/v2"
@@ -11,37 +12,65 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// fakeKeyManagement fails every call but Close, whose calls it counts.
-type fakeKeyManagement struct{ closes *atomic.Int32 }
+type fakeKeyManagement struct {
+	closed chan<- struct{}
+	called func(context.Context)
+}
 
-func (fakeKeyManagement) AsymmetricSign(context.Context, *kmspb.AsymmetricSignRequest, ...gax.CallOption) (*kmspb.AsymmetricSignResponse, error) {
+func (f fakeKeyManagement) AsymmetricSign(ctx context.Context, _ *kmspb.AsymmetricSignRequest, _ ...gax.CallOption) (*kmspb.AsymmetricSignResponse, error) {
+	f.called(ctx)
 	return nil, status.Error(codes.Internal, "the fake Cloud KMS signs nothing")
 }
 
-func (fakeKeyManagement) GetPublicKey(context.Context, *kmspb.GetPublicKeyRequest, ...gax.CallOption) (*kmspb.PublicKey, error) {
+func (f fakeKeyManagement) GetPublicKey(ctx context.Context, _ *kmspb.GetPublicKeyRequest, _ ...gax.CallOption) (*kmspb.PublicKey, error) {
+	f.called(ctx)
 	return nil, status.Error(codes.Internal, "the fake Cloud KMS holds no public key")
 }
 
+func (f fakeKeyManagement) Encrypt(ctx context.Context, _ *kmspb.EncryptRequest, _ ...gax.CallOption) (*kmspb.EncryptResponse, error) {
+	f.called(ctx)
+	return nil, status.Error(codes.Internal, "the fake Cloud KMS seals nothing")
+}
+
+func (f fakeKeyManagement) Decrypt(ctx context.Context, _ *kmspb.DecryptRequest, _ ...gax.CallOption) (*kmspb.DecryptResponse, error) {
+	f.called(ctx)
+	return nil, status.Error(codes.Internal, "the fake Cloud KMS opens nothing")
+}
+
 func (f fakeKeyManagement) Close() error {
-	f.closes.Add(1)
+	f.closed <- struct{}{}
 	return nil
 }
 
-// FakeClientForTest makes every Cloud KMS client c makes a fake that signs nothing, and, with
-// stall, makes each make wait until release is called. closes is how many made clients were closed.
-func FakeClientForTest(c *Client, stall bool) (closes func() int, release func()) {
-	var closed atomic.Int32
+func FakeClientForTest(c *Client, stall bool) (closed <-chan struct{}, release func()) {
+	closes := make(chan struct{}, 8)
 	released := make(chan struct{})
 	c.newClient = func(context.Context, ...option.ClientOption) (keyManagement, error) {
 		if stall {
 			<-released
 		}
-		return fakeKeyManagement{closes: &closed}, nil
+		return fakeKeyManagement{closed: closes, called: func(context.Context) {}}, nil
 	}
 	var once atomic.Bool
-	return func() int { return int(closed.Load()) }, func() {
+	return closes, func() {
 		if once.CompareAndSwap(false, true) {
 			close(released)
 		}
 	}
+}
+
+func DeadlineForTest(c *Client) (takeLast func() time.Time) {
+	var deadline time.Time
+	c.client = fakeKeyManagement{called: func(ctx context.Context) { deadline, _ = ctx.Deadline() }}
+	return func() time.Time {
+		last := deadline
+		deadline = time.Time{}
+		return last
+	}
+}
+
+func MakingForTest(c *Client) <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.making
 }

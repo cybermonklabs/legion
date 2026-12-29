@@ -27,8 +27,6 @@ function doc(...paragraphs: (string | ProseMirrorNode[])[]): ProseMirrorNode {
   );
 }
 
-/** The range of the `nth` match, from zero, of `quote` in `node`'s text, found through
- *  ProseMirror's own positions so a test names the text it selects. */
 function rangeOf(node: ProseMirrorNode, quote: string, nth = 0): { from: number; to: number } {
   const found: number[] = [];
   node.descendants((child, pos) => {
@@ -55,7 +53,6 @@ test("a selection's occurrence counts the matches before it across the document"
 
 test("overlapping matches count, as the server's search steps one unit at a time", () => {
   const document = doc("aaaa");
-  // "aa" at offsets 0, 1 and 2: the selection of the last two letters is the third match.
   expect(quoteAnchor(document, 3, 5)).toEqual({ occurrence: 2, quote: "aa" });
 });
 
@@ -63,12 +60,10 @@ test("text that does not run on reads as one space, never at the quote's ends", 
   const document = doc("one two", "", "three");
   const two = rangeOf(document, "two");
   const three = rangeOf(document, "three");
-  // An empty paragraph between still makes a single space.
   expect(quoteAnchor(document, two.from, three.from + 3)).toEqual({
     occurrence: 0,
     quote: "two thr",
   });
-  // A selection from the end of one paragraph into the next starts at the next one's text.
   expect(quoteAnchor(document, two.to, three.to)).toEqual({ occurrence: 0, quote: "three" });
   expect(quoteAnchor(document, two.from, three.from)).toEqual({ occurrence: 0, quote: "two" });
 });
@@ -90,7 +85,6 @@ test("a heading marker at the quote's start is left out, so it is not read as a 
   const document = doc("Plan", "## Plan");
   const marked = rangeOf(document, "## Plan");
   expect(quoteAnchor(document, marked.from, marked.to)).toEqual({ occurrence: 1, quote: "Plan" });
-  // A quote that is nothing but a marker is matched as text.
   const bare = doc("## ");
   expect(quoteAnchor(bare, 1, 4)).toEqual({ occurrence: 0, quote: "## " });
 });

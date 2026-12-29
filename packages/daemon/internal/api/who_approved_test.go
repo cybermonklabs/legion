@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// loggedFields is each key=value of one line of slog's text handler, a quoted value unquoted.
 func loggedFields(line string) map[string]string {
 	fields := map[string]string{}
 	for line = strings.TrimLeft(line, " "); line != ""; line = strings.TrimLeft(line, " ") {
@@ -36,8 +35,6 @@ func loggedFields(line string) map[string]string {
 	return fields
 }
 
-// notAPersonsLines is the fields of each line of logged, the text of slog's text handler, that
-// names an approval Dispatch does not record as a person's (intake.NotAPersonsApprovalLine).
 func notAPersonsLines(logged string) []map[string]string {
 	var lines []map[string]string
 	for _, line := range strings.Split(logged, "\n") {
@@ -48,9 +45,6 @@ func notAPersonsLines(logged string) []map[string]string {
 	return lines
 }
 
-// assertNotAPersonsLines reports a failure of the test unless logged holds exactly one
-// NotAPersonsApprovalLine for each of want, a line holding each field of it with its value, and no
-// other such line. It lets the test go on, so the row's other outcomes are reported beside it.
 func assertNotAPersonsLines(t *testing.T, logged string, want []map[string]string) {
 	t.Helper()
 	got := notAPersonsLines(logged)
@@ -77,21 +71,9 @@ func assertNotAPersonsLines(t *testing.T, logged string, want []map[string]strin
 	}
 }
 
-// register_gate takes the root's approval from its one read of the root's document
-// (documentOfIssue's, which intake.ReadApproval and registrationBasis both take) by the one rule of
-// who approved: a session's approval, or a person's plan review, reads as no approval, so the
-// registration records no approval and no reviewer and the step stays closed, and the daemon logs
-// the approval it passed over, with the actor and the kind that read showed, once, with read
-// approval, before any refusal: a call that names a version above Dispatch's latest is refused
-// VERSION_NOT_IN_DISPATCH with that one line. A registration on a basis that a person's standing
-// approval of the ancestor satisfies goes on to read the root's reviews, whose newest review is the
-// same session's approval: that read logs it too, with read reviews, since the two reads share no
-// review id, so two lines name it, one for each read. A person's approval of the root's document
-// opens the step and logs no such line.
 func TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead(t *testing.T) {
+	t.Parallel()
 	outsider := dispatch.Actor{Kind: "session", ID: "ses-outsider"}
-	// approvedBy is the root's document at its latest version 4 approved by by, of kind, as both
-	// the approval read and the newest review of the reviews read show it.
 	approvedBy := func(by dispatch.Actor, kind string) func(*statusRecorder) {
 		return func(world *statusRecorder) {
 			world.approvals[rSpec] = dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), By: by, Seq: 9, At: basisApprovedAt,
@@ -99,8 +81,6 @@ func TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead(t *testing.T) {
 			world.reviews[rSpec] = []dispatch.Review{{Version: 4, State: "approved", Actor: by, At: basisApprovedAt, Kind: new(kind), CarryKnown: true}}
 		}
 	}
-	// lineOf is the line that names the root's version 4 approved by by, of kind, as the read
-	// named read showed it.
 	lineOf := func(read string, by dispatch.Actor, kind string) map[string]string {
 		return map[string]string{"issue": basisR, "artifact": rSpec, "version": "4", "actor": by.Name(), "review_kind": kind, "read": read}
 	}
@@ -134,7 +114,12 @@ func TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead(t *testing.T) {
 			lines: []map[string]string{lineOf("approval", outsider, "person")}},
 		{name: "a session's approval, the call naming a basis a person's approval of the ancestor satisfies", change: approvedBy(outsider, "person"),
 			body: basisBody, then: opensOnTheBasis, lines: []map[string]string{lineOf("approval", outsider, "person"), lineOf("reviews", outsider, "person")}},
-		// The control: the read's approval is a person's.
+		{name: "a person's plan review of an older version behind an open request, the call naming no basis", change: func(world *statusRecorder) {
+			world.approvals[rSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 9, At: basisApprovedAt,
+				AskID: "ask-r4", WaitingOn: "human"}
+			world.reviews[rSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: basisAlice, At: basisApprovedAt, Kind: new("plan_review"), CarryKnown: true}}
+		}, body: noBasis, then: staysClosed, lines: []map[string]string{{"issue": basisR, "artifact": rSpec, "version": "3", "actor": basisAlice.Name(),
+			"review_kind": "plan_review", "read": "reviews"}}},
 		{name: "a person's approval of the root's document", change: approvedBy(basisAlice, "person"), body: noBasis, then: opensOnThePerson},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

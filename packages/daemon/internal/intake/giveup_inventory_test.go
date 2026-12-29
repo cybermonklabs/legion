@@ -6,16 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// inventoryEnvelope is one message of the inventory: the consumer that hears its subject, the
-// subject, the envelope, and the fact type it decodes to, "" for a message that does not decode.
 type inventoryEnvelope struct {
 	consumer string
 	subject  string
@@ -23,9 +25,6 @@ type inventoryEnvelope struct {
 	fact     string
 }
 
-// dispatchEventEnvelope is the Envoy envelope of Dispatch's event id, of type eventType on
-// CAPTURE-3, with payload as the event's own, under the event id dispatch-<id>, once feed stores
-// the event.
 func dispatchEventEnvelope(t *testing.T, feed *dispatchFeed, id int, eventType string, payload map[string]any) []byte {
 	t.Helper()
 	event, err := json.Marshal(map[string]any{"id": id, "issue_key": "CAPTURE-3", "project": "CAPTURE", "seq": id, "type": eventType,
@@ -36,46 +35,15 @@ func dispatchEventEnvelope(t *testing.T, feed *dispatchFeed, id int, eventType s
 	return feed.published(t, string(event))
 }
 
-// githubEventEnvelope is the Envoy envelope of a GitHub event of sjawhar/legion as the listener
-// normalizes it, with fields as its payload.
-func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte {
-	t.Helper()
-	fields["repo"] = "sjawhar/legion"
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("marshal the GitHub payload: %v", err)
-	}
-	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
-}
-
-// Each of the 22 distinct fact types in this inventory, from this project's issue events, GitHub
-// events and listener wakes, and one undecodable message, is terminated at the bound once its
-// given-up record has committed. Each fact fails in the handler; a review and a checks settlement
-// name a recorded pull request, since one of any other is acknowledged with no transaction.
-// The count checks this table, not decode.go; new fact types need an entry and an updated count.
-// Project and watched foreign-issue rank events have separate read-back tests (rank_readback_test.go)
-// and are not part of this inventory.
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	recordPullRequest(t, pool, "LEGION-208", 42)
-	dispatch, github, wake := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), WakeConsumerName("CAPTURE")
+	dispatch, wake, kept := dispatchConsumerName("CAPTURE"), WakeConsumerName("CAPTURE"), keptConsumerName("CAPTURE")
 	const issue = "notifications.dispatch.issue.CAPTURE-3."
-	const repo = "notifications.github.sjawhar.legion."
-	pr := func(action string, extra map[string]any) map[string]any {
-		fields := map[string]any{"kind": "pr", "action": action, "number": "42", "head_ref": "legion/LEGION-208", "head_repo": "sjawhar/legion",
-			"head_sha": "head-2", "base_ref": "main"}
-		for key, value := range extra {
-			fields[key] = value
-		}
-		return fields
-	}
-	wakeReport, err := json.Marshal(map[string]any{"kind": ListenerWakeReady, "at": time.Now().UnixMilli()})
+	wakeReport, err := json.Marshal(map[string]any{"kind": ListenerWakeAgent, "session": "session-inventory", "at": time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The fake Dispatch the Dispatch facts are read back from (ConsumerSpec.ReadDispatchEvent): each
-	// Dispatch row's event is stored there before the row delivers it.
 	feed := newDispatchFeed()
 	envelopes := []inventoryEnvelope{
 		{dispatch, issue + "issue.updated", dispatchEventEnvelope(t, feed, 1, "issue.updated", map[string]any{
@@ -100,66 +68,66 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""}), "intake.DispatchCheckState"},
 		{dispatch, issue + "result.recorded", dispatchEventEnvelope(t, feed, 9, "result.recorded", map[string]any{"result_id": "result-1",
 			"issue": "CAPTURE-3", "check_issue": "CAPTURE-3", "check_block_id": "c-close", "verdict": "fail"}), "intake.DispatchResultChanged"},
-		{github, repo + "pr.42", githubEventEnvelope(t, "opened", pr("opened", nil)), "intake.PullRequestOpened"},
-		{github, repo + "pr.42", githubEventEnvelope(t, "synchronize", pr("synchronize", map[string]any{"before": "head-1"})), "intake.PullRequestSynchronized"},
-		{github, repo + "pr.42", githubEventEnvelope(t, "merged", pr("closed", map[string]any{"merged": "true", "merge_commit_sha": "merge-1"})), "intake.PullRequestMerged"},
-		{github, repo + "pr.42", githubEventEnvelope(t, "closed", pr("closed", map[string]any{"merged": "false"})), "intake.PullRequestClosed"},
-		{github, repo + "pr.42", githubEventEnvelope(t, "dequeued", pr("dequeued", nil)), "intake.PullRequestDequeued"},
-		{github, repo + "pr.42", githubEventEnvelope(t, "review_requested", pr("review_requested", nil)), "intake.PullRequestReviewRequests"},
-		{github, repo + "pr.42", githubEventEnvelope(t, "converted_to_draft", pr("converted_to_draft", nil)), "intake.PullRequestDraft"},
-		{github, repo + "pr.42.review", githubEventEnvelope(t, "review", map[string]any{"kind": "review", "action": "submitted", "number": "42",
-			"state": "approved", "author": "maintainer", "commit_id": "head-2", "head_sha": "head-2", "review_id": "7001",
-			"submitted_at": "2026-11-20T00:00:00Z"}), "intake.PullRequestReview"},
-		{github, repo + "push.branch.main", githubEventEnvelope(t, "base-push", map[string]any{"kind": "push", "ref": "refs/heads/main",
-			"before": "base-1", "after": "base-2"}), "intake.BasePush"},
-		{github, repo + "push.branch.legion_LEGION-208", githubEventEnvelope(t, "push", map[string]any{"kind": "push",
-			"ref": "refs/heads/legion/LEGION-208", "before": "head-2", "after": "head-3", "pusher": "someone"}), "intake.Push"},
-		{github, repo + "pr.42.checks", githubEventEnvelope(t, "checks", map[string]any{"kind": "checks", "number": 42, "sha": "head-2",
-			"check_runs": []map[string]any{{"name": "ci", "id": 1}}, "generation": 1, "snapshot": "snapshot-1",
-			"failed": map[string]any{"count": 0, "checks": []string{}}, "cancelled": map[string]any{"count": 0, "checks": []string{}}}),
-			"intake.PullRequestChecks"},
 		{wake, legionWakeSubject, envelopeJSON(t, "envoy-inventory-wake", "envoy", string(wakeReport)), "intake.ListenerWake"},
 		{dispatch, issue + "issue.updated", []byte(`{`), ""},
 	}
+	type inventoryRow struct {
+		inventoryEnvelope
+		name    string
+		headers nats.Header
+	}
+	rows := make([]inventoryRow, 0, len(envelopes)+3)
+	for _, envelope := range envelopes {
+		rows = append(rows, inventoryRow{inventoryEnvelope: envelope, name: "a message that does not decode"})
+	}
+	notice := expiredKeptNotice()
+	stored := keptNoticeOn(t, notice, "CAPTURE")
+	withID := nats.Header{jetstream.MsgIDHeader: []string{notice.id}}
+	rows = append(rows,
+		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.body), "intake.KeptNotice"}, "", withID},
+		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.body), ""}, "a stored notice with no id", nil},
+		inventoryRow{inventoryEnvelope{kept, stored, []byte(`null`), ""}, "a stored notice whose body is no report", withID},
+	)
 
 	logs := &lockedBuffer{}
-	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
+	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", NakDelay: time.Second,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: feed.read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up inventory")})
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	// The bound at its least: the first failed delivery reaches the count, and no hour is waited.
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, 0
-	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: countedFixturePool(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
-		remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
+	run := consumerRun{spec: spec, pool: testpg.ForProject(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
+		remade: &remadeFailures{}}
 	failing := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		return Result{}, errors.New("the handler fails")
 	})
 
+	giveUps := giveUpsOf(t, pool, spec, failing)
 	types := map[string]bool{}
-	for i, envelope := range envelopes {
-		name := envelope.fact
+	for i, row := range rows {
+		name := row.fact
 		if name == "" {
-			name = "a message that does not decode"
+			name = row.name
 		}
 		t.Run(name, func(t *testing.T) {
-			decoded, decodeErr := decodeMessage(envelope.subject, spec.Project, spec.Repositories, nil, envelope.data, nil)
-			switch {
-			case envelope.fact == "" && decodeErr == nil:
-				t.Fatalf("decoded %#v, want a message that does not decode", decoded.Fact)
-			case envelope.fact != "" && (decodeErr != nil || fmt.Sprintf("%T", decoded.Fact) != envelope.fact):
-				t.Fatalf("decoded %T (%v), want %s", decoded.Fact, decodeErr, envelope.fact)
-			}
-			if envelope.fact != "" {
-				types[envelope.fact] = true
-			}
 			seq := uint64(1000 + i)
-			delivery := newDelivery(t, envelope.consumer, envelope.subject, envelope.data, seq, time.Now().Add(-time.Minute))
+			delivery := newDelivery(t, row.consumer, row.subject, row.data, seq, time.Now().Add(-time.Minute))
+			delivery.headers = row.headers
+			decoded, decodeErr := decodeDelivery(delivery.Subject(), delivery.Headers(), delivery.Data(), spec.Project, nil)
+			switch {
+			case row.fact == "" && decodeErr == nil:
+				t.Fatalf("decoded %#v, want a message that does not decode", decoded.Fact)
+			case row.fact != "" && (decodeErr != nil || fmt.Sprintf("%T", decoded.Fact) != row.fact):
+				t.Fatalf("decoded %T (%v), want %s", decoded.Fact, decodeErr, row.fact)
+			}
+			if row.fact != "" {
+				types[row.fact] = true
+			}
 			var committed bool
 			var readErr error
 			delivery.onTerm = func() {
-				committed, readErr = committedGiveUp(context.Background(), pool, envelope.consumer, seq)
+				committed, readErr = committedGiveUp(context.Background(), pool, row.consumer, seq)
 			}
 			consumeDelivery(context.Background(), delivery, run, failing)
 			acks, terms, naks := delivery.asked()
@@ -169,9 +137,17 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			if readErr != nil || !committed {
 				t.Fatalf("at the termination a committed give-up record was there: %t (%v), want one before the message is terminated", committed, readErr)
 			}
+			given, found := intakeRecordOf(t, pool, row.consumer, seq)
+			if !found {
+				t.Fatal("the give-up record is gone once the message is terminated")
+			}
+			replayed, replayErr := giveUps.decode(given)
+			if !reflect.DeepEqual(replayed, decoded) || fmt.Sprint(replayErr) != fmt.Sprint(decodeErr) {
+				t.Fatalf("a replay of the record decodes to %#v (%v), want what the live message decoded to, %#v (%v)", replayed, replayErr, decoded, decodeErr)
+			}
 		})
 	}
-	if len(types) != 22 {
-		t.Fatalf("the inventory holds %d fact types, want 22", len(types))
+	if len(types) != 12 {
+		t.Fatalf("the inventory holds %d fact types, want 12", len(types))
 	}
 }

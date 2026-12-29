@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A send or publish the stream refused because it holds its byte limit (bus.ErrStreamFull) was
-// answered: the server said the stream is full. So it is not a bus that did not answer, and the
-// answer must not say it was. The body opens with streamFullPrefix, not with busUnansweredPrefix,
-// which sends an operator looking for an outage, and the request record's outcome is stream_full,
-// not bus_unavailable, the bucket an operator reads as "the bus went quiet". The refusal is still
-// worth retrying once age or an operator has made room, so it keeps the 503 and the Retry-After
-// that ask for that retry, and its body names the full stream.
-//
-// What it does not prove: that the server's refusal arrives as bus.ErrStreamFull. That is
-// internal/bus's own ground (streamFull), and here the error is built as streamFull builds it.
 func TestAFullStreamIsAnsweredAsFullNotAsABusThatDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	subject := contracts.RoleTopicPrefix + "reviewer"

@@ -1,8 +1,3 @@
-// Package testnkeys makes the nkey seeds, seed files and service tokens the daemon's tests hand
-// the code under test. A test binary that starts itself again as a command (cmd/legion's TestMain
-// starts it as `legion`) pays every package init linked into it at each start, so this package
-// links no testcontainers (cmd/legion's TestThisTestBinaryLinksNoTestcontainers).
-// Nothing added here may import a package that reaches testcontainers-go.
 package testnkeys
 
 import (
@@ -17,8 +12,6 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// User is a fresh nkey user's seed and public key, the public key being what
-// testnats.StartNkeyAuthorized takes.
 func User(t testing.TB) (seed, public string) {
 	t.Helper()
 	user, err := nkeys.CreateUser()
@@ -35,7 +28,6 @@ func User(t testing.TB) (seed, public string) {
 	return string(raw), public
 }
 
-// Account is a fresh nkey account's seed: a valid nkey seed, but not a user's.
 func Account(t testing.TB) string {
 	t.Helper()
 	account, err := nkeys.CreateAccount()
@@ -49,8 +41,6 @@ func Account(t testing.TB) string {
 	return string(raw)
 }
 
-// SeedFile writes contents to a 0600 file of its own under t's temporary directory and returns its
-// path.
 func SeedFile(t testing.TB, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "nats.seed")
@@ -60,19 +50,12 @@ func SeedFile(t testing.TB, contents string) string {
 	return path
 }
 
-// UserSeed is a fresh nkey user's seed (User without the public key).
 func UserSeed(t testing.TB) string {
 	t.Helper()
 	seed, _ := User(t)
 	return seed
 }
 
-// ServiceToken is an unsigned token shaped as a projected Kubernetes ServiceAccount token naming
-// account, issued now and lapsing at expiry: a JWT whose header is {"alg":"none"}, whose claims are
-// sub (account), iat and exp, and whose signature is the word unsigned. Nothing verifies it: the
-// daemon reads its account and expiry unverified (natscred.Identity), as every client of the NATS
-// auth service reads its own token, and a test's own verifier, in the broker's place behind the
-// real auth service (packages/envoy/testnatscallout), reads it the same way.
 func ServiceToken(account string, expiry time.Time) string {
 	encode := func(value any) string {
 		raw, _ := json.Marshal(value)

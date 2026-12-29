@@ -10,9 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// armTakeover sets deps's holdRead hook to make another process the publisher hold's holder
-// (writePublisherHold) the next time a holder transaction's first read runs while the returned
-// flag is set, and clears the flag when it does: a test sets the flag just before the pass whose
-// record it means to roll back, and a flag still set after that pass means no record ran.
 func armTakeover(t *testing.T, database *store.Store, deps *Deps) *atomic.Bool {
 	t.Helper()
 	armed := new(atomic.Bool)
@@ -40,13 +35,7 @@ func armTakeover(t *testing.T, database *store.Store, deps *Deps) *atomic.Bool {
 	return armed
 }
 
-// A takeover of the publisher hold that meets a holder transaction's final lock waits for that
-// transaction to commit, so the new holder reads every write the old holder's record made - a note
-// it adds to a window among them - before it can post that window. With the final lock taken away,
-// the takeover goes through while the record is still open, and the old holder commits after the
-// new one holds the hold.
-//
-// Not parallel: this row can observe a second process's lock wait in the database.
+//nolint:paralleltest // this row can observe a second process's lock wait in the database.
 func TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord(t *testing.T) {
 	ctx := testwait.Context(t)
 	rig := newRoleRig(t)
@@ -103,16 +92,6 @@ func TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord(t *testing.T) {
 	}
 }
 
-// A takeover of the publisher hold that lands after a holder transaction's first, unlocked read
-// and before its final lock makes the transaction roll back: under READ COMMITTED the final lock
-// sees the new holder, so the old holder commits nothing it wrote. It is checked for both holder
-// transactions, each at the write that would append the event's role.undelivered record:
-//   - a notice's record (recordKeptExpiry) of the event's third expiry writes no expiry, moves no
-//     cursor and appends no record;
-//   - a record of a copy that cannot be kept again (recordCannotKeep) leaves its row unsettled and
-//     appends no record.
-//
-// With the final lock answering true whatever the row names, both commit.
 func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 	t.Run("a notice's record", func(t *testing.T) {
 		ctx := context.Background()
@@ -120,7 +99,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		const role = "expiry-takeover-notice"
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-		deps := rig.deps()
+		deps := rig.withIssueMessages(t, rig.deps())
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
 		outbox.scan(ctx, unfenced{})
@@ -142,8 +121,8 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		if after := expiryCursor(t, rig.database); after != before {
 			t.Fatalf("the expiry cursor moved from %d to %d after the takeover, want it where it was", before, after)
 		}
-		if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
-			t.Fatalf("event %d has %d role.undelivered records after the takeover, want none", event.ID, records)
+		if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+			t.Fatalf("event %d has %d undelivered comments after the takeover, want none", event.ID, comments)
 		}
 	})
 
@@ -153,7 +132,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		const role = "expiry-takeover-cannot-keep"
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-		deps := rig.deps()
+		deps := rig.withIssueMessages(t, rig.publisherOn(failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrRefused}))
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
 		owedExpiry(t, rig.database, event.ID, role, 1, 999991, nil)
@@ -167,28 +146,23 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].settled {
 			t.Fatalf("event %d's expiries are %+v after the takeover, want its one row unsettled", event.ID, rows)
 		}
-		if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
-			t.Fatalf("event %d has %d role.undelivered records after the takeover, want none", event.ID, records)
+		if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+			t.Fatalf("event %d has %d undelivered comments after the takeover, want none", event.ID, comments)
 		}
 	})
 }
 
-// An expiry record that waits on the event owner's lock - here an open transaction that holds the
-// issue's row, as any write on the issue does - for longer than the publisher hold survives with
-// no renewal does not lose the hold: the record holds the hold's row only across its commit, so
-// the hold's renewals go on while the record waits.
-//
-// Not parallel: this row observes the record and renewal backends' locks.
+//nolint:paralleltest // this row observes the record and renewal backends' locks.
 func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) {
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(fake))
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(fake))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	database, move := databaseMoment(t, rig.database, fake)
 	record := &backendPID{matches: func(sql string) bool {
@@ -200,7 +174,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	const role = "expiry-record-waits"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	deps := rig.deps()
+	deps := rig.withIssueMessages(t, rig.deps())
 	var finalLock atomic.Bool
 	deps.holdLocked = func() { finalLock.Store(true) }
 	outbox := New(deps)
@@ -217,8 +191,6 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	}
 	finalLock.Store(false)
 
-	// Another write holds the issue's row while the record that appends the event's
-	// role.undelivered record waits on it, for longer than the hold's loss window.
 	blocker, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -266,8 +238,8 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 		})
 	}
 	requireHoldLive(t, hold, "while the expiry record waited on the owner lock")
-	if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
-		t.Fatalf("event %d has %d role.undelivered records while T-1's row was held, want the record still waiting", event.ID, records)
+	if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+		t.Fatalf("event %d has %d undelivered comments while T-1's row was held, want the record still waiting", event.ID, comments)
 	}
 	if err := blocker.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -281,7 +253,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 		t.Fatalf("after the record: hold row live=%t (%v), final lock=%t; want both", live, err, finalLock.Load())
 	}
 	outbox.passKeptExpiries(ctx, hold)
-	if records := undeliveredCount(t, rig.database, event.ID); records != 1 {
-		t.Fatalf("event %d has %d role.undelivered records once the owner lock was free, want one", event.ID, records)
+	if comments := undeliveredCount(t, rig.database, event.ID); comments != 1 {
+		t.Fatalf("event %d has %d undelivered comments once the owner lock was free, want one", event.ID, comments)
 	}
 }

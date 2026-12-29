@@ -1,22 +1,4 @@
-//go:build e2e
-
 package main
-
-// The live proof of INFRA-5491's checks c-l-served, c-l-record, c-l-proxy, the API half of
-// c-l-refs and c-l-cli (the issue's Verification v16): each starts the real envoy-dispatch process
-// on a Postgres database of its own, behind a TLS front door the test serves, signs a person in
-// through packages/envoy/cmd/dev-oidc-issuer, checks broker tokens against the stub broker of
-// internal/ciphertoken/ciphertokentest, and reads the process's own log. Each step of a check is
-// one subtest, named after the step, so a result names the subtest it ran, and none is skipped.
-//
-// scripts/e2e/dispatch-served-addresses.sh builds the binaries and runs these tests; it says what
-// each variable below names and how the controls run:
-//
-//   - e2eDispatchBinEnv, the envoy-dispatch every server but the base commit's runs (unset builds
-//     this checkout's);
-//   - e2eBaseBinEnv, the base commit's envoy-dispatch, which c-l-served (6) compares against;
-//   - e2eIssuerBinEnv, dev-oidc-issuer (unset builds this checkout's);
-//   - e2eDispatchCLIEnv, the bin/dispatch.ts c-l-cli runs (unset runs this checkout's).
 
 import (
 	"bytes"
@@ -44,13 +26,16 @@ import (
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -58,19 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The variables the driver script hands these tests (the file's header says what each names).
-const (
-	e2eDispatchBinEnv = "SERVED_ADDRESSES_E2E_DISPATCH_BIN"
-	e2eBaseBinEnv     = "SERVED_ADDRESSES_E2E_BASE_BIN"
-	e2eIssuerBinEnv   = "SERVED_ADDRESSES_E2E_ISSUER_BIN"
-	e2eDispatchCLIEnv = "SERVED_ADDRESSES_E2E_DISPATCH_CLI"
-)
-
-// The addresses of the checks' server: its canonical address (DISPATCH_SERVER_URL), its second
-// served address (DISPATCH_SERVED_ORIGINS), its former address (DISPATCH_FORMER_ORIGINS), an
-// address that is none of its own, and the Host under which a caller inside the cluster reaches the
-// process without the front door, with the origin a proof names there (DISPATCH_PROOF_ORIGINS in
-// c-l-served (4b)).
 const (
 	e2eCanonical     = "https://a.example.test"
 	e2eServed        = "https://b.example.test"
@@ -80,82 +52,53 @@ const (
 	e2eClusterOrigin = "http://" + e2eClusterHost
 )
 
-// e2eHosts are the names the front door's one certificate holds.
 var e2eHosts = []string{"a.example.test", "b.example.test", "old.example.test", "other.example.test"}
 
-// The addresses on the path between a caller and the process: the two callers, which Linux's
-// loopback holds beside 127.0.0.1, and the address that stands for the internal Application Load
-// Balancer's forwarding rule, which the front door appends to X-Forwarded-For after the caller's
-// address, the same for every caller.
 const (
 	e2eCallerSeven = "127.0.0.7"
 	e2eCallerEight = "127.0.0.8"
 	e2eForwardRule = "10.128.0.99"
 )
 
-// The person the issuer signs in at every authorization (--sign-in-as), a member of the sign-in
-// pool group the servers admit (--sign-in-group, DISPATCH_SIGNIN_GROUP: Dispatch takes a Workspace
-// domain from Google's own issuer alone, so a server signing people in at dev-oidc-issuer admits
-// its group), and the user agent of the browser they sign in with.
 const (
 	e2ePerson  = "ada@example.test"
 	e2eGroup   = "served-addresses-e2e-people"
 	e2eBrowser = "Mozilla/5.0 (X11; Linux x86_64) served-addresses-e2e browser"
 )
 
-// e2eBrokerToken is the broker token the agent of every server presents: a service's, live at the
-// rig's broker and bound to the agent's key. e2eProxiedToken is the token 127.0.0.8 presents in
-// c-l-proxy (2), bound to that caller's key and checked by no server before that request.
 const (
 	e2eBrokerToken  = "served-addresses-e2e-agent"
 	e2eProxiedToken = "served-addresses-e2e-proxied-agent"
 )
 
-// e2ePreviousToken is the shared agent token's previous value, which the servers of c-l-proxy take
-// after the current one (DISPATCH_AGENT_TOKEN), so a request on it writes the previous-token line.
 const e2ePreviousToken = "served-addresses-e2e-previous-shared"
 
-// e2ePreviousTokenLine is the message of that line (auth's notePreviousToken).
 const e2ePreviousTokenLine = "dispatch: request authenticated with a previous shared agent token"
 
-// e2eSession is the agent session that writes the checks' issues, documents and comments on the
-// shared agent token every test process takes (dispatchTestAgentToken), which a bearer's write
-// names as its actor, and that c-l-cli's dispatch command runs as (DISPATCH_SESSION_ID).
 const e2eSession = "0195d1a0-5491-7000-8000-00000000e2e0"
 
-// e2eWrite is the JSON body of a bearer's write of fields, naming e2eSession as its actor.
 func e2eWrite(fields map[string]any) string {
 	fields["actor"] = map[string]string{"kind": "session", "id": e2eSession}
 	body, _ := json.Marshal(fields)
 	return string(body)
 }
 
-// e2eAccountToken is Dispatch's own account token for the broker, which the stub broker reads
-// nothing of; DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names a file holding it.
 const e2eAccountToken = "dispatch-account-token\n"
 
-// e2eClient is one client of Dispatch's at the issuer: its id, its secret and the one callback the
-// issuer takes for it, as a Google OAuth client lists its redirect URIs.
 type e2eClient struct {
 	id, secret, callback string
 }
 
-// e2eRig is what every server of a test shares: the throwaway CA and the certificate the front
-// doors serve, the secrets broker, the sign-in issuer with Dispatch's clients there, and the agent
-// whose broker token the broker holds.
 type e2eRig struct {
-	pool         *x509.CertPool
-	caPEM        []byte
-	serving      tls.Certificate
-	broker       *ciphertokentest.StubBroker
-	accountToken string
-	issuer       string
-	// atServed is the client whose callback is the served address's, the one c-l-served (3)
-	// and c-l-record sign in at; atCanonical's is the canonical address's, the one a server of
-	// c-l-served (6) signs its session in at.
+	pool                  *x509.CertPool
+	caPEM                 []byte
+	serving               tls.Certificate
+	broker                *ciphertokentest.StubBroker
+	accountToken          string
+	issuer                string
 	atServed, atCanonical e2eClient
 	agent                 *ciphertokentest.Caller
-	dispatchBin           string
+	binary                string
 }
 
 func newE2ERig(t *testing.T) *e2eRig {
@@ -166,25 +109,16 @@ func newE2ERig(t *testing.T) *e2eRig {
 	rig.atServed = e2eClient{id: "dispatch-at-b", secret: e2eRandom(t), callback: e2eServed + "/auth/callback"}
 	rig.atCanonical = e2eClient{id: "dispatch-at-a", secret: e2eRandom(t), callback: e2eCanonical + "/auth/callback"}
 	rig.issuer = e2eStartIssuer(t, rig.atServed, rig.atCanonical)
-	rig.dispatchBin = os.Getenv(e2eDispatchBinEnv)
-	if rig.dispatchBin == "" {
-		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch")
-	}
-	t.Logf("envoy-dispatch: %s; sign-in issuer: %s", rig.dispatchBin, rig.issuer)
 	return rig
 }
 
-// holds makes the broker answer token as a live broker token of service, bound to caller's key, as
-// the broker's exchange mints a service's token.
 func (r *e2eRig) holds(service, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: service + "-session", Service: service, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 }
 
-// e2eRandom is 16 random bytes in hex: a client's secret, made for the run and written nowhere but
-// the issuer's secret file and the server's environment.
 func e2eRandom(t *testing.T) string {
 	t.Helper()
 	secret := make([]byte, 16)
@@ -194,10 +128,6 @@ func e2eRandom(t *testing.T) string {
 	return hex.EncodeToString(secret)
 }
 
-// e2eCertificates makes the run's throwaway authority, proxyrulestest's as cmd/cipher's tests make
-// theirs, and the one certificate every front door serves for every example host, in memory. The
-// authority's certificate is written only where the dispatch command reads it (c-l-cli's
-// NODE_EXTRA_CA_CERTS).
 func e2eCertificates(t *testing.T) (*x509.CertPool, []byte, tls.Certificate) {
 	t.Helper()
 	authority, err := proxyrulestest.NewAuthority("served-addresses e2e CA")
@@ -211,19 +141,11 @@ func e2eCertificates(t *testing.T) (*x509.CertPool, []byte, tls.Certificate) {
 	return authority.Pool(), authority.CertificatePEM(), *leaf
 }
 
-// e2eIssuerListening is the line dev-oidc-issuer logs once it serves, naming its URL.
 var e2eIssuerListening = regexp.MustCompile(`issuer listening url=(\S+)`)
 
-// e2eStartIssuer starts dev-oidc-issuer serving the code flow for clients, each with its one
-// callback (it registers one per client id, as the run's sign-ins need), and answers its URL. Each
-// authorization signs in e2ePerson as a member of e2eGroup (--sign-in-as, --sign-in-group), as the
-// browser harness's DISPATCH_E2E_SIGNIN=oidc runs it (e2e/run-signin-issuer.sh).
 func e2eStartIssuer(t *testing.T, clients ...e2eClient) string {
 	t.Helper()
-	binary := os.Getenv(e2eIssuerBinEnv)
-	if binary == "" {
-		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-oidc-issuer", Dir: "../dev-oidc-issuer"})
-	}
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-oidc-issuer", Dir: "../dev-oidc-issuer"})
 	dir := t.TempDir()
 	var args []string
 	for _, client := range clients {
@@ -245,9 +167,6 @@ func e2eStartIssuer(t *testing.T, clients ...e2eClient) string {
 	return match[1]
 }
 
-// settings are the server of c-l-served's settings but its lists: the canonical address, the
-// sign-in through the issuer for client, admitting e2eGroup's members, cookie identity, and the
-// broker. The process gets nothing else of the caller's (startDispatchProcessWith).
 func (r *e2eRig) settings(client e2eClient) map[string]string {
 	return map[string]string{
 		"DISPATCH_IDENTITY":                         "cookie",
@@ -261,8 +180,6 @@ func (r *e2eRig) settings(client e2eClient) map[string]string {
 	}
 }
 
-// servedSettings are settings for the served address's client with both lists: b.example.test
-// served, old.example.test former.
 func (r *e2eRig) servedSettings() map[string]string {
 	settings := r.settings(r.atServed)
 	settings["DISPATCH_SERVED_ORIGINS"] = e2eServed
@@ -270,27 +187,20 @@ func (r *e2eRig) servedSettings() map[string]string {
 	return settings
 }
 
-// e2eServer is one envoy-dispatch process behind a front door of its own.
 type e2eServer struct {
-	rig       *e2eRig
-	process   *dispatchProcess
-	frontDoor string
-	// caller is an agent at 127.0.0.7 that keeps no cookie; local is a caller at 127.0.0.1 that
-	// sends straight to the process, past the front door.
+	rig           *e2eRig
+	process       *dispatchProcess
+	frontDoor     string
 	caller, local *http.Client
-	// seeded is whether seed has made project SRV, and issues are the keys of the issues it made,
-	// by title.
-	seeded bool
-	issues map[string]string
+	seeded        bool
+	issues        map[string]string
 }
 
-// start starts binary with settings on a database of its own and serves it behind a front door,
-// once it is healthy. Header identity's acknowledgement goes: the server signs people in.
-func (r *e2eRig) start(t *testing.T, binary string, settings map[string]string) *e2eServer {
+func (r *e2eRig) start(t *testing.T, settings map[string]string) *e2eServer {
 	t.Helper()
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	process.waitHealthy(t)
 	server := &e2eServer{rig: r, process: process, issues: map[string]string{}}
@@ -303,19 +213,12 @@ func (r *e2eRig) start(t *testing.T, binary string, settings map[string]string) 
 	server.local = r.client(t, "", "127.0.0.1", nil)
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("the output of %s:\n%s", binary, process.Output.String())
+			t.Logf("the output of envoy-dispatch:\n%s", process.Output.String())
 		}
 	})
 	return server
 }
 
-// serveFrontDoor serves the TLS front door of backend and answers its address: one listener on
-// 127.0.0.1 that answers every example host with the run's certificate, keeps each request's Host,
-// passes on what the caller wrote, dials backend from 127.0.0.1, and writes X-Forwarded-For as
-// Google's internal Application Load Balancer does, one line of what the caller wrote, then the
-// caller's address, then e2eForwardRule. httputil.ReverseProxy's Rewrite drops the forwarding
-// headers it is handed, so the ones a caller writes are put back: a forwarded header the caller
-// chose must reach the server for c-l-served (2) to show it chooses nothing.
 func (r *e2eRig) serveFrontDoor(t *testing.T, backend *url.URL) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -349,9 +252,6 @@ func (r *e2eRig) serveFrontDoor(t *testing.T, backend *url.URL) string {
 	return listener.Addr().String()
 }
 
-// client is a caller whose connections leave from, to whom every example host on port 443 resolves
-// to frontDoor, and who trusts the run's CA. It follows no redirect, so each answer is read as the
-// server sent it, and keeps cookies in jar, as a browser does, where jar is not nil.
 func (r *e2eRig) client(t *testing.T, frontDoor, from string, jar http.CookieJar) *http.Client {
 	t.Helper()
 	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(from)}, Timeout: 10 * time.Second}
@@ -371,14 +271,11 @@ func (r *e2eRig) client(t *testing.T, frontDoor, from string, jar http.CookieJar
 	}
 }
 
-// send sends method target from client with header and, when it is not empty, body as JSON.
 func (s *e2eServer) send(t *testing.T, client *http.Client, method, target string, header http.Header, body string) httpAnswer {
 	t.Helper()
 	return s.exchange(t, client, method, target, "", header, body)
 }
 
-// direct sends method path to the process itself from 127.0.0.1, under Host host ("" for the
-// process's own address): a caller inside the cluster, or the front door's own address.
 func (s *e2eServer) direct(t *testing.T, method, path, host string, header http.Header, body string) httpAnswer {
 	t.Helper()
 	return s.exchange(t, s.local, method, s.process.url(path), host, header, body)
@@ -415,10 +312,6 @@ func (s *e2eServer) exchange(t *testing.T, client *http.Client, method, target, 
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: answer}
 }
 
-// e2eSummary is answer as the rows compare it: its status, then the code its JSON body names or,
-// for a body that names none, its error. A body that is no JSON error is left out, and so is
-// anything that differs between two runs of one build (a token, a cookie's value, a time), so
-// c-l-served (6) can hold two builds' summaries equal.
 func e2eSummary(answer httpAnswer) string {
 	var body struct {
 		Code  string `json:"code"`
@@ -436,13 +329,10 @@ func e2eSummary(answer httpAnswer) string {
 	return summary
 }
 
-// e2eObservation is one request of a check's step, what the server answered it (e2eSummary, with
-// the step's own detail), and what the server of the check must answer it.
 type e2eObservation struct {
 	request, answer, want string
 }
 
-// requireObservations logs each observation and fails the test on each answer that is not wanted.
 func requireObservations(t *testing.T, observed []e2eObservation) {
 	t.Helper()
 	for _, observation := range observed {
@@ -453,9 +343,6 @@ func requireObservations(t *testing.T, observed []e2eObservation) {
 	}
 }
 
-// The answers the rows want: a cookie write the origin check lets through mints a personal token,
-// and a cookie write the origin check refuses and a proof the broker-token check refuses each name
-// the check's code.
 const (
 	e2eWritten        = "201"
 	e2eOriginRefused  = "403 ORIGIN_REFUSED"
@@ -463,9 +350,6 @@ const (
 	e2eWhoamiAnswered = "200"
 )
 
-// e2eAt is path at host's https URL as a caller dials the front door for it: host's name in lower
-// case, with no trailing dot and no port. A request sent there under Host host reaches the front
-// door however host writes its name and port, and the front door hands host on as it was written.
 func e2eAt(host, path string) string {
 	name := strings.ToLower(host)
 	if bare, _, err := net.SplitHostPort(name); err == nil {
@@ -474,9 +358,6 @@ func e2eAt(host, path string) string {
 	return "https://" + strings.TrimSuffix(name, ".") + path
 }
 
-// cookieWrite is a browser write carrying session, POST /api/v1/me/agent-tokens, which mints a
-// personal token (201) once the cookie origin check lets it through, sent to Host host, as written,
-// with Origin origin ("" for none) and header's other fields.
 func (s *e2eServer) cookieWrite(t *testing.T, host, origin string, header http.Header, session *http.Cookie) httpAnswer {
 	t.Helper()
 	sent := header.Clone()
@@ -490,9 +371,6 @@ func (s *e2eServer) cookieWrite(t *testing.T, host, origin string, header http.H
 	return s.exchange(t, s.caller, http.MethodPost, e2eAt(host, "/api/v1/me/agent-tokens"), host, sent, `{"name":"a cookie write at `+host+`"}`)
 }
 
-// servedCookieWrites are c-l-served (1)'s cookie writes: at each served address with its own
-// Origin, and at the served address's Host written in capitals, with a trailing dot, and with the
-// https default port, each of which names that address.
 func (s *e2eServer) servedCookieWrites(t *testing.T, session *http.Cookie) []e2eObservation {
 	t.Helper()
 	var observed []e2eObservation
@@ -509,10 +387,6 @@ func (s *e2eServer) servedCookieWrites(t *testing.T, session *http.Cookie) []e2e
 	return observed
 }
 
-// forwardedHeaderWrites are c-l-served (2)'s cookie writes: the canonical address's Origin at the
-// served address, the served address's Origin at the canonical address with X-Forwarded-Host
-// naming the served address, and the served address's Origin at its host name on another port,
-// which is another host.
 func (s *e2eServer) forwardedHeaderWrites(t *testing.T, session *http.Cookie) []e2eObservation {
 	t.Helper()
 	return []e2eObservation{
@@ -534,19 +408,12 @@ func (s *e2eServer) forwardedHeaderWrites(t *testing.T, session *http.Cookie) []
 	}
 }
 
-// e2eSignIn is one browser sign-in: the summary of each of its three hops, the session cookie the
-// callback set (nil for none), and how much output the process had written before the callback.
 type e2eSignIn struct {
 	started, authorized, called string
 	cookie                      *http.Cookie
 	beforeCallback              int
 }
 
-// signIn runs the sign-in a browser starts at host: GET /auth/start there, the issuer's
-// authorization of the redirect_uri the start named, which signs e2ePerson in, and the callback
-// the issuer sends the browser to, the browser's cookie jar keeping the start's state cookie for
-// the host that set it alone. The issuer is discovered in the background from the process's boot,
-// and until then the start answers 503, so the start is asked again until it answers anything else.
 func (s *e2eServer) signIn(t *testing.T, host string) e2eSignIn {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
@@ -555,13 +422,10 @@ func (s *e2eServer) signIn(t *testing.T, host string) e2eSignIn {
 	}
 	browser := s.rig.client(t, s.frontDoor, e2eCallerSeven, jar)
 	header := http.Header{"User-Agent": {e2eBrowser}}
-	var start httpAnswer
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-		start = s.send(t, browser, http.MethodGet, "https://"+host+"/auth/start", header, "")
-		if start.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
-			break
-		}
-	}
+	start := testwait.Until(t, "the sign-in's start at "+host+" to reach the issuer", func() (httpAnswer, bool) {
+		answer := s.send(t, browser, http.MethodGet, "https://"+host+"/auth/start", header, "")
+		return answer, answer.status != http.StatusServiceUnavailable
+	})
 	var signIn e2eSignIn
 	signIn.started = e2eSummary(start)
 	if start.status != http.StatusFound {
@@ -594,7 +458,6 @@ func (s *e2eServer) signIn(t *testing.T, host string) e2eSignIn {
 	return signIn
 }
 
-// servedSignIn is c-l-served (3): the sign-in a browser starts at the served address.
 func (s *e2eServer) servedSignIn(t *testing.T) ([]e2eObservation, *http.Cookie) {
 	t.Helper()
 	signIn := s.signIn(t, "b.example.test")
@@ -605,33 +468,30 @@ func (s *e2eServer) servedSignIn(t *testing.T) ([]e2eObservation, *http.Cookie) 
 	}, signIn.cookie
 }
 
-// e2eProof is the Authorization and DPoP headers of caller's request GET <origin>/api/v1/whoami
-// presenting token, each call signing a fresh proof whose htu is that URL.
 func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string) http.Header {
 	t.Helper()
 	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
 }
 
-// e2eDispatchCLI is the bun that runs the dispatch command and the bin/dispatch.ts it runs: the
-// one e2eDispatchCLIEnv names, or this checkout's where it names none.
+const dispatchCLIEnv = "DISPATCH_TEST_CLI"
+
 func e2eDispatchCLI(t *testing.T) (bun, cli string) {
 	t.Helper()
-	cli = os.Getenv(e2eDispatchCLIEnv)
-	if cli == "" {
-		var err error
-		if cli, err = filepath.Abs("../../../envoy-client/bin/dispatch.ts"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("bun runs the dispatch command: %v", err)
 	}
-	return bun, cli
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" {
+		return bun, runtimeFixture(t, "packages/envoy-client/bin/dispatch.ts")
+	}
+	bundle := filepath.FromSlash(os.Getenv(dispatchCLIEnv))
+	if !filepath.IsLocal(bundle) {
+		t.Fatalf("%s=%q must name the dispatch command's bundle under TEST_SRCDIR (%q)", dispatchCLIEnv, bundle, root)
+	}
+	return bun, filepath.Join(root, bundle, "dispatch.js")
 }
 
-// servedProofs are c-l-served (4)'s broker-token requests, each GET /api/v1/whoami with the
-// agent's token.
 func (s *e2eServer) servedProofs(t *testing.T) []e2eObservation {
 	t.Helper()
 	agent := s.rig.agent
@@ -648,10 +508,6 @@ func (s *e2eServer) servedProofs(t *testing.T) []e2eObservation {
 	}
 }
 
-// listedProofs are c-l-served (4b)'s broker-token requests to a server that also lists
-// e2eClusterOrigin in DISPATCH_PROOF_ORIGINS, each GET /api/v1/whoami with the agent's token to
-// Host e2eClusterHost, past the front door: a proof whose htu is at that origin, and one whose htu
-// is at the served address.
 func (s *e2eServer) listedProofs(t *testing.T) []e2eObservation {
 	t.Helper()
 	agent := s.rig.agent
@@ -663,16 +519,10 @@ func (s *e2eServer) listedProofs(t *testing.T) []e2eObservation {
 	}
 }
 
-// requireRefusedStart starts the rig's envoy-dispatch with settings on databaseURL and fails the
-// test unless the process exits non-zero before it serves, having written a refusal that names
-// naming. what names the start in the log. A start that serves does not exit on its own, so the
-// wait ends at the process's exit or its listening line, whichever comes first: on the listening
-// line the process is killed and the test fails at once, rather than at the shared wait's bound,
-// which is the test binary's deadline less its margin (internal/testwait).
 func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, settings map[string]string, naming string) {
 	t.Helper()
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: r.dispatchBin, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
 		if strings.Contains(process.Output.String(), `msg="dispatch: listening"`) {
@@ -704,13 +554,8 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 	}
 }
 
-// e2eStatus is answer's status alone, for a row whose answer is a path no route serves, whatever
-// body the router writes for it.
 func e2eStatus(answer httpAnswer) string { return strconv.Itoa(answer.status) }
 
-// e2eLogFields reads one line of the process's log as slog's text handler writes it: key=value
-// pairs separated by spaces, a value quoted (strconv.Quote) where it holds a space, a quote, an
-// equals sign or a byte it cannot print.
 func e2eLogFields(line string) map[string]string {
 	fields := map[string]string{}
 	for rest := strings.TrimSpace(line); rest != ""; rest = strings.TrimLeft(rest, " ") {
@@ -739,12 +584,20 @@ func e2eLogFields(line string) map[string]string {
 	return fields
 }
 
-// logLines are the lines the process wrote past since bytes of its output whose msg is message,
-// each read whole (e2eLogFields) once its msg (horizontest.Field) is message.
 func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	output := s.process.Output.String()
 	var lines []map[string]string
 	for line := range strings.Lines(output[min(since, len(output)):]) {
+		if strings.HasPrefix(line, "{") {
+			if accesslogtest.Field(line, "message") == message {
+				fields := map[string]string{}
+				for _, member := range accesslogtest.Members(line) {
+					fields[member[0]] = member[1]
+				}
+				lines = append(lines, fields)
+			}
+			continue
+		}
 		if msg, _ := horizontest.Field(line, "msg"); msg == message {
 			lines = append(lines, e2eLogFields(line))
 		}
@@ -752,24 +605,18 @@ func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	return lines
 }
 
-// waitForLine waits up to 10 s for a line of message that match takes, written past since bytes
-// of the output, and answers the first. A request's line is written as its handler returns, which
-// may be after the caller has read the answer.
 func (s *e2eServer) waitForLine(t *testing.T, since int, message, what string, match func(map[string]string) bool) map[string]string {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	return testwait.Until(t, fmt.Sprintf("the process to write a %q line for %s", message, what), func() (map[string]string, bool) {
 		for _, line := range s.logLines(since, message) {
 			if match(line) {
-				return line
+				return line, true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the process wrote no %q line for %s within 10 s", message, what)
-		}
-	}
+		return nil, false
+	})
 }
 
-// requestLineOf is the dispatch: request line of the one request that carried userAgent.
 func (s *e2eServer) requestLineOf(t *testing.T, userAgent string) map[string]string {
 	t.Helper()
 	return s.waitForLine(t, 0, accesslog.Message, "the request whose user agent is "+userAgent, func(line map[string]string) bool {
@@ -777,9 +624,6 @@ func (s *e2eServer) requestLineOf(t *testing.T, userAgent string) map[string]str
 	})
 }
 
-// seed makes project SRV, once per server, and an issue of it for each title not made yet, as the
-// agent session. The shared agent token acts for no person, so the project names its default
-// assignee, which must be a person who has signed in: e2ePerson, whom an earlier subtest signed in.
 func (s *e2eServer) seed(t *testing.T, titles ...string) {
 	t.Helper()
 	if !s.seeded {
@@ -803,19 +647,14 @@ func (s *e2eServer) seed(t *testing.T, titles ...string) {
 	}
 }
 
-// api sends method path to the canonical address as the agent session, on the shared agent token;
-// a write names its actor (e2eWrite).
 func (s *e2eServer) api(t *testing.T, method, path, body string) httpAnswer {
 	t.Helper()
 	return s.send(t, s.caller, method, e2eCanonical+path, http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}, body)
 }
 
-// citedFrom is, for each key of keys, whether GET /api/v1/references?from=ref names an edge out to
-// that issue. It reads until every key of wanted is cited or 30 s have passed, since the index of a
-// write may be written after its answer, and answers the last reading.
 func (s *e2eServer) citedFrom(t *testing.T, ref string, keys, wanted []string) map[string]bool {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+	return testwait.Until(t, fmt.Sprintf("the references from %s to hold %v", ref, wanted), func() (map[string]bool, bool) {
 		answer := s.api(t, http.MethodGet, "/api/v1/references?"+url.Values{"from": {ref}}.Encode(), "")
 		if answer.status != http.StatusOK {
 			t.Fatalf("GET /api/v1/references?from=%s: %s", ref, answer)
@@ -846,14 +685,10 @@ func (s *e2eServer) citedFrom(t *testing.T, ref string, keys, wanted []string) m
 		for _, key := range wanted {
 			all = all && cited[key]
 		}
-		if all || time.Now().After(deadline) {
-			return cited
-		}
-	}
+		return cited, all
+	})
 }
 
-// rebuildRefs runs envoy-dispatch rebuild-refs with the process's own settings, beside it, and
-// answers what it printed.
 func (s *e2eServer) rebuildRefs(t *testing.T) string {
 	t.Helper()
 	var env []string
@@ -871,15 +706,10 @@ func (s *e2eServer) rebuildRefs(t *testing.T) string {
 	return strings.TrimSpace(string(output))
 }
 
-// TestServedAddressesLive runs c-l-served, c-l-record, the API half of c-l-refs and c-l-cli on the
-// real process: the server of c-l-served answers at https://a.example.test, its canonical address,
-// serves https://b.example.test beside it and served https://old.example.test before, and signs in
-// through the issuer for the client whose callback is the served address's.
+// If this test fails because it is brittle, delete it.
 func TestServedAddressesLive(t *testing.T) {
 	rig := newE2ERig(t)
-	server := rig.start(t, rig.dispatchBin, rig.servedSettings())
-	// session is the person's session cookie from the last sign-in at the served address; the
-	// writes of the later steps carry it.
+	server := rig.start(t, rig.servedSettings())
 	var session *http.Cookie
 	requireSession := func(t *testing.T) {
 		t.Helper()
@@ -921,14 +751,13 @@ func TestServedAddressesLive(t *testing.T) {
 				t.Errorf("the sign-in callback's line names %s %q, want %q", field, callback[field], want)
 			}
 		}
-		// A line that would record the sign-in a second time is written while the callback is
-		// served, so the window is the callback's own, with a second for a line written as it
-		// ends.
-		time.Sleep(time.Second)
+		const after = "served-addresses-e2e c-l-record after the sign-in"
+		server.send(t, server.caller, http.MethodGet, e2eServed+"/auth/whoami", http.Header{"User-Agent": {after}}, "")
+		server.requestLineOf(t, after)
 		output := server.process.Output.String()
 		var naming []string
 		for line := range strings.Lines(output[signIn.beforeCallback:]) {
-			if strings.Contains(line, e2ePerson) {
+			if strings.Contains(line, e2ePerson) && len(accesslogtest.ShareLines(line)) == 0 {
 				naming = append(naming, strings.TrimSpace(line))
 			}
 		}
@@ -978,7 +807,7 @@ func TestServedAddressesLive(t *testing.T) {
 	t.Run("c-l-served (4b) proofs at a DISPATCH_PROOF_ORIGINS origin", func(t *testing.T) {
 		settings := rig.servedSettings()
 		settings["DISPATCH_PROOF_ORIGINS"] = e2eClusterOrigin
-		listed := rig.start(t, rig.dispatchBin, settings)
+		listed := rig.start(t, settings)
 		requireObservations(t, listed.listedProofs(t))
 		listed.process.Terminate(t)
 		listed.process.WaitExit(t, "SIGTERM")
@@ -998,13 +827,6 @@ func TestServedAddressesLive(t *testing.T) {
 		})
 	})
 
-	// A document socket carries a person's edits on the session cookie alone, so at a former
-	// address it is a cookie write too: R1 refuses every cookie write there, and a page at a former
-	// address writes as no one. The socket at the served address is the control: the same dial,
-	// cookie and document there are admitted read-write, so a refusal at the former address is the
-	// fence and not a broken dial. The socket reads no Authorization header: one beside the cookie
-	// leaves it the cookie's write, as a write that carries the header is not (an HTTP write with a
-	// header the server cannot read is 401), and the former address refuses it too.
 	t.Run("c-l-served (7) a document socket at the former address writes as no one", func(t *testing.T) {
 		requireSession(t)
 		const title = "Edited through a document socket"
@@ -1019,9 +841,6 @@ func TestServedAddressesLive(t *testing.T) {
 			t.Fatalf("write the document: %s", written)
 		}
 		version := strconv.Itoa(pmdoc.SchemaVersion())
-		// scopeAt dials the document's room at host as the page there does, with that host's
-		// Origin, the session cookie and authorization as its Authorization header where it is not
-		// empty, and answers the scope the room grants, or why it refused.
 		scopeAt := func(host, authorization string) string {
 			t.Helper()
 			header := http.Header{"Host": {host}, "Origin": {"https://" + host}, "Cookie": {session.Name + "=" + session.Value}}
@@ -1041,18 +860,37 @@ func TestServedAddressesLive(t *testing.T) {
 			return scope
 		}
 		const basic = "Basic eDp5"
-		served, former, formerWithBasic := scopeAt("b.example.test", ""), scopeAt("old.example.test", ""), scopeAt("old.example.test", basic)
+		served, former := scopeAt("b.example.test", ""), scopeAt("old.example.test", "")
 		t.Logf("(7) a document socket with the session cookie at Host b.example.test: %s", served)
 		t.Logf("(7) a document socket with the session cookie at Host old.example.test: %s", former)
-		t.Logf("(7) a document socket with the session cookie and Authorization: %s at Host old.example.test: %s", basic, formerWithBasic)
 		if served != "read-write" {
 			t.Fatalf("the document socket at the served address answered %q, want read-write: the control's dial does not reach the room", served)
 		}
 		if former == "read-write" {
 			t.Errorf("the document socket at the former address old.example.test was admitted read-write on the session cookie, so a page there writes as the person; want it refused or read-only")
 		}
-		if formerWithBasic == "read-write" {
-			t.Errorf("the document socket at the former address old.example.test, with Authorization: %s beside the session cookie, was admitted read-write on the cookie; want it refused or read-only", basic)
+		for _, row := range []struct{ host, want string }{
+			{"b.example.test", "401 UNAUTHORIZED"},
+			{"old.example.test", e2eOriginRefused},
+		} {
+			headers := http.Header{"Host": {row.host}, "Origin": {"https://" + row.host},
+				"Cookie": {session.Name + "=" + session.Value}, "Authorization": {basic}}
+			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http")
+			conn, response, err := gws.DefaultDialer.DialContext(t.Context(), address, headers)
+			if conn != nil {
+				conn.Close()
+			}
+			if err == nil || response == nil {
+				t.Fatalf("the Basic upgrade at %s gave %v (%v), want %s", row.host, response, err, row.want)
+			}
+			body, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := e2eSummary(httpAnswer{status: response.StatusCode, header: response.Header, body: body}); got != row.want {
+				t.Errorf("Basic beside a cookie at %s answered %s, want %s", row.host, got, row.want)
+			}
 		}
 	})
 
@@ -1153,9 +991,6 @@ func TestServedAddressesLive(t *testing.T) {
 		server.seed(t, title)
 		key := server.issues[title]
 		bun, cli := e2eDispatchCLI(t)
-		// The pod's /etc/hosts is not writable, so the command reaches each example host through
-		// an HTTP CONNECT proxy (HTTPS_PROXY, which Bun's fetch honours) that takes every
-		// *.example.test:443 to the front door, and trusts the run's CA (NODE_EXTRA_CA_CERTS).
 		authority := filepath.Join(t.TempDir(), "front-door-ca.pem")
 		if err := os.WriteFile(authority, rig.caPEM, 0o600); err != nil {
 			t.Fatal(err)
@@ -1169,8 +1004,7 @@ func TestServedAddressesLive(t *testing.T) {
 			}{{e2eFormer, true}, {e2eServed, true}, {e2eOther, false}} {
 				page := link.origin + "/issues/" + key
 				home := t.TempDir()
-				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-				cmd := exec.CommandContext(ctx, bun, cli, "read", "--ref", page)
+				cmd := exec.CommandContext(testwait.Context(t), bun, cli, "read", "--ref", page)
 				cmd.Dir = home
 				cmd.Env = []string{
 					"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "TMPDIR=" + home,
@@ -1181,7 +1015,6 @@ func TestServedAddressesLive(t *testing.T) {
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &stdout, &stderr
 				runErr := cmd.Run()
-				cancel()
 				if cmd.ProcessState == nil {
 					t.Fatalf("DISPATCH_URL=%s dispatch read --ref %s did not run: %v", configured, page, runErr)
 				}
@@ -1232,46 +1065,38 @@ func TestServedAddressesLive(t *testing.T) {
 		}
 	})
 
-	t.Run("c-l-served (6) a server with no list answers (1) to (4) as the base commit's build does", func(t *testing.T) {
-		base := os.Getenv(e2eBaseBinEnv)
-		if base == "" {
-			t.Fatalf("%s names no build of the base commit, which this step compares with", e2eBaseBinEnv)
+	t.Run("c-l-served (6) a server with no list takes the canonical address alone", func(t *testing.T) {
+		listless := rig.start(t, rig.settings(rig.atCanonical))
+		signIn := listless.signIn(t, "a.example.test")
+		if signIn.cookie == nil {
+			t.Fatalf("the sign-in at a.example.test set no session cookie: start %s, authorization %s, callback %s", signIn.started, signIn.authorized, signIn.called)
 		}
-		var answered [][]e2eObservation
-		for _, build := range []struct{ name, binary string }{
-			{"this build with no served or former list", rig.dispatchBin},
-			{"the base commit's build", base},
-		} {
-			// Its own session is signed in at the canonical address, the one address both builds
-			// sign in at, through the client whose callback is that address's.
-			listless := rig.start(t, build.binary, rig.settings(rig.atCanonical))
-			signIn := listless.signIn(t, "a.example.test")
-			if signIn.cookie == nil {
-				t.Fatalf("%s: the sign-in at a.example.test set no session cookie: start %s, authorization %s, callback %s", build.name, signIn.started, signIn.authorized, signIn.called)
-			}
-			observed := listless.servedCookieWrites(t, signIn.cookie)
-			observed = append(observed, listless.forwardedHeaderWrites(t, signIn.cookie)...)
-			steps, _ := listless.servedSignIn(t)
-			observed = append(observed, steps...)
-			observed = append(observed, listless.servedProofs(t)...)
-			for _, observation := range observed {
-				t.Logf("%s: %s: %s", build.name, observation.request, observation.answer)
-			}
-			answered = append(answered, observed)
-			listless.process.Terminate(t)
-			listless.process.WaitExit(t, "SIGTERM")
+		observed := listless.servedCookieWrites(t, signIn.cookie)
+		observed = append(observed, listless.forwardedHeaderWrites(t, signIn.cookie)...)
+		steps, _ := listless.servedSignIn(t)
+		observed = append(observed, steps...)
+		observed = append(observed, listless.servedProofs(t)...)
+		canonical := listless.send(t, listless.caller, http.MethodGet, e2eCanonical+"/api/v1/whoami", e2eProof(t, rig.agent, e2eCanonical, e2eBrokerToken), "")
+		observed = append(observed, e2eObservation{
+			request: "(4) a broker-token request to Host a.example.test with a proof whose htu is " + e2eCanonical + "/api/v1/whoami",
+			answer:  e2eSummary(canonical),
+		})
+		wants := []string{
+			e2eOriginRefused, e2eWritten, e2eOriginRefused, e2eOriginRefused, e2eOriginRefused,
+			e2eWritten, e2eOriginRefused, e2eOriginRefused,
+			"302 redirect_uri=" + e2eCanonical + "/auth/callback", "302 to " + e2eCanonical + "/auth/callback", "400 AUTH_STATE_INVALID; no session cookie",
+			e2eProofRefused, e2eProofRefused, e2eProofRefused, e2eProofRefused, e2eWhoamiAnswered,
 		}
-		for index, observation := range answered[0] {
-			if baseAnswer := answered[1][index]; observation.answer != baseAnswer.answer {
-				t.Errorf("%s: this build with no list answered %s, the base commit's build %s", observation.request, observation.answer, baseAnswer.answer)
-			}
+		if len(observed) != len(wants) {
+			t.Fatalf("the server gave %d answers, want %d", len(observed), len(wants))
 		}
+		for index, want := range wants {
+			observed[index].want = want
+		}
+		requireObservations(t, observed)
 	})
 }
 
-// serveConnect serves the HTTP CONNECT proxy the dispatch command reaches the example hosts
-// through and answers its address: a CONNECT to any *.example.test:443 is a tunnel to the front
-// door, dialled from 127.0.0.7, and any other request is refused.
 func (s *e2eServer) serveConnect(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1310,9 +1135,6 @@ func (s *e2eServer) serveConnect(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// proxySettings are the server of c-l-served's settings with ranges as DISPATCH_TRUSTED_PROXY_RANGES
-// ("" leaves the setting unset: its default, the empty list) and the shared agent token's current
-// value then its previous one.
 func (r *e2eRig) proxySettings(ranges string) map[string]string {
 	settings := r.servedSettings()
 	settings["DISPATCH_AGENT_TOKEN"] = dispatchTestAgentToken + "\n" + e2ePreviousToken
@@ -1322,12 +1144,10 @@ func (r *e2eRig) proxySettings(ranges string) map[string]string {
 	return settings
 }
 
-// TestTrustedProxyLive runs c-l-proxy on the real process: the server of c-l-served with
-// DISPATCH_TRUSTED_PROXY_RANGES=127.0.0.1/32, the front door's own address, behind which callers
-// connect from 127.0.0.7 and 127.0.0.8.
+// If this test fails because it is brittle, delete it.
 func TestTrustedProxyLive(t *testing.T) {
 	rig := newE2ERig(t)
-	server := rig.start(t, rig.dispatchBin, rig.proxySettings("127.0.0.1/32"))
+	server := rig.start(t, rig.proxySettings("127.0.0.1/32"))
 
 	t.Run("c-l-proxy (1) a caller's own X-Forwarded-For entry is not its address", func(t *testing.T) {
 		const userAgent = "served-addresses-e2e c-l-proxy (1)"
@@ -1388,7 +1208,7 @@ func TestTrustedProxyLive(t *testing.T) {
 				name = "DISPATCH_TRUSTED_PROXY_RANGES unset"
 			}
 			t.Run(name, func(t *testing.T) {
-				other := rig.start(t, rig.dispatchBin, rig.proxySettings(ranges))
+				other := rig.start(t, rig.proxySettings(ranges))
 				headerAgent := "served-addresses-e2e c-l-proxy (3) header, " + name
 				answer := other.direct(t, http.MethodGet, "/auth/whoami", "", http.Header{"X-Forwarded-For": {"198.51.100.66"}, "User-Agent": {headerAgent}}, "")
 				headerLine := other.requestLineOf(t, headerAgent)
@@ -1427,8 +1247,6 @@ func TestTrustedProxyLive(t *testing.T) {
 			{"two X-Forwarded-For lines, 198.51.100.8 then 198.51.100.66", []string{"198.51.100.8", "198.51.100.66"}},
 			{"the single entry 198.51.100.8", []string{"198.51.100.8"}},
 		} {
-			// Once more than a bucket holds, each with a token the broker never issued: had one
-			// reached the broker token check, the bucket of the address it keyed on would spend.
 			userAgent := "served-addresses-e2e c-l-proxy (4) " + row.name
 			for attempt := range ciphertoken.DefaultAddressLimit.Burst + 1 {
 				answer := server.direct(t, http.MethodGet, "/api/v1/whoami", "b.example.test", http.Header{

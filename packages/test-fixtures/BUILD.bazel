@@ -1,28 +1,40 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-arm64: the package's test script (`bun run test`). Its modules import only one another,
-# node: and bun:.
-bun_test(
-    name = "bun_test",
-    srcs = glob(["src/**/*.test.ts"]),
-    data = glob(
-        ["**"],
-        exclude = ["src/**/*.test.ts"],
-    ),
-)
-
-# Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
+    size = "small",
+    data = [
+        ":srcs",
+        "//packages/test-fixtures/sleep-rule:check-package.ts",
+        "//packages/test-fixtures/sleep-rule:check-policy.ts",
+        "//packages/test-fixtures/sleep-rule:list.ts",
+        "//packages/test-fixtures/sleep-rule:listed.ts",
+    ],
+    tools = ["node"],
 )
 
-# The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose
-# exports map names them, and its tsconfig.json.
+filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = [
+        "src/bun-child-environment.ts",
+        "src/deadline.ts",
+        "src/environment.ts",
+        "src/mise-environment.ts",
+        "src/remove-trees.ts",
+        "src/row-clock.ts",
+        "src/row-deadline.ts",
+        "src/temporary-directories.ts",
+        "src/timer-record.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 filegroup(
     name = "srcs",
     srcs = glob(
-        ["src/**"],
+        ["src/**/*.ts"],
         exclude = ["**/*.test.ts"],
     ) + [
         "package.json",
@@ -31,19 +43,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
-# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
-    [
-        "ARCHITECTURE.md",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+all_files()

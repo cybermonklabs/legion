@@ -5,7 +5,6 @@ import { orderAgents } from "./agent-order";
 
 const NOW = 1_762_000_000_000;
 
-/** A live session with no Dispatch signal unless the overrides give it one. */
 function session(overrides: Partial<Agent> & Pick<Agent, "session_id">): Agent {
   return {
     capabilities: [],
@@ -16,7 +15,6 @@ function session(overrides: Partial<Agent> & Pick<Agent, "session_id">): Agent {
     machine_id: "listener",
     open_asks: 0,
     roles: [],
-    // The server always writes a session's state (model.Agent), so the document requires it.
     state: "live",
     title: overrides.session_id,
     ...overrides,
@@ -66,7 +64,6 @@ test("orderAgents keeps pinned sessions first in pin order, whoever needs you", 
 });
 
 test("orderAgents orders Dispatch activity within one second by time, not by the timestamp strings", () => {
-  // As text `…00.12Z` sorts after `…00.123456Z`, the later time.
   const earlier = session({ last_activity: "2026-10-02T00:00:00.12Z", session_id: "earlier" });
   const later = session({ last_activity: "2026-10-02T00:00:00.123456Z", session_id: "later" });
   expect(orderAgents([earlier, later], [], new Map()).map((agent) => agent.session_id)).toEqual([

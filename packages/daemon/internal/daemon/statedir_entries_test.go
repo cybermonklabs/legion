@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A pane cannot stop a boot with what it leaves where the boot makes a directory of its own
-// inside a directory the pane user writes, and `legion config check` passes the same state
-// directory. The pane user writes `<state_dir>/panes` and `<state_dir>/repos`, so it may take away
-// `panes/credentials` or `repos/github.com` and leave a symlink or a file of its own there. The
-// boot renames the entry aside with one line naming both paths and makes its own directory
-// (paneuser.PrepareStateDir); the check, which writes nothing, reads that name only where it looks
-// for an earlier daemon's clone, and passes it. paneuser's own rows hold the boot to a directory
-// of the pane user's there, and to an entry a pane puts back while the boot makes its directory.
 func TestABootAndTheCheckPassWhatAPaneLeftWhereTheBootMakesItsStateDir(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -62,7 +54,7 @@ func TestABootAndTheCheckPassWhatAPaneLeftWhereTheBootMakesItsStateDir(t *testin
 				}
 				tc.leave(t, left)
 
-				if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {
+				if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes, ""); err != nil {
 					t.Errorf("legion config check refused what a pane left at %s: %v", left, err)
 				}
 				var logged syncBuffer

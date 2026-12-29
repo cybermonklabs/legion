@@ -13,15 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// uploadAnchor is one open anchor a test places before an upload: a comment, or the one ask a
-// document may hold in these tests (insertAnchoredAsk's fixed id).
 type uploadAnchor struct {
 	kind  MarkKind
 	quote string
 }
 
-// placedAnchor is an open anchor as the room held it before the upload: its row, its mark's range
-// and its mark's attributes.
 type placedAnchor struct {
 	uploadAnchor
 	id     string
@@ -34,8 +30,6 @@ func uploadCommentID(index int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", 100+index)
 }
 
-// placeUploadAnchors marks each of anchors in the room with an open row behind it, as a comment or
-// an ask anchors itself, and returns them as the room then holds them.
 func placeUploadAnchors(t *testing.T, service *Service, artifactID string, anchors []uploadAnchor) []placedAnchor {
 	t.Helper()
 	placed := make([]placedAnchor, 0, len(anchors))
@@ -56,7 +50,6 @@ func placeUploadAnchors(t *testing.T, service *Service, artifactID string, ancho
 	return placed
 }
 
-// readPlacedUploadAnchors checks the marks and records their ranges and attributes before any upload.
 func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, placed []placedAnchor) {
 	t.Helper()
 	before := liveTree(t, service, artifactID)
@@ -74,8 +67,6 @@ func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, 
 	}
 }
 
-// placeUploadComments places the size test's disjoint comment marks through MarkQuote
-// and inserts their rows in the same transaction. The size test takes its baseline after this.
 func placeUploadComments(t *testing.T, service *Service, artifactID string, quotes []string) []placedAnchor {
 	t.Helper()
 	placed := make([]placedAnchor, 0, len(quotes))
@@ -114,7 +105,6 @@ func placeUploadComments(t *testing.T, service *Service, artifactID string, quot
 	return placed
 }
 
-// treeMarkdown is tree rendered for a failure message, or why it does not render.
 func treeMarkdown(tree *pmdoc.Node) string {
 	markdown, err := pmdoc.Render(tree)
 	if err != nil {
@@ -136,10 +126,6 @@ func sameMarkAttrs(t *testing.T, markType string, got, want pmdoc.MarkAttrs) boo
 	return encoded(got) == encoded(want)
 }
 
-// An upload over open anchors leaves the room the text it uploaded with each anchor on the text
-// it re-anchors to: the quote's occurrence nearest where the anchor stood, under the attributes
-// the anchor had. An anchor whose quote the upload deleted leaves the document, and its row
-// orphans at settlement.
 func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -253,13 +239,6 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 	}
 }
 
-// An upload that moves an open anchor's quote where its mark is not allowed - an ask's into a code
-// block, a comment's into the front matter, which allows no anchor - and leaves it nowhere else is
-// refused as the caller's markdown (ErrInvalidMarkdown, which the routes answer 400), naming the
-// anchor and each kind of place its text landed in with how many such places, the kinds
-// ordered by their first occurrence, nearest to where the anchor stood rather than in document
-// order, so one pass over the markdown resolves it, never as a document outside its schema (a 500
-// or a repair), and the room keeps the tree it held.
 func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -323,10 +302,6 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 	}
 }
 
-// An upload that copies an open anchor's quote where its mark is not allowed - into the front
-// matter, into a code block - and keeps the original text is taken, and the anchor stays on the
-// original: its nearest occurrence that may carry the mark, even where a copy stands nearer to
-// where the anchor stood.
 func TestAnUploadCopyingAnAnchorsQuoteWhereItsMarkIsNotAllowedKeepsTheAnchorOnTheOriginal(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -373,13 +348,6 @@ func holderType(at pmdoc.TextblockAt) string {
 	return at.Node.Type
 }
 
-// Only marks the schema allows nowhere their quote stands are the caller's, and the refusal names
-// each kind of place it stands in with how many such places, the kinds in the order they were
-// tried, so one pass over the markdown resolves the upload; any other refusal to re-anchor -
-// one among places the schema allows no mark, and a mark type no open anchor carries - is the
-// server's or the stored anchor's: a plain ErrDocSchema, which the routes answer 500 and log, never
-// a document outside its schema that a route would offer to repair, and never an invalid-markdown
-// answer.
 func TestAReanchorErrorIsTheCallersOnlyWhenTheMarkIsNotAllowed(t *testing.T) {
 	t.Parallel()
 	ask := anchoredMark{markType: string(MarkAsk), anchor: model.Anchor{Quote: "run the tests"}}
@@ -442,18 +410,12 @@ func TestAReanchorErrorIsTheCallersOnlyWhenTheMarkIsNotAllowed(t *testing.T) {
 	}
 }
 
-// durableHistory is the document's stored history once every update its room applied is durable:
-// its rows and their bytes, each update kept as the room applied it until a fold.
 func durableHistory(t *testing.T, service *Service, artifactID string) (rows, bytes int) {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)
 	return storedUpdateCount(t, service.store, artifactID), storedUpdateBytes(t, service.store, artifactID)
 }
 
-// An upload that changes one token far from every open anchor writes the room an update little
-// larger than that token: the anchored text it leaves unchanged keeps its anchors as they were,
-// rather than losing and regaining each, a re-formatting per anchor that the room and its stored
-// history would keep for the document's life.
 func TestAnUploadChangingOneTokenWritesASmallUpdateOverOpenAnchors(t *testing.T) {
 	t.Parallel()
 	const anchors, uploads, perUploadBound = 20, 3, 2048

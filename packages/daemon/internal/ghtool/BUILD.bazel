@@ -30,20 +30,19 @@ go_library(
 
 go_test(
     name = "ghtool_test",
+    size = "medium",  # keep
     srcs = [
         "ghtool_test.go",
         "leakcheck_test.go",
         "standin_test.go",
     ],
+    args = ["-test.parallel=16"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghtool/ghtool_test.tsv",
     data = [
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":ghtool"],
-    # .github/ci-notes/ci-job-daemon-go.md, "Why the question pipeline's packages run under the
-    # race detector".
     race = "on",  # keep
-    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/appauth",
@@ -51,7 +50,6 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/intake",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/programbound",

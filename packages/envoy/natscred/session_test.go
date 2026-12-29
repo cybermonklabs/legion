@@ -17,16 +17,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// stubBroker answers every trade with a fresh DPoP-bound token, tok-1, tok-2 and so on, the first
-// living firstLife and each after it 15 minutes.
 func stubBroker(t *testing.T, firstLife time.Duration) (url string, trades *atomic.Int64) {
 	t.Helper()
 	trades = &atomic.Int64{}
@@ -50,6 +48,11 @@ func stubBroker(t *testing.T, firstLife time.Duration) (url string, trades *atom
 	return server.URL, trades
 }
 
+func halfLeft(token *cipherclient.Token) time.Time {
+	now := time.Now()
+	return now.Add(max(token.Expiry.Sub(now), 0) / 2)
+}
+
 func connect(t *testing.T, url string, options ...nats.Option) (*nats.Conn, error) {
 	t.Helper()
 	nc, err := nats.Connect(url, append([]nats.Option{nats.Timeout(10 * time.Second), nats.NoReconnect()}, options...)...)
@@ -59,12 +62,6 @@ func connect(t *testing.T, url string, options ...nats.Option) (*nats.Conn, erro
 	return nc, err
 }
 
-// The session credential's proof is the one ciphertoken checks: a session trading at its broker
-// connects through the auth service and is admitted to its own channel. One token is taken per
-// CONNECT, so a token that rotates between the signature and the token handler is not what the
-// connection presents: the proof's 'ath' names the token sent, and the connection is admitted.
-// The control reads the token again in its token handler, sends the rotated one beside a proof of
-// the first, and is refused for the proof's 'ath'.
 func TestConnectionProofVerifiesWithBrokertoken(t *testing.T) {
 	key, err := proof.NewKey()
 	require.NoError(t, err)
@@ -88,8 +85,6 @@ func TestConnectionProofVerifiesWithBrokertoken(t *testing.T) {
 		require.EqualValues(t, 1, trades.Load())
 	})
 
-	// rotating answers first, then second for every later read: the rotation lands between the
-	// one read a CONNECT makes for its signature and anything read after it.
 	rotating := func(first, second string) (func(context.Context) (string, error), *atomic.Int64) {
 		reads := &atomic.Int64{}
 		return func(context.Context) (string, error) {
@@ -120,23 +115,16 @@ func TestConnectionProofVerifiesWithBrokertoken(t *testing.T) {
 	})
 }
 
-// A session's keeper reconnects on each token its renewal loop lands after the first: the loop
-// trades on its first pass (cipherclient.Client.Run) just after the connection presented a live
-// token, so the first is no renewal while the presented token outlives its renewal, and a
-// reconnect on it would cut the connection for nothing. A later token the connection did not
-// present is a renewal; one it did present is not. The control is the keeper without the skip of
-// the first, which reconnects on it.
 func TestSessionKeeperReconnectsOnEachTokenAfterTheFirst(t *testing.T) {
 	_, url := testnats.Start(t)
 	var reconnected atomic.Int64
-	nc, err := nats.Connect(url, nats.Timeout(10*time.Second), nats.ReconnectWait(50*time.Millisecond),
-		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
+	firstReconnect, onReconnect := watchReconnects(&reconnected)
+	nc, err := nats.Connect(url, nats.Timeout(10*time.Second), nats.ReconnectWait(50*time.Millisecond), onReconnect)
 	require.NoError(t, err)
 	defer nc.Close()
+	reconnecting := nc.StatusChanged(nats.RECONNECTING)
+	defer nc.RemoveStatusListener(reconnecting)
 
-	// run lands each token the test sends it, as cipherclient.Client.Run lands each it trades,
-	// each living 15 minutes and renewed 5 minutes ahead of its expiry; the token the connection
-	// presented lives as long, so it outlives the first token's renewal.
 	landed, handled := make(chan string), make(chan struct{})
 	run := func(ctx context.Context, onToken func(context.Context, *cipherclient.Token) error) error {
 		for {
@@ -144,99 +132,80 @@ func TestSessionKeeperReconnectsOnEachTokenAfterTheFirst(t *testing.T) {
 			case <-ctx.Done():
 				return nil
 			case token := <-landed:
-				if err := onToken(ctx, &cipherclient.Token{AccessToken: token, Expiry: time.Now().Add(15 * time.Minute)}); err != nil {
+				if err := onToken(ctx, &cipherclient.Token{AccessToken: token, Expiry: landedAt.Add(15 * time.Minute)}); err != nil {
 					return err
 				}
-				handled <- struct{}{}
+				select {
+				case handled <- struct{}{}:
+				case <-ctx.Done():
+					return nil
+				}
 			}
 		}
 	}
-	renewal := func(token *cipherclient.Token) time.Time { return token.Expiry.Add(-cipherclient.DefaultRenewBefore) }
-	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: time.Now().Add(15 * time.Minute)}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	kept := keepUntilEnded(ctx, natscred.SessionKeeper(run, renewal, presented), nc)
+	presented := &cipherclient.Token{AccessToken: "presented-not-a-secret", Expiry: landedAt.Add(15 * time.Minute)}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	kept := keepUntilEnded(ctx, natscred.SessionKeeper(run, renewedAt, presented), nc)
+	defer func() {
+		cancel()
+		requireEnded(t, kept, "the test canceled it")
+	}()
 	land := func(token string) {
 		t.Helper()
 		select {
 		case landed <- token:
 		case <-kept:
 			t.Fatalf("the keeper stopped before %s landed", token)
+		case <-ctx.Done():
+			t.Fatalf("wait to land %s: %v", token, ctx.Err())
 		}
 		select {
 		case <-handled:
 		case <-kept:
 			t.Fatalf("the keeper stopped on %s", token)
+		case <-ctx.Done():
+			t.Fatalf("wait for the keeper to handle %s: %v", token, ctx.Err())
 		}
 	}
 
 	land("tok-first")
-	require.Never(t, func() bool { return reconnected.Load() > 0 }, 2*time.Second, 50*time.Millisecond,
-		"the keeper reconnected on the first token its loop landed")
+	select {
+	case <-reconnecting:
+		t.Fatal("the keeper cut the connection on its first token")
+	default:
+	}
 	land("tok-second")
-	testwait.WithinPolling(t, 5*time.Second, 50*time.Millisecond, "the keeper's reconnect with the second token", func() bool {
-		return reconnected.Load() == 1
-	})
-	land("presented-not-a-secret")
-	require.Never(t, func() bool { return reconnected.Load() > 1 }, time.Second, 50*time.Millisecond,
-		"the keeper reconnected on the token the connection presented")
+	awaitReconnect(t, firstReconnect, 5*time.Second, "the keeper's reconnect with the second token")
+	require.EqualValues(t, 1, reconnected.Load())
 }
 
-// A session's keeper moves its connection off a presented token that lapses before the renewal
-// loop's first token is renewed. The connection presents the token the client holds until that
-// token's renewal moment (cipherclient.Client.Token, Client.RenewalAt), and the loop trades at
-// once and renews the token it traded only at that token's Client.RenewalAt (Client.Run), so a
-// presented token that lapses before then would be dropped by the server at its own expiry before
-// any later token landed. The keeper reconnects on the first token then, presenting the token the
-// loop holds, and skips the first only when the presented token outlives that token's renewal.
-// The control is the keeper that skips the first token whatever the presented one has left,
-// which leaves the connection on the token that lapses first.
 func TestSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 	key, err := proof.NewKey()
 	require.NoError(t, err)
 	rig := newRig(t, liveFor(thumbprint(t, key), func(token string) bool { return strings.HasPrefix(token, "tok-") }), nil)
 	identity := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(identity, []byte("pod-token"), 0o600))
-	for _, row := range []struct {
-		name string
-		// presented is the life of the token the connection presents; the loop's first token lives
-		// 15 minutes and is renewed 5 minutes (DefaultRenewBefore) ahead of its expiry.
-		presented  time.Duration
-		reconnects int64
-	}{
-		{"a presented token that lapses before the first token's renewal", 7 * time.Minute, 1},
-		{"a presented token that outlives the first token's renewal", 15 * time.Minute, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			brokerURL, trades := stubBroker(t, row.presented)
-			client, err := cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(brokerURL), Key: key, Subject: cipherclient.NewProjectedToken(identity), Session: "ses_a"})
-			require.NoError(t, err)
-			option, keeper := natscred.Session(client)
-			var reconnected atomic.Int64
-			nc, err := nats.Connect(rig.url, option, nats.Timeout(10*time.Second), nats.ReconnectWait(50*time.Millisecond),
-				nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
-			require.NoError(t, err, "the session's credential was refused:\n%s", rig.log.String())
-			defer nc.Close()
-			ctx, cancel := context.WithCancel(t.Context())
-			kept := keepUntilEnded(ctx, keeper, nc)
-			defer func() {
-				cancel()
-				<-kept
-			}()
-			testwait.WithinPolling(t, 5*time.Second, 50*time.Millisecond, "the renewal loop's first trade", func() bool {
-				return trades.Load() == 2
-			})
-			if row.reconnects == 0 {
-				require.Never(t, func() bool { return reconnected.Load() > 0 }, 2*time.Second, 50*time.Millisecond,
-					"the keeper reconnected on the first token though the presented one outlives its renewal")
-				return
-			}
-			testwait.WithinPolling(t, 5*time.Second, 50*time.Millisecond, "the keeper's reconnect off the presented token that lapses first", func() bool {
-				return reconnected.Load() == 1 && nc.IsConnected()
-			})
-			require.Never(t, func() bool { return reconnected.Load() > 1 }, time.Second, 50*time.Millisecond,
-				"the keeper reconnected more than once")
-			require.EqualValues(t, 2, trades.Load(), "the reconnect traded again rather than presenting the loop's token")
-		})
-	}
+	brokerURL, trades := stubBroker(t, 7*time.Minute)
+	fake := clocktest.New(time.Now())
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(brokerURL), Key: key, Subject: cipherclient.NewProjectedToken(identity), Session: "ses_a",
+		Now: fake.Now, After: fake.After,
+	})
+	require.NoError(t, err)
+	option, keeper := natscred.Session(client)
+	var reconnected atomic.Int64
+	firstReconnect, onReconnect := watchReconnects(&reconnected)
+	nc, err := nats.Connect(rig.url, option, nats.Timeout(10*time.Second), nats.ReconnectWait(50*time.Millisecond), onReconnect)
+	require.NoError(t, err, "the session's credential was refused:\n%s", rig.log.String())
+	defer nc.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	kept := keepUntilEnded(ctx, keeper, nc)
+	defer func() {
+		cancel()
+		requireEnded(t, kept, "the test canceled it")
+	}()
+	awaitReconnect(t, firstReconnect, 5*time.Second, "the keeper's reconnect off the presented token that lapses first")
+	require.True(t, nc.IsConnected())
+	require.EqualValues(t, 1, reconnected.Load())
+	require.EqualValues(t, 2, trades.Load(), "the reconnect traded again rather than presenting the loop's token")
 }

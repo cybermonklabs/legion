@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// planSteps writes the plan the owner gave key for generation 1: one task, a, whose steps are
-// words, each `role` or `role:key`, standing at its step position.
 func (r *newsReconcileRig) planSteps(key string, position int, words ...string) {
 	r.t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -35,21 +33,6 @@ func (r *newsReconcileRig) planSteps(key string, position int, words ...string) 
 	r.inTx(func(tx pgx.Tx) error { return r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, steps) })
 }
 
-// The answer to the news of an issue in accepting names the phases a move back of it reaches,
-// which the send reads from the issue's own task (moveBackOf), in each order a task's steps run:
-// the default steps, which hold no plan, reach planning, implementing, testing and reviewing; the
-// plan `implementer reviewer acceptance:owner` reaches implementing and reviewing; and the plan
-// `implementer acceptance:owner tester`, whose tester follows the acceptance, reaches implementing
-// alone. The root architect's summary reads them for a member it answers itself
-// (workflow.NewsYouAnswer) and for no other member. A task that runs `acceptance:owner` first, as a
-// task that needs other tasks and has no step of the type implementation may, reaches no phase,
-// and its draft carries that empty move back. A member in accepting whose task holds no
-// acceptance is an error. Read from the default steps, the answer would name the first case's
-// phases in every case.
-//
-// The fault the acceptance-first row catches is that task's news refused at its send (its
-// control: workflow.MoveBackTargets's `if at < 0 {` read as `if at < 1 {`, under which moveBackOf
-// answers an error for it).
 func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -87,7 +70,7 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 			}
 			r.told(reconcileRoot, record.AudienceHolder, 5)
 			r.told(reconcileChild, record.AudienceHolder, 4)
-			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 
 			var drafts []memberDraft
 			r.inTx(func(tx pgx.Tx) error {

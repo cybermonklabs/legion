@@ -21,24 +21,23 @@ type scopedRepository struct {
 // scopedToken is a repository-scoped token GitHub minted and the mint's answer proved holds only
 // what it asked for (mintScoped), with GitHub's expiry for it.
 type scopedToken struct {
-	token   string
-	expires time.Time
+	token        string
+	expires      time.Time
+	repositoryID int64
 }
 
 // ErrNoChecksWrite means the installation has not granted the merge window Checks write.
 var ErrNoChecksWrite = errors.New("the installation lacks Checks: write")
 
-// ErrNoContentsWrite means the installation has not granted Contents write.
-var ErrNoContentsWrite = errors.New("the installation lacks Contents: write")
-
-// RepositoryContentsWriteToken is the repository-scoped staging writer's token.
-func (c *Client) RepositoryContentsWriteToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	return c.repositoryScopedToken(ctx, owner, repo, "contents", "write", func(int64) error { return ErrNoContentsWrite })
-}
-
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.
 func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "contents", "read", nil)
+}
+
+// RepositoryContentsAccess returns the repository ID proved by the same contents-read token mint.
+func (c *Client) RepositoryContentsAccess(ctx context.Context, owner, repo string) (string, int64, error) {
+	minted, err := c.repositoryScopedAccess(ctx, owner, repo, "contents", "read", nil)
+	return minted.token, minted.repositoryID, err
 }
 
 // RepositoryChecksToken mints the merge-window writer's token with Checks write on one
@@ -46,19 +45,6 @@ func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string
 func (c *Client) RepositoryChecksToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
 	return c.repositoryScopedToken(ctx, owner, repo, "checks", "write", func(int64) error { return ErrNoChecksWrite })
 }
-
-// ScopedMintError is a repository-scoped token mint that failed once GitHub had named the
-// installation covering the repository: InstallationID is that installation, and Err why the mint
-// failed, whose text the error keeps. A mint whose installation lookup fails answers that failure
-// alone, since no installation is known then.
-type ScopedMintError struct {
-	InstallationID int64
-	Err            error
-}
-
-func (e *ScopedMintError) Error() string { return e.Err.Error() }
-
-func (e *ScopedMintError) Unwrap() error { return e.Err }
 
 // RepositoryInstallation resolves the repository's installation without minting a token.
 // It shares the scoped token mint's installation cache.
@@ -70,56 +56,57 @@ func (c *Client) RepositoryInstallation(ctx context.Context, owner, repo string)
 }
 
 // repositoryScopedToken mints a token restricted to owner/repo and permission at access, on the
-// installation that covers the repository. Each failure after that installation is known is a
-// *ScopedMintError naming it.
+// installation that covers the repository.
 func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {
-	id, err := c.RepositoryInstallation(ctx, owner, repo)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	token, expires, err := c.installationScopedToken(ctx, id, owner, repo, permission, access, missingGrant)
-	if err != nil {
-		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
-	}
-	return token, expires, nil
+	minted, err := c.repositoryScopedAccess(ctx, owner, repo, permission, access, missingGrant)
+	return minted.token, minted.expires, err
 }
 
-// installationScopedToken is repositoryScopedToken's mint on installation id.
-func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {
+func (c *Client) repositoryScopedAccess(ctx context.Context, owner, repo, permission, access string, missingGrant func(int64) error) (scopedToken, error) {
+	id, err := c.RepositoryInstallation(ctx, owner, repo)
+	if err != nil {
+		return scopedToken{}, err
+	}
+	return c.installationScopedToken(ctx, id, owner, repo, permission, access, missingGrant)
+}
+
+// installationScopedToken is repositoryScopedAccess's mint on installation id.
+func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, repo, permission, access string, missingGrant func(int64) error) (scopedToken, error) {
 	jwt, err := c.appJWT()
 	if err != nil {
-		return "", time.Time{}, err
+		return scopedToken{}, err
 	}
 	if access == "write" {
 		granted, err := c.installationGrant(ctx, id, jwt)
 		if err != nil {
-			return "", time.Time{}, err
+			return scopedToken{}, err
 		}
 		if granted[permission] != "write" {
-			return "", time.Time{}, missingGrant(id)
+			return scopedToken{}, missingGrant(id)
 		}
 	}
 	reader, err := c.Token(ctx, id)
 	if err != nil {
-		return "", time.Time{}, err
+		return scopedToken{}, err
 	}
 	body, status, _, err := c.readREST(ctx, http.MethodGet, c.base+RepoPath(owner, repo), reader,
 		restOptions{scope: InstallationScope(id)})
 	if err != nil {
-		return "", time.Time{}, err
+		return scopedToken{}, err
 	}
 	if err := checkStatus(status, body); err != nil {
-		return "", time.Time{}, fmt.Errorf("read repository for scoped mint: %w", err)
+		return scopedToken{}, fmt.Errorf("read repository for scoped mint: %w", err)
 	}
 	var intended scopedRepository
 	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
-		return "", time.Time{}, errors.New("GitHub did not confirm the configured repository's identity")
+		return scopedToken{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
 	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, map[string]any{"repository_ids": [1]int64{intended.ID}}, map[string]string{permission: access}, intended)
 	if err != nil {
-		return "", time.Time{}, err
+		return scopedToken{}, err
 	}
-	return minted.token, minted.expires, nil
+	minted.repositoryID = intended.ID
+	return minted, nil
 }
 
 // mintScoped posts a mint of installation id's token for one repository, which selector names,
@@ -178,10 +165,15 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	// The mint's repository list is optional. When it omits the list, read the
 	// effective set under that token, bounded to two rows, before exposing it.
 	repositories := answer.Repositories
+	// remember registers the token, and tells the counter of its installation, the App and the
+	// account the repository is on (githubrate.Counter.SeeInstallation): an installation no list of
+	// the process names, such as the merge-group cancel App's, is in its github_rate set from then.
 	remember := func() {
 		c.mu.Lock()
 		c.rememberTokenLocked(answer.Token, id, answer.Expires)
 		c.mu.Unlock()
+		owner, _, _ := strings.Cut(repository, "/")
+		c.rate.SeeInstallation(c.rateApp, strconv.FormatInt(id, 10), owner)
 	}
 	forget := func() {
 		c.mu.Lock()

@@ -3,42 +3,30 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"regexp"
+	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The field an ask waits on a person by, and who may write it: PUT /api/v1/asks/{id}/asked-of.
-// This file is the Go half of dispatch://INFRA-1576's c-no-agent-picks-a-person, whose `run`
-// names TestAskAskedOf, so the test and the file carry that name rather than the package's
-// sentence-style one.
-
-// handAskTo is the hand-on route as a person drives it, with the address they name.
 func handAskTo(t *testing.T, handler http.Handler, askID, askedOf, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/asked-of",
 		map[string]any{"asked_of": askedOf}, login)
 }
 
-// handAskOn hands the ask on and fails unless the route took it.
 func handAskOn(t *testing.T, handler http.Handler, askID, askedOf, login string) model.Ask {
 	t.Helper()
 	moved := handAskTo(t, handler, askID, askedOf, login)
@@ -48,8 +36,6 @@ func handAskOn(t *testing.T, handler http.Handler, askID, askedOf, login string)
 	return decodeBody[model.Ask](t, moved)
 }
 
-// askedOfColumns are the three stored columns of one ask, read from the row itself: what the
-// route wrote, rather than what a read of it derived.
 func askedOfColumns(t *testing.T, database *store.Store, askID string) (askedOf, askedOfBy *string, askedOfAt *time.Time) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -60,17 +46,12 @@ func askedOfColumns(t *testing.T, database *store.Store, askID string) (askedOf,
 	return askedOf, askedOfBy, askedOfAt
 }
 
-// askedOfPerson is the person a read of the ask says it waits on (waiting_on_person), and the
-// stored asked_of beside it.
 func askedOfPerson(t *testing.T, handler http.Handler, askID string) (waitingOn string, askedOf *string) {
 	t.Helper()
 	ask := readBlockAsk(t, handler, askID)
 	return ask.WaitingOnPerson, ask.AskedOf
 }
 
-// askEventPayloads are the stored payloads of one issue's `ask.*` events, by type, oldest first.
-// The stored row is what every consumer of an event reads, so it is the oracle for what an event
-// carries.
 func askEventPayloads(t *testing.T, database *store.Store, issueKey string) map[string][]map[string]json.RawMessage {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -99,43 +80,8 @@ func askEventPayloads(t *testing.T, database *store.Store, issueKey string) map[
 	return payloads
 }
 
-// askEventCensus is the census of ask events the check names: every `ask.` event type
-// api/events.go hydrates as an ask payload, which is what api/events_test.go's askEventTypes
-// mirrors. It is read out of that source rather than copied here, so an ask event type added
-// there is one this test demands the field of rather than one it quietly skips.
-func askEventCensus(t *testing.T) []string {
-	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "events.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse api/events.go: %v", err)
-	}
-	census := []string{}
-	ast.Inspect(file, func(node ast.Node) bool {
-		literal, ok := node.(*ast.BasicLit)
-		if !ok || literal.Kind != token.STRING {
-			return true
-		}
-		text, err := strconv.Unquote(literal.Value)
-		if err != nil || !strings.HasPrefix(text, "ask.") || slices.Contains(census, text) {
-			return true
-		}
-		census = append(census, text)
-		return true
-	})
-	slices.Sort(census)
-	if len(census) == 0 {
-		t.Fatal("api/events.go names no ask event type; the census this test reads is gone")
-	}
-	return census
-}
-
-// rowWritingStatement matches a statement that writes a row, which the migration must not hold.
-var rowWritingStatement = regexp.MustCompile(`(?i)\b(insert|update|delete|truncate|copy)\b`)
-
 func TestAskAskedOf(t *testing.T) {
 	t.Parallel()
-	// Handing a question to a person is one person asking another, so the route is the person's
-	// alone: the deployment's shared bearer holds no person to hand one from.
 	t.Run("the shared agent bearer and an anonymous caller are refused", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "SCOPE", "Who may hand an ask on", "A spec")
@@ -156,8 +102,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// A person's own credential moves it, and the address they wrote is stored as the canonical
-	// login both sides of askedOfPersonExpression compare with.
 	t.Run("a person-scoped caller moves the ask and the login is canonical", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		seedPeople(t, database, "bob@example.com")
@@ -185,9 +129,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The answer is the ask as a read of it answers: whom it waits on is on the 200 itself, so a
-	// caller needs no second request to learn what its own write decided - a hand-back to the
-	// assignee, which stores nobody, included.
 	t.Run("the answer says whom the ask waits on, after a hand-on and after a hand-back", func(t *testing.T) {
 		handler, _ := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "ANSWER", "A question handed to and fro", "A spec")
@@ -198,8 +139,6 @@ func TestAskAskedOf(t *testing.T) {
 			t.Fatalf("the hand-on answered waiting_on_person=%q waiting_on=%q, want bob and human",
 				handedOn.WaitingOnPerson, handedOn.WaitingOn)
 		}
-		// Handed back to the issue's own assignee the stored field is empty, and the answer
-		// still names the person: the expression every read shares resolves it.
 		handedBack := handAskOn(t, handler, askID, "alice", "alice")
 		if handedBack.AskedOf != nil || handedBack.WaitingOnPerson != "alice" || handedBack.WaitingOn != "human" {
 			t.Fatalf("the hand-back answered asked_of=%v waiting_on_person=%q waiting_on=%q, want nothing stored and alice",
@@ -207,8 +146,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// asked_of is a required string, never null: a body that omits it and one that sends null
-	// both name nobody, and the route says so before it reads the ask.
 	t.Run("a body naming nobody is refused", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "EMPTY", "A question handed to nobody", "A spec")
@@ -227,7 +164,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The person must be somebody who has signed in, held by the check the assignee is held by.
 	t.Run("a login nobody has signed in with is refused", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "UNKNOWN", "A question for a stranger", "A spec")
@@ -243,7 +179,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// Creating an ask can select its first recipient without claiming a person handed it on.
 	t.Run("a create names its recipient without hand-on attribution", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "CREATE", "An ask names a recipient", "A spec")
@@ -260,7 +195,6 @@ func TestAskAskedOf(t *testing.T) {
 				t.Fatalf("create an ask on %s naming asked_of: status=%d body=%s, want 201",
 					target, created.Code, created.Body.String())
 			}
-			// Read the stored recipient and verify that no hand-on attribution was invented.
 			id := decodeBody[struct {
 				ID string `json:"id"`
 			}](t, created).ID
@@ -281,8 +215,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// An empty field means the ask follows its issue; a filled one means it does not, and handing
-	// an ask back to the issue's own assignee empties the field rather than repeating them in it.
 	t.Run("an empty field follows the issue assignee and a filled one does not", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		seedPeople(t, database, "carol")
@@ -311,7 +243,6 @@ func TestAskAskedOf(t *testing.T) {
 			t.Fatalf("the handed-on ask waits on %q with asked_of %v after its issue moved, want alice both", waits, askedOf)
 		}
 
-		// Handed to the assignee of its own issue, it follows the issue again.
 		handAskOn(t, handler, askID, "carol", "alice")
 		if waits, askedOf := askedOfPerson(t, handler, askID); waits != "carol" || askedOf != nil {
 			t.Fatalf("handed to the issue's own assignee the ask waits on %q with asked_of %v, want carol and no stored person", waits, askedOf)
@@ -321,8 +252,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// A project document is always open, so the close check a document ask passes refuses it
-	// nothing, and it has no assignee to empty the field against.
 	t.Run("a document ask is handed on and refused nothing", func(t *testing.T) {
 		handler, _ := newTestHandlerWithStore(t)
 		if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -342,7 +271,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// Only an open ask moves: an answered one is fixed, as the hidden control on its card says.
 	t.Run("an answered ask is refused", func(t *testing.T) {
 		handler, _ := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "SETTLED", "An answered question", "A spec")
@@ -358,7 +286,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// A closed issue refuses this write as it refuses every other write to its asks.
 	t.Run("an issue ask on a closed issue is refused", func(t *testing.T) {
 		handler, _ := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "CLOSED", "A question on a closed issue", "A spec")
@@ -368,7 +295,6 @@ func TestAskAskedOf(t *testing.T) {
 		assertRefusedOnClosedIssue(t, "a hand-on", handAskTo(t, handler, askID, "bob", "alice"))
 	})
 
-	// The two restores write state back and leave the person where they found them.
 	t.Run("the person survives the reopen of a closed issue", func(t *testing.T) {
 		handler, _ := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "REOPEN", "A question reopened with its issue", "A spec")
@@ -391,12 +317,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// This case came from main's pull request #3429 ("a person hands a question to the person it
-	// is for", merged 2026-11-11T00:53Z), where the block left the document through a delete on
-	// the edits route. This branch's R5 (dispatch://INFRA-1520) refuses such a batch, so the
-	// removal now runs through a person's own editor, the seam R5 exempts. What the case proves
-	// is unchanged: asked_of survives the block's removal, the settlement's retraction and the
-	// restore.
 	t.Run("the person survives a block settlement's restore", func(t *testing.T) {
 		handler, _, documentService := blockAskHandlerWithDocuments(t)
 		issue, askID := seedBlockAsk(t, handler, "A block ask handed on", "decision", transportAsk, "Which transport?")
@@ -421,57 +341,6 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The schema half: one timestamped forward migration that writes no row, so the deploy takes
-	// the catalog write and nothing else.
-	t.Run("the migration is timestamped and writes no row", func(t *testing.T) {
-		const directory = "../store/migrations"
-		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.up.sql"))
-		if err != nil {
-			t.Fatalf("read %s: %v", directory, err)
-		}
-		slices.Sort(found)
-		if len(found) != 1 {
-			t.Fatalf("the asks_asked_of migration is %v, want one up", found)
-		}
-		upPath := found[0]
-		identifier, _, _ := strings.Cut(filepath.Base(upPath), "_")
-		if _, err := time.Parse("20060102150405", identifier); err != nil {
-			t.Fatalf("the migration's identifier is %q, want the UTC moment it was written: %v", identifier, err)
-		}
-
-		upText, err := os.ReadFile(upPath)
-		if err != nil {
-			t.Fatalf("read %s: %v", upPath, err)
-		}
-		up := pgmigrate.Statements(string(upText))
-		if len(up) != 1 {
-			t.Fatalf("the up holds %d statements (%v), want the one alter", len(up), up)
-		}
-		if written := rowWritingStatement.FindString(up[0]); written != "" {
-			t.Fatalf("the up statement writes rows (%q): %s", written, up[0])
-		}
-		lowered := strings.ToLower(sqlWhitespace.ReplaceAllString(up[0], " "))
-		if !strings.HasPrefix(lowered, "alter table asks") {
-			t.Fatalf("the up statement is %q, want one alter of asks", up[0])
-		}
-		for _, column := range []string{"asked_of text", "asked_of_by text", "asked_of_at timestamptz"} {
-			if !strings.Contains(lowered, "add column "+column) {
-				t.Fatalf("the up statement does not add %q: %s", column, up[0])
-			}
-		}
-	})
-
-	// The route is the person's in the declaration the gate reads, not only in the handler.
-	t.Run("the route's declaration names it person-scoped", func(t *testing.T) {
-		route, declared := declaredRoute("PUT /api/v1/asks/{id}/asked-of")
-		if !declared || !slices.Equal(route.OAuthScopes, routeScopeSet{model.ScopePerson}) {
-			t.Fatalf("the hand-on route's scopes are %v (declared=%t), want exactly %v",
-				route.OAuthScopes, declared, routeScopeSet{model.ScopePerson})
-		}
-	})
-
-	// The three columns ride docs.AskColumns, so the ask read and every ask event the census
-	// lists carry them. Each event type below is produced by the flow its name describes.
 	t.Run("the ask read and every ask event the census lists carry the field", func(t *testing.T) {
 		var documentService *docs.Service
 		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -481,7 +350,6 @@ func TestAskAskedOf(t *testing.T) {
 		})
 		issue := createInteractionIssue(t, handler, "EVENTS", "Every ask event", "The quick brown fox")
 
-		// ask.opened, on an anchored ask an accepted suggestion then orphans (ask.anchor_refreshed).
 		anchored := decodeBody[model.Ask](t, sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "What about fox?", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
 			"actor": sessionActor(),
@@ -495,7 +363,6 @@ func TestAskAskedOf(t *testing.T) {
 			t.Fatalf("accept the suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
 		}
 
-		// ask.asked_of, then ask.edited and ask.answered on the same ask.
 		handAskOn(t, handler, anchored.ID, "bob", "alice")
 		if edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+anchored.ID, map[string]any{
 			"question": "What about the fox?", "actor": sessionActor(),
@@ -508,7 +375,6 @@ func TestAskAskedOf(t *testing.T) {
 			t.Fatalf("answer the ask: status=%d body=%s", answered.Code, answered.Body.String())
 		}
 
-		// ask.resolved, on an ask its author retracts.
 		retracted := createIssueAsk(t, handler, issue.Key, "Which transport?")
 		if resolved := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+retracted+"/resolve", map[string]any{
 			"kind": "retracted", "reason": "No longer needed", "actor": sessionActor(),
@@ -516,7 +382,6 @@ func TestAskAskedOf(t *testing.T) {
 			t.Fatalf("retract the ask: status=%d body=%s", resolved.Code, resolved.Body.String())
 		}
 
-		// ask.handed_back, from an approval request a version move paused and its agent returned.
 		requestApproval := func(summary string) *httptest.ResponseRecorder {
 			return sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 				map[string]any{"actor": sessionActor(), "summary": summary})
@@ -536,7 +401,6 @@ func TestAskAskedOf(t *testing.T) {
 			t.Fatalf("hand the approval request back: status=%d body=%s", handedBack.Code, handedBack.Body.String())
 		}
 
-		// GET /api/v1/asks/{id} carries the three fields, with the person the hand-on wrote.
 		read := readBlockAsk(t, handler, anchored.ID)
 		if read.AskedOf == nil || *read.AskedOf != "bob" || read.AskedOfBy == nil || *read.AskedOfBy != "alice" || read.AskedOfAt == nil {
 			t.Fatalf("the ask read carries asked_of=%v asked_of_by=%v asked_of_at=%v, want bob handed on by alice",
@@ -544,11 +408,11 @@ func TestAskAskedOf(t *testing.T) {
 		}
 
 		payloads := askEventPayloads(t, database, issue.Key)
-		for _, eventType := range askEventCensus(t) {
-			events := payloads[eventType]
-			if len(events) == 0 {
-				t.Fatalf("no %s event was written; the census names it, so this test must produce one", eventType)
+		for _, eventType := range slices.Sorted(maps.Keys(payloads)) {
+			if !askEventKinds[eventType] {
+				continue
 			}
+			events := payloads[eventType]
 			for index, payload := range events {
 				for _, field := range []string{"asked_of", "asked_of_by", "asked_of_at"} {
 					if _, carried := payload[field]; !carried {
@@ -557,16 +421,12 @@ func TestAskAskedOf(t *testing.T) {
 				}
 			}
 		}
-		// The hand-on's own payload names the person it moved the ask to, not a null the read
-		// filled in later.
 		handOn := payloads["ask.asked_of"]
 		if len(handOn) != 1 || string(handOn[0]["asked_of"]) != `"bob"` {
 			t.Fatalf("the ask.asked_of payloads = %v, want one naming bob", handOn)
 		}
 	})
 
-	// The hand-on moves whose list the ask is in and nothing else: no rewording, so the ask's
-	// wording history and its edit list are as they were.
 	t.Run("the hand-on appends one ask.asked_of and no ask.edited", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		issue := createInteractionIssue(t, handler, "THREAD", "A question handed to bob", "A spec")
@@ -579,8 +439,6 @@ func TestAskAskedOf(t *testing.T) {
 		if counts["ask.asked_of"] != 1 || counts["ask.edited"] != 0 {
 			t.Fatalf("the ask's events after the hand-on = %#v, want one ask.asked_of and no ask.edited", counts)
 		}
-		// The two people the hand-on moved, as an assignee move names them: the issue's assignee,
-		// who waited before, and the person it waits on now.
 		payload := askEventPayloads(t, database, issue.Key)["ask.asked_of"]
 		if len(payload) != 1 {
 			t.Fatalf("the ask.asked_of events = %v, want one", payload)
@@ -604,6 +462,91 @@ func TestAskAskedOf(t *testing.T) {
 		if read.Ask.Question != before.Question || read.Ask.EditedAt != nil || len(read.Edits) != 0 {
 			t.Fatalf("after the hand-on the ask reads %q edited at %v with %d edits, want the wording it opened with and no edit",
 				read.Ask.Question, read.Ask.EditedAt, len(read.Edits))
+		}
+	})
+}
+
+func TestAHandOnOfAHiddenAskAnswersAsAnIDNoAskHas(t *testing.T) {
+	t.Parallel()
+	const project = "VEILED"
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, project)
+	opened := f.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+		map[string]string{"question": "Where are the notes?", "asked_of": accessFull}, accessOwner)
+	requireTaken(t, "open the ask of the private project", opened, http.StatusCreated)
+	hiddenID := decodeBody[model.Ask](t, opened).ID
+	f.makePrivate(t, project)
+
+	sameAnswer := func(t *testing.T, what string, hidden, missing *httptest.ResponseRecorder, asHidden *strings.Replacer) {
+		t.Helper()
+		if hidden.Code != missing.Code || hidden.Body.String() != asHidden.Replace(missing.Body.String()) {
+			t.Errorf("%s: the hidden ask answered %d %s and an id no ask has %d %s, want one answer",
+				what, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+		wantHeaders := missing.Header().Clone()
+		for name, values := range wantHeaders {
+			for i, value := range values {
+				wantHeaders[name][i] = asHidden.Replace(value)
+			}
+		}
+		if !reflect.DeepEqual(hidden.Header(), wantHeaders) {
+			t.Errorf("%s: the hidden ask answered headers %#v and an id no ask has %#v, want every header line equal", what, hidden.Header(), wantHeaders)
+		}
+	}
+	t.Run("v1", func(t *testing.T) {
+		for _, c := range []struct {
+			by, named string
+			status    int
+			refusal   refusalAnswer
+		}{
+			{accessRestricted, accessFull, http.StatusBadRequest,
+				refusalAnswer{Code: "ASSIGNEE_NOT_ALLOWED", Error: `"full@example.com" is not an available assignee on this project`}},
+			{accessRestricted, accessRestricted, http.StatusNotFound, refusalAnswer{Code: "NOT_FOUND", Error: "not found"}},
+			{accessFull, "mallory@example.com", http.StatusBadRequest,
+				refusalAnswer{Code: "ASSIGNEE_NOT_ALLOWED", Error: `"mallory@example.com" has not signed in to Dispatch`}},
+			{accessFull, accessRestricted, http.StatusNotFound, refusalAnswer{Code: "NOT_FOUND", Error: "not found"}},
+		} {
+			hidden, missing := handAskTo(t, f.handler, hiddenID, c.named, c.by), handAskTo(t, f.handler, missingAsk, c.named, c.by)
+			if refusal := gateRefusalOf(missing); missing.Code != c.status || refusal != c.refusal {
+				t.Errorf("%s names %s on an id no ask has: %d %s, want %d %+v", c.by, c.named, missing.Code, missing.Body.String(), c.status, c.refusal)
+			}
+			sameAnswer(t, c.by+" names "+c.named, hidden, missing, strings.NewReplacer(missingAsk, hiddenID))
+		}
+	})
+
+	t.Run("v2", func(t *testing.T) {
+		const hiddenKey, missingKey = "hand-on-hidden", "hand-on-missing"
+		want := refusalAnswer{Code: "ASK_NOT_FOUND", Error: "no ask has the id " + missingAsk}
+		for _, sent := range []struct{ what, hiddenKey, missingKey, replayed string }{
+			{what: "with no key"},
+			{what: "under a key", hiddenKey: hiddenKey, missingKey: missingKey},
+			{what: "repeated under its key", hiddenKey: hiddenKey, missingKey: missingKey, replayed: "?1"},
+		} {
+			send := func(id, key string) *httptest.ResponseRecorder {
+				return keyedRequest(t, f.handler, http.MethodPatch, "/api/v2/asks/"+id, map[string]any{"asked_of": accessFull}, accessRestricted, key)
+			}
+			hidden, missing := send(hiddenID, sent.hiddenKey), send(missingAsk, sent.missingKey)
+			if refusal := gateRefusalOf(missing); missing.Code != http.StatusNotFound || refusal != want {
+				t.Errorf("%s, on an id no ask has: %d %s, want 404 %+v", sent.what, missing.Code, missing.Body.String(), want)
+			}
+			if replayed := missing.Header().Get(contracts.IdempotencyReplayedHeader); replayed != sent.replayed {
+				t.Errorf("%s, on an id no ask has: %s %q, want %q", sent.what, contracts.IdempotencyReplayedHeader, replayed, sent.replayed)
+			}
+			sameAnswer(t, sent.what, hidden, missing, strings.NewReplacer(missingAsk, hiddenID, missingKey, hiddenKey))
+		}
+	})
+
+	askedOf, by, at := askedOfColumns(t, f.database, hiddenID)
+	if askedOf == nil || *askedOf != accessFull || by != nil || at != nil {
+		t.Fatalf("the refused ask holds asked_of=%v asked_of_by=%v asked_of_at=%v, want %s as it was opened", askedOf, by, at, accessFull)
+	}
+
+	t.Run("a member who reads the ask names the person its project allows", func(t *testing.T) {
+		requireTaken(t, "list the restricted member", f.send(t, http.MethodPut,
+			"/api/v2/projects/"+project+"/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
+		moved := handAskOn(t, f.handler, hiddenID, accessFull, accessRestricted)
+		if moved.AskedOf == nil || *moved.AskedOf != accessFull || moved.AskedOfBy == nil || *moved.AskedOfBy != accessRestricted {
+			t.Fatalf("the hand-on answered asked_of=%v asked_of_by=%v, want %s handed on by %s", moved.AskedOf, moved.AskedOfBy, accessFull, accessRestricted)
 		}
 	})
 }

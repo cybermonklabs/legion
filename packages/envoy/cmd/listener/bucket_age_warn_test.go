@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A listener whose session bucket keeps a record no longer than the gone horizon says so at its
-// start. Such a bucket drops a stalled session's record before the session reads gone. One WARN
-// line names the bucket's age and the horizon, and /healthz names both. A bucket an older build
-// created at 5 minutes is this case, and a production listener starts on one until
-// ENVOY_SESSION_MAX_AGE raises it. The control is a listener on a server provisioned as
-// `envoy-infra buckets` provisions one (startListenerProcess): that bucket keeps a record past the
-// horizon, and the listener logs no such line.
 func TestAListenerWarnsWhenTheBucketAgeIsShort(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -29,7 +22,7 @@ func TestAListenerWarnsWhenTheBucketAgeIsShort(t *testing.T) {
 		uri := testnats.URL(t)
 		conn := testnats.Connect(t, uri)
 		t.Cleanup(conn.Close)
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("jetstream: %v", err)
 		}
@@ -69,21 +62,37 @@ func TestAListenerWarnsWhenTheBucketAgeIsShort(t *testing.T) {
 			t.Errorf("/healthz session_gone_horizon = %v, want \"1h0m0s\"", got)
 		}
 	})
+
+	t.Run("a bucket the listener is told to keep at another age", func(t *testing.T) {
+		uri := testnats.URL(t)
+		listener := startBucketAgeListener(t, binary, uri, "set-session-bucket", bus.SessionMaxAgeEnvVar+"=90m")
+		if got := bucketAgeHealth(t, listener)["session_max_age"]; got != "1h30m0s" {
+			t.Errorf("/healthz session_max_age = %v, want \"1h30m0s\", the age ENVOY_SESSION_MAX_AGE gives a bucket made at 2h0m0s", got)
+		}
+		conn := testnats.Connect(t, uri)
+		t.Cleanup(conn.Close)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("jetstream: %v", err)
+		}
+		info, err := js.StreamInfo("KV_" + bus.SessionBucket)
+		if err != nil {
+			t.Fatalf("read the session bucket's stream: %v", err)
+		}
+		if got := info.Config.MaxAge; got != 90*time.Minute {
+			t.Errorf("the session bucket keeps a record %s, want the 1h30m0s ENVOY_SESSION_MAX_AGE gives", got)
+		}
+	})
 }
 
-// startBucketAgeListener starts a listener as machineID on the NATS at uri and returns once it is
-// healthy and has logged its ready line. That line comes after the start's session bucket check
-// in the same goroutine, so the output read after it holds every line that check wrote.
-func startBucketAgeListener(t *testing.T, binary, uri, machineID string) *listenerProcess {
+func startBucketAgeListener(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
-	listener := startListenerProcess(t, binary, uri, machineID)
+	listener := startListenerProcess(t, binary, uri, machineID, env...)
 	listener.waitHealthy(t)
 	listener.WaitForOutput(t, "envoy-listener ready (NATS connected)")
 	return listener
 }
 
-// sessionAgeWarnings is every WARN line of the listener's output that is about the session
-// bucket's age: a JSON record at WARN that names ENVOY_SESSION_MAX_AGE or session_max_age.
 func sessionAgeWarnings(p *listenerProcess) []string {
 	var warnings []string
 	for line := range strings.SplitSeq(p.Output.String(), "\n") {
@@ -98,7 +107,6 @@ func sessionAgeWarnings(p *listenerProcess) []string {
 	return warnings
 }
 
-// bucketAgeHealth is the listener's healthy /healthz answer, decoded.
 func bucketAgeHealth(t *testing.T, p *listenerProcess) map[string]any {
 	t.Helper()
 	status, body := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(p.port)+"/healthz"))

@@ -15,33 +15,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestARootsTodoQueuesTheRetirementOfItsLooksTask is the root row of the R4/R5 retirement
-// inventory (see workflow/look_task_retire_test.go's TestEveryEndOfALooksTaskQueuesItsRetirement):
-// a todo on a lingering root that holds an open production check queues one supervise
-// `retire_look` row (Reported false) in the todo's transaction, naming the check's role, current
-// look and opening time. The todo takes either door of a request for new work on a closed issue
-// (D17), a row each:
-//   - "merged": the check is of pull request 42, whose merge the root's record holds whole (its
-//     final head and base, as a merge leaves it). The todo starts the root's next change, which
-//     closes the check not_run (D6), and the close ends the look's task.
-//   - "never merged": the check names no pull request, and a person confirmed that the root's work
-//     never merged, so the todo re-admits the root (readmit), whose RetireOpenLook ends the look's
-//     task and keeps the check open.
-//
-// A check of a pull request alone, with no merge on the record, is a merge known with no final head
-// and no base: the request would wait for the read of those (RequestWaits).
 func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 	t.Parallel()
 	opened := fixedNow.Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	for _, tc := range []struct {
-		name       string
-		number     int
-		merged     bool
-		nextChange uint64
+		name   string
+		number int
+		merged bool
 	}{
-		{name: "merged", number: 42, merged: true, nextChange: 2},
+		{name: "merged", number: 42, merged: true},
 		{name: "never merged", number: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,7 +40,7 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 				ProductionCheckRole:  claim.RoleTester,
 				ProductionCheckBound: 48 * time.Hour,
 				Clock:                func() time.Time { return fixedNow },
-			}, nil)
+			}, nil, workflowtest.Core)
 
 			until := fixedNow.Add(time.Hour)
 			root := record.Issue{
@@ -94,8 +79,8 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			}, engine)
 
 			got := issue(t, pool, root.Key)
-			if got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != tc.nextChange {
-				t.Fatalf("root after its todo = gen %d phase %s change %d, want gen 2 at admitted with change %d", got.Generation, got.Phase, got.NextChange, tc.nextChange)
+			if got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != 0 {
+				t.Fatalf("root after its todo = gen %d phase %s change %d, want gen 2 at admitted with no change open", got.Generation, got.Phase, got.NextChange)
 			}
 			var check *record.ProductionCheck
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -104,8 +89,8 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 					t.Fatalf("read the check of %s: %v", root.Key, err)
 				}
 			})
-			if check == nil || check.Open() == tc.merged || (tc.merged && check.Outcome != record.CheckNotRun) {
-				t.Fatalf("the check of %s after its todo = %+v, want it closed not_run for the next change and open for the re-admission", root.Key, check)
+			if check == nil || !check.Open() {
+				t.Fatalf("the check of %s after its todo = %+v, want it open for the re-admission", root.Key, check)
 			}
 
 			var retires []record.SuperviseRequest

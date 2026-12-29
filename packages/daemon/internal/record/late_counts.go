@@ -10,21 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// LateCountKept is the minimum age at which a late count may be dropped. On a later count or keep,
-// the daemon checks stored final totals first, then drops and reports counts that still lack them.
-// Without a later count or keep, no age-based drop runs.
 const LateCountKept = 10 * time.Minute
 
-// LateCount is what the end of a run counted where a launch of its agent had ended with no final
-// totals kept yet and no read of it, so the end wrote that it does not know its calls: once those
-// final totals are kept, the run is counted and its calls written onto the record that ended
-// (workflow's CountLateFinal). Issue is the run's issue, and Record the identity of its record:
-// the id, task, step, kind, role, type, agent and generation. StartedAt and EndedBy describe the
-// end for the log line of each final read it later uses. Spans is each launch of the run as the
-// end saw it, with no end where it awaits final totals, and Awaits each such launch: its place in
-// Spans and its generation. SetModelWritten says the end wrote the run's set model.
 type LateCount struct {
 	Project         string       `json:"project"`
 	Issue           string       `json:"issue"`
@@ -36,22 +26,17 @@ type LateCount struct {
 	SetModelWritten bool         `json:"setModelWritten"`
 }
 
-// CountSpan is one launch of a run as its end saw it: the set model, and its totals at the run's
-// start and at its end, each nil where not known.
 type CountSpan struct {
 	SetModel string           `json:"setModel,omitempty"`
 	Start    *shimwire.Totals `json:"start,omitempty"`
 	End      *shimwire.Totals `json:"end,omitempty"`
 }
 
-// AwaitedEnd is a launch whose final totals a late count awaits: its place among the count's
-// spans, and its generation.
 type AwaitedEnd struct {
 	Span       int    `json:"span"`
 	Generation uint64 `json:"generation"`
 }
 
-// KeepLateCount keeps count, or replaces the one kept under its record's id.
 func (s *Postgres) KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error {
 	if count.Project == "" {
 		return fmt.Errorf("keep the late count of %s: it names no project", count.Record.ID)
@@ -75,9 +60,6 @@ func (s *Postgres) KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount
 	return nil
 }
 
-// DropStaleLateCounts removes and returns this project's counts past LateCountKept so the caller
-// can recover already-kept totals or report the totals still missing. The removal and recovery run
-// in the same transaction. Counts of other projects on the shared database are left alone.
 func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
 	rows, err := tx.Query(ctx, `delete from step_late_counts where project = $1 and kept_at < now() - make_interval(secs => $2) returning count`,
 		project, LateCountKept.Seconds())
@@ -100,10 +82,10 @@ func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project s
 	return dropped, rows.Err()
 }
 
-// PendingLateCounts is every late count of project with at least one awaited final already kept,
-// locked for the rest of tx. A boot or a later count pass can then finish a count whose earlier
-// count transaction did not commit, without scanning counts that have no new totals.
 func (s *Postgres) PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select pending.count from step_late_counts pending
 		where pending.project = $1 and exists (
 			select 1 from claim_launches launch where launch.claim = pending.agent
@@ -128,7 +110,6 @@ func (s *Postgres) PendingLateCounts(ctx context.Context, tx pgx.Tx, project str
 	return counts, rows.Err()
 }
 
-// DropLateCount drops the late count kept under the record id.
 func (s *Postgres) DropLateCount(ctx context.Context, tx pgx.Tx, id string) error {
 	if _, err := tx.Exec(ctx, `delete from step_late_counts where id = $1`, id); err != nil {
 		return fmt.Errorf("drop the late count of %s: %w", id, err)

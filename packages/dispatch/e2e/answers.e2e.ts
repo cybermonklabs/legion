@@ -42,12 +42,10 @@ const session = {
 };
 const shipOrHold = [{ label: "Ship" }, { label: "Hold" }];
 
-/** The rows Done's list draws: one per answered ask, and one per thread the reader dismissed. */
 function doneRows(page: Page): Locator {
   return inboxList(page).locator("[data-inbox-row]");
 }
 
-/** The answered ask an item route selected on its document: the margin's decided card. */
 async function expectSelectedMarginAsk(page: Page, id: string): Promise<void> {
   const sheet = page.getByTestId("margin-sheet");
   const item = sheet.locator(`[data-margin-item="${id}"]`);
@@ -55,7 +53,6 @@ async function expectSelectedMarginAsk(page: Page, id: string): Promise<void> {
   await expect(item).toBeInViewport();
 }
 
-/** An unanchored ask's item route lands on its Conversation turn, focused. */
 async function expectFocusedAskTurn(page: Page, id: string): Promise<void> {
   const turn = page.locator(`li[data-turn="ask:${id}"][aria-current="true"]`);
   await expect(turn).toBeVisible();
@@ -96,8 +93,6 @@ test("Show more keeps the focus while the next page of answers is read", async (
   await expect(older).toHaveCount(0);
   await expect(more).toHaveText("Show more");
 
-  // Reaching the last loaded row starts main's automatic paging. Tab must still reach the
-  // held fallback, and it must keep that focus until the held next page answers.
   await showLoadedRow(page, firstPage, lastId);
   const read = await held;
   await inboxRow(page, lastId).locator("[data-done-change]").focus();
@@ -111,8 +106,6 @@ test("Show more keeps the focus while the next page of answers is read", async (
   await showLoadedRow(page, loaded, oldest.id);
   await expect(older).toContainText("Oldest ask?");
 
-  // The manual fallback is a separate opening. Focus it without scrolling near the end first,
-  // so Enter, rather than automatic paging, is what starts this held read.
   const manual = await page.context().newPage();
   try {
     const { held: manualHeld } = await holdFirstRequest(manual, nextPage, { method: "GET" });
@@ -153,10 +146,7 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
   await expect(row).toContainText("Ship it?");
   const change = row.getByRole("button", { name: "Change answer", exact: true });
   const card = answerCard(page, ask.id);
-  // No change form is open before the press: the column beside the list may already read the
-  // row's ask, as its card, but never as the form.
   await expect(page.getByRole("button", { name: "Save answer" })).toHaveCount(0);
-  // The row's act line: Agree, then Change answer.
   await row.getByRole("button", { name: "Agree", exact: true }).focus();
   await page.keyboard.press("Tab");
   await expect(change).toBeFocused();
@@ -168,7 +158,6 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
 });
 
 // SLOW(>=2s): Hold the ask's thread read across a Safari-shaped press. In Done the row itself
-// is the press's focusable ancestor; its change form is drawn in the shared reading pane.
 test("a Safari pointer Change answer focuses its form when the press left focus on its row", async ({
   page,
 }) => {
@@ -202,9 +191,6 @@ test("a Safari pointer Change answer focuses its form when the press left focus 
 });
 
 // SLOW(>=2s): Hold one form's read while another answer changes and a later focus stop goes
-// away. Done keeps one row per ask, so replacing an answer intentionally keeps that row's new
-// Change answer. A native external focus stop exercises the removed-control handoff, while a
-// second Done surface checks the old answer's real Changed since record.
 test("Change answer leaves loose focus alone after the reader's later control goes away", async ({
   page,
 }) => {
@@ -234,7 +220,6 @@ test("Change answer leaves loose focus alone after the reader's later control go
     await observer.setViewportSize({ height: 900, width: 1440 });
     await openAnswered(observer, other.id);
     await expect(answerEntries(observer, other.id)).toHaveCount(1);
-    // Neither hand holds the observer's row while its historical record changes.
     await observer.mouse.move(0, 0);
     await observer.getByRole("searchbox", { name: "Search asks" }).focus();
     await page.bringToFront();
@@ -300,8 +285,7 @@ test("Change answer leaves loose focus alone after the reader's later control go
 });
 
 // SLOW(>=2s): Two people need two contexts: alice's Done view and bob's empty one are the same
-// route with different recorded answers, each read after a save.
-test("Done lists a person's answers and replies, opens each ask, and changes an answer @pr", async ({
+test("Done lists a person's answers and replies, opens each ask, and changes an answer", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -328,7 +312,6 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     session
   );
 
-  // Oldest to newest: alice's reply, then her two answers.
   await createComment(repliedIssue.key, { ask_id: replied.id, body: "Does nightly count?" });
   await answerAsk(anchored.id, { expected_edited_at: null, selected: ["Ship"] });
   await answerAsk(changed.id, {
@@ -337,7 +320,6 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     text: "Freeze after the run.",
   });
 
-  // The server names each issue ask by its item route, which is what Open page follows.
   const listed = await listMyAnswers();
   expect(listed.total).toBe(3);
   expect((listed.rows ?? []).map((row) => [row.kind, row.ask_id, row.ref])).toEqual([
@@ -352,7 +334,6 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await page.goto("/");
     await pressDone(page, "done");
     await expect(page).toHaveURL(/[?&]show=done(&|$)/);
-    // One row per ask, newest act first: her two answers, then her reply.
     await expect(doneRows(page)).toHaveCount(3);
     await expect
       .poll(() => drawnIds(inboxList(page)))
@@ -365,12 +346,10 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     ] as const) {
       const row = inboxRow(page, id);
       await expect(row.locator("time").first()).toBeVisible();
-      // The row's owner link opens the issue itself, as the Answered by you page's did.
       await expect(row.getByRole("link", { name: new RegExp(issue.key) })).toHaveAttribute(
         "href",
         `/issues/${issue.key}`
       );
-      // The ask's own page stays one press away: the column's Open page.
       await selectRow(page, id);
       await expect(
         inboxPane(page).getByRole("link", { exact: true, name: "Open page" })
@@ -378,7 +357,6 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
       await expect(row).toContainText(issue.title);
       await expect(row).toContainText(question);
     }
-    // What she answered and replied is the record of the ask each row opens.
     await selectRow(page, changed.id);
     await expect(answerEntries(page, changed.id, "answer")).toContainText("Ship");
     await expect(answerEntries(page, changed.id, "answer")).toContainText("Freeze after the run.");
@@ -390,8 +368,6 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(answerEntries(page, replied.id, "answer")).toHaveCount(0);
     await expect(inboxRow(page, replied.id).locator("[data-done-change]")).toHaveCount(0);
 
-    // Open page lands on the ask: an anchored one selected on its document, an unanchored one
-    // on its Conversation turn.
     const open = inboxPane(page).getByRole("link", { exact: true, name: "Open page" });
     await selectRow(page, anchored.id);
     await open.click();
@@ -408,9 +384,6 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
       await expectFocusedAskTurn(page, id);
     }
 
-    // Change answer on the top row opens the form seeded with the current answer, not a
-    // second completion card. One cold load of the list, so the change is made on a page that
-    // cached nothing.
     await page.goto(DONE);
     await expect(doneRows(page)).toHaveCount(3);
     const card = await pressChangeAnswer(page, changed.id);
@@ -421,8 +394,6 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await card.getByLabel("Your answer").fill("");
     await card.getByRole("button", { name: "Save answer" }).click();
 
-    // The row keeps its place and says the answer changed; the new answer heads the ask's record
-    // and the replaced one reads as history, and the card shows both answers in order.
     await expect(inboxRow(page, changed.id).locator("[data-done-handled]")).toHaveText(
       "Answer changed"
     );
@@ -455,7 +426,6 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await alice.close();
   }
 
-  // Another person's Done holds none of alice's answers.
   expect((await listMyAnswers({}, { login: "bob" })).rows).toEqual([]);
   const bob = await asUser(browser, "bob");
   try {
@@ -544,8 +514,6 @@ test("changing a decision block's answer rewrites the block in the document", as
       { intervals: [50, 50, 100, 200, 500] }
     )
     .toBe(true);
-  // The text routes answer the decision's answer in their asks, read from the ask; their markdown
-  // holds none of it.
   const shipAnswer = async () => {
     const text = await getArtifactText(issue.primary_artifact_id);
     expect(text.markdown).not.toMatch(/\s(state|answered_by|answered_at|selected|answer)="/);
@@ -570,8 +538,6 @@ test("changing a decision block's answer rewrites the block in the document", as
     const firstAnsweredAt = first?.answered_at;
     expect(firstAnsweredAt).toBeDefined();
 
-    // The compact card shows the note the change seeds, so it is cleared on purpose, not sent
-    // unseen.
     await hosted.getByRole("button", { name: "Change answer" }).click();
     await expect(hosted.getByLabel("Your answer")).toHaveValue("Release tonight.");
     await hosted.getByLabel("Your answer").fill("");
@@ -593,9 +559,6 @@ test("changing a decision block's answer rewrites the block in the document", as
   }
 });
 
-// A reply in Done's record of an ask is Markdown its author wrote, formatted and then cut, rather
-// than a first block with every later one flattened behind it. Three rendered lines, clamped by
-// the browser, so a long reply says there is more without its entry growing to hold it.
 test("Done formats a reply in an ask's record and clamps it to three lines", async ({
   browser,
 }, testInfo) => {
@@ -606,8 +569,6 @@ test("Done formats a reply in an ask's record and clamps it to three lines", asy
     { options: shipOrHold, question: "Which build?" },
     session
   );
-  // Long enough that its rendered text runs past three lines at any width this project uses, so
-  // the clamp has something to cut.
   const reply = [
     "**Nightly** counts, with these caveats:",
     "",
@@ -639,16 +600,13 @@ test("Done formats a reply in an ask's record and clamps it to three lines", asy
     await expect(quoted).toContainText("Nightly counts");
     await expect(quoted.locator("strong")).toHaveText("Nightly");
 
-    // Every block is in it, formatted: no source character of the bold, the list or the fence.
     await expect(quoted).toContainText("a tagged build is a release");
     await expect(quoted).toContainText("bun run build --nightly");
-    // The fence is a code element holding the command, not three backticks and a language.
     await expect(quoted.locator("code")).toHaveText("bun run build --nightly --branch main");
     await expect(entry).not.toContainText("**");
     await expect(entry).not.toContainText("`");
     await expect(entry).not.toContainText("- the nightly job");
 
-    // Three lines, and there is more behind the cut.
     await expect(quoted).toHaveCSS("-webkit-line-clamp", "3");
     await expect
       .poll(() => quoted.evaluate((element) => element.scrollHeight > element.clientHeight))

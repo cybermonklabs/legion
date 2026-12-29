@@ -10,13 +10,16 @@ build` builds: the binary links no C library, so one built on a runner runs in a
 too, whichever wrote it to the remote cache.
 """
 
-def _pure_impl(_settings, _attr):
-    return {"@rules_go//go/config:pure": True}
+def _pure_impl(settings, attr):
+    return {
+        "@rules_go//go/config:pure": True,
+        "@rules_go//go/config:tags": sorted(depset(settings["@rules_go//go/config:tags"] + attr.configuration_tags).to_list()),
+    }
 
 _pure = transition(
     implementation = _pure_impl,
-    inputs = [],
-    outputs = ["@rules_go//go/config:pure"],
+    inputs = ["@rules_go//go/config:tags"],
+    outputs = ["@rules_go//go/config:pure", "@rules_go//go/config:tags"],
 )
 
 def _static_binaries_impl(ctx):
@@ -49,13 +52,16 @@ static_binaries = rule(
     implementation = _static_binaries_impl,
     attrs = {
         "binaries": attr.label_keyed_string_dict(
-            cfg = _pure,
             mandatory = True,
             doc = "Each go_binary or go_test, and the file name its binary takes in the directory.",
+        ),
+        "configuration_tags": attr.string_list(
+            doc = "Additional Go build tags of each binary. A third-party package takes only those that docs/testing/running-tests-with-bazel.md says reach it.",
         ),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
     },
+    cfg = _pure,
     doc = "A directory of the binaries, each built with cgo off and named as given.",
 )

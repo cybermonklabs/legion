@@ -1,13 +1,3 @@
-// packages/envoy/internal/cipher/proxy/ca.go
-// The proxy's certificate authority: the certificate a broker pod signs each bound host's leaf
-// with, and the leaf itself, so the command's own TLS verification holds while the proxy reads
-// the request. The certificate is the pod's intermediate, which the pod asks Certificate
-// Authority Service for with a key it makes in memory (intermediate.go, BROKER_PROXY_CA_POOL),
-// or the certificate and key the deployment mounts (BROKER_AIRLOCK_CA_CERT_FILE,
-// BROKER_AIRLOCK_CA_KEY_FILE): an intermediate and its chain, or a self-signed root. A command
-// trusts the root of that chain and nothing else about the proxy, which is why a certificate
-// this authority could not sign a trusted leaf with is refused here rather than found out by the
-// first command that dials a bound host.
 package proxy
 
 import (
@@ -167,8 +157,6 @@ func NewAuthority(certFile, keyFile string, o AuthorityOptions) (*Authority, err
 	if err != nil {
 		return nil, fmt.Errorf("proxy certificate authority (%s, %s): %w", certFile, keyFile, err)
 	}
-	// LoadX509KeyPair hands back the first certificate parsed, as Leaf, beside the DER of every
-	// certificate, so only the ones after the first are parsed here.
 	certs := make([]*x509.Certificate, len(pair.Certificate))
 	certs[0] = pair.Leaf
 	for i, der := range pair.Certificate[1:] {
@@ -366,8 +354,6 @@ func (a *Authority) take(s *signer, root *x509.Certificate) error {
 	if !now.Before(s.cert.NotAfter) {
 		return fmt.Errorf("its life ended at %s", s.cert.NotAfter.UTC().Format(time.RFC3339))
 	}
-	// What a command verifies a leaf by: the root alone, trusted, and every certificate the TLS
-	// answer carries after the leaf, s's own first, as its intermediates.
 	roots, between, sent := x509.NewCertPool(), x509.NewCertPool(), x509.NewCertPool()
 	roots.AddCert(root)
 	sent.AddCert(s.cert)
@@ -386,7 +372,6 @@ func (a *Authority) take(s *signer, root *x509.Certificate) error {
 	for _, host := range a.hosts {
 		name := host
 		if suffix, pattern := strings.CutPrefix(host, "*."); pattern {
-			// A pattern is signed for each name under it, and one of them stands for all.
 			name = "a." + suffix
 		}
 		leaf, _, err := s.sign(name, now)
@@ -407,11 +392,11 @@ func (a *Authority) take(s *signer, root *x509.Certificate) error {
 		a.released = rootsPEM(root, a.releaseRoots)
 	}
 	a.previous, a.signer = a.signer, s
-	a.mu.Unlock()
 	a.log.Info("proxy intermediate", "serial", fmt.Sprintf("%x", s.cert.SerialNumber),
 		"names", strings.Join(s.cert.PermittedDNSDomains, " "),
 		"not_before", s.cert.NotBefore.UTC().Format(time.RFC3339), "not_after", s.cert.NotAfter.UTC().Format(time.RFC3339),
 		"self_signed", s.cert == root)
+	a.mu.Unlock()
 	return nil
 }
 
@@ -540,7 +525,6 @@ func rootsPEM(root *x509.Certificate, extra []*x509.Certificate) string {
 // newSignerHold has passed since the new one's start (signerAt). Once the certificate's own life
 // is over there is nothing to sign with, and the handshake fails.
 func (a *Authority) leaf(host string) (*tls.Certificate, error) {
-	// Read before the lock every bound handshake shares: the local stack's clock reads a file.
 	now := a.clock.Now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -560,8 +544,6 @@ func (a *Authority) leaf(host string) (*tls.Certificate, error) {
 		return nil, err
 	}
 	if !kept {
-		// One more host in the map, so the cap applies; a host signed again is the host that
-		// was already there, and the order the cap evicts in does not change for it.
 		if len(a.minted) >= leafCacheSize {
 			delete(a.leaves, a.minted[0])
 			a.minted = a.minted[1:]

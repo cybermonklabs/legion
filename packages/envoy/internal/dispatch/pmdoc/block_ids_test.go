@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 )
 
 func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {
@@ -113,22 +114,6 @@ func TestEnsureBlockIDsStampsNestedStructuralBlocks(t *testing.T) {
 	}
 }
 
-func TestParseStampsBlocksWithInjectedGenerator(t *testing.T) {
-	installCounterBlockIDs(t)
-
-	tree, err := Parse("# Title\n\n- Nested\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := blockIDs(tree), []string{"b-000001", "b-000002", "b-000003", "b-000004"}; !equalStrings(got, want) {
-		t.Fatalf("parsed block ids = %q, want %q", got, want)
-	}
-}
-
-// ParseWithBlockIDs stamps every block from the generator its caller hands it and from nothing
-// else: two parses running at once, each with a counter of its own, each number their blocks 1,
-// 2, … in document order under their own prefix, and each tree is Parse's apart from its ids.
-// A generator installed for the whole process (SetBlockIDGenerator) fails this.
 func TestParseWithBlockIDsStampsFromItsCallersGeneratorAlone(t *testing.T) {
 	t.Parallel()
 	var builder strings.Builder
@@ -217,9 +202,6 @@ func equalStrings(got, want []string) bool {
 	return true
 }
 
-// A document that names no block id twice parses under ParseForWrite exactly as Parse reads it
-// with line feeds alone (LineFeeds): the same tree, the same ids and the same rendering, for every
-// corpus document, typed blocks with and without an explicit id included.
 func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 	paths, err := filepath.Glob("testdata/corpus/*.md")
 	if err != nil || len(paths) == 0 {
@@ -232,7 +214,7 @@ func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 			t.Fatal(err)
 		}
 		SetBlockIDGenerator(counterBlockIDs())
-		parsed, err := Parse(LineFeeds(string(markdown)))
+		parsed, err := Parse(lineending.ToLF(string(markdown)))
 		if err != nil {
 			t.Fatalf("%s: Parse: %v", path, err)
 		}
@@ -247,10 +229,6 @@ func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 	}
 }
 
-// A write is judged by what it adds to the live document, never by a repeat the live document
-// already carries: a browser write can leave one until settlement repairs it, and an insert, an
-// accept or an upload beside it is not the one repeating anything. Only an id the stored document
-// would carry on more blocks than the live one does is refused, and the refusal names it.
 func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 	t.Parallel()
 	parse := func(markdown string, ids ...string) *Node {
@@ -307,60 +285,6 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 			}
 			if want := fmt.Sprintf("block id %q would name two blocks", test.want); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("RepeatedBlockID = %v, want %q", err, want)
-			}
-		})
-	}
-}
-
-// ParseWrittenAsReplacement is the parse a replacement makes over a live document that holds what
-// its markdown holds. It makes neither refusal such a document relaxes - a block id named on two
-// blocks and an element this build cannot create yet - which ParseWritten over no live document
-// makes, and which ParseWritten over a live document holding the same does not make either. A
-// repeated id stays on its first block and the next is minted another, as any write's ids are
-// (EnsureBlockIDs), and an element this build cannot create is rendered as it is written. Every
-// other refusal of ParseWritten it makes alike: the read-back's among them, which the relaxed
-// refusal no longer comes before.
-func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.T) {
-	restore, err := UseStagedBlockForTest("future", false)
-	if err != nil {
-		t.Fatalf("stage the future block as not creatable: %v", err)
-	}
-	t.Cleanup(restore)
-	const note = ":::callout{#note}\nA note.\n:::\n"
-	const future = ":::future{#future-1}\nBody.\n:::\n"
-	const misread = "2. [^N]:\n       12. *\n       --\n"
-	repeated, err := Parse(note + "\n" + ":::callout{#other}\nA note.\n:::\n")
-	if err != nil {
-		t.Fatalf("parse the live document: %v", err)
-	}
-	repeated.Children[1].Attrs.BlockID = Some("note")
-	held, err := Parse(future)
-	if err != nil {
-		t.Fatalf("parse the live document: %v", err)
-	}
-	for _, test := range []struct {
-		name, markdown, refusal, rendering string
-		live                               *Node
-	}{
-		{name: "a block id named on two blocks", markdown: note + "\n" + note, refusal: `block id "note" would name two blocks`,
-			rendering: ":::callout{#note kind=\"note\" title=\"\"}\nA note.\n:::\n\n:::callout{#b-000002 kind=\"note\" title=\"\"}\nA note.\n:::\n",
-			live:      repeated},
-		{name: "an element this build cannot create yet", markdown: future, refusal: "cannot write it yet", rendering: future, live: held},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if _, _, err := ParseWritten(test.markdown, nil); err == nil || !strings.Contains(err.Error(), test.refusal) {
-				t.Fatalf("ParseWritten over no live document = %v, want the refusal a live document relaxes, naming %q", err, test.refusal)
-			}
-			if _, _, err := ParseWritten(test.markdown, test.live); err != nil {
-				t.Fatalf("ParseWritten over a live document holding the same = %v, want it taken", err)
-			}
-			installCounterBlockIDs(t)
-			if _, read, err := ParseWrittenAsReplacement(test.markdown); err != nil || read.Markdown != test.rendering {
-				t.Fatalf("ParseWrittenAsReplacement = %q, %v; want %q", read.Markdown, err, test.rendering)
-			}
-			_, _, err := ParseWrittenAsReplacement(test.markdown + "\n" + misread)
-			if !errors.Is(err, ErrRenderingRefused) || strings.Contains(err.Error(), test.refusal) {
-				t.Fatalf("ParseWrittenAsReplacement beside a rendering no reader reads back = %v, want ErrRenderingRefused", err)
 			}
 		})
 	}

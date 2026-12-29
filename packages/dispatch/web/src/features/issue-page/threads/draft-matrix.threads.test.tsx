@@ -1,23 +1,3 @@
-/**
- * The draft matrix, Threads' opened record (dispatch://INFRA-5704, decision 506). A draft lives
- * at its box's own address: a reply box's under the entry it answers, the box at the foot's under
- * the record, an edit's under its comment. A box drawn for another entry or record does not
- * inherit it, and the box drawn again at its address shows it.
- *
- * | Move                                                      | reply box | foot box | edit  |
- * | --------------------------------------------------------- | --------- | -------- | ----- |
- * | A reply box goes for another entry's, then opens again    | typed     | -        | -     |
- * | The reader leaves a reply box, then opens it again        | typed     | -        | -     |
- * | The box at the foot and a reply box keep their own drafts | typed     | typed    | -     |
- * | Another record opens, then the record again               | typed     | typed    | typed |
- * | The window narrows below 1024 px, then widens             | -         | typed    | -     |
- * | New thread opens, then the record again                   | -         | typed    | -     |
- * | The thread New thread sent, then a page holds it          | -         | typed    | -     |
- * | An edit goes for a reply box, then opens again            | -         | -        | typed |
- * | The page reloaded, then back                              | -         | typed    | typed |
- *
- * `draft-matrix.threads.coverage.ts` ties the census to these cells and its numbered reasons.
- */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -43,14 +23,11 @@ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./thread
 const HOST = "Threads record";
 const COMMENTS = (commentsInBody as unknown as CommentThreadPage).threads ?? [];
 
-/** The reader's remark and the reader's comment on the spec's text: two records whose roots
- *  are the reader's own, each with replies. */
 const REMARK = COMMENTS.find((row) => row.comment.body.startsWith("The list should name"));
 const TEXT = COMMENTS.find((row) => row.comment.body.startsWith("Is a tie broken"));
 const REMARK_ID = REMARK?.comment.id ?? "";
 const TEXT_ID = TEXT?.comment.id ?? "";
 const REPLY_ID = REMARK?.replies?.[0]?.id ?? "";
-/** The settled question with replies. */
 const SETTLED = asksThreadBody.threads.find((row) => row.question.startsWith("Does the list keep"));
 const SETTLED_ID = SETTLED?.id ?? "";
 const SETTLED_REPLY_ID = SETTLED?.thread?.replies?.[0]?.id ?? "";
@@ -89,31 +66,25 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-for (const kind of ["comment", "ask"] as const) {
-  test(`${HOST} · a reply box goes for another entry's, then opens again · ${kind} · typed`, async () => {
-    const window = stubWindow(1440);
-    answerThreads();
-    const user = userEvent.setup();
-    const [record, first, second] =
-      kind === "comment"
-        ? [REMARK_ID, REMARK_ID, REPLY_ID]
-        : [SETTLED_ID, SETTLED_ID, SETTLED_REPLY_ID];
-    const drawn = drawThreads(threadsAt(record));
-    try {
-      await opened(record);
-      await press(user, first, CONTROL_LABELS.reply);
-      await write(user, field(first));
-      await press(user, second, CONTROL_LABELS.reply);
-      expect(boxOf(first)).toBeUndefined();
-      expect(field(second).value).toBe("");
-      await press(user, first, CONTROL_LABELS.reply);
-      expect(field(first).value).toBe(BODY);
-    } finally {
-      drawn.done();
-      window.restore();
-    }
-  });
-}
+test(`${HOST} · a reply box goes for another entry's, then opens again · ask · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt(SETTLED_ID));
+  try {
+    await opened(SETTLED_ID);
+    await press(user, SETTLED_ID, CONTROL_LABELS.reply);
+    await write(user, field(SETTLED_ID));
+    await press(user, SETTLED_REPLY_ID, CONTROL_LABELS.reply);
+    expect(boxOf(SETTLED_ID)).toBeUndefined();
+    expect(field(SETTLED_REPLY_ID).value).toBe("");
+    await press(user, SETTLED_ID, CONTROL_LABELS.reply);
+    expect(field(SETTLED_ID).value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
 
 test(`${HOST} · the reader leaves a reply box, then opens it again · typed`, async () => {
   const window = stubWindow(1440);
@@ -228,8 +199,6 @@ test(`${HOST} · the thread New thread sent, then a page holds it · typed`, asy
   const window = stubWindow(1440);
   const created = messageCreatedBody as unknown as Message;
   const page = messagesInBody as unknown as MessageThreadPage;
-  // Once the case says the page holds the new thread, the messages' first page answers it first,
-  // as the server orders a page by last activity.
   let held = false;
   answerThreads({
     messages: () =>

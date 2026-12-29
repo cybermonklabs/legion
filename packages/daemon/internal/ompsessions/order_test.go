@@ -3,6 +3,7 @@ package ompsessions
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// shown is statement as a failure names it: a whole opening by its name, since each runs to
-// many lines, and any other statement quoted, to its first line.
 func shown(statement string) string {
 	if name := openingName(statement); name != "" {
 		return name
@@ -22,11 +21,6 @@ func shown(statement string) string {
 	return fmt.Sprintf("%q", statement)
 }
 
-// orderFailure is what is wrong with the order of sent, the statements of one or more calls on a
-// connection, "" for nothing. Every statement belongs to a transaction, whose first message is
-// one of the four whole openings, then, in a write, the read-only check (readOnlyCheck), then the
-// work, at least one statement of it, and which ends with commit or rollback. A call sends at least
-// one transaction.
 func orderFailure(sent []string) string {
 	if len(sent) == 0 {
 		return "the call sent no statement"
@@ -70,22 +64,22 @@ func orderFailure(sent []string) string {
 	return ""
 }
 
-// Every call of the package sends its statements in transactions whose first message is a whole
-// version-selected opening, one simple-protocol message that pins each setting the transaction depends
-// on, then, in a write, the read-only check, and only then their work, ending with commit or
-// rollback: a statement before the opening, or an opening sent as several messages, would run under
-// what another client left on the connection, and a left idle_in_transaction_session_timeout could
-// end the connection between two of them, which TestEveryPoolPinsItsSearchPath, reading inside the
-// work, cannot see. The order is read from the tracer of the package's own kind of connection, a
-// Conn around one pgx connection as ConnectURL builds one (tracedConn), for each exported call that
-// runs a statement.
 func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.PlainDatabase(t, "legion_ompsessions_order")
 	traced := &tracer{}
 	sessions := tracedConn(t, dsn, traced)
-	content := []byte("{\"n\":1}\n")
+	admin := connectFor(t, dsn)
+	for _, statement := range slices.Concat(idTable, refTables) {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	first, second := blobHash("first"), blobHash("second")
+	putBlobs(t, admin, first, second)
+	content := []byte(podSession + imageLine(first))
 	for _, call := range []struct {
 		name string
 		run  func() error
@@ -100,19 +94,32 @@ func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
 			return err
 		}},
 		{"FindByID", func() error {
-			_, _, err := FindByID(ctx, sessions, podSessionID)
+			_, _, _, err := FindByID(ctx, sessions, podSessionID)
+			return err
+		}},
+		{"FindByID of a session the id table does not lead to", func() error {
+			_, _, _, err := FindByID(ctx, sessions, "no-such-session")
+			return err
+		}},
+		{"List", func() error {
+			_, err := List(ctx, sessions)
+			return err
+		}},
+		{"DescribeHead", func() error {
+			_, _, err := DescribeHead(ctx, sessions, podSessionFile)
 			return err
 		}},
 		{"Read", func() error {
 			_, _, err := Read(ctx, sessions, podSessionFile)
 			return err
 		}},
-		{"Titles", func() error {
-			_, err := Titles(ctx, sessions)
-			return err
-		}},
 		{"Replace", func() error { return Replace(ctx, sessions, claudeTranscript, Absent, content, time.Now()) }},
-		{"Append", func() error { return Append(ctx, sessions, claudeTranscript, int64(len(content)), content, time.Now()) }},
+		{"Append", func() error {
+			return Append(ctx, sessions, claudeTranscript, int64(len(content)), []byte(imageLine(second)), time.Now())
+		}},
+		{"Replace of a session with references", func() error {
+			return Replace(ctx, sessions, claudeTranscript, int64(len(content)+len(imageLine(second))), []byte("{\"n\":1}\n"), time.Now())
+		}},
 	} {
 		t.Run(call.name, func(t *testing.T) {
 			traced.take()

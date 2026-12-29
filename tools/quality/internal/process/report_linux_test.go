@@ -23,8 +23,7 @@ import (
 type cleanupTool struct {
 	proc, dir string
 	ready     chan struct{}
-	// ran receives the error the command's Run returned, which the row's reason goes on with.
-	ran chan error
+	ran       chan error
 }
 
 func (cleanupTool) Name() string       { return "shellcheck" }
@@ -37,7 +36,7 @@ func (tool cleanupTool) Run(ctx context.Context, _ run.Env, _ run.Side, _ run.Pl
 	cmd := process.CommandContext(ctx, "sh", "-c", "echo ready; exec sleep 60")
 	cmd.Dir = tool.dir
 	cmd.Stdout = &readiness{ready: tool.ready}
-	process.FailSessionScanForTest(cmd, tool.proc)
+	process.AlsoStopSessionAtForTest(cmd, tool.proc)
 	err := cmd.Run()
 	tool.ran <- err
 	return run.Result{}, err
@@ -55,9 +54,6 @@ func (w *readiness) Write(p []byte) (int, error) {
 
 func TestReportKeepsCancellationCauseAndLogsIncompleteSessionCleanup(t *testing.T) {
 	proc := t.TempDir()
-	// A real malformed-membership read, not an injected cleanup error: cleanup must keep
-	// rescanning until its bound and report that it could not observe an empty session. The
-	// cleanup walks this process's descendants, so the malformed entry is listed as its child.
 	self := strconv.Itoa(os.Getpid())
 	if err := os.MkdirAll(filepath.Join(proc, self, "task", self), 0o700); err != nil {
 		t.Fatal(err)
@@ -112,8 +108,6 @@ func TestReportKeepsCancellationCauseAndLogsIncompleteSessionCleanup(t *testing.
 	cancel(cause)
 	select {
 	case row := <-done:
-		// The row keeps the report's own cause first and goes on with the error Run returned:
-		// the context's error joined with the incomplete session cleanup, which says more.
 		var ran error
 		select {
 		case ran = <-tool.ran:

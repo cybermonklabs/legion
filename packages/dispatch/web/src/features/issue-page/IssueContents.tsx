@@ -31,7 +31,7 @@ import { isCheck, isStatement, lineWordsRaw, type TreeNode } from "./issue-tree"
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, oneLineCut, referenceStandIns, useOneLineBox } from "./one-line";
 import { useOutlineRequest } from "./outline-request";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import {
   CONTENTS_MARK_WORDS,
   CONTROL_LABELS,
@@ -40,35 +40,16 @@ import {
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { pathTo } from "./tree-fold";
 import { CAP } from "./verification-filter/VerificationFilterBody";
 
-/** One entry of the list: a question, or a thread the reader began, with the entries under it,
- *  and what its own branch holds that its marks count (`CONTENTS_MARK_WORDS`). */
 export interface ContentsEntry {
   readonly children: readonly ContentsEntry[];
   readonly marks: Readonly<Record<ContentsMark, number>>;
   readonly node: TreeNode;
 }
 
-/**
- * The entries of the list, read off the tree the outline draws by `isContentsEntry`: asks,
- * comment threads the reader began, and message threads the reader began with a non-message
- * node placed in them. Each sits under the nearest entry above it, in the tree's order. The
- * issue itself is no entry: the header is the issue, as the outline draws no row of it. A
- * transcluded copy and the branch under it are neither listed nor counted again: the list
- * reads those nodes at their own place.
- *
- * Each entry's marks count its own branch: every node under it that sits under no entry nearer
- * to it, so a node counts once, on the entry whose branch it is read in (the prototype's
- * `branchCounts`): its statements, its decisions waiting for the reader's review, its child
- * issues, and its statements a check under them failed. A statement and a check are what the
- * filter row counts as one (`isStatement`, `isCheck`): a `requirement` or `check` block of any
- * other document is counted as neither. What sits under the issue and under no entry is counted
- * on none, since the issue has no entry; the filter row's signals count it. `producing` is the
- * messages that produced a node in the whole tree (`producingMessages`), which `root` may be a
- * words filter's cut of.
- */
 export function contentsOf(
   root: TreeNode,
   viewer: string | undefined,
@@ -113,7 +94,6 @@ export function contentsOf(
   return entries;
 }
 
-/** Each mark's shape and colour, in the order an entry draws them (the prototype's `.cnts`). */
 const MARKS: readonly {
   readonly glyph: string;
   readonly mark: ContentsMark;
@@ -125,11 +105,6 @@ const MARKS: readonly {
   { glyph: GLYPH_TOKENS.states.check.failed, mark: "failing", tone: pageFailedText },
 ];
 
-/** The pixels a row of the list spends beside its words, from the prototype's `.mrow`: its
- *  side margins and right padding, the 6 px it starts at and 16 px a level, the twisty's 12,
- *  the bullet's 7, and the 7 px gaps between them; and after the words the waiting dot's 8 and
- *  each mark's 12 px shape, the 2 px between it and its count, and the 6 px between marks
- *  (`.cnts`). */
 const ROW = {
   dot: 7,
   gap: 7,
@@ -144,25 +119,9 @@ const ROW = {
   waiting: 8,
 };
 
-/** The row's words are 14 px: 0.875 rem; a mark's count is 12 px. */
 const ROW_TEXT_REM = 0.875;
 const MARK_TEXT_REM = 0.75;
 
-/**
- * The Contents list (R14, the prototype's `#left`): its heading with the Focus branch toggle,
- * and one row per entry, each its node's first line by R1's rule, cut from its first block's
- * words with each bare address as written (`lineWordsRaw`) at a word to the row's width, with
- * each reference in it named once the line is cut (`referenceStandIns`), by the names the page
- * published, as plain text writes a reference: an issue by its key alone, where the node's row in
- * the outline draws its status mark before the key, and a reference the page has no name for as its
- * author wrote it; a node with no words is named by its kind's word. `slots/contents.tsx` draws it
- * under the issue's three sentences, in the Contents pane from 1024 px up and in its Outline sheet
- * below that (`contents-frame.tsx`). It is one tab stop, as the outline is: the arrow keys move
- * inside it, the right and left arrows unfold and fold an entry, and Enter or a press goes to that
- * node in the outline. The entry the reader is in - the one holding the node the focus is on, or
- * last was on, else the entry the list last took the outline to - is marked by a rule and a ground
- * of its own, and is the branch Focus branch draws.
- */
 export function ContentsList({
   focusBranch,
   lineNames,
@@ -171,21 +130,13 @@ export function ContentsList({
   producing,
   root,
 }: {
-  /** Whether the outline draws one branch at a time, the current one. */
   focusBranch: boolean;
-  /** What a reference an entry's words cite is named by (`useIssueNames`). */
   lineNames: LineNames;
-  /** Turns Focus branch on or off, around the entry the reader is in. */
   onFocusBranch: (current: string | undefined) => void;
-  /** Goes to the node in the outline. */
   onGo: (id: string) => void;
-  /** The messages that produced a node in the whole tree (`producingMessages`). */
   producing: ReadonlySet<string>;
-  /** The tree the outline draws. */
   root: TreeNode;
 }): ReactNode {
-  // The reader, read as the tree reads it (`useIssueTree`, `EVENT_FRESH`): staleness is per
-  // observer, so under the app's 30 s `staleTime` the list drawn later would ask for it again.
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const entries = useMemo(() => contentsOf(root, viewer, producing), [producing, root, viewer]);
   const entryIds = useMemo(() => {
@@ -199,16 +150,6 @@ export function ContentsList({
     walk(entries);
     return ids;
   }, [entries]);
-  // The entry the reader is in: the nearest entry at or above the node the focus is on. The
-  // focus leaving the outline - for this list, say - leaves the entry the reader was last in:
-  // the last this list saw the focus in, else the nearest entry at or above the node the page
-  // last saw the focus on (`useLastFocusedNodeId`). A list drawn again has seen no focus of its
-  // own: the Outline sheet draws a new one each time it opens, after the focus left the outline
-  // for the Outline control, and the reader may have moved on from the entry the sheet last took
-  // the outline to. Where neither is an entry, the reader is in the entry the list last took the
-  // outline to, which the page keeps across the sheet's openings (`useOutlineRequest`). Each of
-  // the three holds only while it is an entry the list draws, so Focus branch draws no branch the
-  // words filter left out, or one that is gone.
   const focused = useFocusedNode()?.id;
   const lastFocused = useLastFocusedNodeId();
   const requested = useOutlineRequest()?.id;
@@ -217,8 +158,6 @@ export function ContentsList({
     () => nearestAtOrAbove(root, lastFocused, (id) => entryIds.has(id)),
     [entryIds, lastFocused, root]
   );
-  // The provider sets the last focused node with the focused one, so while the focus is on a
-  // node, that node's entry is the last focused one's.
   const inEntry = focused === undefined ? undefined : lastFocusedEntry;
   useEffect(() => {
     if (inEntry !== undefined) setLastIn(inEntry);
@@ -249,24 +188,17 @@ export function ContentsList({
 
   const list = useRef<HTMLDivElement | null>(null);
   const box = useOneLineBox(list);
-  // What each row draws of its entry - its words, their cut and its marks - read again only
-  // when what they are read from changes: the list is drawn again on every move of the focus in
-  // the outline (`useFocusedNode`), and a cut measures its words on a canvas.
   const drawn = useMemo(
     () =>
       rows.map(({ depth, entry }) => {
         const { node } = entry;
         const isCurrent = node.id === current;
-        // The line is cut with each reference it cites unnamed and measured with each named, so
-        // no cut falls inside a word of a name (`referenceStandIns`).
         const references = referenceStandIns(lineNames);
         const held = references.standIn(lineWordsRaw(node));
         const unnamed = held.trim() === "";
         const words = unnamed ? NODE_TYPE_NAMES[node.type] : held;
         const indent = ROW.inset + depth * ROW.indent;
         const marks = MARKS.filter(({ mark }) => entry.marks[mark] > 0);
-        // What stands after the words: the waiting dot, then each mark, its shape, its count
-        // and the gaps between them, which the words' own line is cut to leave room for.
         const after =
           box === undefined
             ? 0
@@ -280,10 +212,6 @@ export function ContentsList({
                   box.widthOf(String(entry.marks[mark]), MARK_TEXT_REM, 600),
                 0
               );
-        // Every other part of the row counts before the line and none after it: where they
-        // leave the line no word, it stands under all of them on a line of its own (R3), as
-        // wide as the row inside its indent, and `oneLineCut` fits a line under the parts before
-        // it to `room` less the parts after it.
         const cut =
           box === undefined
             ? undefined
@@ -295,17 +223,12 @@ export function ContentsList({
                 widthOf: (text) =>
                   box.widthOf(references.named(text), ROW_TEXT_REM, isCurrent ? 600 : undefined),
               });
-        // Until the list's box is read, the entry draws its first line by R1's rule uncut by
-        // width, never its whole words (`useOneLineBox`).
         const line = cut ?? { ...firstLineOf(words), under: false, wraps: false };
         const drawnWords = references.named(drawnLine(line));
         return { drawnWords, indent, isCurrent, line, marks, unnamed };
       }),
     [box, current, lineNames, rows]
   );
-  // The list's one tab stop, always on a drawn row, so Tab never skips the list: the row the
-  // reader last moved to, else the nearest drawn entry at or above the entry they are in - a
-  // fold above that entry hides it - else the first.
   const [stop, setStop] = useState<string | undefined>(undefined);
   const ids = rows.map((row) => row.entry.node.id);
   const drawnAtOrAbove = nearestAtOrAbove(root, current, (id) => ids.includes(id));
@@ -386,9 +309,6 @@ export function ContentsList({
           const { node } = entry;
           const holds = entry.children.length > 0;
           const { drawnWords, indent, isCurrent, line, marks, unnamed } = drawn[at];
-          // A line that has less room beside the row's other parts than its first word stands
-          // under all of them, on a line of its own at the entry's indent, and the row grows to
-          // hold it (R3).
           const under = line.under || line.wraps;
           return (
             <div
@@ -433,11 +353,7 @@ export function ContentsList({
                   tabIndex={-1}
                   type="button"
                 >
-                  {/* The view row's mark, turned a quarter to point right while the entry is
-                      folded. It is a shape and not text, as `StatusGlyph`'s are, because the
-                      page's typeface lacks ▸ and ▾: as text, they are drawn in a face of the
-                      reader's own machine, at that face's width. The control's own `aria-label`
-                      names the act, so the shape is hidden from assistive technology. */}
+                  {}
                   <span
                     aria-hidden="true"
                     className={`inline-flex shrink-0 align-middle ${
@@ -503,10 +419,6 @@ export function ContentsList({
   );
 }
 
-/** The nearest node at or above node `id` in `root` that `counts`: the last of them on the path
- *  from the root down to it, which is the one rule both the entry the reader is in and the
- *  tab stop's fallback are read by. Undefined where `id` is, or where no node on that path
- *  counts. */
 function nearestAtOrAbove(
   root: TreeNode,
   id: string | undefined,

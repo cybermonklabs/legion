@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// legged is a Quint model whose ci depth runs in two legs: the Quint stages, and the Go tests,
-// which need PostgreSQL.
 func legged() manifest.Model {
 	return manifest.Model{ID: "notice", Kind: "quint", Dir: "models/notice",
 		Properties: []manifest.Property{{Name: "safe", Kind: "hold"}, {Name: "live", Kind: "hold", Temporal: true}, {Name: "agrees", Kind: "hold", GoTest: "replay"}},
@@ -27,8 +25,6 @@ func legged() manifest.Model {
 	}
 }
 
-// Each leg of the depth is a matrix leg of its own, with an ID that names it and the tools and
-// services its own stages need; a depth without legs is one leg, as before.
 func TestMatrixEmitsOneLegPerLegOfTheDepth(t *testing.T) {
 	models := []manifest.Model{legged()}
 	for _, tc := range []struct {
@@ -49,8 +45,6 @@ func TestMatrixEmitsOneLegPerLegOfTheDepth(t *testing.T) {
 	}
 }
 
-// A leg's run takes the leg's stages and reports only the checks they decide: the Go leg leaves
-// out the temporal property, which only exhaustive decides, so it reports no NOTRUN for it.
 func TestRunLegSelectsItsStagesAndTheChecksTheyDecide(t *testing.T) {
 	models := []manifest.Model{legged()}
 	for leg, want := range map[string]Model{
@@ -93,5 +87,45 @@ func TestRunLegRefusals(t *testing.T) {
 	_, err := Select(t.Context(), t.TempDir(), models, Options{Models: []string{"notice"}, Leg: "go", Depth: "sim", Seed: &seed, Samples: &samples, Jobs: 1}, nil, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "--leg needs --depth ci or deep") {
 		t.Fatalf("sim: %v", err)
+	}
+}
+
+func TestCIPartsSelectEachFaultOnlyInItsOwningPart(t *testing.T) {
+	m := manifest.Model{
+		ID: "session", Kind: "quint",
+		Properties: []manifest.Property{{Name: "holds", Kind: "hold", Stage: "inductive"}},
+		Faults: []manifest.Fault{
+			{Name: "missing-fence", Violates: "holds"},
+			{Name: "early-ack", Violates: "holds"},
+			{Name: "missing-result", Violates: "holds", Tests: []string{"expectResult"}},
+		},
+		Depths: map[string]manifest.Depth{"ci": {Legs: []manifest.Leg{
+			{Name: "proof", Part: manifest.PartInductive, Stages: []string{"inductive"}, Members: []string{"holds"}},
+			{Name: "scripted", Part: manifest.PartScripted, Stages: []string{"typecheck", "test"}},
+			{Name: "fence", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"missing-fence"}},
+			{Name: "ack", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"early-ack"}},
+		}}},
+	}
+	for _, tc := range []struct {
+		leg  string
+		want []string
+	}{
+		{"proof", nil},
+		{"scripted", []string{"missing-result"}},
+		{"fence", []string{"missing-fence"}},
+		{"ack", []string{"early-ack"}},
+		{"", []string{"missing-fence", "early-ack", "missing-result"}},
+	} {
+		got, err := Select(t.Context(), t.TempDir(), []manifest.Model{m}, Options{Models: []string{m.ID}, Depth: "ci", Leg: tc.leg, Jobs: 1}, nil, io.Discard)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("leg %q: got %v (%v), want one model", tc.leg, got, err)
+		}
+		var names []string
+		for _, f := range got[0].Faults {
+			names = append(names, f.Name)
+		}
+		if !slices.Equal(names, tc.want) {
+			t.Errorf("leg %q: selected faults %v, want %v", tc.leg, names, tc.want)
+		}
 	}
 }

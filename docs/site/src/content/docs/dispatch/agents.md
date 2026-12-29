@@ -88,10 +88,12 @@ kept for you before are moved over once, the first time you load Dispatch in it.
 ## Sending to one agent
 
 Choose an agent's title to open its row. The row shows your recent exchanges with that agent and a
-message box.
+message box. A message sent to a role shows the role after its author's name.
 
 By default the message goes straight to the agent, on no issue. Choose **Choose issue** to file it
 on an open issue instead; it is then posted on that issue as a comment that mentions the agent.
+
+A picture you paste or drop into the message box shows inline, and any other file is attached.
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send.
 
@@ -165,9 +167,12 @@ Such a session shows no conversation in the live view either.
 
 A message sent while a session is restarting or has briefly lost its connection is kept, and
 reaches the session once it is back.
-Envoy counts a message to a Claude Code session as delivered once the plugin has put it into the
-session's conversation: the row the mod added to the turn running, the prompt it submitted while
-the session was idle, or, in a Legion pane, the message the bridge handed over.
+Envoy counts a message to a Claude Code session as delivered once the agent's model has it: with the
+next request of the turn running, as the prompt of a new turn while the session was idle, or, in a
+Legion pane, once the bridge handed it over.
+A session that ends, or that `/clear` or `/resume` replaces, while a message still waits for the turn
+running gets it when it resumes.
+A Retry of a message that still waits adds no second copy.
 Envoy counts a message to a Codex CLI session as delivered once Codex has queued it for the
 session, which takes it as a new turn a few seconds later, or once the plugin has put it into the
 turn running at that turn's next tool call.
@@ -360,19 +365,19 @@ If a different row holds focus, it keeps focus.
   window (5 minutes by default), so a session that stops without leaving the list can read **Live**
   for up to about 5 minutes and 20 seconds.
 - Everything else sits in one row under the message box: **Send as**, the machine the session runs
-  on, its directory, the model and thinking level, a ring showing how full the session's context
-  window is, and a **?**. On a phone that row scrolls sideways, with the ring and the **?** keeping
-  the right edge of the box.
+  on, its directory, the model and thinking level, and a ring showing how full the session's
+  context window is. Where the row is too narrow, such as on a phone, the facts wrap onto more
+  lines one group at a time (**Send as**; the machine and directory; the model and thinking
+  level), and the ring keeps the right edge of the box. A machine or directory too long for its
+  space ends in an ellipsis and shows in full on hover. Nothing scrolls sideways.
 - On a phone, while the keyboard is up, the page shows only the header, the conversation and the
   message box, which sits just above the keyboard. The row under the message box comes back when
   the keyboard goes down. The button beside **Send** puts the keyboard away and keeps what you
   wrote, and so does a tap on the conversation. A tap on the message box brings the keyboard back.
   While the box holds what you wrote, the same button also brings the keyboard back.
-- Choose **?** to see what the message box can do for this session.
-  The message box offers `!` for **Send** and **Aside** when the session advertises shell input.
-  A `/` at the start can run a command the session supports.
-  Dispatch relays the session's turns while the page is open and does not store them.
-  It keeps the messages you send through Dispatch and the replies to them.
+- **Keyboard shortcuts**, which `?` opens outside a text box, lists the message box's keys under
+  **Writing**, with the `/` and `!` marks it reads in what you type. The
+  [keyboard shortcuts](/legion/dispatch/keyboard/#writing) page lists them too.
 - The ring shows the share of its context window the session's conversation now fills; choosing it
   gives the tokens and the window in figures and says what a nearly full window means. From 80 per
   cent the ring and the share turn amber. The figures move while the session works: after each
@@ -430,8 +435,12 @@ If a different row holds focus, it keeps focus.
   sentence writes the bare name, `asd-ste100`, since naming a skill to the agent runs nothing.
   Use the arrow keys to choose, **Tab** or **Enter** to pick, and **Escape** to close the list.
   BTW offers no commands.
+  In every mode the list also offers the delivery modes the session takes. Picking one sets
+  **Send as** and writes nothing into the message.
 - On an Oh My Pi session that supports shell input, start a **Send** or an **Aside** with `!`
   to run the rest of the line as a shell command.
+  Dispatch does not run a `!` line itself: a session that does not support shell input gets the
+  line as text.
   Oh My Pi uses the shell and environment it gives its own commands, in the session's working directory.
   A few things differ from typing the same `!` line into Oh My Pi's own window.
   None of your own shell setup runs before your command: no login profile, no `~/.bashrc`, no
@@ -476,6 +485,15 @@ If a different row holds focus, it keeps focus.
   session did not answer. The turn may still stop."
   An older Dispatch build that does not say why it got no answer shows that same uncertain result.
   The uncertain result changes to "The turn has ended." when the session reports that the pressed turn ended.
+- **Activity** shows the session's whole to-do list and its subagents, if the session reports them.
+  The to-do list puts what is in progress first, then what is still open, then what is done or dropped.
+  A subagent shows its state, how long it has run, its tool calls and what it does now.
+  Those that ended are under **Finished**.
+
+  Where the conversation has at least 768 pixels, this is a pane beside it, and **Activity** in the header hides or shows the pane.
+  Dispatch remembers your choice in this browser.
+  With the pane hidden, or with less room, two buttons above the message box give the count of each list, and each opens its list.
+  Nothing shows until the session reports a to-do or a subagent.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.

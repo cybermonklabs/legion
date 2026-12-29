@@ -19,7 +19,6 @@ export const READER_CASES = [
 ] as const;
 export type ReaderCase = (typeof READER_CASES)[number];
 
-/** An HTTP answer, without JSON parsing or UTF-8 decoding of its body. */
 export interface Exchange {
   readonly commit: string;
   readonly source: string;
@@ -44,7 +43,6 @@ export interface Scenario {
   readonly data: string;
 }
 
-/** One invocation of the supplied bundle, including every byte on both streams. */
 export interface ReaderRun {
   readonly argv: readonly string[];
   readonly dispatch_url: string;
@@ -85,7 +83,6 @@ const REGENERATE =
   "DISPATCH_TEST_DATABASE_URL=<test-postgres-url> bash packages/envoy-client/test/kind-at-cut/capture.sh " +
   "--server <stamped-build-dir> --out <dir>";
 
-/** An error that states `problem`, then the command that captures the answers again. */
 function regenerationError(problem: string, options?: ErrorOptions): Error {
   return new Error(`${problem}. Regenerate with:\n${REGENERATE}`, options);
 }
@@ -120,7 +117,6 @@ export function loadCaptureFile(path: string | URL): Capture {
   return capture;
 }
 
-/** No missing-data skip and no hand-authored answer is permitted for these regressions. */
 export function loadCapture(which: "producer" | "base"): Capture {
   const path = new URL(`./captured/${which}.json`, import.meta.url);
   const capture = loadCaptureFile(path);
@@ -177,7 +173,6 @@ export function pictureLines(stdout: string): string[] {
     );
 }
 
-/** Query order and percent-escape spelling do not change an HTTP request's parameters. */
 function routeKey(method: string, route: string): string {
   const url = new URL(route, "http://dispatch.test");
   url.searchParams.sort();
@@ -199,7 +194,6 @@ function responseOf(exchange: Exchange): Response {
   );
 }
 
-/** Prefer the actual command's exchanges. Explicit route captures cover reverted readers too. */
 export function replay(
   capture: Capture,
   runName?: string

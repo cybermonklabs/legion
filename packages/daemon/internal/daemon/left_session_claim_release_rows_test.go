@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The rows of the plan's decision table (dispatch://INFRA-3144/artifact/plan-md, "Decision table
-// of the executor") that the row of a session the daemon left behind reaches and that leave the
-// claim: the left session is the current session of another tree's claim or of the project
-// controller's claim, the operator holds the issue's tree, Dispatch names no actor for the claim,
-// Dispatch shows no claim, and the daemon records nothing for the issue. TestReleaseClaimRow's
-// holders and record subtests run each of these for the move's row alone, so a left session's row
-// that released the claim of a session another owner's claim runs now, or of a tree the operator
-// holds, passed every other test of the change. Each row sends no DELETE, ends, and leaves the
-// issue's record with the entry the table names.
 func TestALeftSessionsReleaseLeavesEveryClaimItsTableRowsLeave(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -29,11 +20,10 @@ func TestALeftSessionsReleaseLeavesEveryClaimItsTableRowsLeave(t *testing.T) {
 		shown         dispatch.Issue
 		unrecorded    bool
 		operatorHolds bool
-		// earlier writes the entry an earlier release left, which the row clears.
-		earlier bool
-		left    record.ClaimLeftReason
-		holder  string
-		logged  string
+		earlier       bool
+		left          record.ClaimLeftReason
+		holder        string
+		logged        string
 	}{
 		{name: "its session is the current session of another tree's claim", session: "ses-elsewhere",
 			shown: dispatch.Issue{Claim: sessionClaim("ses-elsewhere")}, left: record.ClaimLeftOtherTree, holder: "session:ses-elsewhere"},

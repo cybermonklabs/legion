@@ -1,24 +1,15 @@
-// The Dispatch screenshots `shots.ts` takes against the docs harness, from the seeded example
-// workspace. The set writes `docs/site/public/media/dispatch/<id>.png`, which a page embeds as
-// `![<alt>](/legion/media/dispatch/<id>.png)`. A section's own set lives in
-// `<section>/shots.config.ts` (the Legion section's: `legion/shots.config.ts`).
+import { revealStatusMark, showStatusColumns } from "@legion/dispatch-e2e/filters";
 import type { Locator, Page } from "@playwright/test";
 
-import { type DispatchWorkspace, expect, seedDispatchWorkspace } from "./harness";
+import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
 import type { Shot, ShotSet } from "./shot-runner";
 
-/** The widths the pages that fill the room beside navigation are shot at besides the desktop's
- *  1440 px: a 1024 px window, and a phone. */
 const NARROWER = [
   { suffix: "1024", size: { height: 900, width: 1024 }, viewport: "desktop" },
   { suffix: "phone", viewport: "phone" },
 ] as const;
 
-/** The machine login `agent-secrets machine login` opened, waiting on alice
- *  (`packages/dispatch/e2e/machine-login.e2e.ts`'s `pendingLogin`). */
 async function seedPendingMachineLogin(): Promise<void> {
-  // Imported late, as `harness.ts` imports every e2e module: it reads the harness's ports when
-  // first evaluated, which hold only once the harness has started.
   const { seedMachineLogins } = await import("@legion/dispatch-e2e/fake-broker-helpers");
   await seedMachineLogins([
     {
@@ -60,24 +51,6 @@ async function settingsReady(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
 }
 
-async function deliveryReady(page: Page): Promise<void> {
-  await expect(page.getByLabel("KPI targets")).toBeVisible();
-}
-
-async function pipelineReady(page: Page): Promise<void> {
-  await expect(page.locator('[data-metric="staging_e2e"]')).toContainText("55m");
-  await expect(page.locator('[data-failing-job="build / unit"]')).toBeVisible();
-}
-
-async function deliverySetupReady(page: Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
-}
-
-const DELIVERY_ROUTE =
-  "/delivery?mode=list&from=2026-08-30T00%3A00%3A00Z&to=2026-09-27T20%3A00%3A00Z";
-const PIPELINE_ROUTE = "/pipeline?at=2026-10-02T12%3A00%3A00Z";
-
-/** Each page that fills the room beside navigation, at 1024 px and on a phone. */
 const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) =>
   [
     { alt: "Settings", id: "settings", ready: settingsReady, route: "/settings" },
@@ -87,8 +60,6 @@ const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) 
       ready: machineLoginReady,
       route: "/credentials/machine",
     },
-    { alt: "The Delivery page", id: "delivery", ready: deliveryReady, route: DELIVERY_ROUTE },
-    { alt: "The Pipeline page", id: "pipeline-page", ready: pipelineReady, route: PIPELINE_ROUTE },
   ].map((shot) => ({
     ...shot,
     alt: `${shot.alt}, ${at.viewport === "phone" ? "on a phone" : "in a 1024 px window"}.`,
@@ -99,41 +70,15 @@ const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) 
   }))
 );
 
-/** Delivery's setup form, at each width, once delivery's settings are gone: it draws only before
- *  they are written. These run last, since every Delivery and Pipeline shot reads the settings. */
-const deliverySetupShots: readonly Shot<DispatchWorkspace>[] = [
-  { suffix: "1440", viewport: "desktop" } as const,
-  ...NARROWER,
-].map((at, index) => ({
-  alt: `The Delivery page's setup form, before delivery is set up, ${at.viewport === "phone" ? "on a phone" : `in a ${at.suffix} px window`}.`,
-  id: `delivery-setup-${at.suffix}`,
-  ...(index === 0
-    ? {
-        prepare: async () => {
-          // Imported late, as `harness.ts` imports every e2e module: it reads DATABASE_URL.
-          const { sql } = await import("@legion/dispatch-e2e/psql");
-          await sql("delete from delivery_settings");
-        },
-      }
-    : {}),
-  ready: deliverySetupReady,
-  route: "/delivery",
-  theme: "light" as const,
-  viewport: at.viewport,
-  ...("size" in at ? { size: at.size } : {}),
-}));
-
 async function inboxPaneReady(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
   await expect(page.getByTestId("inbox-list")).toBeVisible();
   await expect(page.getByTestId("inbox-pane")).toBeVisible();
   await expect(page.locator('[data-inbox-selected="true"]')).toHaveCount(1);
   await expect(page.getByRole("button", { name: /^P1 \(1\)/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
 }
 
-/** The Inbox drawer, open over the project's issues: the Inbox that keeps each question's card in
- *  its own row at every width, under the same priority bands. */
 async function inboxDrawerReady(page: Page): Promise<Locator> {
   await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
   await page.locator("body").focus();
@@ -144,12 +89,10 @@ async function inboxDrawerReady(page: Page): Promise<Locator> {
   return drawer;
 }
 
-/** The row of the spec's ask block, which the Inbox shots are of. */
 function signInRow(page: Page | Locator): Locator {
   return page.locator("[data-inbox-row]").filter({ hasText: "Which sign-in path?" });
 }
 
-/** The spec is live in the editor with its ask block hosted and the margin filled. */
 async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
   const editor = page.getByRole("textbox", { name: "Document editor" });
   await expect(editor).toContainText("Local testing workflow");
@@ -164,6 +107,163 @@ async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
 
 const spec = (seeded: DispatchWorkspace) => `/issues/${seeded.issues.workflow}/spec`;
 
+const FOUNDATION_WIDTHS = [{ suffix: "", viewport: "desktop" }, ...NARROWER] as const;
+
+const referenceComment = (seeded: DispatchWorkspace) =>
+  `Waiting on dispatch://${seeded.issues.child}, dispatch://${seeded.issues.folds} and dispatch://${seeded.issues.rotate}.`;
+
+async function seedReferenceComment(seeded: DispatchWorkspace): Promise<void> {
+  const { createComment } = await dispatchApi();
+  await createComment(seeded.issues.workflow, { body: referenceComment(seeded) });
+}
+
+async function seedBlockingRecord(seeded: DispatchWorkspace): Promise<void> {
+  const { answerAsk, createAsk } = await dispatchApi();
+  const ask = await createAsk(seeded.issues.child, {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    question: "Ship the child's fix before the freeze?",
+    urgency: "blocking",
+  });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+}
+
+function statusFilter(page: Page): Locator {
+  return page.getByRole("button", { name: /^Filter Status(?:: \d+ picked)?$/ });
+}
+
+async function issuesTableReady(page: Page): Promise<void> {
+  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
+}
+
+const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.flatMap((at) => {
+  const desktop = at.suffix === "";
+  const where = desktop
+    ? "at 1440 px"
+    : at.viewport === "phone"
+      ? "on a phone"
+      : "in a 1024 px window";
+  const id = (name: string) => (desktop ? name : `${name}-${at.suffix}`);
+  const shots: Omit<Shot<DispatchWorkspace>, "theme" | "viewport">[] = [
+    {
+      alt: at.viewport === "phone"
+        ? "The phone's project table with Key and Status selected in Columns."
+        : `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
+      id: id("issues-list"),
+      ready: issuesTableReady,
+      route: "/projects/CORE/issues",
+      steps: async (page) => {
+        const row = page.getByRole("table", { name: "Project issues table" })
+          .locator('[data-list-part="status"] svg[data-status-glyph]').first();
+        await expect(row).toBeVisible();
+        if (at.viewport === "phone") {
+          await showStatusColumns(page);
+          await revealStatusMark(row);
+        }
+      },
+    },
+    {
+      alt: `The Issues list's Status filter open as the compact popover ${where}.`,
+      id: id("status-filter"),
+      ready: issuesTableReady,
+      route: "/projects/CORE/issues",
+      steps: async (page) => {
+        await statusFilter(page).click();
+        await expect(page.getByRole("option", { name: /^Todo/ })).toBeVisible();
+      },
+    },
+    {
+      alt: `An issue's page ${where}, with Details open: the status pill's rings icon and the priority line.`,
+      id: id("issue-details"),
+      ready: async (page) => {
+        await expect(page.getByRole("button", { exact: true, name: "Details" })).toBeVisible();
+      },
+      route: (seeded) => `/issues/${seeded.issues.workflow}`,
+      steps: async (page) => {
+        const opener = page.getByRole("button", { exact: true, name: "Details" });
+        if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
+        await expect(page.getByTestId("issue-details")).toBeVisible();
+      },
+    },
+    {
+      alt: `A comment ${where} that names three issues, each reference drawn with its status's rings icon.`,
+      id: id("references"),
+      ...(desktop ? { prepare: seedReferenceComment } : {}),
+      ready: async (page) => {
+        const reference = page
+          .getByRole("list", { name: "Conversation turns" })
+          .locator("a[data-dispatch-ref]")
+          .last();
+        await expect(reference).toBeVisible();
+        await reference.scrollIntoViewIfNeeded();
+      },
+      route: (seeded) => `/issues/${seeded.issues.workflow}/conversation`,
+    },
+    {
+      alt: `An answered Blocking question ${where}: the record's urgency notch says "Blocking" in sentence case.`,
+      allowEmpty: ["Margin review empty state"],
+      id: id("urgency-notch"),
+      ...(desktop ? { prepare: seedBlockingRecord } : {}),
+      ready: async (page) => {
+        const notch = page.locator("[data-ask-record] [data-ask-urgency-notch]").first();
+        await expect(notch).toBeVisible();
+        await notch.scrollIntoViewIfNeeded();
+      },
+      route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
+    },
+    {
+      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its add row.`,
+      id: id("add-priority"),
+      ready: async (page) => {
+        await expect(page.getByRole("list", { name: "Conversation turns" })).toBeVisible();
+      },
+      route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
+      steps: async (page, seeded) => {
+        const { withIssuePage } = await import("@legion/dispatch-e2e/issue-page-option");
+        await withIssuePage(page.context(), "alice");
+        await page.reload();
+        await expect(page.getByTestId("issue-column")).toBeVisible();
+        await page.keyboard.press("Shift+M");
+        const add = page
+          .getByTestId("desktop-margin-shell")
+          .getByRole("button", { name: `Add a priority to ${seeded.issues.child}` });
+        await expect(add).toBeVisible();
+        await add.scrollIntoViewIfNeeded();
+      },
+    },
+  ];
+  if (!desktop) {
+    shots.push(
+      {
+        alt: `A project's Board ${where}: each column heading's status pill and the folded rails.`,
+        id: id("board"),
+        ready: async (page) => {
+          await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
+        },
+        route: "/projects/CORE/issues",
+        steps: async (page) => {
+          await page.getByRole("button", { name: "Board" }).click();
+          await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+          await expect(page.getByRole("region", { name: "Done (collapsed)" })).toBeVisible();
+        },
+      },
+      {
+        alt: `The Inbox ${where}: each row's priority and urgency.`,
+        id: id("inbox"),
+        ready: async (page) => {
+          await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
+        },
+        route: "/",
+      }
+    );
+  }
+  return shots.map((shot) => ({
+    ...shot,
+    theme: "light" as const,
+    viewport: at.viewport,
+    ...("size" in at ? { size: at.size } : {}),
+  }));
+});
+
 const dispatch: ShotSet<DispatchWorkspace> = {
   set: "dispatch",
   seed: seedDispatchWorkspace,
@@ -176,8 +276,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       theme: "light",
       ready: inboxPaneReady,
       steps: async (page) => {
-        // The age is the one part of a short row that is neither the owner link nor a control,
-        // so the click reaches the row itself (`e2e/inbox-pane.ts`'s `selectRow`).
         await signInRow(page).locator("time").first().click();
         await expect(signInRow(page)).toHaveAttribute("data-inbox-selected", "true");
         const pane = page.getByTestId("inbox-pane");
@@ -192,8 +290,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       alt: "An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.",
       route: "/projects/CORE/issues",
       viewport: "desktop",
-      // The drawer keeps each question's card in its own row at every width; the Inbox page draws
-      // a question's card in its reading column or view instead. This shot is of the drawer's.
       size: { height: 900, width: 1024 },
       theme: "light",
       ready: async (page) => {
@@ -253,11 +349,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       theme: "light",
       ready: async (page) => {
         const agents = page.getByRole("region", { name: "Agents" });
-        // Every group is open when the page loads, so the whole seed is listed: the three
-        // sessions with Dispatch activity under `Active`, the one it has never heard from under
-        // `Idle`, and the one unseen for twenty minutes under `Quiet`
-        // (packages/dispatch/web/src/features/agents/agent-groups.ts). The list is windowed and a
-        // closed group's rows leave the page, so what is counted here is the rows drawn.
         await expect
           .poll(async () =>
             (await agents.locator("article:not([hidden]) h2").allTextContents()).sort()
@@ -340,32 +431,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       },
     },
     {
-      id: "delivery-measures",
-      alt: "The Delivery page's measures panel: six target cards over a strip of headline numbers.",
-      route: "/delivery?mode=list&from=2026-08-30T00%3A00%3A00Z&to=2026-09-27T20%3A00%3A00Z",
-      viewport: "desktop",
-      theme: "light",
-      ready: async (page) => {
-        const kpis = page.getByLabel("KPI targets");
-        await expect(kpis).toBeVisible();
-        await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("5 deploys");
-      },
-      element: (page) => page.getByLabel("KPI targets").locator(".."),
-    },
-    {
-      id: "pipeline",
-      alt: "The Pipeline page: six timing cards over the slowest-jobs and failing-jobs tables.",
-      // The e2e seed's pinned day (e2e/delivery-seed.ts PIPELINE_AT), so the fixture's runs are
-      // the seven days shown.
-      route: "/pipeline?at=2026-10-02T12%3A00%3A00Z",
-      viewport: "desktop",
-      theme: "light",
-      ready: async (page) => {
-        await expect(page.locator('[data-metric="staging_e2e"]')).toContainText("55m");
-        await expect(page.locator('[data-failing-job="build / unit"]')).toBeVisible();
-      },
-    },
-    {
       id: "settings",
       alt: "Settings, at the full width beside navigation.",
       route: "/settings",
@@ -406,8 +471,8 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         await expect(page.getByText("worker-7.example.com", { exact: true })).toBeVisible();
       },
     },
+    ...foundationShots,
     ...narrowerShots,
-    ...deliverySetupShots,
   ],
 };
 

@@ -4,12 +4,12 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -17,25 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The documents of the steps these tests gate: artifact-root is the root's primary document,
-// which the spec step binds to, and criteriaDoc is its Verification document. register_gate
-// carries no step of its own yet, so a registration writes the row the document it names already
-// holds and records the spec step for a document no row holds: a step other than spec is given
-// its row once with PutGate, to bind the document to the step, and every fact after that is the
-// engine's own.
 const criteriaDoc = "artifact-criteria"
 
-// A step the deployment gates that nobody has registered holds the tree's work and asks nobody:
-// the root keeps its slot, it does not enter awaiting_person, and no phase starts, because the
-// record knows no document of that step to hand to a person. The same root with that step
-// registered and still closed enters awaiting_person, which is what tells the two apart. Neither
-// tells the controller anything (#4065). It keeps its row through either, since a started
-// issue holds one of the cap's slots while it stands in a phase that keeps one (record.KeepsSlot),
-// as admitted and awaiting_person do, and this root stands in admitted with a gate that has never
-// opened, or in awaiting_person, throughout: those are two of the three roots that keep their row
-// even while they wait on another issue (blockers.waitsOf), and the third, a queued root carrying
-// the row it held in another tree, is not driven here. It starts once the step is registered and
-// approved.
 func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	t.Parallel()
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
@@ -43,28 +26,30 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmissionWithSteps(t, 1, steps, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		runningRoot(t, pool)
+		var reads []string
+		admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 
-		// The spec step is registered with the approval its read of Dispatch found, so it is open
-		// and the work stands on the criteria step, which has no row at all.
 		applyFact(t, pool, admission, "register-spec", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root",
 			Version: 3, ApprovedVersion: 3, RequestAsk: "ask-approval", Since: record.EventMark{Seq: 5}})
 
 		assertAdmittedInItsSlot(t, pool, "a registration of the spec step while the criteria step is unregistered")
 		assertNoAwaitingEffects(t, pool, "LEGION-100")
-		if starts := phaseStarts(t, pool, "LEGION-100", claim.RolePlanner, phase.Planning); starts != 0 {
-			t.Fatalf("the root's planner was started %d times with the criteria step unregistered, want none", starts)
+		if len(reads) != 0 {
+			t.Fatalf("the admission pass asked Dispatch to find ready work with the criteria step unregistered: %v", reads)
 		}
 
-		// Registering and approving the criteria step is what starts the tree.
 		seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 1})
 		applyFact(t, pool, admission, "register-criteria", intake.GateRegistered{Issue: "LEGION-100", Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2})
-		if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted {
-			t.Fatalf("the root = %s with the criteria step registered and closed, want it admitted", got.Phase)
+		if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted || len(reads) != 0 {
+			t.Fatalf("the root = %s with the criteria step closed and Dispatch reads %v, want it waiting at admitted", got.Phase, reads)
 		}
 		applyFact(t, pool, admission, "approve-criteria", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: criteriaDoc,
 			Kind: intake.DispatchArtifactApproved, Version: 2, Actor: alice, Mark: seqMark(11)})
-		if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
-			t.Fatalf("the root = %s once the criteria step is registered and approved, want planning", got.Phase)
+		if !slices.Contains(reads, "LEGION-100") {
+			t.Fatalf("the approved criteria step did not ask Dispatch to refresh the root's selected work: %v", reads)
+		}
+		if !holdsSlot(t, pool, "LEGION-100") {
+			t.Fatal("the criteria approval released the root's slot")
 		}
 	})
 
@@ -91,16 +76,13 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	})
 }
 
-// A hand-over carries a copy of every step of its old root's gate, each keeping its own step, so
-// a tree gated on several steps arrives approved on each of them as the old root was, and the new
-// root's phases run on from where the old tree left them.
 func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(time.Hour)
+	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -149,15 +131,8 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 			t.Fatalf("the handed-over root = %#v, %v; want generation 2 with its gate carried", handedRoot, err)
 		}
 	})
-	if starts := phaseStarts(t, pool, child, claim.RoleMerger, phase.Merging); starts != 1 {
-		t.Fatalf("the carried root's merger was started %d times, want once: every carried step is open, so its phase runs", starts)
-	}
 }
 
-// A step nobody has registered holds the tree's work and nothing more: the wait a registered
-// step after it raised still reaches the person, and the root keeps the row it holds through
-// that wait (record.KeepsSlot). Reading the unregistered step as the step the person has would
-// leave this root with no wait left to answer while a person holds its approval request.
 func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -165,8 +140,6 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	runningRoot(t, pool)
 
-	// The spec step is registered, unapproved, and its approval request is with the person; the
-	// criteria step has no row at all.
 	applyFact(t, pool, admission, "register-spec", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root",
 		Version: 3, RequestAsk: "ask-approval", Since: record.EventMark{Seq: 5}})
 
@@ -178,10 +151,6 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The approval a re-admission keeps for the next architect's start carries the step it is of, so
-// the start names the document the person reviewed. Under the criteria step and the spec, with
-// the Verification document approved below its latest version, that architect is sent to the
-// Verification document at the Verification document's versions, not to the spec.
 func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -208,38 +177,22 @@ func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
 	assertStartApproval(t, architectStartRows(t, pool), record.DesignStepCriteria, 2, 3)
 }
 
-// The deployment's step list is read at the boot, before the catch-up applies what Dispatch
-// recorded while the daemon was down, so the pass that advances the trees a dropped step
-// released decides no tree whose root a hold holds. Such a root's gated document stands at the
-// version the record still shows, which the architect has revised since: started there, the tree
-// would run on a version nobody approved, and nothing moves a running phase back. Held, it waits
-// for the pass after its catch-up's release, which reads what the catch-up applied and leaves it
-// where it stands. With nothing held — the same boot, the same record — that pass is what starts
-// the root, which is what it is for.
-//
-// The step a shorter list drops here is spec, the one step a list can drop and read no row of: a
-// list that names spec and not criteria still gates a tree on the criteria row its root
-// registered (record.TreeSteps), and no step joins a list that names criteria.
 func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// catchUp is whether the boot holds the root for the catch-up of its event window.
+		name    string
 		catchUp bool
-		// boots is where the boot's own pass leaves the root.
-		boots phase.Phase
 	}{
-		{name: "the boot's catch-up holds the root", catchUp: true, boots: phase.Admitted},
-		{name: "nothing holds the root", boots: phase.Planning},
+		{name: "the boot's catch-up holds the root", catchUp: true},
+		{name: "nothing holds the root"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			// This boot gates the criteria step alone. The tree was admitted under the spec step
-			// as well, whose row it still holds closed and which this deployment no longer reads,
-			// so the criteria row the record shows open is all that holds its work now.
 			admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria},
 				slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedSlotted(t, pool, "LEGION-100", "A")
+			var reads []string
+			admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepSpec,
 				ArtifactID: "artifact-root", LatestVersion: 1})
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepCriteria,
@@ -248,30 +201,24 @@ func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 				admission.HoldForCatchUp("LEGION-100")
 			}
 
-			// The boot's own pass, with the Dispatch consumer already at the position it
-			// measured, so the catch-up hold is the only hold in it.
 			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 				{Key: "LEGION-100", ResolvedRepo: "acme/widgets", Title: "LEGION-100", Status: "in_progress",
 					Rank: "A", HandedOver: handed, LastSeq: 1},
 			}, 1, 1, false)
-			if got := issue(t, pool, "LEGION-100").Phase; got != tc.boots {
-				t.Fatalf("the root after a boot that drops a step = %s, want %s", got, tc.boots)
+			if got := slices.Contains(reads, "LEGION-100"); got == tc.catchUp || !holdsSlot(t, pool, "LEGION-100") {
+				t.Fatalf("on boot with catch-up %t the root's slot and task reads %v did not match its work eligibility", tc.catchUp, reads)
 			}
 			if !tc.catchUp {
 				return
 			}
 
-			// The catch-up applies the window: version 5 of the Verification document, written
-			// while the daemon was down, closes the gate the boot's pass read as open. Then the
-			// hold goes and the pass intake.CatchUpApplied drives decides the tree on the record as
-			// it now stands.
 			applyFact(t, pool, admission, "criteria-v5", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: criteriaDoc,
 				Kind: intake.DispatchArtifactVersion, Version: 5, Mark: seqMark(7)})
 			admission.ReleaseCatchUp("LEGION-100")
 			applyFact(t, pool, admission, "catch-up-applied", intake.CatchUpApplied{Issue: "LEGION-100", Through: 7})
 
-			if got := issue(t, pool, "LEGION-100").Phase; got != phase.Admitted {
-				t.Fatalf("the root once its catch-up applied version 5 = %s, want it still admitted: no person has approved that version", got)
+			if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted || slices.Contains(reads, got.Key) {
+				t.Fatalf("the root once catch-up applied version 5 = %s with task reads %v, want it awaiting a valid approval", got.Phase, reads)
 			}
 			var gate record.DesignGate
 			inTx(t, pool, func(tx pgx.Tx) {

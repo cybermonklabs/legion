@@ -36,21 +36,19 @@ func (f *recoveryFixture) addWrites(at float64, n, committed int) {
 }
 
 func TestComputeRecoveryFindsTheFirstWindowFromWhichEveryWindowRecovered(t *testing.T) {
-	// 60 s before the drop, then 65 s at 1x: six whole windows and a 5 s remainder.
 	s := schedule{{Factor: 1, DurationS: 30}, {Factor: 5, DurationS: 30}, {Factor: 1, DurationS: 65}}
 	f := &recoveryFixture{winStart: time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)}
 	winEnd := f.winStart.Add(s.total())
-	f.requests(45, 100, 0, 5000) // before the drop: not counted
+	f.requests(45, 100, 0, 5000)
 	f.addWrites(45, 10, 0)
-	f.requests(61, 100, 50, 40)   // window 0: half the requests refused
-	f.requests(72, 100, 100, 500) // window 1: p99 500 ms, above 2 x 100
-	f.requests(85, 100, 100, 50)  // window 2: 9 of 10 events committed, under 95%
+	f.requests(61, 100, 50, 40)
+	f.requests(72, 100, 100, 500)
+	f.requests(85, 100, 100, 50)
 	f.addWrites(85, 10, 9)
-	f.requests(91, 200, 199, 60) // window 3: 99.5% 2xx, 20 of 20 committed
+	f.requests(91, 200, 199, 60)
 	f.addWrites(95, 20, 20)
-	// window 4: nothing to measure
-	f.requests(115, 50, 50, 80)   // window 5
-	f.requests(121, 10, 0, 30000) // the 5 s remainder: not counted
+	f.requests(115, 50, 50, 80)
+	f.requests(121, 10, 0, 30000)
 	f.addWrites(122, 5, 0)
 
 	ref := 100.0
@@ -86,8 +84,6 @@ func TestComputeRecoveryFindsTheFirstWindowFromWhichEveryWindowRecovered(t *test
 		t.Errorf("recovery %v s, want 30", r.RecoverySeconds)
 	}
 
-	// Without the flag the reference is the p99 of the last three windows' requests (60 and
-	// 80 ms): 80. Window 1's 500 ms is above 160, window 2's 50 ms is not.
 	r = computeRecovery(s, f.winStart, winEnd, f.reqs, f.writes, f.commits, nil)
 	if r.RefSource != recoveryRefLast || r.RefP99Ms == nil || *r.RefP99Ms != 80 {
 		t.Errorf("reference %v from %q, want 80 from the last 3 windows", r.RefP99Ms, r.RefSource)

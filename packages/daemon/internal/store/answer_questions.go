@@ -10,68 +10,24 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// QuestionState is where a question the answer loop holds stands (answer_questions.state).
 type QuestionState string
 
 const (
-	// QuestionReceived is a question recorded and not yet answered.
-	QuestionReceived QuestionState = "received"
-	// QuestionGenerating is a question whose answer is being generated: a restart answers it again,
-	// with the gh calls the earlier run made.
+	QuestionReceived   QuestionState = "received"
 	QuestionGenerating QuestionState = "generating"
-	// QuestionAppended is a question whose reply is decided (ReplyText): the model's, appended to
-	// the conversation, or the daemon's own, or, for a question of a released agent (Wake), one the
-	// loop neither appends nor posts. A restart posts it, or gives it to the released agent, and
-	// never answers again.
-	QuestionAppended QuestionState = "appended"
-	// QuestionPosted is a question whose reply was posted where it was asked.
-	QuestionPosted QuestionState = "posted"
-	// QuestionPassedOn is a question passed to the controller, after its reply was posted, or with
-	// nothing posted where the tool list refused it.
-	QuestionPassedOn QuestionState = "passed_on"
-	// QuestionForwarded is a question handed to the agent that runs its conversation, delivered once
-	// ForwardDelivered.
-	QuestionForwarded QuestionState = "forwarded"
-	// QuestionWoken is a question of an agent whose claim is released, given to that agent through
-	// the daemon's wake row (record.AgentMessage) in place of a reply the loop does not post:
-	// nothing is posted and the controller is told nothing, and the woken agent answers it.
-	QuestionWoken QuestionState = "woken"
-	// QuestionDropped is a question the loop ended with nothing posted.
-	QuestionDropped QuestionState = "dropped"
+	QuestionAppended   QuestionState = "appended"
+	QuestionPosted     QuestionState = "posted"
+	QuestionPassedOn   QuestionState = "passed_on"
+	QuestionForwarded  QuestionState = "forwarded"
+	QuestionWoken      QuestionState = "woken"
+	QuestionDropped    QuestionState = "dropped"
 )
 
-// AnswerQuestion is one question the answer loop holds (answer_questions): its id; the Legion
-// project token; its identity (dispatch:<message or comment id>, or an Envoy dedupe key), which
-// with the project and the agent's role token is what makes a later hand-off the same question;
-// the conversation that answers it (its session, role token, issue and role); where it came from
-// (Kind: message, mention, ask_reply, thread_reply, envoy); whether the agent may reply that it
-// asks nothing; the hand-off as received; its state; the reply decided for it (its kind, its text,
-// why it is passed on); whether a forward reached the running agent; whether its agent is given
-// its message through the daemon's wake row (Wake); whether it holds a person's decision for that
-// row (HoldsDecision), and whether the parked-decision relay carries that decision
-// (DecisionRelayed); how many hand-offs carried it; and when it was first and last handed off and
-// last changed.
-//
-// Wake is set for a question whose claim was released when the loop received or decided it: a
-// person's decision that also asks, received for a released claim, holds the decision for the
-// wake row written once the question is posted, and a reply the loop does not post for a
-// released claim (one the controller would hear of, or one that asks nothing) is given to the
-// agent through that row in its place.
-//
-// HoldsDecision is set where the question is recorded and never changed: its hand-off carries a
-// person's decision on the agent's ask, and the agent's claim was released then, so the loop gave
-// the decision to nobody else and holds it for the agent's wake (Wake). The wake row then carries
-// the decision (record.AgentMessage's Decision), which goes to the architect or the controller if
-// the claim fails or retires before the row wakes it.
-//
-// DecisionRelayed is set with HoldsDecision and never changed either: whether the parked-decision
-// relay carries the held decision itself, as the loop read it where it recorded the question
-// (workflow.RelaysDecision), since that relay acts when the person decides. The wake row carries
-// it with the decision (record.AgentMessageDecision.Relayed), and the row's pass of the decision
-// goes by it rather than by the tree as it stands at the pass. A question recorded before the
-// column existed reads false.
 type AnswerQuestion struct {
 	ID               string
 	Project          string
@@ -88,6 +44,7 @@ type AnswerQuestion struct {
 	ReplyText        string
 	PassReason       string
 	ForwardDelivered bool
+	ForwardRefusals  int
 	Wake             bool
 	HoldsDecision    bool
 	DecisionRelayed  bool
@@ -98,17 +55,10 @@ type AnswerQuestion struct {
 }
 
 const questionColumns = `id, project, identity, session, token, issue, role, kind, may_ask_nothing, handoff, state, reply_kind,
-	reply_text, pass_reason, forward_delivered, wake, holds_decision, decision_relayed, deliveries, received_at, last_seen_at, updated_at`
+	reply_text, pass_reason, forward_delivered, forward_refusals, wake, holds_decision, decision_relayed, deliveries, received_at, last_seen_at, updated_at`
 
-// ErrQuestionMoved is UpdateQuestion's refusal of a question no longer in a state the update moves
-// it from: another writer moved it first.
 var ErrQuestionMoved = errors.New("the question is no longer in the state the update expects")
 
-// ReceiveQuestion records q, received at q.ReceivedAt, and returns the row and whether this call
-// recorded it. A question whose project, identity and token are recorded already is the same
-// message to the same agent handed off again: its deliveries and last_seen_at are bumped and the
-// row is otherwise left as it is, the conversation it was first recorded for included, so a
-// newer conversation of that agent does not make a second question of one message.
 func (s *Store) ReceiveQuestion(ctx context.Context, q AnswerQuestion) (AnswerQuestion, bool, error) {
 	var found []AnswerQuestion
 	var inserted bool
@@ -136,7 +86,6 @@ func (s *Store) ReceiveQuestion(ctx context.Context, q AnswerQuestion) (AnswerQu
 	return found[0], inserted, nil
 }
 
-// Question is the question id, and false when there is none.
 func (s *Store) Question(ctx context.Context, id string) (AnswerQuestion, bool, error) {
 	var found []AnswerQuestion
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -156,8 +105,6 @@ func (s *Store) Question(ctx context.Context, id string) (AnswerQuestion, bool, 
 	return found[0], true, nil
 }
 
-// OpenQuestions is every question of the project the loop still has work on, oldest first: one
-// received, generating or appended, and one forwarded that its agent's role topic has not taken.
 func (s *Store) OpenQuestions(ctx context.Context, project string) ([]AnswerQuestion, error) {
 	var found []AnswerQuestion
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -176,22 +123,53 @@ func (s *Store) OpenQuestions(ctx context.Context, project string) ([]AnswerQues
 	return found, nil
 }
 
-// UpdateQuestion writes q's state, reply, pass reason, forward delivery and wake, at q.UpdatedAt,
-// when the question is in one of the states from; otherwise it changes nothing and is
-// ErrQuestionMoved.
 func (s *Store) UpdateQuestion(ctx context.Context, q AnswerQuestion, from ...QuestionState) error {
+	return s.updateQuestion(ctx, q, nil, from...)
+}
+
+// DeliverForward finishes q's forward and puts notice, whom it reached, on the worker lane. epoch is the one in the
+// answer that names the session. Where the daemon has seen a higher one for the role, notice is left out, and leftOut
+// hears of it once the rest is committed.
+func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice workerevent.Event, epoch uint64, leftOut func(*supervise.SupersededError), from ...QuestionState) error {
+	return s.updateQuestion(ctx, q, func(ctx context.Context, tx pgx.Tx) error {
+		err := RaiseRoleEpoch(ctx, tx, string(q.Token), epoch)
+		if superseded := (*supervise.SupersededError)(nil); errors.As(err, &superseded) {
+			pg.OnCommit(ctx, func() { leftOut(superseded) })
+			return nil
+		}
+		if queue := s.workerEvents.Load(); err == nil && queue != nil && claim.IsIssueKey(notice.Issue) {
+			return (*queue)(ctx, tx, notice)
+		}
+		return err
+	}, from...)
+}
+
+func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, told func(context.Context, pgx.Tx) error, from ...QuestionState) error {
 	states := make([]string, len(from))
 	for i, state := range from {
 		states[i] = string(state)
 	}
 	var updated bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		delivered := false
+		if told != nil {
+			if err := tx.QueryRow(ctx, `select forward_delivered from answer_questions where id = $1 for update`, q.ID).
+				Scan(&delivered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		tag, err := tx.Exec(ctx, `update answer_questions set state = $2, reply_kind = $3, reply_text = $4, pass_reason = $5,
 				forward_delivered = $6, wake = $7, updated_at = $8
 			where id = $1 and state = any($9)`,
 			q.ID, string(q.State), q.ReplyKind, q.ReplyText, q.PassReason, q.ForwardDelivered, q.Wake, q.UpdatedAt, states)
+		if err != nil {
+			return err
+		}
 		updated = tag.RowsAffected() != 0
-		return err
+		if !updated || told == nil || delivered || !q.ForwardDelivered {
+			return nil
+		}
+		return told(ctx, tx)
 	})
 	if err != nil {
 		return fmt.Errorf("move the question %s to %s: %w", q.ID, q.State, err)
@@ -202,7 +180,16 @@ func (s *Store) UpdateQuestion(ctx context.Context, q AnswerQuestion, from ...Qu
 	return nil
 }
 
-// AnswerToolCalls is every recorded tool call of question, in seq order.
+func (s *Store) NoteForwardRefusal(ctx context.Context, id string) error {
+	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update answer_questions set forward_refusals = forward_refusals + 1 where id = $1`, id)
+		return err
+	}); err != nil {
+		return fmt.Errorf("count the listener's refusal of the forward of the question %s: %w", id, err)
+	}
+	return nil
+}
+
 func (s *Store) AnswerToolCalls(ctx context.Context, question string) ([]AnswerToolCall, error) {
 	var calls []AnswerToolCall
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -219,11 +206,6 @@ func (s *Store) AnswerToolCalls(ctx context.Context, question string) ([]AnswerT
 	return calls, nil
 }
 
-// AnswerToolCallArgsTx is every recorded tool call of each of questions, read through tx, by
-// question and in seq order, holding what the loop reads a gh write from and nothing else:
-// its question, seq, tool, arguments, owner and exit. Its result, the output the model read, which
-// runs to gh_output_chars, is not read, and neither is the rest of its row. A question with no
-// recorded call has none.
 func AnswerToolCallArgsTx(ctx context.Context, tx pgx.Tx, questions []string) (map[string][]AnswerToolCall, error) {
 	rows, err := tx.Query(ctx, `select question, seq, tool, args, owner, exit from answer_tool_calls where question = any($1) order by question, seq`, questions)
 	if err != nil {
@@ -250,7 +232,6 @@ func AnswerToolCallArgsTx(ctx context.Context, tx pgx.Tx, questions []string) (m
 
 const toolCallColumns = `question, seq, tool, args, app, owner, started_at, result, exit, finished_at`
 
-// scanToolCalls is rows of toolCallColumns, which it closes.
 func scanToolCalls(rows pgx.Rows) ([]AnswerToolCall, error) {
 	defer rows.Close()
 	var calls []AnswerToolCall
@@ -268,7 +249,6 @@ func scanToolCalls(rows pgx.Rows) ([]AnswerToolCall, error) {
 	return calls, rows.Err()
 }
 
-// AnswerSpend is what the project's answers cost on the UTC day of at, in US dollars.
 func (s *Store) AnswerSpend(ctx context.Context, project string, at time.Time) (float64, error) {
 	var usd float64
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -283,7 +263,6 @@ func (s *Store) AnswerSpend(ctx context.Context, project string, at time.Time) (
 	return usd, nil
 }
 
-// AddAnswerSpend adds usd to the project's spend on the UTC day of at.
 func (s *Store) AddAnswerSpend(ctx context.Context, project string, at time.Time, usd float64) error {
 	if usd < 0 {
 		return fmt.Errorf("add %f USD to the answer spend of %s: a spend is never negative", usd, project)
@@ -299,20 +278,13 @@ func (s *Store) AddAnswerSpend(ctx context.Context, project string, at time.Time
 	return nil
 }
 
-// utcDay is at's UTC calendar day, as a date column takes it.
 func utcDay(at time.Time) time.Time {
 	y, m, d := at.UTC().Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
-// QuestionPassedSource is the processed_events source the daemon marks a question passed to the
-// controller under, by the question's id, in the transaction that queues its agent-question notice:
-// the mark is what passes a question once, and when.
 const QuestionPassedSource = "agent-question"
 
-// PassedQuestion is a question the daemon passed to the controller, holding its id, the agent's
-// issue, role and session, its hand-off as received (who asked and where), why it was passed on,
-// and when.
 type PassedQuestion struct {
 	ID         string
 	Issue      string
@@ -323,11 +295,7 @@ type PassedQuestion struct {
 	PassedAt   time.Time
 }
 
-// PassedQuestionsTx is the project's questions passed to the controller at since or later, newest
-// first and at most limit of them, read through tx: each question with a QuestionPassedSource mark,
-// at the mark's time. It reads the columns PassedQuestion holds and no other: never the reply.
 func (s *Store) PassedQuestionsTx(ctx context.Context, tx pgx.Tx, project string, since time.Time, limit int) ([]PassedQuestion, error) {
-	// No column of processed_events shares a name with one of answer_questions.
 	rows, err := tx.Query(ctx, `select id, issue, role, session, handoff, pass_reason, processed_at
 		from answer_questions join processed_events on source = $1 and event_id = id
 		where project = $2 and processed_at >= $3
@@ -353,8 +321,6 @@ func (s *Store) PassedQuestionsTx(ctx context.Context, tx pgx.Tx, project string
 	return passed, nil
 }
 
-// scanQuestions reads each row's questionColumns, and, where inserted is not nil, the column after
-// them into inserted.
 func scanQuestions(rows pgx.Rows, inserted *bool) ([]AnswerQuestion, error) {
 	defer rows.Close()
 	var found []AnswerQuestion
@@ -363,8 +329,8 @@ func scanQuestions(rows pgx.Rows, inserted *bool) ([]AnswerQuestion, error) {
 		var token, role, state string
 		var handoff []byte
 		dest := []any{&q.ID, &q.Project, &q.Identity, &q.Session, &token, &q.Issue, &role, &q.Kind, &q.MayAskNothing, &handoff,
-			&state, &q.ReplyKind, &q.ReplyText, &q.PassReason, &q.ForwardDelivered, &q.Wake, &q.HoldsDecision, &q.DecisionRelayed, &q.Deliveries,
-			&q.ReceivedAt, &q.LastSeenAt, &q.UpdatedAt}
+			&state, &q.ReplyKind, &q.ReplyText, &q.PassReason, &q.ForwardDelivered, &q.ForwardRefusals, &q.Wake, &q.HoldsDecision, &q.DecisionRelayed,
+			&q.Deliveries, &q.ReceivedAt, &q.LastSeenAt, &q.UpdatedAt}
 		if inserted != nil {
 			dest = append(dest, inserted)
 		}

@@ -8,18 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// A relaunch the pause's gate held joins, at the pause's release, the queue its claim's class
-// names (letOutHeldLaunch, WakeQueue): a charged death's the pacing's first queue, and that of an
-// end from outside the pod, which charges no death though its decision writes Claim.DeathCharged,
-// the second, as a displaced relaunch does (dispatch://INFRA-5682 R2). Each row stands the claim
-// in a turn of its task, pauses the project and reports the claim's process gone, so the gate
-// holds the relaunch that report raises; then the resume's event lets it out. A place another
-// claim joined in the first queue just before takes the turn ahead of it, so the relaunch's own
-// place waits, and its queue is read off that place and, at its turn, off the line the wake
-// writes.
-//
-// The negative control is WakeQueue reading Claim.DeathCharged in place of Claim.chargedDeath:
-// the relaunch of the end from outside the pod then joins the first queue.
 func TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToTheFirst(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -32,7 +20,7 @@ func TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToThe
 		{name: "an end from outside the pod", reading: runtime.PodEndNotOurs, queue: wakepace.Second, line: "queue=other"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
+			h, flag := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 			h.reach(StateWorking)
 			flag.set(7)
 
@@ -70,7 +58,7 @@ func TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToThe
 			if row.reading == runtime.PodEndNotOurs {
 				h.wantNothingCharged("the released relaunch")
 			}
-			stops.wantStops(t)
+			h.wantNoEnd()
 		})
 	}
 }

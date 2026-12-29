@@ -13,7 +13,7 @@
   "kind": "graph_items",
   "id": "019a0000-0000-7000-8000-000000000e0a",
   "at": "2026-12-10T00:05:00.000Z",
-  "session": "graph-shadow-runner",
+  "session": "019a0000-0000-7000-8000-0000000000e1",
   "item": "questions/a.md",
   "revision": "fefd22bb20b1dca9de957b1d290c1f18ed4845040b175573d9d7c1796f72bb33",
   "roles": [
@@ -38,7 +38,7 @@
   "kind": "graph_items",
   "id": "019a0000-0000-7000-8000-000000000e0b",
   "at": "2026-12-10T00:05:00.000Z",
-  "session": "graph-shadow-runner",
+  "session": "019a0000-0000-7000-8000-0000000000e1",
   "item": "questions/b.md",
   "revision": "9470ef6de98ee23bd7b1d1b3e2743a88604f6fa60ebfc15f818cd824df6f4b70",
   "roles": [

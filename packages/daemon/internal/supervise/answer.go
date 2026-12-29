@@ -1,40 +1,78 @@
 package supervise
 
-import "context"
+import (
+	"context"
 
-// Answer is the model that answered the claim's agent last, as `<provider>/<model>` (or the
-// model alone when the agent's frame named no provider). The zero Answer is no answer: none since
-// this machine was built, or none in the claim's current session; or one whose model no store can
-// keep, which the stream reads as an answer that names no model (stream.Answered).
+	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
 type Answer struct {
 	Model string
 }
 
-// sessionAnswer is an answer with the session it was given in.
 type sessionAnswer struct {
 	Answer
 	session string
 }
 
-// answered keeps the model that just answered, under the session the claim records now: the fence
-// has dropped an answer of a launch before that session's spawn (Machine.fence, sessionFrom), so
-// this one is of a launch of that session, the one that spawned it or a resume of it. It writes
-// nothing to the store and leaves the claim exactly where it found it.
-func answered(m *Machine, _ context.Context, ev Event) error {
+type TaskModelAnswer struct {
+	claim.TaskLaunch
+	claim.TaskLaunchProof
+	Session     string
+	Generation  uint64
+	Incarnation string
+	Model       string
+}
+
+func answered(m *Machine, ctx context.Context, ev Event) error {
 	a := ev.(StreamAnswered)
 	m.answer.Store(&sessionAnswer{Answer: Answer{Model: a.Model}, session: m.claim.Session})
+	c, p := m.claim, m.claim.Pending
+	if c.State != StateWorking || c.Session == "" || c.Locator == nil || a.Generation != c.Generation ||
+		!steprecord.AgentTextHolds(a.Model) || p == nil || p.TaskLaunch == nil || p.ConfirmedAt.IsZero() ||
+		m.turnsDelivery != p.ID {
+		return nil
+	}
+	conn, held := m.deps.Conns.Conn(c.Token)
+	if !held || a.ConnSequence != conn.Sequence() {
+		return nil
+	}
+	if m.claim.TaskModelAnswer != nil {
+		if err := m.persist(ctx); err != nil {
+			return err
+		}
+		m.claim.TaskModelAnswer = nil
+	}
+	if p.ObservedTaskModel {
+		return nil
+	}
+	p.ObservedTaskModel = true
+	m.claim.TaskModelAnswer = &TaskModelAnswer{
+		TaskLaunch: *p.TaskLaunch, TaskLaunchProof: p.TaskLaunchProof, Session: c.Session,
+		Generation: c.Generation, Incarnation: c.Locator.Incarnation, Model: a.Model,
+	}
+	if err := m.persist(ctx); err != nil {
+		return err
+	}
+	m.claim.TaskModelAnswer = nil
 	return nil
 }
 
-// LastAnswer is the model that answered last in the claim's session, as the machine last
-// published that session (View): an answer given under another session, before a fresh session
-// replaced it or before the session was abandoned, is none. So a reader that pairs the session of
-// View with this model never names a model that did not serve that session. It never waits on
-// the decision in flight, so a transaction may call it while the machine is deciding.
 func (m *Machine) LastAnswer() Answer {
 	last := m.answer.Load()
 	if last == nil || last.session != m.view.Load().Session {
 		return Answer{}
 	}
 	return last.Answer
+}
+
+func (m *Machine) endedAnswer() string {
+	if m.claim.State != StateQueued || !m.claim.Launched() {
+		return ""
+	}
+	if last := m.answer.Load(); last != nil && last.session == m.claim.Session {
+		return last.Model
+	}
+	return ""
 }

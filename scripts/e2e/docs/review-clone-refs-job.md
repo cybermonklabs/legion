@@ -3,10 +3,10 @@
 This is a legacy cross-release reproducer for binaries that provision private reviewer clones.
 It tests missing-ancestor repair and process cleanup after role-init setup fails.
 It does not verify current shared-workspace reviewer launches.
-Use [`shared-review-kind.sh`](shared-review-kind.md) and [`review-head-relaunch.sh`](review-head-relaunch.md) at the same source revision for current-workspace verification.
+Use [`shared-review-kind.sh`](shared-review-kind.md) at the same source revision for current-workspace verification.
 
 The driver runs one Kubernetes Job under gVisor on the worker image digest the caller names.
-It follows `docs/kubernetes.md`, "Running a workload in the cluster from a role".
+It follows `docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md`, "Running a workload in the cluster from a role".
 The historical `c-reproduce` and `c-production` checks use this driver.
 
 The Job builds `packages/daemon/internal/launcher/reviewclonereplay` at `--harness` with the image's Go toolchain.
@@ -34,7 +34,7 @@ Run this driver from a Legion pod with these inputs and permissions:
 
 - Permission to create a Job on the target cluster.
   `kubectl -n <namespace> auth can-i create jobs` must answer `yes`.
-  Use `--kubeconfig` when the target is not the pod's own cluster.
+  Use `--kubeconfig` when the target is not kubectl's current context.
 
 - `kubectl`, `curl` and `jq`.
 

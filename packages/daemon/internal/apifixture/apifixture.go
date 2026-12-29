@@ -1,14 +1,3 @@
-// Package apifixture holds what the daemon API's fixtures (packages/contracts/fixtures/daemon-api)
-// are made from where the tests of more than one package make them: the fixtures' path, the
-// commands that write the state fixtures, the strip of a state's contract marks, the loader of
-// the legion.yaml files the goldens load, and the pause the pause routes' goldens answer.
-// internal/api's goldens and internal/daemon's composition of the state fixtures read the same
-// ones, so the last pause the last-pause fixture carries and the pause the pause routes' fixtures
-// answer share the moments, the reason and the actors. Their ids differ: the store numbers the
-// pause internal/daemon's seed writes (1 in state-last-pause.json), and the pause routes' goldens
-// answer Pause's own (7 in project-resume.json). The legion.yaml files themselves stay in
-// internal/api's state_golden_test.go, which internal/daemon's state fixtures read them from. Only
-// tests import it.
 package apifixture
 
 import (
@@ -25,31 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Path is the path of the daemon-api fixture name from the directory of a package under
-// internal/, where go test runs that package's tests. Each fixture is the cross-language pin: Go
-// writes the wire shape, and `packages/contracts/src/legion-api.test.ts` parses it through the
-// zod schema the plugin reads with and holds the parse equal to the file, so a Go field with no
-// zod line is named there. Go is the source of truth; the fixture is how the schema is held to it.
 func Path(name string) string {
 	return filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-api", name)
 }
 
-// StateFixturesRewrite is the two commands, run in packages/daemon, that write the state fixtures
-// and every fixture internal/api writes from the populated one, in the order they must run:
-// internal/daemon's composition of the state fixtures over their seeds, then internal/api's
-// goldens. The first seeds a database on the Postgres server LEGION_TEST_PG_DSN names, and fails
-// without one (internal/daemon's newSeeding) rather than skip and exit 0 with nothing written.
 const StateFixturesRewrite = "go test ./internal/daemon/ -run '^TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds$' -update, " +
 	"then go test ./internal/api/ -run Golden -update"
 
-// WithoutContractMarks is body, the JSON of a state, with the marks of its `contract` that names
-// names taken out, and `contract` itself where that leaves it empty, every other key in its place
-// and every other byte as it stands; and the number each mark it took out held, by name. A state
-// fixture holds no mark that names the daemon's own contract, since every contract entry moves
-// that number, so its test takes those marks out here and holds the numbers they held to
-// api.DaemonAPIVersion() itself. The comparison stays in the test's own file: internal/api's
-// TestEveryContractComparisonHasARow holds each comparison of a contract number in a Go file that
-// is not a test, this one too, to a row of the Design's table, and this package compares none.
 func WithoutContractMarks(t testing.TB, body []byte, names ...string) (json.RawMessage, map[string]int) {
 	t.Helper()
 	var state jsonObject
@@ -92,14 +63,11 @@ func WithoutContractMarks(t testing.TB, body []byte, names ...string) (json.RawM
 	return encoded, taken
 }
 
-// jsonMember is one member of a JSON object: its key and its value as written.
 type jsonMember struct {
 	key   string
 	value json.RawMessage
 }
 
-// jsonObject is a JSON object as its members, in the order they are written, so a member can be
-// taken out of a golden and every other key stays where the writer put it.
 type jsonObject []jsonMember
 
 func (o *jsonObject) UnmarshalJSON(data []byte) error {
@@ -146,8 +114,150 @@ func (o jsonObject) MarshalJSON() ([]byte, error) {
 	return encoded.Bytes(), nil
 }
 
-// LoadSettings writes body as a legion.yaml under t.TempDir() and loads it as the daemon does,
-// reading no environment, so the resolved values are the file's and the defaults alone.
+const SettingsFile = `project: LEGION
+port: 13370
+bind: 0.0.0.0
+advertise_host: legion-daemon.internal.example
+postgres_dsn: postgres://legion:fixture-dsn-password@postgres.internal.example:5432/legion
+state_dir: /var/lib/legion
+admission_cap: 7
+admission_p0_bound: 4
+daemon_url: http://legion-daemon.internal.example:13370
+worker_stream_port: 13371
+provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_FIXTURE, GEMINI_API_KEY: GEMINI_API_KEY_FIXTURE}
+instructions: /etc/legion/deployment-instructions.md
+plan_guidance: /etc/legion/plan-guidance.md
+private_name_rules_file: /etc/legion/private-names.toml
+worker_boot_timeout_seconds: 180
+worker_boot_registration_deadline_intervals: 2
+worker_rpc_timeout_seconds: 8
+worker_stop_timeout_seconds: 30
+tree_stop_timeout_seconds: 90
+slow_command_timeout_seconds: 600
+probe_interval_seconds: 20
+controller_wake_interval_seconds: 1800
+launch_failure_limit: 4
+prompt_failure_limit: 5
+prompt_retire_limit: 3
+worker_wakes_per_minute: 12
+worker_wake_burst: 2
+operator_token_file: /var/run/legion/OPERATOR_TOKEN
+envoy_url: http://legion:fixture-envoy-password@envoy-listener.internal.example:9020
+nats_urls: ["nats://fixture-nats-user@nats.internal.example:4222", nats://nats-2.internal.example:4222]
+envoy_token_file: /var/run/legion/ENVOY_TOKEN
+nats_nkey_seed_file: /var/run/legion/NATS_NKEY_SEED
+nats_daemon_nkey_seed_file: /var/run/legion/NATS_DAEMON_NKEY_SEED
+dispatch_url: https://dispatch.internal.example
+dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
+projects:
+  LEGION:
+    deploys:
+      - {repo: sjawhar/legion, workflow: .github/workflows/release.yaml, step: Apply}
+  WIDGETS:
+    production_check: off
+    default_steps: [implementer, reviewer]
+gates:
+  design: root-issues
+github_apps:
+  implement:
+    app_id: "1001"
+    private_key: |
+      -----BEGIN PRIVATE KEY-----
+      fixture
+      -----END PRIVATE KEY-----
+    installations: {sjawhar: "2001", acme: "2002"}
+  review:
+    app_id: "1002"
+    private_key: |
+      -----BEGIN PRIVATE KEY-----
+      fixture
+      -----END PRIVATE KEY-----
+    installations: {sjawhar: "2003"}
+linger_hours: 1.5
+production_check_hours: 240
+pod_update_max_open_rounds: 6
+pod_update_rounds_per_minute: 2
+controller: daemon
+consumer_names: fresh
+worker_backends: {tester: omp}
+repository_renames:
+  - {from: acme/widgets-legacy, to: acme/widgets}
+  - {from: sjawhar/legion, to: cybermonklabs/legion}
+capabilities:
+  decided:
+    pool-capacity: "the pool is sized by hand for the admission cap"
+hooks:
+  - name: back-to-implementing
+    on: work_back
+    moves: [reviewing-implementing, testing-implementing]
+    every: 2
+    roles: [implementer]
+    prompt_file: /etc/legion/hooks/back-to-implementing.md
+runtime:
+  kubernetes:
+    namespace: legion
+    image: ghcr.io/cybermonklabs/legion-worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    storage_class: gp3
+    issue_volume: 30Gi
+    kubeconfig: /etc/legion/kubeconfig
+    context: legion-daemon@fixture-cluster
+    session_store: postgres
+    session_dsn_secret: SESSION_DSN_FIXTURE
+    capture_session_evidence: true
+    scheduling:
+      node_selector: {node.kubernetes.io/instance-type: m7i.xlarge}
+      tolerations:
+        - {key: dedicated, operator: Equal, value: legion, effect: NoSchedule}
+        - {key: spot, operator: Exists, effect: NoExecute}
+      priority_class: legion-workers
+    resources:
+      issue: {cpu: 4, memory: 24Gi}
+      controller: {cpu: 2, cpu_request: 1, memory: 6Gi, memory_request: 4Gi}
+    pod:
+      env: {PI_CONFIG_FILES: /etc/legion-operator/overlay.yml, OPERATOR_FIXTURE_FLAG: operator-fixture-value}
+      service_account: fixture-operator-account
+      volumes:
+        - name: operator-creds
+          secret: {name: fixture-operator-creds}
+      volume_mounts:
+        - {volume: operator-creds, mount_path: /etc/legion-operator/creds}
+    agent_secrets:
+      url: https://agent-secrets.internal.example
+      token_file: /var/run/secrets/agent-secrets/token
+      audience: fixture-broker-audience
+      token_expiry_seconds: 1800
+      exchange_audience: fixture-exchange-audience
+    plugins:
+      pi_legion: 10.4.0
+      pi_envoy: https://legion:fixture-plugin-password@plugins.internal.example/pi-envoy-10.4.0.tgz?token=fixture-plugin-token
+    setup: [/bin/sh, -c, 'echo fixture-setup']
+    test_postgres: true
+    test_postgres_disk: 8Gi
+    repository_cache:
+      volume: 40Gi
+      refresh_minutes: 15
+      retain_hours: 48
+      resources: {cpu: 500m, memory: 1Gi}
+    memory_guard:
+      issue_pods:
+        enabled: true
+        act_percent: 80
+        floor_percent: 15
+        wait_seconds: 8
+        interval_milliseconds: 250
+    volume_trim:
+      enabled: true
+      high_percent: 90
+      low_percent: 60
+      min_age_minutes: 120
+      interval_seconds: 30
+`
+
+const MinimalSettingsFile = `project: LEGION
+postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
+state_dir: /var/lib/legion
+`
+
 func LoadSettings(t testing.TB, body string) config.Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "legion.yaml")
@@ -161,14 +271,11 @@ func LoadSettings(t testing.TB, body string) config.Config {
 	return cfg
 }
 
-// pauseSince is when the fixtures' pause began, and pauseEnded when its resume ended it.
 var (
 	pauseSince = time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	pauseEnded = time.Date(2026, 11, 15, 9, 41, 30, 0, time.UTC)
 )
 
-// Pause is the fixtures' pause: the operator paused LEGION for a provider's outage, and, once
-// ended, the controller resumed it from its session.
 func Pause(ended bool) store.Pause {
 	p := store.Pause{ID: 7, Project: "LEGION", Since: pauseSince, By: store.PauseActor{Kind: store.PauseByOperator},
 		Reason: "the model provider is refusing every turn"}

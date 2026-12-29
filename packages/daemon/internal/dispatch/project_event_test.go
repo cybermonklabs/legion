@@ -13,10 +13,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherclient"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// requireOneLogRead holds the read to one GET of the global log, at the requested id minus one,
-// with limit=1, no other query and no body.
 func requireOneLogRead(t *testing.T, feed *feedServer, id int64) {
 	t.Helper()
 	want := feedRequest{method: http.MethodGet, path: "/api/v1/events/log", query: fmt.Sprintf("after=%d&limit=1", id-1)}
@@ -25,10 +25,6 @@ func requireOneLogRead(t *testing.T, feed *feedServer, id int64) {
 	}
 }
 
-// The global log stops at its safe horizon: one event of the requested id and project is
-// stored, a higher id proves a gap, and [] proves neither. Every other answer fails the read,
-// and a redirect is not followed. The captures' README records the real writes, the gap left
-// by a rolled-back write, and the malformed answers derived from those captures.
 func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 	ctx := context.Background()
 	updated := capturedFeedEvent(t, "project-updated.log.json")
@@ -49,7 +45,7 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 
 	t.Run("one event of the id asked is a hit", func(t *testing.T) {
 		feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, "project-updated.log.json")))
-		event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", id)
+		event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", id)
 		if err != nil || !found || !bytes.Equal(event, updated) {
 			t.Errorf("ProjectEvent(ACME, %d) = %s, %t, %v; want the stored event %s, found", id, event, found, err, updated)
 		}
@@ -58,7 +54,7 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 
 	t.Run("a gap below the horizon is a miss", func(t *testing.T) {
 		feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, "log-gap.json")))
-		event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", id-1)
+		event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", id-1)
 		if err != nil || found || event != nil {
 			t.Errorf("ProjectEvent(ACME, %d) over the gap = %s, %t, %v; want no event, not found, no error", id-1, event, found, err)
 		}
@@ -68,7 +64,7 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 	t.Run("an empty page is beyond the horizon, not a miss", func(t *testing.T) {
 		const beyond = int64(9223372036854775807)
 		feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, "log-beyond-horizon.json")))
-		event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", beyond)
+		event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", beyond)
 		if !errors.Is(err, ErrEventBeyondHorizon) || found || event != nil {
 			t.Errorf("ProjectEvent(ACME, %d) over [] = %s, %t, %v; want ErrEventBeyondHorizon, neither a hit nor a miss", beyond, event, found, err)
 		}
@@ -95,7 +91,7 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 	} {
 		t.Run(tc.name+" is a failed read", func(t *testing.T) {
 			feed := newFeedServer(t, answering(tc.status, tc.body))
-			event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", tc.id)
+			event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", tc.id)
 			if err == nil || errors.Is(err, ErrEventBeyondHorizon) || found || event != nil {
 				t.Errorf("ProjectEvent(ACME, %d) over %d %s = %s, %t, %v; want a failed read other than beyond the horizon", tc.id, tc.status, tc.body, event, found, err)
 			}
@@ -105,7 +101,7 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 
 	t.Run("an event of the id asked but another project is a failed read", func(t *testing.T) {
 		feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, "project-updated.log.json")))
-		event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "OTHER", id)
+		event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "OTHER", id)
 		if err == nil || errors.Is(err, ErrEventBeyondHorizon) || found || event != nil {
 			t.Errorf("ProjectEvent(OTHER, %d) over ACME's event = %s, %t, %v; want a failed read", id, event, found, err)
 		}
@@ -121,7 +117,7 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 			w.Header().Set("Location", "/elsewhere/events")
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		})
-		event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", id)
+		event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", id)
 		var refusal *Error
 		if !errors.As(err, &refusal) || refusal.Status != http.StatusTemporaryRedirect || found || event != nil {
 			t.Errorf("ProjectEvent(ACME, %d) over a 307 to a hit = %s, %t, %v; want Dispatch's 307, neither a hit nor a miss", id, event, found, err)
@@ -132,7 +128,7 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 	for _, id := range []int64{0, -1} {
 		t.Run(fmt.Sprintf("an id of %d is refused with no request", id), func(t *testing.T) {
 			feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, "project-updated.log.json")))
-			event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", id)
+			event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ProjectEvent(ctx, "ACME", id)
 			if err == nil || found || event != nil {
 				t.Errorf("ProjectEvent(ACME, %d) = %s, %t, %v; want it refused", id, event, found, err)
 			}
@@ -156,7 +152,7 @@ func TestTheClientReadsOneProjectEventByItsID(t *testing.T) {
 			}
 			answering(http.StatusOK, feedCapture(t, "project-updated.log.json"))(w, r, attempt)
 		})
-		event, found, err := New(feed.URL, cipherclient.NewDPoPTransport(key, http.DefaultTransport)).ProjectEvent(ctx, "ACME", id)
+		event, found, err := New(feed.URL, dispatchtest.Contract, cipherclient.NewDPoPTransport(key, http.DefaultTransport)).ProjectEvent(ctx, "ACME", id)
 		if err != nil || !found || !bytes.Equal(event, updated) {
 			t.Errorf("ProjectEvent(ACME, %d) through the signing transport = %s, %t, %v; want the stored event %s, found", id, event, found, err, updated)
 		}

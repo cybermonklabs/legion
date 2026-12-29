@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,12 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The backfill keeps a repository's spelling where a shared clone already spells it: an upgrade of
-// a tmux daemon fills an issue it runs with the spelling of the shared clone whose owner and name
-// match Dispatch's resolution case-insensitively, so the issue's workspace, which that clone's
-// spelling named, is the one it keeps working in, its unpushed work there. With no clone, as under
-// Kubernetes, whose pods provision their own, the record takes GitHub's spelling. The default
-// branch is GitHub's either way.
 func TestTheBackfillKeepsTheSpellingOfAnExistingClone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -92,15 +85,10 @@ func TestTheBackfillKeepsTheSpellingOfAnExistingClone(t *testing.T) {
 	}
 }
 
-// leftAs is the log line the backfill writes for key's record when it leaves it as it is
-// (leaveUnfilled): the issue, the repository the backfill read for it, and the cause, which names
-// the step that settles it, as the text handler quotes them.
 func leftAs(key, repo, cause string) string {
 	return "issue=" + key + " repo=" + repo + " cause=" + strconv.Quote(cause)
 }
 
-// backfillLogged runs the backfill of project LEGION with a logger it answers the lines of, and
-// whether a record is left.
 func backfillLogged(t *testing.T, pool *store.Pool, records record.Store, client dispatch.Client, state string, named *defaultBranches, renames ghrepo.Renames) (bool, string) {
 	t.Helper()
 	var logs bytes.Buffer
@@ -114,9 +102,6 @@ func backfillLogged(t *testing.T, pool *store.Pool, records record.Store, client
 	return left, logs.String()
 }
 
-// Two shared clones that spell one repository in two ways leave the backfill no spelling to keep,
-// so it leaves the record as it is and says why, naming both, rather than move an issue's
-// workspace onto either by guess; the boot goes on.
 func TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -150,12 +135,6 @@ func TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell(t *testing.T) {
 	}
 }
 
-// A record written before the record carried its repository may already have a pull request,
-// which names the repository the issue worked in. The fill takes Dispatch's resolution only when
-// that pull request is on it, in any case: one on another repository (the issue's own repository
-// or an ancestor's, set in Dispatch since, outranking the project's default) leaves the record as
-// it is and says why, naming the issue, both repositories and the fix, since a record on the wrong
-// repository would create branches there and disarm a stranger's pull request; the boot goes on.
 func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -201,13 +180,6 @@ func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testin
 	}
 }
 
-// A record written before the record carried its repository may have no pull request yet but a
-// workspace a tmux daemon provisioned, which names the repository the issue works in. The fill
-// leaves a record whose resolution is elsewhere as it is and says why, naming the workspace and
-// the fix, rather than provision the issue anew in another repository and strand its unpushed
-// work; a workspace under the resolved repository, in any case, fills, and so does a state
-// directory with no workspaces directory. Another issue's workspace, whose key starts with this
-// one's, is not this issue's. The boot goes on.
 func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -251,8 +223,6 @@ func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.
 						if err := os.MkdirAll(location.Dir, 0o700); err != nil {
 							t.Fatal(err)
 						}
-						// Another issue's workspace, in a repository other than the resolved one, whose
-						// name starts with this issue's: it is not this issue's workspace.
 						another, err := workspace.Location(state, ghrepo.MustParse("zeta/tools"), "LEGION-10")
 						if err != nil {
 							t.Fatal(err)
@@ -286,12 +256,6 @@ func TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository(t *testing.
 	}
 }
 
-// A repository GitHub renamed (acme/old, which GitHub answers with a 301 to acme/new) while
-// Dispatch still resolves an issue to its old name: with no shared clone the record takes GitHub's
-// new name; a shared clone under the old name, which the workspace would keep, leaves the record
-// as it is, the log naming what fixes it; and a record already on the old name with no GitHub
-// spelling, which no later boot can rename, is left as it is, the log naming why. Neither stops
-// the boot.
 func TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -354,97 +318,14 @@ func TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix(t *testing.T) {
 	})
 }
 
-// servedOwnerTokens is roleTokens that mints for one owner alone, the owner whose installation
-// holds the repository now, and refuses every other: that is what a transfer costs, since a
-// GitHub App is installed on an owner and the installation covering a repository after a
-// transfer is the new owner's. GitHub answers the old address itself — a REST read of it
-// redirects — so the token is the half no redirect makes up for, and a token source that
-// answered whatever owner it was asked for would hide the mint the backfill makes.
 type servedOwnerTokens struct {
 	roleTokens
 	owner string
 }
 
-func (t servedOwnerTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t servedOwnerTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	if !strings.EqualFold(owner, t.owner) {
 		return appauth.Lease{}, fmt.Errorf("no installation of the %s App on %s covers the repository", role, owner)
 	}
-	return t.roleTokens.Token(ctx, role, owner, []string{"legion"})
-}
-
-// A transfer the deployment configures as a pair (`repository_renames`) leaves no record: GitHub
-// holds the repository under cybermonklabs/legion, which the rename rule serves, while Dispatch still
-// resolves sjawhar/legion and the record keeps the name it was recorded under until the rename pass,
-// so the backfill writes the pair's spelling of that same name as GitHub's spelling of it. A
-// record's two repository columns must name one repository (record.Store.FillIssueRepository,
-// NameIssueRepository), which the name it moved to would not.
-//
-// Each backfill reads GitHub for the repository the rename rule serves the recorded one as
-// (defaultBranches, through repositories.serving), because only cybermonklabs' installation
-// covers it now: a read minted for sjawhar is refused, as this token source refuses it, and that
-// refusal would leave the record. Both backfills do it: the record written before the record
-// carried its repository, whose shared clone keeps the old name, and the record on the old name
-// with no GitHub spelling. The repository is then heard under both names, so the events GitHub
-// publishes under the name it moved to reach the record all the same.
-func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	github := newNamedGitHub(t, map[string]string{"sjawhar/legion": "301 cybermonklabs/legion", "cybermonklabs/legion": "cybermonklabs/legion@main"})
-	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-1", ResolvedRepo: "sjawhar/legion"}}}
-	seed := func(t *testing.T, repo, branch string) (*workflowRuntime, string) {
-		t.Helper()
-		pool := isolatedOutboxPool(t)
-		if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-			values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
-			t.Fatal(err)
-		}
-		// Both role Apps answered installed on the name the repository moved to, which is what
-		// the rename rule serves and what makes cybermonklabs the owner whose installation holds it.
-		repos := newRepositories("LEGION", transferredLegion)
-		repos.fill(ghrepo.MustParse("cybermonklabs/legion"))
-		return &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, log: quietLogger(),
-			repositories:    repos,
-			defaultBranches: newDefaultBranches(servedOwnerTokens{owner: "cybermonklabs"}, repos, github.url, defaultBranchTTL, time.Now)}, t.TempDir()
-	}
-	backfill := func(w *workflowRuntime, state string) error {
-		_, err := backfillRepositories(ctx, repositoryBackfill{
-			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: state, acts: ownActs{}, named: w.defaultBranches, renames: transferredLegion,
-			reads: productionRepositoryReads(), log: quietLogger(),
-		})
-		return err
-	}
-
-	t.Run("a record with no repository whose shared clone keeps the old name", func(t *testing.T) {
-		w, state := seed(t, "", "")
-		clone, err := workspace.Location(state, ghrepo.MustParse("sjawhar/legion"), "LEGION-1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(clone.Clone, ".git"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := backfill(w, state); err != nil {
-			t.Fatalf("backfill = %v, want the boot to go on: the pair names one repository, read on the owner that holds it", err)
-		}
-		if got := recordedIssue(t, w, "LEGION-1"); got.Repo != "sjawhar/legion" || got.DefaultBranch != "main" || got.GitHubRepo != "sjawhar/legion" {
-			t.Fatalf("LEGION-1 = %s@%s (GitHub's %s), want sjawhar/legion@main (GitHub's sjawhar/legion)", got.Repo, got.DefaultBranch, got.GitHubRepo)
-		}
-	})
-
-	t.Run("a record on the old name with no GitHub spelling", func(t *testing.T) {
-		w, state := seed(t, "sjawhar/legion", "main")
-		if err := backfill(w, state); err != nil {
-			t.Fatalf("backfill = %v, want the boot to go on: the pair names one repository, read on the owner that holds it", err)
-		}
-		if got := recordedIssue(t, w, "LEGION-1"); got.Repo != "sjawhar/legion" || got.GitHubRepo != "sjawhar/legion" {
-			t.Fatalf("LEGION-1 = %s (GitHub's %s), want sjawhar/legion under both names", got.Repo, got.GitHubRepo)
-		}
-		heard, err := w.heardAtBoot(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := repositoryNames(heard); !slices.Equal(got, []string{"cybermonklabs/legion", "sjawhar/legion"}) {
-			t.Fatalf("heard %v, want both names of the pair: the events now arrive under cybermonklabs/legion", got)
-		}
-	})
+	return t.roleTokens.Token(ctx, role, owner)
 }

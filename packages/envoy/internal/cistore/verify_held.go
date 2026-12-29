@@ -1,9 +1,14 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -11,23 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// MarkHeld writes revision, read in the stream stream (VerifyRequests), as the VerifyHeldRev of
-// head's record and the writer's moment as its VerifyHeldAt: the caller held its answer to the
-// verify request it read at that revision, having read the head from GitHub whole, written what
-// it read and found a check suite GitHub still runs. It authorizes nothing: the listener waiting
-// on the request reads it only to tell a request Dispatch holds from one it has not answered, and
-// logs no ERROR of a request Dispatch holds (checkVerify).
-//
-// It refuses (errStreamChanged) when the bucket is held in another stream than stream, as
-// MarkVerified does, and it writes stream as the record's VerifyHeldStream. Within one stream, a
-// hold of a revision below the record's VerifyHeldRev writes nothing, so a hold of an earlier
-// request never moves the hold of a newer one; a hold the record carries of another stream, as
-// where the bucket was created again between the stream check and the write, does not compare,
-// and this one replaces it whatever its revision. A record the bucket no longer holds is not made
-// again for it. Like RetireVerify it is one compare-and-swap of the record as read (casHead),
-// outside the batched observation writes and their bounds (write): a hold never drops a record's
-// statuses or marks it Overflowed. It moves no Generation, LastEventAt or snapshot, and answers
-// whether it changed the record.
 func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
 	kv := w.store.kv()
 	if _, err := w.checkStream(ctx, kv, stream); err != nil {
@@ -44,12 +32,106 @@ func (w *Writer) MarkHeld(ctx context.Context, head contracts.CIHead, revision u
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}
+	if err == nil && marked {
+		held := time.UnixMilli(at)
+		w.requests.learnHold(verifyKey(head.Owner, head.Repo, head.Number, head.SHA), verifyHold{revision: revision, stream: stream, at: held})
+	}
 	return marked, err
 }
 
-// waitStream is the identity of the stream the bucket is held in (streamIdentity), read within
-// ctx and RecordWait on the store's clock, for a wait to count Dispatch's holds of its request by
-// (verifyWait.stream). A read that fails logs a WARN and answers zero, a stream no hold is of.
+// VerifyPlace is where a verify request stands in the verify loop's queue (Writer.VerifyPlaces).
+type VerifyPlace struct {
+	// Request is the request the place is of: the request asked about where the process's watch of
+	// the verify requests holds it or no longer holds its key, and the one the watch holds at the
+	// key, with its revision, episode and stream, where the listener has written the request again.
+	Request contracts.CIVerifyRequest
+	// Written is when the listener last wrote the request's key, the bucket's time of the entry the
+	// process's watch of the verify requests holds there, a later request's where the listener has
+	// written the request again, and the zero time where the watch no longer holds the key.
+	Written time.Time
+	// Held is when Dispatch last held the request's answer on its head's record (MarkHeld): the
+	// record's verify_held_at where its verify_held_rev and verify_held_stream are the request's
+	// revision and stream, and the zero time where no hold of the request is known or the watch
+	// holds another request at the key.
+	Held time.Time
+}
+
+// At is when the request last waited on a look: its last held answer where one is known, and
+// else its write.
+func (p VerifyPlace) At() time.Time {
+	if !p.Held.IsZero() {
+		return p.Held
+	}
+	return p.Written
+}
+
+// VerifyPlaces answers, for each of requests, its place in the verify loop's queue (VerifyPlace).
+// The process keeps each request's last known hold, its absence included, while the watch holds
+// that request. A request the watch holds at another revision or stream is placed as that request,
+// by its write, with no read. Current requests' records are refreshed, unknown first and then least
+// recently refreshed first, in request order for ties, within one shared RecordWait. Successful
+// refreshes advance a process-local ordinal, so later batches reach the unread tail even when
+// clock values tie. A read failure ends the reads; a record that does not decode is passed over.
+// Each request not refreshed keeps its last known place, or its write where nothing is known.
+// The result retains input order, and the error is the first read or decoding failure.
+func (w *Writer) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]VerifyPlace, error) {
+	places := make([]VerifyPlace, len(requests))
+	type refresh struct {
+		index int
+		read  uint64
+		key   string
+	}
+	pending := make([]refresh, 0, len(requests))
+	kv := w.store.kv()
+	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	for i, request := range requests {
+		head := request.Head
+		key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
+		placed, written, current, hold, known := w.requests.place(key, request)
+		places[i].Request, places[i].Written = placed, written
+		var order uint64
+		if known {
+			places[i].Held = hold.at
+			order = hold.read
+		}
+		if current {
+			pending = append(pending, refresh{index: i, read: order, key: key})
+		}
+	}
+	slices.SortStableFunc(pending, func(a, b refresh) int { return cmp.Compare(a.read, b.read) })
+	var failed error
+	for _, next := range pending {
+		request := requests[next.index]
+		record := next.key[len(verifyKeyPrefix)+1:]
+		learned := verifyHold{revision: request.Revision, stream: request.Stream}
+		entry, err := kv.GetFromLeader(read, record)
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound):
+		case err != nil:
+			failed = cmp.Or(failed, err)
+			return places, failed
+		default:
+			var held struct {
+				Rev    uint64 `json:"verify_held_rev"`
+				Stream int64  `json:"verify_held_stream"`
+				At     int64  `json:"verify_held_at"`
+			}
+			if err := json.Unmarshal(entry.Value(), &held); err != nil {
+				failed = cmp.Or(failed, fmt.Errorf("cistore: the record of %s does not decode: %w", record, err))
+				continue
+			}
+			if held.Rev == request.Revision && held.Stream == request.Stream && held.At != 0 {
+				learned.at = time.UnixMilli(held.At)
+			}
+		}
+		w.requests.learnHold(next.key, learned)
+		_, _, _, hold, _ := w.requests.place(next.key, request)
+		places[next.index].Held = hold.at
+	}
+	return places, failed
+}
+
 func (z *summarizer) waitStream(ctx context.Context, logger *logging.Logger, head contracts.CIHead) int64 {
 	read, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()

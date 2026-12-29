@@ -15,7 +15,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+func TestExpertPressSeedOnTheSchemaBeforeTheBlockTextView(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop view document_block_history`); err != nil {
+		t.Fatalf("drop the view that 20261228084004 makes: %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database),
+		"--profile", "expert-press", "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("expert-press seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
+	}
+	var texts, views int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from document_block_texts),
+		       (select count(*) from information_schema.views where table_name = 'document_block_history')
+	`).Scan(&texts, &views); err != nil {
+		t.Fatalf("read what the seed left: %v", err)
+	}
+	if texts == 0 {
+		t.Error("the seed wrote no block text")
+	}
+	if views != 0 {
+		t.Error("the seed left document_block_history, so the migration that makes it would fail on this database")
+	}
+}
+
 func TestExpertPressSeedProfile(t *testing.T) {
+	t.Parallel()
 	const scale = 0.001
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -101,8 +129,6 @@ func TestExpertPressSeedProfile(t *testing.T) {
 			longThread, anchors, wrongOwners, privateTargets)
 	}
 
-	// The fixture's one block ask names a project's brief (planAsks takes block documents after
-	// the specs), so the ask belongs to that document; one owned by any other owner is wrong.
 	var blockAsks, wrongBlockOwners int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), count(*) filter (where d.id is null or
@@ -154,7 +180,6 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		if len(subjects) < 3 {
 			t.Fatalf("found %d public issues with comments, want at least three", len(subjects))
 		}
-		// The busiest public issue would take the busy slot if the report included closed issues.
 		closed := subjects[len(subjects)-1]
 		if closed.Open {
 			if _, err := database.Pool.Exec(ctx, `update issues set closed_at = created_at where key = $1`, closed.Key); err != nil {

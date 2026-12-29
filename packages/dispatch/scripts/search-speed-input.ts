@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 
 export const searchQueryClasses = ["keys", "rare", "common", "prefix", "multiword"] as const;
 
-/** Benchmark data is private and provided at run time, not part of the released tree. */
 export function readSearchQueries(
   path: string | undefined
 ): Record<(typeof searchQueryClasses)[number], string[]> {

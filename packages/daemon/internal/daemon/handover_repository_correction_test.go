@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -17,30 +18,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A hand-over the outbox completes is the one door into the workflow that raises a generation with
-// no Dispatch event and no PATCH that says anything about the repository: the status executor reads
-// the issue from Dispatch, and that read is the whole of what the daemon knows of its Dispatch
-// state. These tests read what the executor builds its intake.Handover fact with — the read's own
-// resolution — and what the record is on once admission has consumed it, for both ways the
-// executor reaches that fact: Dispatch already showing the todo and the label, and the hand-over's
-// own PATCH.
-
-// handOverCorrectionRoot is the done root lingering after its sign-off, and handOverCorrectionChild
-// the member it hands to Legion as a root of its own.
 const handOverCorrectionRoot, handOverCorrectionChild = "LEGION-307", "LEGION-308"
 
-// handOverCorrectionMoment is the engine's clock here, so a correction is stamped with a moment the
-// test can read back.
 var handOverCorrectionMoment = time.Date(2026, 11, 12, 10, 15, 0, 0, time.UTC)
 
-// handOverCorrectionRepositories serves the repository the child is recorded on and the one
-// Dispatch moves it to, each at a default branch of its own.
 var handOverCorrectionRepositories = servedRepositories{"acme/widgets": "main", "acme/tools": "release/v7.1"}
 
-// handOverCorrectionRig is one test's daemon: the records, the two handlers the hand-over's fact
-// runs through, and the outbox row that completes the hand-over, over a database of its own.
 type handOverCorrectionRig struct {
 	t         *testing.T
 	pool      *store.Pool
@@ -54,18 +40,16 @@ func newHandOverCorrectionRig(t *testing.T) *handOverCorrectionRig {
 	r := &handOverCorrectionRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: handOverCorrectionRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		Clock: func() time.Time { return handOverCorrectionMoment }}, quietLogger())
+		Clock: func() time.Time { return handOverCorrectionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, "LEGION", quietLogger())
 	r.seed()
 	return r
 }
 
-// seed records the lingering root and the child it handed to Legion, both on acme/widgets, with
-// the durable fence the linger's hand-over wrote for it.
 func (r *handOverCorrectionRig) seed() {
 	r.t.Helper()
 	ctx := context.Background()
-	until := handOverCorrectionMoment.Add(time.Hour)
+	until := handOverCorrectionMoment
 	parent := handOverCorrectionRoot
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
@@ -91,17 +75,12 @@ func (r *handOverCorrectionRig) seed() {
 	}
 }
 
-// complete runs the hand-over's outbox row against a Dispatch that answers the status executor's
-// read with shown, and reports that stand-in so the test can read the writes it took. The fact's
-// preparation (outbox.prepareHandover, the daemon's workflowRuntime.prepareHandover) reads GitHub
-// for a repository the read moves the issue onto; here it answers from
-// handOverCorrectionRepositories, both role Apps installed on each.
-func (r *handOverCorrectionRig) complete(shown dispatch.Issue) *outboxDispatch {
+func (r *handOverCorrectionRig) complete(shown dispatch.Issue, events []json.RawMessage) *outboxDispatch {
 	r.t.Helper()
-	client := &outboxDispatch{issue: shown}
+	client := &outboxDispatch{issue: shown, events: events}
 	row := leasedOutboxRow(r.t, r.pool, r.records, mustOutboxRow(r.t, handOverCorrectionChild,
 		record.HandOverStatusWrite("todo", "in_progress", handOverCorrectionRoot, 1), handOverCorrectionMoment))
-	runner := &outbox{pool: r.pool, records: r.records, dispatch: client, handlers: []intake.Handler{r.engine, r.admission}, log: quietLogger()}
+	runner := &outbox{pool: r.pool, records: r.records, dispatch: client, handlers: []intake.Handler{r.engine, r.admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.prepareHandover = func(_ context.Context, handover intake.Handover) (intake.Handover, error) {
 		if branch, ok := handOverCorrectionRepositories[handover.ResolvedRepo]; ok {
 			handover.RepositoryRead = &ghbranch.Repository{Name: ghrepo.MustParse(handover.ResolvedRepo), DefaultBranch: branch}
@@ -114,7 +93,22 @@ func (r *handOverCorrectionRig) complete(shown dispatch.Issue) *outboxDispatch {
 	return client
 }
 
-// child is the handed-over child's record as it stands.
+func handOverCorrectionLog() []json.RawMessage {
+	return append(createdAtTodoLog(handOverCorrectionChild, handOverCorrectionRoot, 1),
+		issueEvent(handOverCorrectionChild, 4, "issue.updated", dispatch.Actor{Kind: "user", ID: "a-person"},
+			map[string]any{"key": handOverCorrectionChild, "status": "todo", "labels": []string{"legion"}, "changed": []string{"labels"}}))
+}
+
+func (r *handOverCorrectionRig) written(seq int64, resolved string) {
+	r.t.Helper()
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", "handover-event", intake.DispatchIssue{
+		Key: handOverCorrectionChild, ResolvedRepo: resolved, Seq: seq, Type: "issue.updated", Status: "todo", Title: handOverCorrectionChild,
+		Parent: handOverCorrectionRoot, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true, StatusMoveSeq: seq,
+	}, r.engine, r.admission); err != nil {
+		r.t.Fatalf("apply the hand-over's event: %v", err)
+	}
+}
+
 func (r *handOverCorrectionRig) child() record.Issue {
 	r.t.Helper()
 	got := readIssue(r.t, r.pool, handOverCorrectionChild)
@@ -124,14 +118,11 @@ func (r *handOverCorrectionRig) child() record.Issue {
 	return *got
 }
 
-// messages is every Dispatch message the hand-over queued, in the order they were queued.
 func (r *handOverCorrectionRig) messages() []string {
 	r.t.Helper()
 	return dispatchMessages(r.t, r.pool)
 }
 
-// readmitted fails unless the child came back as a root of its own at its next generation, which
-// is the hand-over's own work whatever its repository does.
 func (r *handOverCorrectionRig) readmitted(got record.Issue) {
 	r.t.Helper()
 	if got.Tree != handOverCorrectionChild || got.Generation != 2 {
@@ -139,31 +130,30 @@ func (r *handOverCorrectionRig) readmitted(got record.Issue) {
 	}
 }
 
-// The repository the status executor's read answered with is what the hand-over's fact carries, so
-// a child handed to Legion while its repository changed in Dispatch opens its new generation on the
-// repository Dispatch resolves it to now, at that repository's own default branch, keeping the one
-// it left. Both ways the executor reaches the fact carry it: the read that already shows the todo
-// and the label, where no write is made at all, and the read behind the hand-over's own PATCH.
 func TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		shown     dispatch.Issue
+		events    []json.RawMessage
 		handOvers int
 	}{
-		{name: "Dispatch already shows the todo and the label", handOvers: 0,
+		{name: "Dispatch already shows the todo and the label", handOvers: 0, events: handOverCorrectionLog(),
 			shown: dispatch.Issue{Key: handOverCorrectionChild, Status: "todo", HandedOver: true, Labels: []string{"legion"},
-				ResolvedRepo: "acme/tools"}},
-		{name: "the hand-over's own PATCH", handOvers: 1,
+				ResolvedRepo: "acme/tools", LastSeq: 4}},
+		{name: "the hand-over's own PATCH", handOvers: 1, events: createdAtTodoLog(handOverCorrectionChild, handOverCorrectionRoot, 1),
 			shown: dispatch.Issue{Key: handOverCorrectionChild, Status: "in_progress", ResolvedRepo: "acme/tools"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newHandOverCorrectionRig(t)
 
-			client := r.complete(tc.shown)
+			client := r.complete(tc.shown, tc.events)
 
 			if len(client.handOvers) != tc.handOvers {
 				t.Fatalf("hand-over PATCHes %v, want %d", client.handOvers, tc.handOvers)
+			}
+			if tc.handOvers > 0 {
+				r.written(5, "acme/tools")
 			}
 			got := r.child()
 			r.readmitted(got)
@@ -181,14 +171,12 @@ func TestRepositoryCorrectionFollowsAHandOverTheOutboxCompletes(t *testing.T) {
 	}
 }
 
-// A read that answered no repository carries none into the fact, and the child comes back on the
-// repository its own record holds: an absent resolution is no statement by Dispatch that the issue
-// is on no repository, so nothing is corrected and nothing is said to the issue.
 func TestRepositoryCorrectionIsNotWrittenWhenAHandOversDispatchReadAnswersNoRepository(t *testing.T) {
 	t.Parallel()
 	r := newHandOverCorrectionRig(t)
 
-	r.complete(dispatch.Issue{Key: handOverCorrectionChild, Status: "todo", HandedOver: true, Labels: []string{"legion"}})
+	r.complete(dispatch.Issue{Key: handOverCorrectionChild, Status: "todo", HandedOver: true, Labels: []string{"legion"}, LastSeq: 4},
+		handOverCorrectionLog())
 
 	got := r.child()
 	r.readmitted(got)

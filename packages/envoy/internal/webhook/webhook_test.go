@@ -17,12 +17,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// mockPublisher records published envelopes for test assertions. Requests the handler serves at
-// once can publish at once, as they may with the real publisher.
 type mockPublisher struct {
 	mu        sync.Mutex
 	published []contracts.Envelope
@@ -39,31 +40,81 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 	return m.err
 }
 
-// mockRecorder records CIRecorder calls for test assertions.
+func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
+	return 0, false
+}
+
+func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+	if err := m.PublishEachWithin(ctx, item, nil); err != nil {
+		return 0, err
+	}
+	if published != nil {
+		published(item.Topic, false, false, 0)
+	}
+	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
+		return 2, nil
+	}
+	return 1, nil
+}
+
 type mockRecorder struct {
-	calls      []contracts.CIObservation
-	suiteCalls []contracts.CIObservation
-	err        error
-	suiteErr   error
+	calls          []contracts.CIObservation
+	suiteCalls     []contracts.CIObservation
+	eventCalls     []contracts.SuiteEventObservation
+	heldCalls      []contracts.CIObservation
+	heldEventCalls []contracts.SuiteEventObservation
+	statusCalls    []contracts.StatusObservation
+	heldRecords    []cistore.HeldRecord
+	heldEvents     []cistore.HeldRecord
+	statusRecords  []cistore.HeldRecord
+	err            error
+	suiteErr       error
+	eventErr       error
+	heldErr        error
+	statusErr      error
 }
 
-func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
+func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
 	m.calls = append(m.calls, observation)
-	return m.err
+	if m.err != nil {
+		return "", m.err
+	}
+	return cistore.DecisionNew, nil
 }
 
-func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) error {
+func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
 	m.suiteCalls = append(m.suiteCalls, observation)
-	return m.suiteErr
+	if m.suiteErr != nil {
+		return "", m.suiteErr
+	}
+	return cistore.DecisionNew, nil
 }
 
-// filterDate and filterTime are the date and time fields the listener's webhook alarm filters
-// anchor a line on (infra/aws/rendering/metricfilters.go).
+func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) (cistore.Decision, error) {
+	m.eventCalls = append(m.eventCalls, observation)
+	if m.eventErr != nil {
+		return "", m.eventErr
+	}
+	return cistore.DecisionNew, nil
+}
+
+func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+	m.heldEventCalls = append(m.heldEventCalls, observation)
+	return m.heldEvents, m.heldErr
+}
+
+func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	m.heldCalls = append(m.heldCalls, observation)
+	return m.heldRecords, m.heldErr
+}
+
+func (m *mockRecorder) RecordStatusHeld(_ context.Context, observation contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	m.statusCalls = append(m.statusCalls, observation)
+	return m.statusRecords, m.statusErr
+}
+
 var filterDate, filterTime = regexp.MustCompile(`^\d{4}/\d{2}/\d{2}$`), regexp.MustCompile(`^\d{2}:\d{2}:\d{2}$`)
 
-// countedAsAFailedPublish reports whether line is one the listener's webhook-publish-failure-filter
-// counts: `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, source=github||source=slack,
-// verb=publish, result=failed*, ...]`, a space-delimited pattern over the line's words.
 func countedAsAFailedPublish(line string) bool {
 	words := strings.Fields(line)
 	if len(words) < 5 || !filterDate.MatchString(words[0]) || !filterTime.MatchString(words[1]) {
@@ -77,13 +128,7 @@ func countedAsAFailedPublish(line string) bool {
 	return words[3] == "publish" && strings.HasPrefix(words[4], "failed")
 }
 
-// A webhook delivery whose publish a clustered stream refuses because an earlier publish under the
-// same message id - an earlier delivery of the same event - is still in process (nats-server's
-// 10158, which the bus names bus.ErrDuplicateInProcess beside the server's own error) is no failed
-// publish: that publish stores the one copy. So no route logs the line the listener's
-// webhook-publish-failure-filter counts for it, while a publish that failed still logs that line,
-// and both are answered 503 as before. The publisher answers each route's publish with the error
-// the bus returns for each case.
+// If this test fails because it is brittle, delete it.
 func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T) {
 	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
@@ -100,7 +145,7 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 		request func() *http.Request
 	}{
 		{"github", func(p Publisher) http.Handler {
-			return GitHubHandler(secret, "@legion", "", p, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			return GitHubHandler(secret, "@legion", "", p, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		}, func() *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(push))
 			req.Header.Set("X-GitHub-Delivery", "d-in-process")
@@ -109,7 +154,7 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 			return req
 		}},
 		{"slack", func(p Publisher) http.Handler {
-			return SlackHandler(secret, p, NewBodyBudget(DefaultBodyBudget, nil))
+			return SlackHandler(secret, p, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		}, func() *http.Request {
 			req := httptest.NewRequest(http.MethodPost, "/webhook/slack", bytes.NewReader(slackEvent))
 			ts := strconv.FormatInt(time.Now().Unix(), 10)
@@ -154,5 +199,40 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 				}
 			})
 		}
+	}
+}
+
+// A delivery's line is refused exactly where the first status its route commits after the
+// signature checked is 400 or more, whatever code wrote that answer: a later status changes
+// nothing, an informational status is no answer, and a body written with no status is a 200.
+func TestAWebhookLineIsRefusedWhereTheRoutesFirstAnswerFails(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer func(w http.ResponseWriter)
+		want   eventline.WebhookResult
+	}{
+		{"an error answer", func(w http.ResponseWriter) { http.Error(w, "invalid json", http.StatusBadRequest) }, eventline.WebhookRefused},
+		{"a failed publish's answer", func(w http.ResponseWriter) {
+			deliveryFailed(w, githubPublishAction, errors.New("nats: timeout"), failedOn{delivery: "d", event: "push"})
+		}, eventline.WebhookRefused},
+		{"an informational status, then a refusal", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusEarlyHints)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}, eventline.WebhookRefused},
+		{"a 200, then a 503", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}, eventline.WebhookIgnored},
+		{"a body written with no status", func(w http.ResponseWriter) { _, _ = w.Write([]byte("ok")) }, eventline.WebhookIgnored},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			line := &webhookLine{ResponseWriter: httptest.NewRecorder(), route: eventline.RouteGitHub}
+			row.answer(line)
+			if got := line.result(); got != row.want {
+				t.Fatalf("the line's result is %q, want %q", got, row.want)
+			}
+		})
 	}
 }

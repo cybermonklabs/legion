@@ -14,14 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// part is one block of a test document: its id, its node type and its text.
 type part struct{ id, nodeType, text string }
 
-// documentOf renders parts as one markdown document, a blank line between each, with the blocks
-// as a renderer hands them to IndexBlocks: in document order, each with its offsets into the
-// markdown.
 func documentOf(parts []part) (string, []model.ArtifactBlock) {
 	var markdown strings.Builder
 	blocks := make([]model.ArtifactBlock, len(parts))
@@ -36,9 +33,6 @@ func documentOf(parts []part) (string, []model.ArtifactBlock) {
 	return markdown.String(), blocks
 }
 
-// windowRow is one embeddings window row as its owner's indexer wrote it: the blocks it covers,
-// the text it embeds, the hash of that text and xmin, which any write of the row moves, so an
-// unchanged xmin proves the row was not rewritten.
 type windowRow struct {
 	covers []string
 	text   string
@@ -46,14 +40,10 @@ type windowRow struct {
 	xmin   string
 }
 
-// untouched reports whether two readings of a window row are the same row, with no write
-// between them: equal values and the same xmin.
 func (row windowRow) untouched(other windowRow) bool {
 	return slices.Equal(row.covers, other.covers) && row.text == other.text && row.hash == other.hash && row.xmin == other.xmin
 }
 
-// windowRowsOf is every window row of owner ownerKey of kind kind, by the id suffix after the
-// owner key.
 func windowRowsOf(t *testing.T, tx pgx.Tx, kind, ownerKey string) map[string]windowRow {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `
@@ -79,8 +69,6 @@ func windowRowsOf(t *testing.T, tx pgx.Tx, kind, ownerKey string) map[string]win
 	return windows
 }
 
-// windowFixture opens a database, begins the transaction the test reads, rolled back when it
-// ends, and creates the project and the issue its items hang on.
 func windowFixture(t *testing.T) pgx.Tx {
 	t.Helper()
 	database := storetest.Open(t)
@@ -94,15 +82,10 @@ func windowFixture(t *testing.T) pgx.Tx {
 	return tx
 }
 
-// indexVersionAndWindow indexes one version of a document's blocks and writes the windows
-// those blocks stand in. A version write records the blocks alone: the block-index tick's
-// window arm writes a document's windows, in a transaction of its own over the markdown that
-// version holds (IndexBlocks, docs.windowDocument). This is that arm's write, run here in the
-// fixture's transaction.
 func indexVersionAndWindow(t *testing.T, tx pgx.Tx, artifact string, version int, markdown string, blocks []model.ArtifactBlock, what string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, _, _, err := IndexBlocks(ctx, tx, artifact, version, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, version, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 		t.Fatalf("index %s: %v", what, err)
 	}
 	if err := WriteDocumentWindows(ctx, tx, artifact, markdown, blocks); err != nil {
@@ -110,11 +93,6 @@ func indexVersionAndWindow(t *testing.T, tx pgx.Tx, artifact string, version int
 	}
 }
 
-// A window's id is its owner's key and the first block it covers, its covers are the blocks
-// whose text it holds in order, and its text is the context and then those blocks: the
-// document's title and the heading above for a document, under the artifact id; the issue's
-// title for a comment, under comment/<uuid>; the question for an ask's parts, under
-// ask/<uuid>.
 func TestAWindowRecordsTheBlocksItCovers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -150,9 +128,6 @@ func TestAWindowRecordsTheBlocksItCovers(t *testing.T) {
 	if _, err := IndexItem(ctx, tx, ItemComment, comment, "The first paragraph.\n\nThe second paragraph.", text.Origins{}, time.Now(), nil, nil); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
-	// An item's index writes no window (IndexItem): the block-index tick's window arm writes
-	// them in a transaction of its own (docs.windowItem, WriteItemWindows). This is that arm's
-	// write, run here in the fixture's transaction, and what it writes is read below.
 	if written, err := WriteItemWindows(ctx, tx, ItemComment, comment); err != nil || !written {
 		t.Fatalf("window the comment = %v, %v; want the window arm to write them", written, err)
 	}
@@ -180,11 +155,6 @@ func TestAWindowRecordsTheBlocksItCovers(t *testing.T) {
 	}
 }
 
-// An item gone since the window arm listed it is no one's to window: WriteItemWindows answers
-// (false, nil) for it rather than an error. A comment's and a message's lock and window text
-// are one statement now (itemWindowText), so no row from that statement is the whole of what
-// says the item is gone, where it used to be no row from the lock; an ask still takes its lock
-// on its own and reads its parts after it.
 func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -202,8 +172,6 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	if _, err := tx.Exec(ctx, `delete from comments where id = $1::uuid`, comment); err != nil {
 		t.Fatalf("delete the comment: %v", err)
 	}
-	// A uuid no row of any of the three tables holds, which is the same case for a kind this
-	// test writes no row of.
 	never := "00000000-0000-0000-0000-0000000000ff"
 	for _, item := range []struct {
 		kind ItemKind
@@ -222,9 +190,6 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	}
 }
 
-// An edit rewrites the windows the edited block is in and leaves every other row untouched: a
-// reworded paragraph moves the hash of its own window alone, and an edited heading moves the
-// hash of every window of its section, since the heading is the context they embed.
 func TestOneParagraphEditReEmbedsOnlyItsWindows(t *testing.T) {
 	t.Parallel()
 	tx := windowFixture(t)
@@ -267,8 +232,6 @@ func TestOneParagraphEditReEmbedsOnlyItsWindows(t *testing.T) {
 	}
 }
 
-// A version that no longer holds a block leaves no window of it: the rows the new set does not
-// name are deleted, so a deleted section's window goes with it.
 func TestADeletedBlockTakesItsWindowRow(t *testing.T) {
 	t.Parallel()
 	tx := windowFixture(t)
@@ -293,12 +256,6 @@ func TestADeletedBlockTakesItsWindowRow(t *testing.T) {
 	}
 }
 
-// respelledDocument is version 1 of a document as another renderer version stored it, in a
-// spelling no build writes that reads as the tree this build writes otherwise: a top-level loose
-// list and a quote holding one, each with a blank line between its last two items alone, where
-// a build writes the same blank line between every two. respelledDocumentBlocks is each of its
-// blocks in document order, with its type and its slice of the document as that renderer's build
-// indexed it.
 const respelledDocument = "Opening paragraph.\n\n- first\n- second\n\n- third\n\n> - alpha\n> - bravo\n>\n> - charlie\n\nClosing paragraph.\n"
 
 var respelledDocumentBlocks = []struct{ nodeType, text string }{
@@ -315,9 +272,6 @@ var respelledDocumentBlocks = []struct{ nodeType, text string }{
 	{"paragraph", "Closing paragraph."},
 }
 
-// respelledVersionBlocks is the blocks of markdown, which reads as tree, as another renderer's
-// build handed them to IndexBlocks: tree's blocks in document order, each with its id and type
-// from tree and its offsets from its slice of markdown in cuts.
 func respelledVersionBlocks(t *testing.T, tree *pmdoc.Node, markdown string, cuts []struct{ nodeType, text string }) []model.ArtifactBlock {
 	t.Helper()
 	_, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
@@ -341,8 +295,6 @@ func respelledVersionBlocks(t *testing.T, tree *pmdoc.Node, markdown string, cut
 	return blocks
 }
 
-// insertRenderedVersion stores version number of document artifact, written at at, holding
-// markdown, as a build of renderer version stamp writes it.
 func insertRenderedVersion(t *testing.T, tx pgx.Tx, artifact string, number int, markdown string, stamp int, at time.Time) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
@@ -353,14 +305,8 @@ func insertRenderedVersion(t *testing.T, tx pgx.Tx, artifact string, number int,
 	}
 }
 
-// versionOneAt is when version 1 of a test document is written (indexOtherRendererVersionOne),
-// and version 2 is written an hour later (indexVersionTwo).
 var versionOneAt = time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)
 
-// indexOtherRendererVersionOne stores markdown as version 1 of document artifact, written at
-// versionOneAt by a build of the renderer version before this build's, and indexes its blocks as
-// that build handed them to IndexBlocks (respelledVersionBlocks, cut by cuts). It answers the tree
-// markdown reads as and those blocks.
 func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown string, cuts []struct{ nodeType, text string }) (*pmdoc.Node, []model.ArtifactBlock) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -369,35 +315,23 @@ func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown st
 	}
 	stored := respelledVersionBlocks(t, tree, markdown, cuts)
 	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion-1, versionOneAt)
-	if _, won, _, err := IndexBlocks(context.Background(), tx, artifact, 1, versionOneAt, markdown, stored, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+	if _, won, _, err := IndexBlocks(context.Background(), tx, versions.HeadForm, artifact, 1, versionOneAt, markdown, stored, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
 		t.Fatalf("index version 1 (won %v): %v", won, err)
 	}
 	return tree, stored
 }
 
-// indexVersionTwo stores markdown as version 2 of document artifact, as this build writes it, an
-// hour after versionOneAt, and indexes blocks for it. It answers when version 2 was written and
-// the targets IndexBlocks answers for it.
 func indexVersionTwo(t *testing.T, tx pgx.Tx, artifact, markdown string, blocks []model.ArtifactBlock) (time.Time, []Target) {
 	t.Helper()
 	versionTwoAt := versionOneAt.Add(time.Hour)
 	insertRenderedVersion(t, tx, artifact, 2, markdown, pmdoc.RendererVersion, versionTwoAt)
-	moved, won, _, err := IndexBlocks(context.Background(), tx, artifact, 2, versionTwoAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{})
+	moved, won, _, err := IndexBlocks(context.Background(), tx, versions.HeadForm, artifact, 2, versionTwoAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index version 2 (won %v): %v", won, err)
 	}
 	return versionTwoAt, moved
 }
 
-// checkKeptAcrossRenderers stores document as version 1 of a document artifact named slug, as
-// another renderer version stored it, its blocks cut by cuts (indexOtherRendererVersionOne), and
-// its tree with the closing paragraph reworded as version 2, as this build writes it
-// (indexVersionTwo). The test needs this build to write every block but a paragraph otherwise
-// than version 1 recorded it, and each block markers names with its marker at its start. It
-// checks that each block takesVersionTwo names takes changed version 2 and its time, with its
-// text recorded at version 2, and every other block keeps changed version 1 and its time with no
-// text recorded at version 2, each with the sum of its text now. markers and takesVersionTwo name
-// blocks by their index in version 1's blocks.
 func checkKeptAcrossRenderers(t *testing.T, slug, document string, cuts []struct{ nodeType, text string }, markers map[int]string, takesVersionTwo ...int) {
 	t.Helper()
 	tx := windowFixture(t)
@@ -451,14 +385,6 @@ func checkKeptAcrossRenderers(t *testing.T, slug, document string, cuts []struct
 	}
 }
 
-// A version another renderer version stored spells its tree otherwise than this build does, so
-// the next version moves the sum of a block whose tree did not change. That version, which
-// rewords the closing paragraph, keeps the changed version and time of each top-level block whose
-// text recorded at version 1 stood at a line start and reads as its text now, both alone - the
-// top-level list and the quote - and gives each the new text's sum and excerpt with no text
-// recorded at version 2, so a citation of the list is not counted as moved. The list inside the
-// quote, a block inside a container, whose text read alone loses the quote's prefix, takes
-// version 2, as does the reworded paragraph, and a citation of it is counted.
 func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -506,9 +432,6 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the blocks of version 2: %v", err)
 	}
-	// The list inside the quote and the reworded paragraph take version 2. Every other block
-	// keeps version 1: the top-level list and the quote, whose texts recorded at version 1 stood
-	// at line starts and read alone as their texts now, and the blocks whose texts did not move.
 	for _, block := range blocks {
 		body := markdown[block.From:block.To]
 		if (block.ID == list || block.ID == quote) && body == recorded[block.ID] {
@@ -547,12 +470,6 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 	}
 }
 
-// otherMarkerDocument is version 1 of a document as another renderer version stored it: a bullet
-// list and a second one that the renderer writes with the other marker, `*`, an ordered list and a
-// second one it writes with `N)`, so each pair reads back as two lists, and a closing paragraph.
-// Each list is loose in renderer version 1's spelling, two blank lines between its items, where
-// this build writes one. otherMarkerDocumentBlocks is each of its blocks in document order, with
-// its type and its slice of the document as that renderer's build indexed it.
 const otherMarkerDocument = "- first\n\n\n- second\n\n* third\n\n\n* fourth\n\n1. fifth\n\n\n2. sixth\n\n1) seventh\n\n\n2) eighth\n\nClosing paragraph.\n"
 
 var otherMarkerDocumentBlocks = []struct{ nodeType, text string }{
@@ -571,32 +488,11 @@ var otherMarkerDocumentBlocks = []struct{ nodeType, text string }{
 	{"paragraph", "Closing paragraph."},
 }
 
-// The renderer writes a list that follows a list of its kind with that kind's other marker (`*`
-// after `-`, `N)` after `N.`), so the two read back as two lists, and the same list read alone
-// renders with `-` or `N.`. Version 1, which another renderer version stored, holds two such pairs
-// of top-level lists in that renderer's spelling (otherMarkerDocument); version 2 rewords the
-// closing paragraph. Every list keeps changed version 1 and its time, and takes the new text's
-// sum with no text recorded at version 2: the second list of each pair as well, whose recorded
-// text read alone renders with `-` or `N.` while its text now keeps the other marker, since its
-// text now read alone renders so too. The reworded paragraph takes version 2.
 func TestAListWrittenWithTheOtherMarkerKeepsItsChangedVersion(t *testing.T) {
 	t.Parallel()
-	// Blocks 3 and 9 are the second list of each pair, with the marker this build writes each
-	// with; block 12 is the reworded paragraph.
 	checkKeptAcrossRenderers(t, "other-marker-md", otherMarkerDocument, otherMarkerDocumentBlocks, map[int]string{3: "* ", 9: "1) "}, 12)
 }
 
-// typedDocument is version 1 of a document as another renderer version stored it, the text
-// renderer version 1 writes for its tree exactly: a bullet list; a callout holding a bullet list
-// and a second one that the renderer writes with the other marker, `*`; a callout holding a bullet
-// list whose item holds a bullet list; a bullet list whose item holds a callout holding a bullet
-// list; a quote holding a bullet list and a callout holding a bullet list; and a closing
-// paragraph. Each list of two items is loose, and version 1 wrote the blank line between its items
-// as two lines: first the list's prefix as it stands (`> ` in the quote, two spaces in each list a
-// list item holds, nothing elsewhere), then that prefix with its trailing spaces trimmed, the one
-// line this build writes there. So this build spells every block but a paragraph otherwise.
-// typedDocumentBlocks is each of its blocks in document order, with its type and its slice of the
-// document as that renderer's build indexed it.
 const typedDocument = "- top\n\n\n- level\n\n" +
 	":::callout{#t1 kind=\"note\" title=\"T\"}\n- one\n\n\n- two\n\n* three\n\n\n* four\n:::\n\n" +
 	":::callout{#t2 kind=\"note\" title=\"T\"}\n- outer\n\n  - five\n  \n\n  - six\n:::\n\n" +
@@ -638,35 +534,11 @@ var typedDocumentBlocks = []struct{ nodeType, text string }{
 	{"paragraph", "Closing paragraph."},
 }
 
-// A typed block writes the blocks it holds from a line's start with no prefix, so a block that
-// only typed blocks enclose reads alone as it stands there, as a top-level block does. A list item
-// or a quote writes its prefix on the lines of each block it holds, a typed block and the blocks
-// in it included, and that block's text read alone loses the prefix. Version 1, which another
-// renderer version stored, holds in that renderer's spelling (typedDocument) a top-level list, a
-// callout holding two lists, a callout holding a list whose item holds a list, a list whose item
-// holds a callout holding a list, and a quote holding a list and a callout holding a list; version
-// 2 rewords the closing paragraph, and this build spells every block but a paragraph otherwise.
-// Each such block that no list item or quote encloses keeps changed version 1 and its time, and
-// takes the new text's sum with no text recorded at version 2, since its text recorded at version
-// 1 started a line there and reads alone as its text now: the top-level list, the two top-level
-// callouts and the lists that stand directly in them, the second list in the first callout too,
-// which this build writes with the other marker, the list whose item holds a callout, and the
-// quote. Each such block that a list item or a quote encloses takes version 2, as does the
-// reworded paragraph, and each has its text recorded at version 2: the list in the item of the
-// second callout's list, the callout in the list item and the list in that callout, and the list
-// in the quote, the callout in the quote and the list in that callout.
 func TestABlockInsideATypedBlockKeepsItsChangedVersion(t *testing.T) {
 	t.Parallel()
-	// Block 7 is the second list in the first callout, with the marker this build writes it with;
-	// blocks 13, 18, 19, 23, 26 and 27 are the lists and callouts a list item or a quote encloses,
-	// and block 30 is the reworded paragraph.
 	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, map[int]string{7: "* "}, 13, 18, 19, 23, 26, 27, 30)
 }
 
-// footnotedDocument is version 1 of a document that defines the footnote 1, as another renderer
-// version stored it: its opening paragraph holds text shaped like a reference to that footnote,
-// which a renderer escapes because the document defines the label. footnotedDocumentBlocks is
-// each of its blocks in document order, with its type and its slice of the document.
 const footnotedDocument = "Opening paragraph, see \\[^1] here.\n\n[^1]: A note.\n"
 
 var footnotedDocumentBlocks = []struct{ nodeType, text string }{
@@ -675,12 +547,6 @@ var footnotedDocumentBlocks = []struct{ nodeType, text string }{
 	{"paragraph", "A note."},
 }
 
-// A block's text read alone holds none of its document's footnote definitions. The opening
-// paragraph's text recorded at version 1, which another renderer version stored, is the literal
-// text `\[^1]`, escaped because the document defines 1; version 2 makes that text a reference
-// to the footnote, `[^1]`. Read alone, the two read as one, though the paragraph holds another
-// tree, so the paragraph is compared by its text's sum (pmdoc.FragmentReadsAs): it takes version
-// 2, and its text is recorded at version 2.
 func TestABlockWhoseFootnoteShapedTextBecomesAReferenceTakesTheNewVersion(t *testing.T) {
 	t.Parallel()
 	tx := windowFixture(t)
@@ -695,8 +561,6 @@ func TestABlockWhoseFootnoteShapedTextBecomesAReferenceTakesTheNewVersion(t *tes
 	}
 	markdown, blocks := renderedBlocks(t, tree)
 	body := markdown[blocks[0].From:blocks[0].To]
-	// The reference and the recorded literal read alone as one
-	// (TestAStoredTextReadsAsAnotherSpellingOfTheSameTree), which is the case FragmentReadsAs refuses.
 	if blocks[0].ID != paragraph || body != "Opening paragraph, see [^1] here." {
 		t.Fatalf("version 2's first block is %s written %q; the test needs paragraph %s written as a reference", blocks[0].ID, body, paragraph)
 	}
@@ -712,8 +576,6 @@ func TestABlockWhoseFootnoteShapedTextBecomesAReferenceTakesTheNewVersion(t *tes
 	}
 }
 
-// indexedChange is the changed version, time and sum the index holds for block blockID of
-// document artifact, and every text document_block_texts records for it at version.
 func indexedChange(t *testing.T, tx pgx.Tx, artifact, blockID string, version int) (int, time.Time, string, []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -734,8 +596,6 @@ func indexedChange(t *testing.T, tx pgx.Tx, artifact, blockID string, version in
 	return changedVersion, changedAt, sum, texts
 }
 
-// renderedBlocks is tree rendered as this build renders it, with its blocks as the version
-// writer hands them to IndexBlocks.
 func renderedBlocks(t *testing.T, tree *pmdoc.Node) (string, []model.ArtifactBlock) {
 	t.Helper()
 	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
@@ -749,12 +609,6 @@ func renderedBlocks(t *testing.T, tree *pmdoc.Node) (string, []model.ArtifactBlo
 	return markdown, blocks
 }
 
-// A block nested in a container, read alone, loses the container's prefix. Version 1,
-// `- a\n  - b\n    - c\n`, which another renderer version stored, holds c under b; version 2,
-// `- a\n  - b\n  - c\n`, lifts c beside b. The inner list's slices, `- b\n    - c` and
-// `- b\n  - c`, read alone as one tree, c under b, though the two documents hold two trees: in
-// version 2 the prefix of c's line is also the content indent of b's `- ` item. So the inner list,
-// a block inside a list item, takes version 2, and its text is recorded at version 2.
 func TestAListInsideAListItemTakesTheNewVersionThoughItsTextReadsAloneAsBefore(t *testing.T) {
 	t.Parallel()
 	tx := windowFixture(t)
@@ -770,15 +624,12 @@ func TestAListInsideAListItemTakesTheNewVersionThoughItsTextReadsAloneAsBefore(t
 	})
 	inner, recorded := stored[2].ID, versionOne[stored[2].From:stored[2].To]
 
-	// c's item leaves the list under b and stands beside b in the inner list.
 	innerList := tree.Children[0].Children[0].Children[1]
 	itemB := innerList.Children[0]
 	itemC := itemB.Children[1].Children[0]
 	itemB.Children = itemB.Children[:1]
 	innerList.Children = append(innerList.Children, itemC)
 	markdown, blocks := renderedBlocks(t, tree)
-	// The two slices read alone as one tree, which is why a block inside a list item is no
-	// candidate (aloneCandidates).
 	if markdown != versionTwo || len(blocks) < 3 || blocks[2].ID != inner || markdown[blocks[2].From:blocks[2].To] != "- b\n  - c" {
 		t.Fatalf("version 2 = %q with blocks %+v; the test needs %q with list %s written %q", markdown, blocks, versionTwo, inner, "- b\n  - c")
 	}
@@ -795,13 +646,6 @@ func TestAListInsideAListItemTakesTheNewVersionThoughItsTextReadsAloneAsBefore(t
 	}
 }
 
-// A block that stands at the top level now but stood inside a container at its changed version
-// was recorded with that container's prefix on its later lines. Version 1, which another renderer
-// version stored, holds the list X inside item a, its items b and c beside each other, recorded
-// as `* b\n  * c`; version 2 holds X alone at the top level as `- b\n  - c`, c under b. Read
-// alone, the recorded text reads as c under b too, though X held c beside b, so X, whose
-// recorded text did not stand at a line start of version 1, takes version 2, and its text is
-// recorded at version 2.
 func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testing.T) {
 	t.Parallel()
 	tx := windowFixture(t)
@@ -816,7 +660,6 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 	})
 	list, recorded := stored[2].ID, versionOne[stored[2].From:stored[2].To]
 
-	// X keeps its id and stands alone at the top level, c's item in a new list under b.
 	x := tree.Children[0].Children[0].Children[1]
 	itemB, itemC := x.Children[0], x.Children[1]
 	itemB.Children = append(itemB.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemC}})
@@ -824,8 +667,6 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 	tree.Children = []*pmdoc.Node{x}
 	pmdoc.EnsureBlockIDs(tree)
 	markdown, blocks := renderedBlocks(t, tree)
-	// The recorded text reads alone as X's text here, c under b, which is the case the
-	// line-start rule refuses.
 	if markdown != versionTwo || len(blocks) == 0 || blocks[0].ID != list || markdown[blocks[0].From:blocks[0].To] != "- b\n  - c" {
 		t.Fatalf("version 2 = %q with blocks %+v; the test needs %q with list %s written %q", markdown, blocks, versionTwo, list, "- b\n  - c")
 	}
@@ -842,9 +683,6 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 	}
 }
 
-// A mention starts at the tightest block whose [From, To) holds its start: a child inside its
-// parent, the parent between its children, and no block at all between top-level blocks or past
-// the last one. A block ending where a mention starts does not hold it.
 func TestInnermostBlocksPicksTheTightestRangeHoldingEachStart(t *testing.T) {
 	t.Parallel()
 	blocks := []model.ArtifactBlock{{ID: "a", From: 0, To: 100}, {ID: "b", From: 10, To: 20}, {ID: "c", From: 30, To: 40}, {ID: "d", From: 120, To: 130}}
@@ -855,11 +693,6 @@ func TestInnermostBlocksPicksTheTightestRangeHoldingEachStart(t *testing.T) {
 	}
 }
 
-// A candidate is kept when no block encloses it or only typed blocks do: a block encloses each
-// block that starts after it and at or before its end, so an empty block at the end of its
-// container is inside it. A block a quote, a list or a footnote definition encloses is dropped,
-// however deep, a typed block inside one and the blocks that typed block holds included. Each case
-// makes every block a candidate, and then its last block alone.
 func TestAloneCandidatesKeepsTheBlocksOnlyTypedBlocksEnclose(t *testing.T) {
 	t.Parallel()
 	block := func(id, nodeType string, from, to int) model.ArtifactBlock {
@@ -916,10 +749,6 @@ func TestAloneCandidatesKeepsTheBlocksOnlyTypedBlocksEnclose(t *testing.T) {
 	}
 }
 
-// A rendered version can repeat an id, and document_blocks holds one row per id: the first holder
-// is the node. An id Postgres cannot store in a text[] (empty, holding a NUL, or not UTF-8) is
-// no node, nor is one longer than text.MaxBlockIDBytes, which no key of the index can hold; those
-// are counted, with the longest one's bytes. An id at the bound is a node.
 func TestUniqueBlocksKeepsTheFirstHolderOfEachID(t *testing.T) {
 	t.Parallel()
 	atBound := strings.Repeat("é", text.MaxBlockIDBytes/2)

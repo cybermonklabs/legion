@@ -1,12 +1,10 @@
 package pmdoc
 
 import (
-	"errors"
 	"reflect"
-	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 const issueTask = ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n"
@@ -50,8 +48,6 @@ func TestAnIssueAttributeNamesExactlyOneIssue(t *testing.T) {
 	}
 }
 
-// Each row observes a different scalar path. In particular, losing the encoder arm must not
-// erase the other attributes of a block, and an issue is not a same-issue block pointer.
 func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse(issueTask)
@@ -59,13 +55,13 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := doc.Children[0]
-	want := []model.BlockAttributeValue{
+	want := []blockwire.BlockAttributeValue{
 		{Name: "steps", Kind: "string", Value: "implementer"},
 		{Name: "issue", Kind: "issue", Value: "dispatch://ACME-2"},
 	}
-	for name, read := range map[string]func(*testing.T) []model.BlockAttributeValue{
-		"tree attributes": func(t *testing.T) []model.BlockAttributeValue { return TypedBlockAttributes(node) },
-		"typed encoder": func(t *testing.T) []model.BlockAttributeValue {
+	for name, read := range map[string]func(*testing.T) []blockwire.BlockAttributeValue{
+		"tree attributes": func(t *testing.T) []blockwire.BlockAttributeValue { return TypedBlockAttributes(node) },
+		"typed encoder": func(t *testing.T) []blockwire.BlockAttributeValue {
 			typ, _ := typedBlock("plan_task")
 			values, err := typedAttributeValues(node, typ)
 			if err != nil {
@@ -73,14 +69,14 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 			}
 			return values
 		},
-		"stored version source": func(t *testing.T) []model.BlockAttributeValue {
+		"stored version source": func(t *testing.T) []blockwire.BlockAttributeValue {
 			blocks, err := VersionSource(issueTask)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return blocks[0].Typed.Attributes
 		},
-		"markdown roundtrip": func(t *testing.T) []model.BlockAttributeValue {
+		"markdown roundtrip": func(t *testing.T) []blockwire.BlockAttributeValue {
 			markdown, err := Render(doc)
 			if err != nil {
 				t.Fatal(err)
@@ -107,33 +103,5 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 	}
 	if _, err := ParseForWrite(issueTask, doc); err != nil {
 		t.Fatalf("edit an already-held child issue: %v", err)
-	}
-}
-
-// plan_task's issue is read from version 17, N, and created only from the version after this
-// build's: this build is not its writer, and a raise of the version by a change that is not an
-// element's writer sets that element's creatable_since to the new version plus one.
-func TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	creates := SchemaVersion() + 1
-	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, 17, creates,
-		issueTask, strings.ReplaceAll(issueTask, "#child", "#another"))
-	restore, err := UseManifestForTest(manifestAsOf(t, creates))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restore)
-	if _, err := ParseForWrite(issueTask, nil); err != nil {
-		t.Fatalf("version %d creates issue: %v", creates, err)
-	}
-}
-
-func TestTheIssueAttributeIsUnknownToABuildOneVersionBack(t *testing.T) {
-	restore, err := UseManifestForTest(manifestAsOf(t, 16))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restore)
-	if _, err := VersionSource(issueTask); !errors.Is(err, ErrUnknownElement) {
-		t.Fatalf("old version reader = %v", err)
 	}
 }

@@ -3,7 +3,6 @@ import type { DocumentJSON } from "@legion/proof-editor";
 
 import { embedHighlight } from "./highlight";
 
-/** A document of one paragraph holding `runs`, each a text node with the marks it names. */
 function paragraph(...runs: readonly DocumentJSON[]): DocumentJSON {
   return { content: [{ content: runs, type: "paragraph" }], type: "doc" };
 }
@@ -27,7 +26,6 @@ test("embedHighlight marks a unique quote in the tree and keeps the marks it alr
     paragraph(text("The quick "), { marks: [comment], text: "brown", type: "text" }, text(" fox"))
   );
 
-  // The quote crosses a link, as a reader's selection does: the run under it keeps its own mark.
   expect(
     embedHighlight(paragraph(text("see "), text("CORE-1", "link"), text(" now")), {
       by: "user:alice",
@@ -56,8 +54,6 @@ test("embedHighlight refuses a quote the document does not hold exactly once", (
   expect(
     embedHighlight(paragraph(text("text")), { by: "u", id: "c", quote: "gone" })
   ).toBeUndefined();
-  // Two paragraphs are two rows: words running across their boundary are not a quote the
-  // document holds.
   expect(embedHighlight(twice, { by: "u", id: "c", quote: "o oone" })).toBeUndefined();
 });
 

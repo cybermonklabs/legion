@@ -132,6 +132,50 @@ func TestChangedShardTemplateDoesNotAllocatePerShard(t *testing.T) {
 	}
 }
 
+func TestChangedGoGeneratorFileUnderAChdirFlagSelectsItsModel(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":                     "module example.com/root\ngo 1.23\n",
+		"tools/models/README.md":     "",
+		"models/fixture/README.md":   "",
+		"models/fixture/fixture.qnt": "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n}\n",
+		"generators/gen_0.go":        "package main\n",
+		"generators/gen_1.go":        "package main\n",
+		"generators/gen_2.go":        "package main\n",
+		manifest.Path: `{"schema":1,"models":[{"id":"fixture","kind":"quint","dir":"models/fixture","code":[],
+"protocol":"This fixture generates its shards.","owner":"DEMO-1","quint":{"main":"fixture.qnt","module":"fixture","tests":[]},
+"properties":[{"name":"mutex","kind":"hold"},{"name":"bothEntered","kind":"witness"}],"faults":[],
+"inputs":[{"family":"generated","path":"shards/shard_{shard}.qnt","shards":3,"depth":"deep","use":"tlc-main","timeout":"1m",
+"generate":["go","-C","generators","run","gen_{shard}.go"]}],
+"depths":{"ci":{"limit":"1m","simulate":{"seed":"0","samples":1,"steps":1},"exhaustive":{"workers":1,"heap":"1G"}},
+"deep":{"simulate":{"samples":1,"steps":1,"timeout":"1m"},"exhaustive":{"workers":1,"heap":"1G"}}}}]}`,
+	}
+	for name, text := range files {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog, err := manifest.Load(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []Model{{Model: catalog.Models()[0]}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"generators/gen_1.go", 1},
+		{"generators/other.go", 0},
+	} {
+		if got := Changed(t.Context(), root, models, []string{tc.path}, nil, io.Discard); len(got) != tc.want {
+			t.Errorf("change to %s selected %d model(s), want %d", tc.path, len(got), tc.want)
+		}
+	}
+}
+
 func TestUnrelatedChangesDoNotSelectKnownGoDependencies(t *testing.T) {
 	list := fixturePackages
 	if got := Changed(t.Context(), moduleRoot(t), []Model{{Model: catalog()[0]}}, []string{"unknown.go"}, list, io.Discard); len(got) != 0 {
@@ -184,7 +228,7 @@ func TestSharedInputsSelectEveryModel(t *testing.T) {
 	for _, m := range catalog() {
 		models = append(models, Model{Model: m})
 	}
-	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", manifest.ToolRows, ".github/scripts/ci-tools.sh", ".github/workflows/ci.yaml", "tools/go.mod", "tools/go.sum"} {
+	for _, p := range []string{manifest.Path, "tools/models/cmd/models/main.go", "tools/models/internal/report/report_test.go", "MODULE.bazel", "bazel/tools/defs.bzl", "bazel/ci_tools.bzl", ".github/ci-tools.yaml", "tools/go.mod", "tools/go.sum"} {
 		if got := Changed(t.Context(), moduleRoot(t), models, []string{p}, nil, io.Discard); !reflect.DeepEqual(got, models) {
 			t.Errorf("%s selected %+v", p, got)
 		}
@@ -192,7 +236,6 @@ func TestSharedInputsSelectEveryModel(t *testing.T) {
 }
 
 func TestToolChangesSelectModelsThatUseThem(t *testing.T) {
-	// The catalog's Go tests need their modules: an unreadable workspace selects its model.
 	root := moduleRoot(t)
 	bin := t.TempDir()
 	files := map[string]string{
@@ -212,7 +255,6 @@ esac
 			t.Fatal(err)
 		}
 	}
-	// Reading a Go test's workspace runs go, so keep its directory and no other.
 	goBin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatal(err)
@@ -229,11 +271,9 @@ esac
 		path string
 		want []string
 	}{
-		{".github/actions/install-elan/action.yml", []string{"airlock"}},
-		{".github/actions/install-model-tools/install.sh", []string{"fixture", "other-quint"}},
 		{".bun-version", []string{"fixture"}},
-		{".github/actions/setup-bun/action.yml", []string{"fixture"}},
-		{manifest.ToolRows, []string{"fixture", "airlock", "other-quint"}},
+		{"MODULE.bazel", []string{"fixture", "airlock", "other-quint"}},
+		{"bazel/tools/BUILD.bazel", []string{"fixture", "airlock", "other-quint"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			t.Setenv("CHANGED_PATH", tc.path)
@@ -255,16 +295,16 @@ esac
 		if err := os.Remove(filepath.Join(root, ".bun-version")); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("CHANGED_PATH", ".github/actions/setup-bun/action.yml")
+		t.Setenv("CHANGED_PATH", ".bun-version")
 		if legs, err := Matrix(t.Context(), root, models, options, &Packages{}, io.Discard); err != nil || len(legs) != 0 {
 			t.Fatalf("selected %v (%v), want no models", legs, err)
 		}
 	})
 }
 
-func TestRouterOnlyInputsDoNotSelectModelLegs(t *testing.T) {
+func TestNonModelToolChangeDoesNotSelectModels(t *testing.T) {
 	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
-	for _, path := range []string{".github/scripts/edited-migrations-base.sh"} {
+	for _, path := range []string{"bazel/change-base.sh"} {
 		if got := Changed(t.Context(), moduleRoot(t), models, []string{path}, nil, io.Discard); len(got) != 0 {
 			t.Errorf("%s selected %v", path, got)
 		}
@@ -273,7 +313,7 @@ func TestRouterOnlyInputsDoNotSelectModelLegs(t *testing.T) {
 
 func TestPostgresSettingsSelectOnlyModelsNeedingPostgres(t *testing.T) {
 	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
-	paths := []string{".github/scripts/postgres-service-settings.sh"}
+	paths := []string{"bazel/postgres/extensions.bzl"}
 	if got := Changed(t.Context(), moduleRoot(t), models, paths, nil, io.Discard); len(got) != 0 {
 		t.Fatal(got)
 	}
@@ -345,7 +385,7 @@ func TestDefaultStagesForEachModelKind(t *testing.T) {
 		id     string
 		stages []string
 	}{
-		{"fixture", []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}},
+		{"fixture", []string{"typecheck", "test", "inductive", "simulate", "exhaustive", "go-tests"}},
 		{"airlock", []string{"build", "axioms", "go-tests", "fuzz"}},
 	} {
 		if got[i].ID != want.id || !slices.Equal(got[i].Stages, want.stages) {
@@ -393,7 +433,6 @@ func TestRunRefusesInvalidSelections(t *testing.T) {
 func TestPackageListingKeepsTestEmbedsAndTags(t *testing.T) {
 	root := t.TempDir()
 	module := filepath.Join(root, "mod")
-	// go list names directories that exist, which the listing resolves.
 	for _, dir := range []string{"mod/check", "mod-other/packages"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)

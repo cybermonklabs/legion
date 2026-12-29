@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,12 +13,20 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// CheckVersions reads what schema_migrations, on the database databaseURL names, records of each
-// version against the migrations this binary embeds, and what the runner's next boot would do
-// with each row (pgmigrate.CheckVersions). It holds one connection of its own (ConnConfig), in a
-// read-only transaction, and writes nothing. It refuses and names a DSN as Open does (pgdsn).
+var checkedEmbeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
+	return pgmigrate.Load(migrationFiles, "migrations")
+})
+
 func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
-	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	return checkVersions(ctx, databaseURL, false)
+}
+
+func CheckRequiredVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
+	return checkVersions(ctx, databaseURL, true)
+}
+
+func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (*pgmigrate.VersionCheck, error) {
+	migrations, err := checkedEmbeddedMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
@@ -31,16 +42,44 @@ func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionC
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	defer conn.Close(ctx)
-	return pgmigrate.CheckVersions(ctx, conn, migrations, versionTable)
+	check, err := pgmigrate.CheckVersions(ctx, conn, migrations, versionTable)
+	if err != nil {
+		return check, err
+	}
+	for _, refusalErr := range check.Refusals {
+		var refusal *pgmigrate.Refusal
+		if errors.As(refusalErr, &refusal) {
+			refusal.File.Replaces = slices.Clone(refusal.File.Replaces)
+			if refusal.File.Baseline != nil {
+				baseline := *refusal.File.Baseline
+				baseline.Covers = slices.Clone(baseline.Covers)
+				refusal.File.Baseline = &baseline
+			}
+		}
+	}
+	if !requiredOnly {
+		return check, nil
+	}
+	pending := make(map[string]bool, len(check.Pending))
+	for _, name := range check.Pending {
+		pending[name] = true
+	}
+	recorded := make(map[int]bool, len(migrations))
+	for _, migration := range migrations {
+		if !pending[migration.Name] {
+			recorded[migration.Version] = true
+		}
+	}
+	var required []string
+	for _, migration := range requiredUnrecorded(migrations, recorded) {
+		required = append(required, migration.Name)
+	}
+	check.Pending = required
+	return check, nil
 }
 
-// UnappliedMigrations answers the version of every migration this binary embeds that
-// schema_migrations, read in tx, records no row of, in the order the runner applies them: every
-// one of them where the table does not exist yet (pgmigrate.RecordedVersions). It writes nothing,
-// so a reader that needs a database migrated to this build - the store census - asks it in its own
-// read-only snapshot rather than probing a table or a column of one migration.
-func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
-	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
+	migrations, err := checkedEmbeddedMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
@@ -49,10 +88,18 @@ func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
 		return nil, err
 	}
 	var unapplied []int
-	for _, migration := range migrations {
-		if !recorded[migration.Version] {
-			unapplied = append(unapplied, migration.Version)
-		}
+	for _, migration := range requiredUnrecorded(migrations, recorded) {
+		unapplied = append(unapplied, migration.Version)
 	}
 	return unapplied, nil
+}
+
+func requiredUnrecorded(migrations []pgmigrate.Migration, recorded map[int]bool) []pgmigrate.Migration {
+	var required []pgmigrate.Migration
+	for _, migration := range migrations {
+		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) && !waitsForDeferredIndex(migration, recorded) {
+			required = append(required, migration)
+		}
+	}
+	return required
 }

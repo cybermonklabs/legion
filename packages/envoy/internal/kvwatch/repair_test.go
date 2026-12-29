@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// armed stands in for time.AfterFunc and records what the watcher asked of it: how long it wanted
-// to wait for a repair, and every callback, in the order the watcher armed them, which the test
-// fires itself. The production wait is a minute, so a test that slept for it could not run at
-// all. Each callback is kept, not just the last, because a real one can still run after a later
-// stop has armed its own: time.Timer.Stop does not wait for a callback already started. A test
-// that counts or fires its waits turns the stream probe off (kvwatch.WithStreamProbeInterval(0)),
-// whose waits it would otherwise record among them. A read's scan idle wait comes through its own
-// hook (idleFunc, kvwatch.WithScanIdleAfterFunc) and is kept apart (idles), since every read arms
-// one, and a discarded watcher's drain bound (bus.AbandonedWatcherDrain) is not recorded: waits,
-// asked and fireIt count and fire the others, and fireIdle fires the last idle wait. A watcher
-// armed through an armed takes both hooks.
 type armed struct {
 	mu     sync.Mutex
 	delays []time.Duration
@@ -34,7 +23,6 @@ type armed struct {
 	idles  []func()
 }
 
-// afterFunc is the AfterFunc WithAfterFunc takes.
 func (a *armed) afterFunc() kvwatch.AfterFunc {
 	return func(d time.Duration, f func()) kvwatch.Timer {
 		a.mu.Lock()
@@ -48,7 +36,6 @@ func (a *armed) afterFunc() kvwatch.AfterFunc {
 	}
 }
 
-// idleFunc is the AfterFunc WithScanIdleAfterFunc takes.
 func (a *armed) idleFunc() kvwatch.AfterFunc {
 	return func(_ time.Duration, f func()) kvwatch.Timer {
 		a.mu.Lock()
@@ -58,14 +45,12 @@ func (a *armed) idleFunc() kvwatch.AfterFunc {
 	}
 }
 
-// waits reports how many waits the watcher armed, excluding scan idle waits and discard bounds.
 func (a *armed) waits() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.fires)
 }
 
-// asked is the last delay the watcher asked for, excluding scan idle waits and discard bounds.
 func (a *armed) asked() time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -75,14 +60,12 @@ func (a *armed) asked() time.Duration {
 	return a.delays[len(a.delays)-1]
 }
 
-// askedDelays returns the delays of the waits counted by waits, in the order they were armed.
 func (a *armed) askedDelays() []time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.delays)
 }
 
-// fireIdle runs the last scan idle wait's callback, and fails when none was armed.
 func (a *armed) fireIdle(t *testing.T) {
 	t.Helper()
 	a.mu.Lock()
@@ -95,15 +78,11 @@ func (a *armed) fireIdle(t *testing.T) {
 	fire()
 }
 
-// fireIt runs the last armed wait's callback, as the real timer would once its delay passed, and
-// fails when nothing was armed.
 func (a *armed) fireIt(t *testing.T) {
 	t.Helper()
 	a.fireAt(t, a.waits()-1)
 }
 
-// fireAt runs the callback of the wait the watcher armed i-th, counting from 0, and fails when it
-// armed no such wait.
 func (a *armed) fireAt(t *testing.T, i int) {
 	t.Helper()
 	a.mu.Lock()
@@ -117,15 +96,10 @@ func (a *armed) fireAt(t *testing.T, i int) {
 	fire()
 }
 
-// armedTimer is the Timer an armed hands back. Its Stop does nothing: the fake fires a wait only
-// when the test asks, which is what lets a test fire one a repair has already stopped.
 type armedTimer armed
 
 func (t *armedTimer) Stop() bool { return true }
 
-// matching is every record whose message and level are both these. A case is matched by the two
-// together, so no other line the watcher writes - its warm-up, a failed first start, a recreated
-// bucket - can satisfy it.
 func matching(records []map[string]any, level, msg string) []map[string]any {
 	var found []map[string]any
 	for _, record := range records {
@@ -145,7 +119,6 @@ const (
 	testBucketName = "kvwatch-test"
 )
 
-// jetStream is the JetStream context of conn.
 func jetStream(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -155,8 +128,6 @@ func jetStream(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 	return js
 }
 
-// ending lets a test end a real subscription without waiting for nats.go to notice a lost stream.
-// Each step sends the cancel function of the subscription it starts.
 type ending chan context.CancelFunc
 
 func (e ending) step() watchStep {
@@ -172,15 +143,11 @@ func (e ending) step() watchStep {
 	}
 }
 
-// end cancels the context nats.go's subscription lives in. nats.go v1.55.0 (js.go:2072-2077)
-// starts a goroutine that unsubscribes on ctx.Done; the watcher's closed handler closes updates.
 func (e ending) end(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the subscription to start", e)()
 }
 
-// deleteTestBucket deletes the test bucket and the stream its ordered consumer reads. It does not
-// close the subscription; a test that needs it to end does that separately.
 func deleteTestBucket(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
 	if err := js.DeleteKeyValue(testBucketName); err != nil {
@@ -188,7 +155,6 @@ func deleteTestBucket(t *testing.T, js natsgo.JetStreamContext) {
 	}
 }
 
-// waitForStopWarns waits for want WARN records from the watcher's own subscription-close path.
 func waitForStopWarns(t *testing.T, records func() []map[string]any, want int) {
 	t.Helper()
 	testwait.Until(t, "the stopped watchers' WARNs", func() (int, bool) {
@@ -197,9 +163,6 @@ func waitForStopWarns(t *testing.T, records func() []map[string]any, want int) {
 	})
 }
 
-// A stop a Rewatch repairs a moment later is a WARN and nothing more. The repair disarms the wait,
-// so even firing it afterwards writes no ERROR. Without that, every reconnect and every
-// self-health rebuild would leave an ERROR an operator has to learn to ignore.
 func TestAWatcherRepairedAfterItsConsumerWentLogsOneWarn(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -236,11 +199,6 @@ func TestAWatcherRepairedAfterItsConsumerWentLogsOneWarn(t *testing.T) {
 	}
 }
 
-// A repair that fails is no report of its own: it is not the end of the attempt, because the bus
-// arms another repair within seconds (internal/bus/recovery.go, recoverUntilHealthy), so one
-// Rewatch that failed says only that the outage is still running. The wait the stop armed stays
-// armed and makes the one report when its minute passes, and a second failed Rewatch adds no
-// second ERROR.
 func TestAWatcherWhoseBucketIsGoneReportsOnlyWhenItsWaitPasses(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -289,9 +247,6 @@ func TestAWatcherWhoseBucketIsGoneReportsOnlyWhenItsWaitPasses(t *testing.T) {
 	}
 }
 
-// A stop nothing repairs is the outage an operator has to see, so it becomes an ERROR once the
-// minute the watcher waits for a repair has passed, and not before: an ERROR at the stop itself
-// could not tell this apart from a stop a rebuild repairs a moment later.
 func TestAWatcherNothingRepairsLogsWhenItsMinutePasses(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -330,11 +285,6 @@ func TestAWatcherNothingRepairsLogsWhenItsMinutePasses(t *testing.T) {
 	}
 }
 
-// A wait reports only the stop that armed it. A repair clears the wait, but time.Timer.Stop does
-// not wait for a callback already started, so the callback can still run once the replacement
-// has stopped too and armed a wait of its own. Without knowing its stop, that late callback took
-// the second stop's report: an ERROR saying no repair came within a minute of a stop moments
-// old, and the second wait, finding the stop reported, then said nothing when its minute passed.
 func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -361,21 +311,14 @@ func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 	if err := w.Rewatch(testwait.Context(t), live); err != nil {
 		t.Fatalf("rewatch: %v", err)
 	}
-	// The replacement's read completes, its stream confirmed, while the bucket still exists: a
-	// delete during that confirmation would make it arm a re-read of its own (rereadDelay), a wait
-	// neither stop armed. WaitComplete would not do here: the copy stays servable through its
-	// stale episode, so it can answer before the replacement's read has completed.
 	eventually(t, "the replacement's read to complete", w.Following)
 	deleteTestBucket(t, js)
-	// Rewatch opens its own handle, so end the replacement's subscription by closing its connection,
-	// through the connection's client.
 	bustest.Close(t, liveClient)
 	waitForStopWarns(t, records, 2)
 	if got := arm.waits(); got != 2 {
 		t.Fatalf("two stops armed %d waits (%v), want two repair waits", got, arm.askedDelays())
 	}
 
-	// The repair cleared the first wait; its callback runs now, as one already started would.
 	arm.fireAt(t, 0)
 	if errs := matching(records(), "ERROR", unrepairedErr); len(errs) != 0 {
 		t.Fatalf("the repaired stop's wait logged %d %q errors, want none: %v", len(errs), unrepairedErr, errs)
@@ -392,10 +335,6 @@ func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 	}
 }
 
-// A shutdown's own stop is neither a stop to report nor a repair to wait for: End retires the
-// watcher first, so it writes no WARN, arms no wait and can leave no ERROR behind. The listener's
-// shutdown test greps its whole output for ERROR across ten runs
-// (cmd/listener/shutdown_test.go), so an arm left by an ordered stop would fail it.
 func TestAWatcherStoppedOnPurposeLogsNeither(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

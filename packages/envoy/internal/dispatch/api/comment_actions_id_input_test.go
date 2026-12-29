@@ -1,10 +1,3 @@
-// comment_actions_id_input_test.go is what the four action routes of a comment thread answer a
-// path id that is no id at all: the resolve, the accept and the reject of a suggestion, and the
-// reopen. Each route must refuse a
-// path id that is no uuid and no id written short with 400 COMMENT_ID_INPUT (requireUUIDPath), as
-// the comment's edit, delete and reads do (post_corrections_id_input_test.go): a value that
-// reaches a `::uuid` column as written answers 500, which says the server broke where the request
-// was.
 package api
 
 import (
@@ -12,8 +5,6 @@ import (
 	"testing"
 )
 
-// Each action route of a comment refuses a path id that is no id before it reads anything, for
-// the shared token naming its session and for a person at a browser alike.
 func TestEveryCommentActionRouteRefusesAPathIDThatIsNoID(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -1,5 +1,8 @@
 # shellcheck shell=bash
 
+# shellcheck source-path=SCRIPTDIR source=target-go.sh
+. "$(dirname "${BASH_SOURCE[0]}")/target-go.sh"
+
 two_tree_resolve() {
   local root=$1 ref=$2 resolved tag=${2#refs/tags/}
   if git -C "$root" check-ref-format "refs/tags/$tag" >/dev/null 2>&1 &&
@@ -41,7 +44,11 @@ two_tree_expect() {
 }
 
 two_tree_seed_prepare() {
-  local root=$1 commit=$2 source=$3 dest=$4 native=324 base adapter seed_dir digest base_digest adapter_digest
+  local root=$1 commit=$2 source=$3 dest=$4 contract native engine base adapter form seed_dir digest base_digest adapter_digest form_digest
+  contract=$(bash "$root/scripts/daemon-contract.sh" "$commit") && [[ $contract =~ ^[0-9]+$ ]] || {
+    printf 'FAIL release-owned-seed-prerequisite: scripts/daemon-contract.sh gives no daemon API contract for %s, so no native seed source is selected\n' "$commit" >&2
+    return 1
+  }
   case $commit in
     25d7dea2329b50ed76327e6f6cc55067480f025e) native=279 ;;
     dc18a1fed31ce742f13c0a7c8ab02159dbe68ea2|1917c68c619e8ead89046ff83011df4e392d5810) native=287 ;;
@@ -51,20 +58,31 @@ two_tree_seed_prepare() {
       4803fa099a4d9cf439f8814daa4d8f76bdf4ff65) native=308 ;;
     5f38fc74b966fd82f7a4f125c4661574a24e112e) native=318 ;;
     fca92741bccbcdcfc2028e90bc0b89a4b1fe72bf) native=322 ;;
+    *)
+      native=324
+      [ "$contract" -lt 358 ] || native=358 ;;
   esac
+  engine=279
+  [ "$contract" -lt 371 ] || engine=371
+  [ "$contract" -lt 386 ] || engine=386
   base=scripts/e2e/lib/two-tree-seed.go.txt
   adapter=scripts/e2e/lib/two-tree-seed-native-$native.go.txt
+  form=scripts/e2e/lib/two-tree-seed-engine-$engine.go.txt
   seed_dir=$source/packages/daemon/cmd/two-tree-seed
   mkdir -p "$seed_dir" "$dest" || return 1
-  cp "$root/$base" "$seed_dir/main.go" || return 1
-  cp "$root/$adapter" "$seed_dir/native.go" || return 1
+  target_go_materialize "$source" \
+    "$root/$base" "$seed_dir/main.go" \
+    "$root/$adapter" "$seed_dir/native.go" \
+    "$root/$form" "$seed_dir/engine.go" || return 1
   base_digest=$(sha256sum "$seed_dir/main.go" | cut -d' ' -f1) || return 1
   adapter_digest=$(sha256sum "$seed_dir/native.go" | cut -d' ' -f1) || return 1
-  digest=$(cat "$seed_dir/main.go" "$seed_dir/native.go" | sha256sum | cut -d' ' -f1) || return 1
+  form_digest=$(sha256sum "$seed_dir/engine.go" | cut -d' ' -f1) || return 1
+  digest=$(cat "$seed_dir/main.go" "$seed_dir/native.go" "$seed_dir/engine.go" | sha256sum | cut -d' ' -f1) || return 1
   jq -n --arg sourceSha256 "$digest" --arg base "$base" --arg baseDigest "$base_digest" \
     --arg adapter "$adapter" --arg adapterDigest "$adapter_digest" \
-    --arg baseFile "$seed_dir/main.go" --arg adapterFile "$seed_dir/native.go" \
-    '{sourceSha256:$sourceSha256,templates:[{path:$base,file:$baseFile,sha256:$baseDigest},{path:$adapter,file:$adapterFile,sha256:$adapterDigest}]}' \
+    --arg form "$form" --arg formDigest "$form_digest" \
+    --arg baseFile "$seed_dir/main.go" --arg adapterFile "$seed_dir/native.go" --arg formFile "$seed_dir/engine.go" \
+    '{sourceSha256:$sourceSha256,templates:[{path:$base,file:$baseFile,sha256:$baseDigest},{path:$adapter,file:$adapterFile,sha256:$adapterDigest},{path:$form,file:$formFile,sha256:$formDigest}]}' \
     >"$dest/seed-sources.json" || return 1
   printf 'Selected native seed commit=%s source-sha256=%s\n' "$commit" "$digest" >&2
   cat "$dest/seed-sources.json" >&2
@@ -72,7 +90,7 @@ two_tree_seed_prepare() {
 }
 
 two_tree_build() {
-  local root=$1 ref=$2 commit=$3 dest=$4 source=$5 identity=$6 stamp tree contract source_contract revision seed='' seed_source='' main_basis
+  local root=$1 ref=$2 commit=$3 dest=$4 source=$5 identity=$6 stamp tree contract source_contract revision seed='' seed_source='' main_basis api_package app_package
   mkdir -p "$dest" "$identity"
   stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp "$commit") || return 1
   tree=$(git -C "$root" rev-parse "$commit^{tree}") || return 1
@@ -91,9 +109,16 @@ two_tree_build() {
     printf 'client working copy based on %s; build source %s\n' "$revision" "$source" >&2
   fi
   source_contract=$(bash "$root/scripts/daemon-contract.sh" "$commit") || return 1
+  api_package=$(go -C "$source/packages/daemon" list -f '{{.ImportPath}}' ./internal/api) || return 1
   go -C "$source/packages/daemon" build -buildvcs=false \
-    -ldflags "-X main.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
+    -ldflags "-X main.revision=$commit -X $api_package.contractOrder=$stamp" \
     -o "$dest/legion" ./cmd/legion || return 1
+  if [ -d "$source/packages/daemon/cmd/legiond" ]; then
+    app_package=$(go -C "$source/packages/daemon" list -f '{{.ImportPath}}' ./internal/app) || return 1
+    go -C "$source/packages/daemon" build -buildvcs=false \
+      -ldflags "-X $app_package.revision=$commit -X $api_package.contractOrder=$stamp" \
+      -o "$dest/legiond" ./cmd/legiond || return 1
+  fi
   "$dest/legion" version >"$dest/version.txt" || return 1
   "$dest/legion" version --contracts >"$dest/entries.txt" || return 1
   contract=$(jq -Rrs 'split("\n")[0] | capture("^contract (?<number>[0-9]+)$").number | tonumber' "$dest/entries.txt") || return 1
@@ -140,11 +165,13 @@ two_tree_build() {
     --arg seedSource "$seed_source" --slurpfile seedSources "$dest/seed-sources.json" \
     --arg seedDigest "$(if [ -n "$seed" ]; then sha256sum "$seed" | cut -d' ' -f1; fi)" \
     --arg digest "$(sha256sum "$dest/legion" | cut -d' ' -f1)" --rawfile version "$dest/version.txt" \
+    --arg daemonDigest "$(if [ -f "$dest/legiond" ]; then sha256sum "$dest/legiond" | cut -d' ' -f1; fi)" \
     --rawfile entries "$dest/entries.txt" --arg sourceEvidence "$identity/source-contracts.json" \
     --arg sourceDigest "$(sha256sum "$dest/source-contracts.json" | cut -d' ' -f1)" \
     '{ref:$ref,commit:$commit,tree:$tree,stamp:$stamp,contract:$contract,sourceContract:$sourceContract,
       root:$root,legion:$legion,seed:$seed,seedSources:$seedSources[0],version:$version,entries:$entries,sourceEvidence:$sourceEvidence,
-      digests:{legion:$digest,"source-contracts":$sourceDigest,"seed-source":$seedSource,"seed-binary":$seedDigest}}' >"$dest/build.json"
+      digests:({legion:$digest,"source-contracts":$sourceDigest,"seed-source":$seedSource,"seed-binary":$seedDigest}
+        + (if $daemonDigest == "" then {} else {legiond:$daemonDigest} end))}' >"$dest/build.json"
   cp "$dest/build.json" "$identity/build.json" || return 1
 }
 
@@ -166,6 +193,7 @@ two_tree_prepare() {
     *) printf 'FAIL tree-identities: unknown TWO_TREE_CONTROL\n' >&2; return 2 ;;
   esac
   run=$(mktemp -d "${TMPDIR:-/tmp}/legion-two-tree.XXXXXXXX") || return 1
+  local target_go_dir=$run/target-go
   mkdir -p "$evidence"
   evidence=$(realpath -e -- "$evidence") || return 1
   client_commit=$(git -C "$root" rev-parse HEAD) || return 1

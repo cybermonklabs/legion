@@ -3,29 +3,35 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubtest",
     srcs = [
+        "ghshim.go",
         "githubtest.go",
         "gitrepo.go",
+        "lost.go",
+        "world.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/githubtest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/programfile",
     ],
 )
 
 go_test(
     name = "githubtest_test",
+    size = "small",
     srcs = [
-        "gitrepo_test.go",
+        "gitrepo_identity_test.go",
         "main_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
     embed = [":githubtest"],
     tags = ["x86_64"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
-        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/testwait",
     ],
 )

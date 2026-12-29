@@ -90,8 +90,6 @@ async function prepareNormal(home: string): Promise<void> {
     )
   );
 
-  // The pinned renderer wraps this file with these words. Count the public path placeholder,
-  // not the scratch path. The browser independently checks the resulting native rendering.
   const wrapper = "<system-reminder>\nContents of [local path]:\n\n\n</system-reminder>";
   const guidance = "Synthetic bounded guidance. ";
   const fitStart = `Start ${nativeMarkers.fitFirst}. `;
@@ -101,7 +99,6 @@ async function prepareNormal(home: string): Promise<void> {
     fitStart + guidance.repeat(Math.ceil(fill / guidance.length)).slice(0, fill) + fitEnd;
   const longWords = `Start ${nativeMarkers.longFirst}. ${guidance.repeat(770)}End ${nativeMarkers.longTail}.\n`;
 
-  // A Bash hook sees Claude's real tool input; its sibling hook ignores the other command.
   const hook = join(import.meta.dir, "live-conversation-native-hook.ts");
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   const hookCommand = `${quote(process.execPath)} ${quote(hook)}`;
@@ -223,7 +220,6 @@ const server = Bun.serve({
     if (typeof data.model !== "string") return new Response("No model", { status: 400 });
     const id = `msg_conversation_${++serial}`;
 
-    // The real memory selector is a non-streaming request with its own instructions and candidates.
     if (profile === "normal" && data.stream !== true) {
       const selector = JSON.stringify([data.system, data.messages]);
       if (selector.includes("Select memories relevant to:")) {
@@ -252,7 +248,6 @@ const server = Bun.serve({
       const inputText = userParts
         .filter(({ type }) => type === "text")
         .map((part) => text(part.text));
-      // The composer can rewrite image references. Join by the authored turn ID.
       const prompt = inputText.findLast((part) =>
         /^Native mention (?:fixture|control) /.test(part)
       );
@@ -307,8 +302,6 @@ const server = Bun.serve({
       }
     }
 
-    // After a tool call, Claude sends another request for the same person prompt. Read the
-    // latest known prompt rather than counting requests or treating a tool result as a prompt.
     let turn: string | undefined;
     for (let index = messages.length - 1; index >= 0 && turn === undefined; index--) {
       const message = messages[index];

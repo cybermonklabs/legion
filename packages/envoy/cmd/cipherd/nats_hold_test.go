@@ -29,12 +29,13 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// calloutSeedEnv writes the auth service's three seeds of keys to files of t's own and answers
-// the settings that name them.
 func calloutSeedEnv(t *testing.T, keys testnats.CalloutKeys) []string {
 	t.Helper()
 	dir := t.TempDir()
-	var env []string
+	env := []string{
+		"BROKER_NATS_LEGION_PROJECTS=FIXTURE EXAMPLE",
+		"BROKER_NATS_LISTENER_MACHINE_IDS=example-hub fixture-listener",
+	}
 	for _, seed := range []struct{ setting, name, seed string }{
 		{"BROKER_NATS_SEED_FILE", "service.seed", keys.ServiceSeed},
 		{"BROKER_NATS_ISSUER_SEED_FILE", "issuer.seed", keys.IssuerSeed},
@@ -49,8 +50,6 @@ func calloutSeedEnv(t *testing.T, keys testnats.CalloutKeys) []string {
 	return env
 }
 
-// holdKeyText is a fresh operator signing key and its public half as
-// BROKER_NATS_HOLD_SIGNING_KEYS writes it.
 func holdKeyText(t *testing.T) (ed25519.PrivateKey, string) {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -60,11 +59,6 @@ func holdKeyText(t *testing.T) (ed25519.PrivateKey, string) {
 	return private, base64.RawURLEncoding.EncodeToString(public)
 }
 
-// TestTheStartRefusesTheHoldReadWithoutItsOperator: with BROKER_NATS_HOLD_READ true, the start
-// is refused without an operator entry in BROKER_NATS_SERVICES or without
-// BROKER_NATS_HOLD_SIGNING_KEYS, naming the switch and each setting that lacks what it needs, and
-// the REAL compiled binary refuses before it reaches its database. With the switch false, or with
-// both, nothing is refused. Fails if the refusal goes: the binary fails on its database instead.
 func TestTheStartRefusesTheHoldReadWithoutItsOperator(t *testing.T) {
 	t.Parallel()
 	const (
@@ -134,14 +128,6 @@ func TestTheStartRefusesTheHoldReadWithoutItsOperator(t *testing.T) {
 	})
 }
 
-// TestTheBrokerStartsWithNoVerifiedRow drives the REAL compiled broker with the hold rule on
-// (BROKER_NATS_HOLD_READ=true) against an in-process hub whose auth service it runs, on a real
-// Postgres holding no hold row: the broker starts; a listener entry is refused while no row
-// verifies, counted hold_unknown; the secrets broker serves a pod a grant meanwhile;
-// /v1/nats-hold/restore writes the operator's signed released; and the listener is admitted by
-// the first decision after it, which reads that row from the broker's schema with the operator's
-// key. Fails if the broker refuses to start without a row: nothing listens and /restore cannot
-// answer.
 func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	t.Parallel()
 	const (
@@ -166,7 +152,9 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	hub := testnats.StartWithCallout(t, keys)
 	operatorKey, signingKey := holdKeyText(t)
-	broker := startBroker(t, brokerOptions{Env: append(calloutSeedEnv(t, keys),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(calloutSeedEnv(t, keys),
+		giveUp,
 		"BROKER_DATABASE_URL="+storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
@@ -194,13 +182,16 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		return nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, natsToken(listenerAccount)), nats.NoReconnect(), nats.Timeout(5*time.Second))
 	}
 
+	// A callout decision reads the key set within natscallout's 1.5 s decideBudget, so the pod's
+	// token login reads the issuer's keys first, on the test's give-up.
+	pods := testPods(t, base, podclient.IssuerTokens(t, issuer, signer, podAudience))
+	login := pods.LogIn(service, loginAccount)
+
 	t.Log("--- with no hold row, a listener entry is refused hold_unknown")
 	if conn, err := connectListener(); err == nil {
 		conn.Close()
 		t.Fatal("a listener entry connected while the broker holds no hold row that verifies; want it refused hold_unknown")
 	}
-	// The broker counts a refusal only after it has sent it (natscallout's answer), so the count
-	// can trail the refused connect.
 	testwait.Until(t, "broker_nats_callout_decisions_total to count the listener's hold_unknown refusal", func() (float64, bool) {
 		var n float64
 		for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
@@ -212,14 +203,18 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	})
 
 	t.Log("--- the secrets broker serves a pod its grant meanwhile")
-	pods := testPods(t, base, podclient.IssuerTokens(t, issuer, signer, podAudience))
-	pod := pods.Enroll(pods.LogIn(service, loginAccount), "pod-a", podAccount)
+	pod := pods.Enroll(login, "pod-a", podAccount)
 	reply := pods.Ask(pod, secretName)
 	if reply.State != "granted" || reply.GrantID == nil {
 		t.Fatalf("the pod's request = %+v, want granted at once", reply)
 	}
 	if values := pods.Values(pod, *reply.GrantID); values[secretName] != secretValue {
 		t.Fatalf("the pod's grant values = %v, want %s=%s", values, secretName, secretValue)
+	}
+
+	t.Log("--- with no hold row, the operator's read answers no_row with hold_read true")
+	if status, body := newPlainBroker(broker.Addr).callAs(t, http.MethodGet, "/v1/nats-hold", natsToken(operatorAccount), "", ""); status != http.StatusNotFound || body["error"] != "no_row" || body["hold_read"] != true {
+		t.Fatalf("the operator's GET /v1/nats-hold with no row = %d %v, want 404 no_row with hold_read true", status, body)
 	}
 
 	t.Log("--- the operator restores the first row, released at gen 1")

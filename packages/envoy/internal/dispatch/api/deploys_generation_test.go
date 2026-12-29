@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// generationDeploy is a deploy as both versions of the deploy routes answer it, with the members a
-// sender gives of a roll.
 type generationDeploy struct {
 	observedDeploy
 	Generation        *int64  `json:"generation"`
@@ -16,11 +14,8 @@ type generationDeploy struct {
 	ConfigFingerprint *string `json:"config_fingerprint"`
 }
 
-// deployVersions are the two versions of POST deploys, each a test runs its rows on.
 var deployVersions = []string{"v1", "v2"}
 
-// postGenerationDeploy posts body to POST /api/<version>/deploys and answers the deploy, failing
-// the test unless the route answers status. A refusal answers the zero deploy and the body.
 func postGenerationDeploy(t *testing.T, handler http.Handler, version string, body map[string]any, status int) (generationDeploy, string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/deploys", body, "alice")
@@ -38,7 +33,6 @@ func postGenerationDeploy(t *testing.T, handler http.Handler, version string, bo
 	return decodeBody[generationDeploy](t, response), ""
 }
 
-// currentGenerationDeploys reads GET /api/<version>/deploys of acme/widgets.
 func currentGenerationDeploys(t *testing.T, handler http.Handler, version string) []generationDeploy {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/deploys?repo=acme%2Fwidgets", nil, "alice")
@@ -64,7 +58,6 @@ func generationBody(program, commit string, generation int64, fingerprint string
 	return body
 }
 
-// deployRows counts the rows of deploys.
 func deployRows(t *testing.T, rig *afterMergeRig) int {
 	t.Helper()
 	var count int
@@ -74,17 +67,13 @@ func deployRows(t *testing.T, rig *afterMergeRig) int {
 	return count
 }
 
-// TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow: a roll of the same commit at a new
-// generation, with a new config fingerprint, records a new deploy, and a live check no longer
-// counts a pass recorded before it.
 func TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	t.Parallel()
 	for _, version := range deployVersions {
 		t.Run(version, func(t *testing.T) {
+			t.Parallel()
 			rig := newAfterMergeRig(t)
-			restore := useTheNextReleasesManifest(t)
 			issue := rig.issue(t, "A config roll", ":::check{#live when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe renderer answers.\n:::\n")
-			restore()
 			writeKnownMergeOnBase(t, rig.database, "acme/widgets", 400, headCommit, issue, "main", afterMergeM)
 			rig.github.carry("main", afterMergeM, afterMergeC1)
 			rig.github.hold(afterMergeM, afterMergeC1)
@@ -106,8 +95,6 @@ func TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow(t *testing.T) {
 	}
 }
 
-// TestTheSameGenerationAgainRecordsNothing: a deploy that names a generation the program holds
-// answers that generation's deploy with 200, whatever commit it names, and records nothing.
 func TestTheSameGenerationAgainRecordsNothing(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {
@@ -126,8 +113,6 @@ func TestTheSameGenerationAgainRecordsNothing(t *testing.T) {
 	}
 }
 
-// TestARollbackRecordsADistinctDeploy: an older commit at a newer generation is a deploy of its
-// own, the program's current one, and both read routes answer its members.
 func TestARollbackRecordsADistinctDeploy(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {
@@ -156,8 +141,6 @@ func TestARollbackRecordsADistinctDeploy(t *testing.T) {
 	}
 }
 
-// TestAGenerationBelowTheNewestIsRefused: a generation the program has not recorded, below its
-// newest, is 409 DEPLOY_NOT_NEWEST, and nothing is written.
 func TestAGenerationBelowTheNewestIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {
@@ -176,9 +159,6 @@ func TestAGenerationBelowTheNewestIsRefused(t *testing.T) {
 	}
 }
 
-// TestADeployWithNoGenerationKeepsTodaysRule: a deploy that names no generation is recorded as the
-// senders deployed before generations are: the current commit again is 200 and the same deploy,
-// a deployed_at before the current deploy's is 409, and the deploy answers no generation member.
 func TestADeployWithNoGenerationKeepsTodaysRule(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {

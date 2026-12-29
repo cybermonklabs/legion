@@ -315,8 +315,6 @@ await test("headless Proof rejects a content rule naming an unknown node type", 
   let thrown: unknown;
   try {
     await createHeadlessProof({
-      // A content rule off the wire is not one of the three the shape declares, which is what
-      // this case is: the editor is held to refusing it when the schema is built.
       blockSchema: {
         version: 1,
         types: [
@@ -478,7 +476,6 @@ const pointerSchema = {
   ],
 } as const;
 
-/** A plan task whose `needs` and `parent` are `block[]` attributes, as Dispatch's manifest declares them. */
 const planTaskSchema = {
   version: 1,
   types: [
@@ -599,8 +596,6 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
       content: [{ ...before.child(0).toJSON(), attrs: { blockId: "timed-1", duration: value } }],
     });
     const serializeError = thrownBy(() => proof.serializeMarkdown(invalid));
-    // A whole count outside the bound is one a document may hold, which no write sets and the
-    // serializer writes as the plain count.
     const held = typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
     assert(
       held
@@ -611,8 +606,6 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
     );
   }
 
-  // Exercise the live editor's parser, commands, serializer and the browser clipboard's actual
-  // DOM rules, not a second grammar or a mock of the typed-block parser.
   await withMarksEditor(
     markdown("45"),
     ({ handle, view }) => {
@@ -721,8 +714,6 @@ await test("a block pointer attribute reads and writes exactly the values the sh
   const claims = await createHeadlessProof({ blockSchema: pointerSchema });
   const tasks = await createHeadlessProof({ blockSchema: planTaskSchema });
   for (const { value, ok, why, problem, attribute } of DISPATCH_BLOCK_POINTER_VALUES) {
-    // A row that names an attribute tests that attribute's own rule, on a plan task; every other
-    // row holds for any block[] attribute, tested on a claim's serves.
     const name = attribute ?? "serves";
     const proof = attribute === undefined ? claims : tasks;
     const markdown =
@@ -736,8 +727,6 @@ await test("a block pointer attribute reads and writes exactly the values the sh
         JSON.stringify(block.attrs[name]) === JSON.stringify(want),
         `${why}: ${name} = ${JSON.stringify(block.attrs[name])}`
       );
-      // The editor writes an empty attribute as its bare name, which the server reads as `=""`
-      // (pmdoc directive.go); every other value is written back exactly as it was read.
       const expected = value === "" ? markdown.replace(`${name}=""`, name) : markdown;
       const written = proof.serializeMarkdown(proof.parseMarkdown(markdown));
       assert(
@@ -758,6 +747,112 @@ await test("a block pointer attribute reads and writes exactly the values the sh
       );
     }
   }
+});
+
+const roleNeedSchema = {
+  version: 25,
+  types: [
+    {
+      ...planTaskSchema.types[0],
+      attributes: {
+        ...planTaskSchema.types[0].attributes,
+        role: { kind: "string", since: 24, creatable_since: 25 },
+        steps: { kind: "string" },
+        owner: { kind: "string" },
+        attests: { kind: "block[]", targets: ["plan_task"] },
+        needs: {
+          kind: "block[]",
+          targets: ["plan_task"],
+          scope: "document",
+          issue_tree_creatable_since: 26,
+        },
+      },
+    },
+  ],
+} as const;
+
+const qualifiedTaskNeeds = [
+  "dispatch://CORE-1/artifact/plan-md#b-build@v2",
+  "dispatch://OTHER-2",
+  "dispatch://OTHER-3/tasks/default/change",
+];
+const roleTaskMarkdown = `:::plan_task{#t1 role="implementer" needs="${qualifiedTaskNeeds.join(" ")}"}\nDo it.\n:::\n`;
+
+await test("the staged reader round-trips all written forms of a role task's needs", async () => {
+  for (const readOnly of [true, false]) {
+    const proof = await createHeadlessProof({ blockSchema: roleNeedSchema, readOnly });
+    const doc = proof.parseMarkdown(roleTaskMarkdown);
+    const block = doc.child(0);
+    assert(block.type.name === "plan_task", `read the directive as ${block.type.name}`);
+    assert(
+      JSON.stringify(block.attrs.needs) === JSON.stringify(qualifiedTaskNeeds),
+      `read needs as ${JSON.stringify(block.attrs.needs)}`
+    );
+    const json = proof.schema.nodeFromJSON(doc.toJSON());
+    const written = proof.serializeMarkdown(json);
+    assert(
+      written.includes(`needs="${qualifiedTaskNeeds.join(" ")}"`),
+      `changed the written references: ${written}`
+    );
+    assert(
+      proof.serializeMarkdown(proof.parseMarkdown(written)) === written,
+      "the serialized references did not read back"
+    );
+  }
+});
+
+await test("the Markdown reader confines issue and default task needs to role-based plan tasks", async () => {
+  const proof = await createHeadlessProof({ blockSchema: roleNeedSchema });
+  for (const attrs of [
+    'steps="implementer" needs="dispatch://OTHER-2"',
+    'role="implementer" owner="architect" needs="dispatch://OTHER-2"',
+    'role="implementer" steps="implementer" needs="dispatch://OTHER-2/tasks/default/change"',
+    'role="implementer" attests="dispatch://OTHER-2"',
+    'role="implementer" parent="dispatch://OTHER-2"',
+    'role="implementer" needs="dispatch://OTHER-2/tasks/default/"',
+    'role="implementer" needs="dispatch://OTHER-2/tasks/default/change/more"',
+    'role="implementer" needs="dispatch://OTHER-2/tasks/default/Change"',
+    'role="implementer" needs="dispatch://OTHER-2 dispatch://OTHER-2"',
+    'role="implementer" needs="dispatch://OTHER-2  dispatch://OTHER-3"',
+  ]) {
+    assert(
+      thrownBy(() => proof.parseMarkdown(`:::plan_task{#t1 ${attrs}}\nDo it.\n:::\n`)) !==
+        undefined,
+      `accepted ${attrs}`
+    );
+  }
+});
+
+await test("the staged reader does not introduce qualified issue needs by editable import or paste", async () => {
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      const error = thrownBy(() => handle.setMarkdown(roleTaskMarkdown));
+      assert(error?.message.includes("cannot write") === true, `editable import: ${error}`);
+      pastePlainText(view, roleTaskMarkdown);
+      assert(
+        view.state.doc.child(0).type.name !== "plan_task",
+        "the staged clipboard created a task with qualified issue needs"
+      );
+    },
+    { blockSchema: roleNeedSchema, proofMarks: false }
+  );
+});
+
+await test("Markdown paste creates qualified role needs when the schema enables them", async () => {
+  await withMarksEditor(
+    "",
+    ({ view }) => {
+      pastePlainText(view, roleTaskMarkdown);
+      const block = view.state.doc.child(0);
+      assert(block.type.name === "plan_task", `the clipboard created ${block.type.name}`);
+      assert(
+        JSON.stringify(block.attrs.needs) === JSON.stringify(qualifiedTaskNeeds),
+        `the clipboard changed the needs to ${JSON.stringify(block.attrs.needs)}`
+      );
+    },
+    { blockSchema: { ...roleNeedSchema, version: 26 }, proofMarks: false }
+  );
 });
 
 await test("typed-block commands refuse a block pointer to a block of their document whose type it does not allow", async () => {
@@ -908,9 +1003,6 @@ await test("a pasted typed block carrying a refused block pointer is not read as
   );
 });
 
-// The shapes of this build's version-15 schema the rules below read, all read from version 12 and
-// created from version 15: a decision and an ask that a reading closes, an ask attribute, and
-// attributes markdown never carries.
 const readingSchema = {
   version: 15,
   types: [
@@ -1032,8 +1124,6 @@ await test("a reading stands only after the content of a decision or an ask, and
   ] as const) {
     assert(thrownBy(build) !== undefined, `a reading in ${name} was built`);
   }
-  // A decision is built from a shared document whatever order its blocks stand in (the next
-  // case), but its content rule still holds every local edit, paste and parse to it.
   const misordered = schema.nodes.decision.create({ blockId: "d1" }, [
     reading(),
     paragraph("We ship."),
@@ -1064,9 +1154,6 @@ await test("an ask or a decision holding readings is built from a shared documen
     { blockId: "r1" },
     paragraph("The agent reads it so.")
   );
-  // y-prosemirror deletes an element whose node createChecked refuses, so an ask or a decision a
-  // collaborator's edit left with a paragraph after its reading must still be built, its reading
-  // kept.
   for (const name of ["ask", "decision"] as const) {
     const built = schema.nodes[name].createChecked({ blockId: "b1" }, [
       paragraph("Which day?"),
@@ -1078,7 +1165,6 @@ await test("an ask or a decision holding readings is built from a shared documen
       `${name} = ${built.toString()}`
     );
   }
-  // What it may hold is still the block group and its readings, so no inline node.
   assert(
     thrownBy(() =>
       schema.nodes.decision.createChecked({ blockId: "d1" }, [schema.text("loose")])

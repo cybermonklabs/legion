@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// TestTwoWritersAdvanceARevisionTwice races two transactions through each revision helper,
-// delivery_rank_advance_issue on one issue and delivery_rank_advance_project on one project, the
-// second sent while the first holds its write open, from no row and from a row at revision 1. The
-// second must wait for the first and then advance what the first committed, so the revision ends 2
-// above where it started: a decision read between the two writes is stale after the second. A
-// helper that read the revision and wrote it back plus one would leave it 1 above.
 func TestTwoWritersAdvanceARevisionTwice(t *testing.T) {
 	t.Parallel()
 	for _, helper := range []struct {
@@ -30,8 +24,6 @@ func TestTwoWritersAdvanceARevisionTwice(t *testing.T) {
 	}
 }
 
-// raceTwoWriters runs advance once start times, then in two transactions that race, and requires
-// the revision SQL to read start+2.
 func raceTwoWriters(t *testing.T, advance, revisionOf string, start int64) {
 	t.Helper()
 	db := openTestStore(t)
@@ -68,8 +60,6 @@ func raceTwoWriters(t *testing.T, advance, revisionOf string, start int64) {
 		_, err := second.Exec(ctx, advance)
 		done <- err
 	}()
-	// The second writer must be waiting on the first before the first commits, else the two ran
-	// one after the other and the test proves nothing.
 	for deadline := time.Now().Add(30 * time.Second); ; {
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waits); err != nil {

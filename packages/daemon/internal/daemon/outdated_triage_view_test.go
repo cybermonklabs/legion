@@ -16,18 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A person labels an unrecorded root at 1, moves it to todo at 3 and back to triage at 4. The todo
-// event is admission-bound, so the daemon's preparation (prepareRepository) applies Dispatch's
-// current view in its place: the labelled triage root at 4. That view queues the person's handover,
-// as the person's label is a handover: the preparation reads who set the label from the root's
-// Dispatch log, as it does for the triage event itself. The triage event at 4 then applies at the
-// sequence the view already applied, so intake marks it outdated and admission changes nothing for
-// it (intake.DispatchIssue.OutdatedBy); the handover the view queued is the only one. Without the
-// read in the view's preparation, the view wakes the controller with a triage notice instead, the
-// event at 4 queues nothing, and the person's handover is lost until the next boot's listing.
-// dispatch://INFRA-9098, the reviewer's finding 2.
 func TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-757"
@@ -55,7 +46,7 @@ func TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot(t *t
 	client.logs = map[string][]json.RawMessage{key: {issueEvent(1, "issue.created", "triage"), issueEvent(3, "issue.updated", "todo"),
 		issueEvent(4, "issue.updated", "triage")}}
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: quietLogger()}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	mirror := blockers.NewMirror(records, "LEGION")
 

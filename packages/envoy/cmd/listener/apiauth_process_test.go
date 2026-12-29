@@ -14,16 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A listener whose ENVOY_OIDC_ACCOUNTS names no account — a list emptied by mistake — refuses to
-// start, naming the setting, rather than reading it as unset and admitting every pod of the
-// cluster; the same listener with the setting empty starts, as one with it unset does.
 func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	uri := testnats.URL(t)
 	for _, value := range []string{"   ", ", ,"} {
-		// The start refuses at once; the test's give-up (testwait.Context) ends a start that hangs.
 		cmd := exec.CommandContext(testwait.Context(t), binary)
 		cmd.Env = []string{
 			"PORT=0", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=oidc-accounts-blank", "NATS_URLS=" + uri,
@@ -40,18 +36,13 @@ func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 	listener.waitHealthy(t)
 }
 
-// The settings reach the handler the listener binary serves, which the handler's own tests, each
-// building its configuration by hand, cannot show: started with ENVOY_OIDC_ACCOUNTS beside a
-// local issuer, the binary admits the listed subject's projected token and refuses another's, and
-// its own /metrics counts each admission under its credential and route. Started with no list,
-// the same binary admits both, as it did before the list existed.
 func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "listener-process-key")
 	listed := issuer.Mint(t, key, issuer.Claims(listenerListedSubject, listenerTestAudience))
 	unlisted := issuer.Mint(t, key, issuer.Claims(listenerUnlistedSubject, listenerTestAudience))
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := armedListenerBinary(t)
 	uri := testnats.URL(t)
 	pair := []string{"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + listenerTestAudience}
 
@@ -63,8 +54,6 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 	}{
 		{name: "held to ENVOY_OIDC_ACCOUNTS", machineID: "oidc-accounts-held", env: append([]string{"ENVOY_OIDC_ACCOUNTS=" + listenerListedSubject}, pair...),
 			wantUnlisted: http.StatusUnauthorized, wantOIDC: 1},
-		// Written with commas, the list holds the listed subject itself, not "<subject>,", so its
-		// caller is admitted.
 		{name: "held to a list written with commas", machineID: "oidc-accounts-commas",
 			env:          append([]string{"ENVOY_OIDC_ACCOUNTS=" + listenerListedSubject + ", system:serviceaccount:example:other"}, pair...),
 			wantUnlisted: http.StatusUnauthorized, wantOIDC: 1},
@@ -77,7 +66,7 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 			base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
 			call := func(bearer string) int {
 				t.Helper()
-				request := mustRequest(t, http.MethodGet, base+"/v1/sessions")
+				request := mustRequest(t, http.MethodGet, base+"/v1/sessions").WithContext(testwait.Context(t))
 				request.Header.Set("Authorization", "Bearer "+bearer)
 				status, _ := do(t, request)
 				return status

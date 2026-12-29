@@ -1,5 +1,3 @@
-/** Reads of the live and read-only editors used by the task-form rows, in the pages a group of
- *  those rows shares (`taskFormPages`). */
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createPriority } from "../api";
 import { connectedDot, documentEditor } from "../editor";
@@ -10,7 +8,6 @@ import { type Browser, expect, type Locator, type Page, type Route } from "../te
 import { keepDocumentView } from "../unread-caret";
 import { asUser } from "../users";
 import { type Entry, type Node, walk } from "./readings";
-/** Read the actual EditorView retained by Chromium's bound selectionchange listener. */
 export async function editorTree(page: Page): Promise<Node> {
   return page.evaluate(() => {
     const view = window.__unreadCaretView as unknown as
@@ -21,8 +18,6 @@ export async function editorTree(page: Page): Promise<Node> {
   });
 }
 
-/** Each script a task-form page asks for, with its setMarkdown call sites sent through the
- *  `__taskFormMarkdown` getter: an `/assets/` chunk once for the whole worker (`keptRewrites`). */
 const markedChunk = keptRewrites((source) => {
   let sites = 0;
   const code = source.replace(/\.setMarkdown\(/g, () => {
@@ -32,9 +27,7 @@ const markedChunk = keptRewrites((source) => {
   return { code, sites };
 });
 
-/** Capture the receiver of an actual setMarkdown call without replacing the parser or its result.
- *  Dispose of the chunk rewrite route once the page has retained that receiver. */
-export async function keepMarkdownHandle(
+async function keepMarkdownHandle(
   page: Page
 ): Promise<{ sites: () => number; dispose: () => Promise<void> }> {
   let sites = 0;
@@ -58,7 +51,6 @@ export async function keepMarkdownHandle(
 }
 
 interface MarkdownHandle {
-  /** The live editor's ProseMirror view, which a destroyed editor still answers. */
   readonly view: { readonly isDestroyed: boolean };
   setAccess(access: "read" | "edit"): void;
   setDocumentJSON(tree: Node): void;
@@ -70,23 +62,12 @@ declare global {
   }
 }
 
-/** The pages one group of task-form rows reads in, each opened by the first row that reads it,
- *  from that row's `browser`, so that row's time holds the load, and kept for the group's later
- *  rows: `editor`, a priority page whose writable Description keeps its live editor's
- *  `setMarkdown` receiver (`openMarkdownEditor`), and `issue`, where each row opens an issue's
- *  spec by in-app navigation (`openIssueSpec`). Each is in a context of its own signed in as
- *  alice, as a row's one page was: the tabs of one context speak to each other over the sign-in
- *  channel (`SignInChannel`), and the editor page's clock stands still. A group is one worker's
- *  rows in order, so no two rows open a page at once. */
 export interface TaskFormPages {
   editor(browser: Browser): Promise<Page>;
   issue(browser: Browser): Promise<Page>;
-  /** Closes the context of each page that was opened. */
   close(): Promise<void>;
 }
 
-/** A group's pages, none of them open yet. A page is kept only once it is open, so a row whose
- *  open failed leaves the next one to open the page anew. */
 export function taskFormPages(): TaskFormPages {
   let editor: Page | undefined;
   let issue: Page | undefined;
@@ -117,15 +98,10 @@ export function taskFormPages(): TaskFormPages {
   };
 }
 
-/** The priority page's writable Description, which `readWithSetMarkdown` draws in. */
 export function descriptionEditor(page: Page): Locator {
   return page.getByRole("textbox", { exact: true, name: "Description" });
 }
 
-/** The writable Description mounts the same live editor that loads its text with setMarkdown.
- *  Its page clock stands still once the editor is open (`pauseClock`): what a row draws in it is
- *  never written back, since the write waits for the typing to rest (`SAVE_AFTER_MS`) on a page
- *  timer, and so the server's answer to one row's text is never drawn over the next row's. */
 async function openMarkdownEditor(page: Page): Promise<void> {
   const { dispose, sites } = await keepMarkdownHandle(page);
   await page.clock.install();
@@ -144,13 +120,6 @@ async function openMarkdownEditor(page: Page): Promise<void> {
   await pauseClock(page);
 }
 
-/** Loads `entry` with setMarkdown into the group's writable Description, from the text the
- *  priority was made with, which a page opened for the entry alone starts from; with `latest`,
- *  then draws that tree read-only, as a page that shows the latest or a stored version draws its
- *  reading (`setDocumentJSON`), and reads it back. The handle must still be the live editor's,
- *  the one whose view the tree is read from: setMarkdown and setAccess return without a word on
- *  a destroyed editor (`constructProofEditor`'s handle, packages/proof-editor/src/lib.ts), which
- *  would leave a row reading whatever an earlier row drew. */
 export async function readWithSetMarkdown(
   page: Page,
   entry: Entry,
@@ -196,10 +165,6 @@ export async function readWithSetMarkdown(
   return { readOnly, refusal, tree };
 }
 
-/** Opens issue `key`'s spec in the group's issue page by in-app navigation, and returns its
- *  document editor once that is the new issue's, as a fresh load's is: the editor and the
- *  connected status of the issue before it are gone, and the new document is editable and
- *  connected. */
 export async function openIssueSpec(page: Page, key: string): Promise<Locator> {
   const left = "data-task-form-left";
   for (const before of [documentEditor(page), connectedDot(page)]) {
@@ -216,7 +181,6 @@ export async function openIssueSpec(page: Page, key: string): Promise<Locator> {
   return editor;
 }
 
-/** The form's box/state and following blocks must be drawn, not merely present in its source. */
 export async function expectDrawn(editor: Locator, want: Node): Promise<void> {
   const tasks: Node[] = [];
   const words: string[] = [];
@@ -233,8 +197,6 @@ export async function expectDrawn(editor: Locator, want: Node): Promise<void> {
     await expect(box).toBeVisible();
     if (task.attrs?.checked) await expect(box).toBeChecked();
     else await expect(box).not.toBeChecked();
-    // Decorations are widgets, not document blocks. Every other direct child must be the
-    // corresponding block inside this task, not a matching descendant of a later block.
     const blocks = item.locator(":scope > :not(.ProseMirror-widget)");
     await expect(blocks).toHaveCount(task.content?.length ?? 0);
     for (const [child, node] of (task.content ?? []).entries()) {
@@ -251,7 +213,6 @@ export async function expectDrawn(editor: Locator, want: Node): Promise<void> {
   for (const word of words) await expect(editor).toContainText(word);
 }
 
-/** The element each block's schema or editor node view draws at its place in a task. */
 function blockElement(node: Node): string {
   switch (node.type) {
     case "paragraph":
@@ -283,7 +244,6 @@ interface DomNode {
   readonly children: readonly (DomNode | string)[];
 }
 
-/** Read the version's actual DOM, including wordless blocks and their containing task items. */
 export function domTree(editor: Locator): Promise<DomNode> {
   return editor.evaluate((root) => {
     const read = (element: Element): DomNode => ({

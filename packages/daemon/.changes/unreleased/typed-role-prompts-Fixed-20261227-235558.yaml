@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A role defined in a plan or repository file now receives Legion's planning, implementation,
+  testing or review instructions for its type before its own instructions.
+time: 2026-12-27T23:55:58Z
+custom:
+    Issue: typed-role-prompts

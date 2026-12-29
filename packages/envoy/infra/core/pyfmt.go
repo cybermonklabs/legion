@@ -9,30 +9,18 @@ import (
 	"unicode/utf8"
 )
 
-// PyJSONOptions are the json.dumps options PyJSON reproduces.
 type PyJSONOptions struct {
-	SortKeys    bool // sort_keys=True
-	EnsureASCII bool // ensure_ascii=True
+	SortKeys    bool
+	EnsureASCII bool
 }
 
-// Field is one key of an Object and its value.
 type Field struct {
 	Key   string
 	Value any
 }
 
-// Object is a Python dict built in a known order. PyJSON writes its keys in the order given, as
-// json.dumps writes a dict in insertion order, or sorted under SortKeys, as it writes any dict.
 type Object []Field
 
-// PyJSON returns v as Python's json.dumps writes it with its default separators (", " and ": ")
-// and the options given, so text a Python program rendered can be rendered again byte for byte.
-// v is built from nil, bools, integers, strings, slices and arrays, and Objects, through
-// interfaces and pointers. A nil slice is an empty list.
-//
-// A Go map has no key order, so it is no dict: build an Object. A float has no spelling that is
-// always Python's repr, a string that is not valid UTF-8 has no Python counterpart, and neither has
-// an Object holding a key twice. Each of these panics: it is the caller's error, never data.
 func PyJSON(v any, opts PyJSONOptions) string {
 	var b strings.Builder
 	writePyJSON(&b, reflect.ValueOf(v), opts)
@@ -83,8 +71,6 @@ func writePyJSON(b *strings.Builder, v reflect.Value, opts PyJSONOptions) {
 
 var objectType = reflect.TypeFor[Object]()
 
-// writePyObject writes o as json.dumps writes a dict: its keys in o's order, or sorted under
-// SortKeys. Python sorts str keys by code point, and UTF-8 bytes sort the same way.
 func writePyObject(b *strings.Builder, o Object, opts PyJSONOptions) {
 	seen := make(map[string]bool, len(o))
 	for _, field := range o {
@@ -109,13 +95,8 @@ func writePyObject(b *strings.Builder, o Object, opts PyJSONOptions) {
 	b.WriteByte('}')
 }
 
-// pyEscapes are the short escapes json.dumps writes; every other character below U+0020 is \u00XX.
 var pyEscapes = map[rune]string{'"': `\"`, '\\': `\\`, '\b': `\b`, '\f': `\f`, '\n': `\n`, '\r': `\r`, '\t': `\t`}
 
-// writePyString writes s as a JSON string as json.dumps does. Without ensureASCII it escapes only
-// the quote, the backslash and U+0000-U+001F, and writes everything else raw, U+007F and U+2028
-// included. With ensureASCII it also escapes every character outside U+0020-U+007E, above U+FFFF
-// as a surrogate pair, in lower-case hexadecimal.
 func writePyString(b *strings.Builder, s string, ensureASCII bool) {
 	if !utf8.ValidString(s) {
 		panic(fmt.Sprintf("core.PyJSON: %q is not valid UTF-8", s))
@@ -141,9 +122,6 @@ func writePyString(b *strings.Builder, s string, ensureASCII bool) {
 	b.WriteByte('"')
 }
 
-// ShellQuote quotes s for a POSIX shell as Python's shlex.quote does: an empty pair of single
-// quotes for an empty string, s unchanged when every character is in [A-Za-z0-9_@%+=:,./-], and
-// otherwise s in single quotes, each ' in it written as '"'"'.
 func ShellQuote(s string) string {
 	if s == "" {
 		return "''"
@@ -162,7 +140,6 @@ func unsafeInShell(r rune) bool {
 	return !strings.ContainsRune("_@%+=:,./-", r)
 }
 
-// ShellJoin is Python's shlex.join: ShellQuote over each argument, joined by single spaces.
 func ShellJoin(args []string) string {
 	quoted := make([]string, len(args))
 	for i, arg := range args {

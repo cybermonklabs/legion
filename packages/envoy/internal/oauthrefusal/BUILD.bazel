@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "oauthrefusal_test",
+    size = "small",  # keep
     srcs = [
         "oauthrefusal_test.go",
         "record_test.go",

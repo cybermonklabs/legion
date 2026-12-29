@@ -116,7 +116,6 @@ func TestTheKubernetesPolicySortsEachStatusItsFixturesHold(t *testing.T) {
 		code   string
 	}{
 		{http.StatusRequestTimeout, strconv.Itoa(http.StatusRequestTimeout)},
-		// Client-go assigns InternalError to a generic proxy reply of 500 or above.
 		{http.StatusHTTPVersionNotSupported, "InternalError"},
 	} {
 		cause := apierrors.NewGenericServerResponse(row.status, http.MethodPatch, resource, "s", "<html>proxy error</html>", 0, true)
@@ -142,7 +141,6 @@ func TestTheKubernetesPolicySortsEachStatusItsFixturesHold(t *testing.T) {
 			checkFault(t, &got, fault.KubernetesBoundary, op, fault.Permanent, row.code, row.err)
 		}
 	}
-	// Keep apierrors' HTTP-code fallback, but never override a recognized reason.
 	for _, row := range []struct {
 		reason metav1.StatusReason
 		class  fault.Class
@@ -153,5 +151,25 @@ func TestTheKubernetesPolicySortsEachStatusItsFixturesHold(t *testing.T) {
 		cause := status(404, row.reason, "")
 		got := fault.Kubernetes(fault.KubeSandboxGet, cause)
 		checkFault(t, &got, fault.KubernetesBoundary, fault.KubeSandboxGet, row.class, row.code, cause)
+	}
+}
+
+func TestKubernetesCodeIsTheStatusCodeInTheChainOrZero(t *testing.T) {
+	t.Parallel()
+	resource := schema.GroupResource{Group: "agents.x-k8s.io", Resource: "sandboxes"}
+	for _, row := range []struct {
+		name string
+		err  error
+		want int32
+	}{
+		{"a 422 wrapped", fmt.Errorf("patch: %w", apierrors.NewInvalid(schema.GroupKind{Group: resource.Group, Kind: "Sandbox"}, "s", nil)), http.StatusUnprocessableEntity},
+		{"a 429", apierrors.NewTooManyRequests("slow down", 1), http.StatusTooManyRequests},
+		{"a 404", apierrors.NewNotFound(resource, "s"), http.StatusNotFound},
+		{"a lost answer", errors.New("read tcp 192.0.2.1:443: connection reset by peer"), 0},
+		{"no error", nil, 0},
+	} {
+		if got := fault.KubernetesCode(row.err); got != row.want {
+			t.Errorf("KubernetesCode(%s) = %d, want %d", row.name, got, row.want)
+		}
 	}
 }

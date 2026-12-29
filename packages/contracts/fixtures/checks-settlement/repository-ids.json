@@ -1,0 +1,35 @@
+{
+  "about": "GitHub's check runs on one head, each delivered in a check_run webhook whose repository object carries GitHub's numeric id and GraphQL node id of the repository, and the settlement Envoy's listener publishes for them. The settlement names the repository by owner/name in repo, as for every head, and by GitHub's ids beside it: repository_id, the numeric id in decimal digits, as the lane writes ids, and repository_node_id. A renamed repository keeps both ids under its new name, and a repository made later under the old name has ids of its own, so a consumer tells the two apart by the ids where the names are one. A head whose record no delivery naming the ids has changed, such as one only Dispatch's reads of GitHub wrote, has a settlement without either field, as the other fixtures of this directory have.",
+  "verdictAppId": "271000",
+  "repository": { "id": 1296269, "node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5" },
+  "checkRuns": [
+    {
+      "id": 500,
+      "name": "build",
+      "status": "completed",
+      "conclusion": "success",
+      "completed_at": "2026-12-24T09:00:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 501,
+      "name": "test",
+      "status": "completed",
+      "conclusion": "failure",
+      "completed_at": "2026-12-24T09:02:00Z",
+      "app": { "id": 15368 }
+    }
+  ],
+  "settlement": {
+    "repository_id": "1296269",
+    "repository_node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
+    "check_runs": [
+      { "name": "build", "id": 500, "conclusion": "success", "app_id": 15368 },
+      { "name": "test", "id": 501, "conclusion": "failure", "app_id": 15368 }
+    ],
+    "failed": ["test"],
+    "cancelled": [],
+    "skipped": [],
+    "passed": ["build"]
+  }
+}

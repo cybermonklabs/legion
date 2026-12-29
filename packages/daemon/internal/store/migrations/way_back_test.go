@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// Each embedded migration's header ends with its way back, or with a paragraph that says the
-// migration carries none: WayBack answers it a block or ErrNoWayBack, so a rollback past it has
-// the block to run or knows it runs nothing for it. A header that does neither is a way back
-// missing, and the failure names each such migration by its version and its file, so a new
-// migration that leaves its way back out fails here by name.
 func TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone(t *testing.T) {
 	t.Parallel()
 	all, err := All()
@@ -35,9 +30,6 @@ func TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone(t *testing.T) {
 	}
 }
 
-// The way back a migration's header carries is the last paragraph of the header: the "-- " lines
-// after its last blank "--" line, up to the migration's first statement. The prose paragraphs above
-// it are none of it, so the block is the statements an operator runs and nothing else.
 func TestAWayBackIsTheLastParagraphOfItsHeader(t *testing.T) {
 	const version = 20990101000001
 	for _, header := range []struct {
@@ -85,11 +77,6 @@ func TestAWayBackIsTheLastParagraphOfItsHeader(t *testing.T) {
 	}
 }
 
-// A header whose last paragraph is prose that does not say the migration carries no way back is
-// missing its way back, even where a paragraph above it is a block, and a version the set does not
-// hold has none: each answers an error, which is not ErrNoWayBack, so no caller runs an empty
-// block, or a block the header does not offer as its way back, against a store, and no chain
-// leaves the migration out as one with nothing to run.
 func TestAWayBackThatIsNotThereIsAnError(t *testing.T) {
 	set := []Migration{{Version: 20990101000002, Name: "20990101000002_no_way_back.up.sql",
 		SQL: "-- 20990101000002_no_way_back.up.sql — nothing to undo.\n--\n" +
@@ -109,9 +96,6 @@ func TestAWayBackThatIsNotThereIsAnError(t *testing.T) {
 	}
 }
 
-// A header whose last paragraph is prose that holds the words "carries no way back", read with its
-// lines joined, says the migration has no way back: WayBack answers ErrNoWayBack, naming the file,
-// and no block, where the words stand on one line and where a line break splits them.
 func TestAHeaderThatSaysItCarriesNoWayBackHasNone(t *testing.T) {
 	t.Parallel()
 	for _, last := range []string{
@@ -127,11 +111,6 @@ func TestAHeaderThatSaysItCarriesNoWayBackHasNone(t *testing.T) {
 	}
 }
 
-// The ways back above a version are those of the migrations above it, newest first, as a rollback
-// runs them: a migration at or below the version is none of them, and one whose header says it
-// carries no way back is left out. A migration above the version whose header is missing its way
-// back fails the whole chain, by its version and its file, so no chain runs without it. The
-// control is the same set without that migration, whose chain is the two blocks above the version.
 func TestTheWaysBackAboveAVersionRunNewestFirst(t *testing.T) {
 	t.Parallel()
 	migration := func(version int, last string) Migration {

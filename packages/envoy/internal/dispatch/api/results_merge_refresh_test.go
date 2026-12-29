@@ -2,10 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"testing"
 	"time"
@@ -15,12 +11,7 @@ import (
 
 func mergeRefreshParityPair(t *testing.T) *parityPair {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	appKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	return newParityPair(t, appKey)
+	return newParityPair(t, fixtureAppPEM(t))
 }
 
 func (s parityScript) answersDetail(number int, detail string) {
@@ -34,8 +25,6 @@ func (s parityScript) answersDetail(number int, detail string) {
 	})
 }
 
-// The first head read learns the merge. The later, unreadable detail read must stamp that
-// request's current head, not replay the old physical row over it.
 func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 	t.Parallel()
 	pair := mergeRefreshParityPair(t)
@@ -54,12 +43,12 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 		if sha != headCommit {
 			return `[]`
 		}
-		return fmt.Sprintf(`[{"number":91,"title":%q,"body":"","html_url":"https://github.com/%s/pull/91",
+		repoID, pullID := testPullIDs(parityRepo, 91)
+		return fmt.Sprintf(`[{"id":%d,"number":91,"title":%q,"body":"","html_url":"https://github.com/%s/pull/91",
 			"state":"closed","merged":true,"merged_at":null,"merge_commit_sha":null,
-			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
-			issue+" the work", parityRepo, headCommit, parityRepo)
+			"head":{"ref":"legion/work","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+			pullID, issue+" the work", parityRepo, headCommit, repoID, parityRepo, repoID, parityRepo)
 	})
-	// No detail is scripted, so the real refresh route answers 404 after that successful read-through.
 	read := pair.read(t, issue, "learn the merge, then refresh its unreadable detail")
 	read.calls(t, parityPull, 1)
 	before := checkOf(t, read.writer, "k1")
@@ -68,8 +57,6 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 	}
 }
 
-// A rule refresh can move the newest merge to another issue. The subject snapshot and the CI
-// derivation must both use the remaining attributed head, including in a read-only request.
 func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	t.Parallel()
 	pair := mergeRefreshParityPair(t)
@@ -88,14 +75,15 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 		}
 	})
 	detail := func(number int, sha, titledIssue, merge string, at time.Time) string {
-		return fmt.Sprintf(`{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+		repoID, pullID := testPullIDs(parityRepo, number)
+		return fmt.Sprintf(`{"id":%d,"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
 			"state":"closed","merged":true,"merged_at":%q,"merge_commit_sha":%q,
-			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`,
-			number, titledIssue+" the work", parityRepo, number, at.Format(time.RFC3339), merge, sha, parityRepo)
+			"head":{"ref":"legion/work","sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}`,
+			pullID, number, titledIssue+" the work", parityRepo, number, at.Format(time.RFC3339), merge, sha, repoID, parityRepo, repoID, parityRepo)
 	}
 	pair.github.answersDetail(5, detail(5, headCommit, issue, mergeCommit, learned.Add(time.Minute)))
 	pair.github.answersDetail(6, detail(6, newHeadCommit, other, baseMergeCommit, learned.Add(time.Hour)))
-	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
+	pair.github.deliversRuns(headCommit, completedRun(11, ciCheckRun, "success"))
 	read := pair.read(t, issue, "refresh both legacy merges before choosing a CI subject")
 	read.calls(t, parityPull, 2)
 	check := checkOf(t, read.writer, "c1")

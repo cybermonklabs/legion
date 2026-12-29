@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// The bot's merge-bot check passes on a head only in the moment before the bot merges that head,
-// and no success stands after: the bot journals each success before it posts it, posts failure on
-// each head it posted success on and did not merge, and sweeps at each start.
-
-// holdNewStagings keeps every staging the rig starts after its first one from passing, so that a
-// test can step past a stop without the group's next staging landing it again.
 func holdNewStagings(r *stagingRig) {
 	r.g.mu.Lock()
 	defer r.g.mu.Unlock()
@@ -26,9 +20,6 @@ func holdNewStagings(r *stagingRig) {
 	}
 }
 
-// The bot posts merge-bot success on a head only right before it merges that head, after it read
-// main where the merge before left it, never when the group is built: GitHub accepts a success
-// posted before main moved (merge-queue-spike, arm d).
 func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.step(t)
@@ -42,9 +33,6 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	}
 }
 
-// The bot posts merge-bot only on a head its group tested. Here GitHub shows a new head on #2 after
-// the group passed, which the window's read does not show yet: the bot posts no check on the new
-// head, posts no success on #2's tested head, does not merge #2, and stops the group.
 func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.mu.Lock()
@@ -62,9 +50,6 @@ func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
 	}
 }
 
-// Each success the bot posts is in its journal, for that pull request and head, before GitHub
-// takes the post, for a pull request alone and for each layer of a stack, on a row that names the
-// commit main stands at as the bot posts.
 func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 	r, g := newLandingRig(t, 3, 4)
 	var unjournalled []string
@@ -87,10 +72,6 @@ func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 	}
 }
 
-// A merge GitHub refuses, a check post or merge whose outcome is unknown, and any other stop after
-// a success was posted leave merge-bot failure, never success, on each head the bot posted success
-// on and did not merge. A merge whose outcome is unknown is tried again at the next step, and the
-// group still lands.
 func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -144,26 +125,91 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 			t.Fatalf("after a layer's post of unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
 		}
 	})
-	t.Run("stack merge outcome unknown", func(t *testing.T) {
-		r, g := newLandingRig(t, 2, 3)
-		g.failStack = true
-		r.step(t)
-		for _, head := range []string{"head-2", "head-3"} {
-			if c := g.check(head); c != "failure" {
-				t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v", head, c, g.calls)
-			}
-		}
-		r.step(t)
-		r.step(t)
-		if !landed(t, r) {
-			t.Fatalf("retry after a stack merge of unknown outcome: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
-		}
-	})
 }
 
-// A head that merged keeps its success: the bot posts no failure on it, after a whole landing, after
-// a stop of its group, or after GitHub fails a stack merge whose lower layer another token merged
-// while the call was pending.
+// GitHub may have taken a stack merge whose answer the bot did not get, and may still run it, so
+// the bot posts nothing on the unit's heads: the landing ends in doubt, which frees the staging.
+func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	g.failStack = true
+	holdNewStagings(r)
+	r.step(t)
+	r.step(t)
+	for _, head := range []string{"head-2", "head-3"} {
+		if c := g.check(head); c != "success" {
+			t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q, want its success left while GitHub may run the merge; calls=%v", head, c, g.calls)
+		}
+	}
+	if landed(t, r) || landingFailure(t, r) == "" || !discarded(t, r) ||
+		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+		t.Fatalf("unknown stack outcome: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
+	}
+}
+
+func TestMergeBotJustInTimeCheckEndsALandingInDoubtAfterARestart(t *testing.T) {
+	r, g := lostStackRequest(t)
+	holdNewStagings(r)
+	r.step(t)
+	r.step(t)
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 || landingFailure(t, r) == "" || !discarded(t, r) {
+		t.Fatalf("a landing whose stack merge GitHub may still run: posted %v, failure=%q, staging=%+v", failed, landingFailure(t, r), r.first(t))
+	}
+	if unsettled := unsettledMerges(t, r); unsettled != 1 {
+		t.Fatalf("the stack merge in doubt left %d rows unsettled, want 1", unsettled)
+	}
+	mergebot.RestartForTest(r.b)
+	r.step(t)
+	r.step(t)
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+		t.Fatalf("the next start's sweep posted %v on the heads of a stack merge in doubt", failed)
+	}
+}
+
+// A stack merge in doubt holds its pull requests: GitHub may still run that merge, and the bot
+// cannot read its request. So the bot starts no staging for the repository while a row is in
+// doubt. Without that, a later group holds the same pull requests, posts merge-bot success on
+// their heads and calls merge-async again, which GitHub answers 409 for a pending request, and
+// each try posts failure on heads whose merge may be running.
+func TestMergeBotJustInTimeCheckStartsNoStagingWhileAStackMergeIsInDoubt(t *testing.T) {
+	r, g := lostStackRequest(t)
+	for range 6 {
+		r.step(t)
+	}
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+		t.Errorf("a later group posted %v on heads that a stack merge in doubt holds", failed)
+	}
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+		t.Errorf("a later group called a merge on heads that a stack merge in doubt holds: %v", got)
+	}
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("the bot started %d stagings while a stack merge was in doubt, want 1: %+v", len(all), all)
+	}
+	if requestStatus(g, "request-1") != mergebot.StackMergePending {
+		t.Fatalf("control: GitHub's stack merge is no longer pending: %s", requestStatus(g, "request-1"))
+	}
+}
+
+// The bot holds a repository's new stagings only where it lands there. Where the rules are not cut
+// over, the staging step reads no merge row and settles none, so a row in doubt would hold the
+// repository for as long as the rules stay that way, and nothing in the bot could end it.
+func TestMergeBotJustInTimeCheckStagesWhileInDoubtWhereItCannotLand(t *testing.T) {
+	r, g := lostStackRequest(t)
+	r.step(t)
+	if !discarded(t, r) {
+		t.Fatalf("control: the landing in doubt did not free its staging: %+v", r.first(t))
+	}
+	r.readiness.Snapshot.Rules.MergeQueue = true
+	for range 6 {
+		r.step(t)
+	}
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+		t.Errorf("with the rules not cut over the bot posted %v", failed)
+	}
+	if all := r.all(t); len(all) < 2 {
+		t.Fatalf("the bot started %d stagings where it cannot land, want a later one: a row in doubt holds a repository whose rows it never reads: %+v", len(all), all)
+	}
+}
+
 func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	failedOn := func(g *landingGitHub, heads ...string) []string {
 		var out []string
@@ -234,8 +280,180 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	})
 }
 
-// While a stack's merge-async call reads pending, its layers keep their successes and the bot
-// merges nothing after them; once GitHub fails it, every layer that did not merge gets failure.
+type lostStackAnswer struct {
+	*landingGitHub
+	afterLower func()
+}
+
+func (g lostStackAnswer) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
+	if _, err := g.landingGitHub.MergeStack(ctx, repo, top, head, workflows); err != nil {
+		return "", err
+	}
+	g.mergeOutside(2)
+	if g.afterLower != nil {
+		g.afterLower()
+	}
+	return "", fmt.Errorf("merge-async's 202 answer was lost")
+}
+
+type refusedStackAnswer struct{ *landingGitHub }
+
+func (g refusedStackAnswer) MergeStack(_ context.Context, _ string, top int, head string, _ bool) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("merge-async #%d %s", top, head)
+	return "", &mergebot.MergeRefusal{Reason: "stack is no longer mergeable"}
+}
+
+func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("main moved before the merge %t", moved), func(t *testing.T) {
+			r, g := newLandingRig(t, 2, 3)
+			g.autoMerge[2] = true
+			if moved {
+				g.onPost = func(post githubapp.CheckRunPost) {
+					if post.HeadSHA == "head-2" && post.Conclusion == "success" {
+						g.commitN++
+						sha := fmt.Sprintf("outside-%d", g.commitN)
+						g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
+						g.main = sha
+					}
+				}
+			}
+			r.b.Writes = refusedStackAnswer{g}
+			r.step(t)
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("journal = %+v, err=%v", rows, err)
+			}
+			var lowerDepartures int
+			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, r.first(t).ID).Scan(&lowerDepartures); err != nil {
+				t.Fatal(err)
+			}
+			if moved {
+				if lowerDepartures != 1 || rows[1].RefusedKind == mergebot.RefusedByGitHub || !strings.Contains(landingFailure(t, r), "is not one commit on") {
+					t.Fatalf("a lower layer merged on another parent counted as the bot's: lower departures=%d row=%+v failure=%q", lowerDepartures, rows[1], landingFailure(t, r))
+				}
+				return
+			}
+			if lowerDepartures != 0 || rows[1].RefusedKind != mergebot.RefusedByGitHub ||
+				rows[1].Action != mergebot.MergeFailurePosted || rows[1].Layers[0].Commit != "squash-2-of-2" ||
+				g.check("head-2") != "success" || g.check("head-3") != "failure" || landingFailure(t, r) == "" {
+				t.Fatalf("refused partial stack: lower departures=%d row=%+v lower=%q upper=%q failure=%q",
+					lowerDepartures, rows[1], g.check("head-2"), g.check("head-3"), landingFailure(t, r))
+			}
+		})
+	}
+}
+
+func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = lostStackAnswer{landingGitHub: g}
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 || rows[1].Request != "" || rows[1].Main != "squash-1-of-1" || !rows[1].StackCall ||
+		len(rows[1].Layers) != 2 || !rows[1].ConfirmedAt.IsZero() || rows[1].Action != mergebot.MergeSuccessPosted {
+		t.Fatalf("setup journal = %+v, err=%v", rows, err)
+	}
+	if g.check("head-2") != "success" || g.check("head-3") != "success" {
+		t.Fatalf("after lost 202, with the upper layer's merge in doubt: lower=%q upper=%q calls=%v", g.check("head-2"), g.check("head-3"), g.calls)
+	}
+	holdNewStagings(r)
+	r.step(t)
+	var lowerDepartures int
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, r.first(t).ID).Scan(&lowerDepartures); err != nil {
+		t.Fatal(err)
+	}
+	if lowerDepartures != 0 || landingFailure(t, r) == "" || landed(t, r) || !discarded(t, r) ||
+		g.check("head-2") != "success" || g.check("head-3") != "success" ||
+		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+		t.Fatalf("lost 202: lower departures=%d failure=%q lower=%q upper=%q merges=%v journal=%v",
+			lowerDepartures, landingFailure(t, r), g.check("head-2"), g.check("head-3"), g.merges(), journal(t, r))
+	}
+}
+
+func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
+	for _, change := range []string{"none", "parent", "head"} {
+		t.Run(change, func(t *testing.T) {
+			r, g := newLandingRig(t, 2, 3)
+			holdNewStagings(r)
+			r.b.Writes = lostStackAnswer{landingGitHub: g, afterLower: func() {
+				switch change {
+				case "parent":
+					g.pushMain()
+				case "head":
+					g.mu.Lock()
+					g.pulls[3].head = "new-head-3"
+					g.mu.Unlock()
+				}
+				g.mergeOutside(3)
+			}}
+			r.step(t)
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil || len(rows) < 2 || rows[1].Main != "squash-1-of-1" || rows[1].Request != "" {
+				t.Fatalf("journal = %+v, err=%v", rows, err)
+			}
+			a := rows[1]
+			got := a.Action == mergebot.MergeFoundDone && !a.ConfirmedAt.IsZero()
+			if got != (change == "none") {
+				t.Fatalf("found done = %t, journal row = %+v", got, a)
+			}
+			if change == "none" {
+				if a.Layers[0].Commit != "squash-2-of-2" || a.Layers[1].Commit != "squash-3-of-3" ||
+					g.check("head-2") != "success" || g.check("head-3") != "success" {
+					t.Fatalf("valid merge changed its check or commit: row=%+v lower=%q upper=%q", a, g.check("head-2"), g.check("head-3"))
+				}
+				if !landed(t, r) || !slices.Contains(g.merges(), "merge #4 head-4") {
+					t.Fatalf("landing did not continue after finding the stack merged: calls=%v staging=%+v", g.calls, r.first(t))
+				}
+				return
+			}
+			if change == "head" {
+				if !a.StackCall || a.Action != mergebot.MergeSuccessPosted || !a.ConfirmedAt.IsZero() || a.FailurePlan.Reason != "" {
+					t.Fatalf("a different top head without a recorded push must leave the stack in doubt: %+v", a)
+				}
+				if lower, top := g.check("head-2"), g.check("head-3"); lower != "success" || top != "success" {
+					t.Fatalf("the in-doubt stack must keep its successes: head-2 %q, head-3 %q", lower, top)
+				}
+			}
+			if !discarded(t, r) || slices.Contains(g.merges(), "merge #4 head-4") {
+				t.Fatalf("lost reply did not stop the group: calls=%v staging=%+v", g.calls, r.first(t))
+			}
+		})
+	}
+}
+
+type notSentStackAnswer struct{ *landingGitHub }
+
+func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, head string, _ bool) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("merge-async #%d %s", top, head)
+	return "", &mergebot.MergeNotSent{Reason: "Proxy Authentication Required: the grant this tunnel was opened with has ended"}
+}
+
+func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = notSentStackAnswer{g}
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("journal = %+v, err=%v", rows, err)
+	}
+	pending, err := r.s.UnsettledMerges(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const detail = "the grant this tunnel was opened with has ended"
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(landingFailure(t, r), detail) ||
+		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) ||
+		rows[1].Action != mergebot.MergeFailurePosted ||
+		slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == rows[1].ID }) {
+		t.Fatalf("a stack call never sent: head-2 %q head-3 %q (%q) failure=%q row=%+v unsettled=%v",
+			g.check("head-2"), g.check("head-3"), g.text("head-3"), landingFailure(t, r), rows[1], pending)
+	}
+}
+
 func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 3
@@ -255,8 +473,6 @@ func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
 	}
 }
 
-// In print and stage mode the bot posts no merge-bot check of any conclusion, even where its
-// journal holds a success from an earlier land mode and a head holds a success it does not journal.
 func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage} {
 		t.Run(mode, func(t *testing.T) {
@@ -275,16 +491,6 @@ func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 	}
 }
 
-// At each start, before its first merge, the bot resolves the merge its journal shows in flight,
-// posts failure on each head where its journal holds a success with no merge and no later failure,
-// whatever the state of that pull request now, reads the merge-bot check at the current head of
-// each open pull request, the window's subjects or not, and posts failure on each success there
-// that did not merge. The list of open pull requests carries each head's check runs, so the bot
-// reads a head alone only where the list's page did not hold its check runs whole, and a list it
-// cannot read merges nothing. A head whose journal row records the failure posted is not read
-// again. The sweep keeps what it read across steps: a step that cannot read a head, or whose lease
-// is about to end, stops there, and the next step reads only what is left, so the sweep ends
-// however many open pull requests there are.
 func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	before := func(t *testing.T, g *landingGitHub, post, merge string) {
 		t.Helper()
@@ -293,14 +499,11 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 			t.Fatalf("want %q before %q; calls=\n%s", post, merge, strings.Join(g.calls, "\n"))
 		}
 	}
-	// checkReads is each read of one head's check runs alone (MergeBotCheck) so far.
 	checkReads := func(g *landingGitHub) []string {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		return slices.Clone(g.checkReads)
 	}
-	// unpageAll leaves the list's page of each open pull request with no whole read of its check
-	// runs, so the sweep reads each head alone.
 	unpageAll := func(g *landingGitHub) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -438,7 +641,6 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		g.checks["head-1"], g.checks["head-2"] = "success", "success"
 		g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending}
 		g.checks["head-4"] = "success"
-		// Each step reads the call twice, once in the sweep and once in the landing.
 		g.pending = 4
 		r.step(t)
 		r.step(t)

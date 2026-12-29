@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// `broker versions` is the check an operator runs before an image with another set of migrations
-// rolls out, where the broker's settings reach its database (operate.md, "Running a subcommand"):
-// it reads those settings, signs in as a broker pod does, and
-// says what this image's next boot would do with each recorded migration, writing nothing. The
-// control is a database this image migrated, which reads ok, exit 0; a row recording another file
-// under a version reads REFUSED, exit 1, and stays as it was; an unmigrated database reads as
-// nothing checked, exit 1, and gains no table; and an argument is a usage error, exit 2.
 func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -39,20 +32,21 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 		t.Errorf("the subcommand left %d tables behind, want a database it never migrated", tables)
 	}
 
-	migrated := storetest.DatabaseURL(t)
+	migrated := storetest.URL(t)
 	m, err := store.Open(ctx, migrated)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if err := m.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 0, versionsCommand)
 	if !strings.HasSuffix(strings.TrimSpace(out), "versions: ok") {
-		t.Errorf("control, a database this image migrated, does not read ok:\n%s", out)
+		t.Errorf("control, a database with the expected migrations, does not read ok:\n%s", out)
 	}
 
+	var own string
+	if err := m.Pool.QueryRow(ctx, "select name from broker_schema_migrations where version = 1").Scan(&own); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := m.Pool.Exec(ctx, "update broker_schema_migrations set name = '0001_another_branch.up.sql' where version = 1"); err != nil {
 		t.Fatalf("record another file under version 1: %v", err)
 	}
@@ -66,6 +60,24 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 	}
 	if name != "0001_another_branch.up.sql" {
 		t.Errorf("the check changed the row it refused to %q; it must write nothing", name)
+	}
+
+	if _, err := m.Pool.Exec(ctx, `update broker_schema_migrations set name = $1 where version = 1`, own); err != nil {
+		t.Fatalf("record this build's file under version 1 again: %v", err)
+	}
+	if _, err := m.Pool.Exec(ctx, "update nats_login_schema_migrations set name = '0001_another_branch.up.sql' where version = 1"); err != nil {
+		t.Fatalf("record another file under version 1 of the login's list: %v", err)
+	}
+	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 1, versionsCommand)
+	if !strings.Contains(out, "versions: REFUSED version 1 is recorded as 0001_another_branch.up.sql") || !strings.HasSuffix(strings.TrimSpace(out), "versions: NOT OK") {
+		t.Errorf("a row of the login's list recording another file is not refused:\n%s", out)
+	}
+	if _, err := m.Pool.Exec(ctx, "drop table nats_login_schema_migrations"); err != nil {
+		t.Fatalf("drop the login's list: %v", err)
+	}
+	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 0, versionsCommand)
+	if !strings.Contains(out, "versions: nats_login_schema_migrations records no version") {
+		t.Errorf("a database from before the login's list does not read ok:\n%s", out)
 	}
 
 	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 2, versionsCommand, "extra")

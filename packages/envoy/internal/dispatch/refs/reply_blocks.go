@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -229,15 +230,46 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // It answers for who: a block of an item who may not see is answered as no block, so the reply
 // that names it reads as one that names none, and neither the block's id nor its text nor its
 // post's marks are answered. That test is of the item's own node, as CurrentItemBlock's is.
-func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string) (map[string]*model.ReplyBlock, error) {
-	blocks := make(map[string]*model.ReplyBlock)
+func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {
 	if len(replyIDs) == 0 {
-		return blocks, nil
+		return map[string]*model.ReplyBlock{}, nil
 	}
+	query, err := ReplyBlocksStatement(kind)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(ctx, query, replyIDs, VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+	}
+	defer rows.Close()
+	return scanReplyBlocks(rows, kind, seesStatusProject)
+}
+
+func scanReplyBlocks(rows pgx.Rows, kind ItemKind, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {
+	blocks := make(map[string]*model.ReplyBlock)
+	for rows.Next() {
+		replyID, block, err := ScanReplyBlock(rows, kind, seesStatusProject)
+		if err != nil {
+			return nil, err
+		}
+		blocks[replyID] = block
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+	}
+	return blocks, nil
+}
+
+// ReplyBlocksStatement is ReplyBlocks's statement for blocks of kind: $1 the reply ids (uuid[]),
+// $2 the acting credential (VisibilityArg). The Inbox's one read (package inbox) splices it in over
+// the replies of its page; ScanReplyBlock reads each of its rows.
+func ReplyBlocksStatement(kind ItemKind) (string, error) {
 	tables, err := kind.tables()
 	if err != nil {
-		return nil, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
+		return "", fmt.Errorf("read reply blocks of %s: not an item kind", kind)
 	}
+	kind = tables.kind
 	replies, _ := repliesFrom(kind).tables()
 	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
 			left join lateral (
@@ -247,40 +279,62 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	if repliesFrom(kind) == ItemMessage {
 		owner, joins = `'', ''`, ``
 	}
-	query := `
+	statusBody := "null::text"
+	if kind == ItemComment {
+		statusBody = `case when post.author->>'kind' = 'system' and post.author->>'id' = ` +
+			store.QuoteLiteral(contracts.DispatchStatusCommentActor) + ` then post.body end`
+	}
+	return `
 		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
-		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
+		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + statusBody + `, ` + kind.postMarkColumns("post") + `
 		from ` + replies.items + ` r
 		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
 		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
 		where r.id = any($1::uuid[]) and r.replies_to_block is not null
-		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2")
-	rows, err := q.Query(ctx, query, replyIDs, VisibilityArg(who))
+		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), nil
+}
+
+// ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
+func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool) (string, *model.ReplyBlock, error) {
+	var replyID, itemID, project, slug string
+	var issueKey, quote, generatedBody *string
+	var occurrence *int
+	var marks postMarks
+	block := model.ReplyBlock{}
+	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
+		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
+	}
+	var err error
+	if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
+		return "", nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
+	}
+	if generatedBody != nil && seesStatusProject != nil {
+		if _, changed := contracts.RedactDispatchStatusComment(*generatedBody, seesStatusProject); changed {
+			block.Text, quote, occurrence = "", nil, nil
+		}
+	}
+	if block.DeletedAt == nil {
+		block.Quote, block.Occurrence = quote, occurrence
+	}
+	block.EditedAt = marks.editedAt
+	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
+	return replyID, &block, nil
+}
+
+// QueueReplyBlocks queues ReplyBlocksStatement(kind) in b, beside the other reply side tables, and
+// reads its rows into blocks once b is sent, keyed by reply id as ReplyBlocks answers them.
+func QueueReplyBlocks(b *pgx.Batch, who model.Actor, kind ItemKind, replyIDs []string, seesStatusProject func(string) bool, blocks *map[string]*model.ReplyBlock) error {
+	query, err := ReplyBlocksStatement(kind)
 	if err != nil {
-		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
+		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var replyID, itemID, project, slug string
-		var issueKey, quote *string
-		var occurrence *int
-		var marks postMarks
-		block := model.ReplyBlock{}
-		if err := rows.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence}, marks.targets()...)...); err != nil {
-			return nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
-		}
-		if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
-			return nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
-		}
-		if block.DeletedAt == nil {
-			block.Quote, block.Occurrence = quote, occurrence
-		}
-		block.EditedAt = marks.editedAt
-		block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
-		blocks[replyID] = &block
+	if replyIDs == nil {
+		replyIDs = []string{}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
-	}
-	return blocks, nil
+	b.Queue(query, replyIDs, VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+		var err error
+		*blocks, err = scanReplyBlocks(rows, kind, seesStatusProject)
+		return err
+	})
+	return nil
 }

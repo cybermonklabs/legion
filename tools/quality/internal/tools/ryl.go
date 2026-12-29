@@ -15,13 +15,10 @@ import (
 
 type rylTool struct{}
 
-// rylVersion is the ryl of tools/quality/npm/package.json.
 const rylVersion = "0.30.0"
 
-// rylConfig is ryl's configuration, which the report reads from the base.
 const rylConfig = ".ryl.toml"
 
-// NewRyl reports the changed YAML files with the base's ryl configuration.
 func NewRyl() run.Tool { return rylTool{} }
 
 func (rylTool) Name() string       { return census.Ryl }
@@ -37,7 +34,7 @@ func (rylTool) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) 
 		return run.Result{}, err
 	}
 	bin := filepath.Join(npm, "node_modules", ".bin", "ryl")
-	version, err := command(ctx, side.Root, nil, bin, "--version")
+	version, err := command(ctx, run.Work{Step: "version"}, side.Root, nil, bin, "--version")
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -51,7 +48,7 @@ func (rylTool) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) 
 	}
 	args := []string{"check", "--no-cache", "-c", config, "-f", "parsable", "-o", "-", "--"}
 	args = append(args, side.Files...)
-	out, err := command(ctx, side.Root, nil, bin, args...)
+	out, err := command(ctx, run.Work{Step: "lint"}, side.Root, nil, bin, args...)
 	if err != nil {
 		return run.Result{}, err
 	}

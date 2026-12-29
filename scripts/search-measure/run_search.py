@@ -101,8 +101,8 @@ def main():
         print("warming up", file=sys.stderr)
         for case in runnable:
             search(case)
-    # Each row is written as its search answers, so a run that is stopped keeps what it measured
-    # and a long run can be read while it is still going.
+
+
     handle = open(arguments.out, "w")
     lock = threading.Lock()
     written = [0]
@@ -111,8 +111,8 @@ def main():
         try:
             row = search(case)
         except Exception as error:  # noqa: BLE001 - one unanswered search is one row, not the run
-            # The class and the HTTP status alone: the error's message quotes the request, and a
-            # row of the output carries no Dispatch text.
+
+
             status = getattr(error, "status", None)
             label = type(error).__name__ + ("" if status is None else f" {status}")
             row = {"case_id": case["case_id"], "kind": case["kind"], "error": label}
@@ -134,13 +134,16 @@ def resolve(cases, dsn):
     """Every case's query, read from the fixture and checked against its hash."""
     documents = {}
     wanted_documents = sorted({
-        case["source"]["artifact_id"] for case in cases if case["source"]["kind"] == "document"
+        (case["source"]["artifact_id"], int(case["source"]["version"]))
+        for case in cases if case["source"]["kind"] == "document"
     })
     if wanted_documents:
+        ids, numbers = zip(*wanted_documents)
         for row in pg.rows(dsn, """
-            select v.artifact_id::text as artifact_id, v.number, v.markdown
-              from artifact_versions v
-             where v.artifact_id = any(%s::uuid[])""" % literal(wanted_documents)):
+            select v.artifact_id::text as artifact_id, v.number, %s as markdown
+              from unnest(%s::uuid[], '{%s}'::integer[]) as wanted (artifact_id, number)
+              join artifact_versions v using (artifact_id, number)""" % (
+                version_text(dsn), literal(ids), ",".join(map(str, numbers)))):
             documents[(row["artifact_id"], row["number"])] = row["markdown"]
     asks = {}
     wanted_asks = sorted({case["source"]["ask_id"] for case in cases if case["source"]["kind"] == "ask"})
@@ -157,6 +160,18 @@ def resolve(cases, dsn):
         lambda ask_id: (asks.get(ask_id), None),
         "fixture",
     )
+
+
+def version_text(dsn):
+    """The text of the version row v: its markdown where it holds one, else what
+    artifact_version_text rebuilds of a delta row. A fixture of a schema before that function
+    holds every version whole, and a statement that names a function its schema lacks fails."""
+    (row,) = pg.rows(dsn, """
+        select to_regprocedure('public.artifact_version_text(uuid, integer)') is not null as deltas""")
+    if row["deltas"]:
+        return ("case when v.markdown is not null then v.markdown"
+                " else public.artifact_version_text(v.artifact_id, v.number) end")
+    return "v.markdown"
 
 
 def resolve_deployment(cases, dispatch):
@@ -257,9 +272,10 @@ def measure(dispatch, case, query, limit, mode, start_search):
         "took_ms": answer.get("took_ms"),
         "wall_ms": round(wall, 1),
         "degraded": answer.get("degraded"),
-        # Whether the any-word leg ran: the server's own reading of the words it was sent.
+        "rerank_fallback": answer.get("rerank_fallback"),
+
         "broadened": (answer.get("query") or {}).get("broadened"),
-        # kind and id alone: a row of this file carries no Dispatch text.
+
         "top": [{"kind": result.get("kind"), "id": str(result.get("id"))} for result in results[:5]],
     }
     if case.get("doc_artifact_id"):

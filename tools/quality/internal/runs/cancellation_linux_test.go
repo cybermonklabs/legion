@@ -12,16 +12,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/quality/internal/process"
 	"github.com/sjawhar/legion/tools/quality/internal/processtest"
 )
+
+func TestMain(m *testing.M) {
+	os.Exit(testwait.Run(m))
+}
 
 func TestRunsCancellationHelper(t *testing.T) {
 	processtest.Helper(t)
 }
 
 func TestCallCancellationPreservesItsCauseAndStopsItsSession(t *testing.T) {
-	t.Setenv("QUALITY_FAKE_GH", "")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -40,8 +44,6 @@ func TestCallCancellationPreservesItsCauseAndStopsItsSession(t *testing.T) {
 			for i := range args {
 				args[i] = quote(args[i])
 			}
-			// The response prefix is written before either helper announces readiness.
-			// exec retains the command's session while the helper creates another group.
 			gh := filepath.Join(t.TempDir(), "gh")
 			script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' %s\nexec %s\n", quote(row.prefix), strings.Join(args, " "))
 			if err := os.WriteFile(gh, []byte(script), 0o700); err != nil {

@@ -16,28 +16,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// oldSubcase is one OLD turn that the swap from OLD to the selected server keeps. OLD holds one
-// claim's phase task while another claim of the issue is in a turn in the working copy they share
-// (supervise's adoptionHeldByTurn), so the early retro and the merger are never mid-turn together:
-// each runs on an issue and store of its own.
 type oldSubcase string
 
 const (
-	// oldEarlyRetro holds the implementer's early retro across the swap. OLD keeps the merger's
-	// merging task back behind that turn, so the merger takes it after the selected server's
-	// supervision has relaunched it.
 	oldEarlyRetro       oldSubcase = "old-early-retro"
 	oldRetroBeforeMerge oldSubcase = "old-retro-before-merge"
-	// oldHeldMerger lets OLD take the early retro's report, then holds the merger's merging turn
-	// across the swap and drives its first owed completion in verifying.
-	oldHeldMerger oldSubcase = "old-held-merger"
+	oldHeldMerger       oldSubcase = "old-held-merger"
 )
 
-// adoptionTurnHoldLog is the line a daemon logs when it holds a claim's phase task while another
-// claim of the issue is in a turn.
-const adoptionTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
+const oldTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
 
 type twoTreeOldTurn struct {
 	merger, retro twoTreePane
@@ -59,9 +49,6 @@ func (r *lateCompletionLive) armOldRetro() *paneCall {
 		r.oldSubcase == oldEarlyRetro || r.oldSubcase == oldRetroBeforeMerge || r.twoTreeInputs.ViaSupport)
 }
 
-// swapOverOldRetro holds the early retro under OLD, sees OLD hold the merger's merging task behind
-// that turn, swaps to the selected server, and has the retained OLD retro report under its
-// mid-turn exemption.
 func (r *lateCompletionLive) swapOverOldRetro(retro *paneCall) *twoTreeOldTurn {
 	r.heldTurn(claim.RoleImplementer, phase.Retro, retro)
 	merger, implementer := r.token(claim.RoleMerger), r.token(claim.RoleImplementer)
@@ -69,7 +56,7 @@ func (r *lateCompletionLive) swapOverOldRetro(retro *paneCall) *twoTreeOldTurn {
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == merger && c.Session != "" })
 	})
 	r.await("OLD to hold the merger's merging task behind the early retro's turn", 2*time.Minute, func() bool {
-		return slices.ContainsFunc(daemonMessages(r.t, r.twoTree.logs.String(), adoptionTurnHoldLog), func(line map[string]any) bool {
+		return slices.ContainsFunc(daemonMessages(r.t, r.twoTree.logs.String(), oldTurnHoldLog), func(line map[string]any) bool {
 			return line["claim"] == string(merger) && line["inTurn"] == string(implementer)
 		})
 	})
@@ -90,10 +77,6 @@ func (r *lateCompletionLive) swapOverOldRetro(retro *paneCall) *twoTreeOldTurn {
 	return before
 }
 
-// oldRetroReported has OLD take the early retro's report before the merger's merging task reaches
-// the merger's pane; mark is the moment before the retro's task could start. The implementer's
-// pane is already running when the issue enters merging and the merger's is launched then, so OLD
-// delivers the retro's task first and holds the merger's behind that short turn.
 func (r *lateCompletionLive) oldRetroReported(retro *paneCall, mark time.Time) {
 	var pane twoTreePane
 	var turn map[string]any
@@ -137,10 +120,6 @@ func (r *lateCompletionLive) reportedRetro() *record.RunRetro {
 	return recorded
 }
 
-// upgradeOldPanes swaps OLD's daemon for the selected server and helpers with both OLD panes still
-// running. midTurn's pane is in its held turn: it must keep its session, processes and plugin files
-// and its working OLD claim under the server's mid-turn exemption. The other pane is idle, so the
-// server's own supervision may relaunch it at once; finishOldPaneUpgrade reads that relaunch.
 func (r *lateCompletionLive) upgradeOldPanes(midTurn claim.Role, call *paneCall) *twoTreeOldTurn {
 	h := r.twoTree
 	if r.twoTreeInputs.ViaSupport {
@@ -163,7 +142,7 @@ func (r *lateCompletionLive) upgradeOldPanes(midTurn claim.Role, call *paneCall)
 		got.ShimDigest != want.ShimDigest || got.BridgeDigest != want.BridgeDigest || !reflect.DeepEqual(got.PluginDigests, want.PluginDigests) {
 		r.t.Fatalf("old-plugins-retained-mid-turn: %s before %+v after %+v", token, want, got)
 	}
-	if got.Claim.PluginContract != old.Contract || got.Claim.State != "working" {
+	if got.Claim.PluginContract != old.Contract || !twoTreeClaimHeldIn(got.Claim, supervise.StateWorking) {
 		r.t.Fatalf("old-plugins-mid-turn-exemption: %s no longer holds its real OLD working claim: %+v", token, got.Claim)
 	}
 	return before
@@ -290,8 +269,8 @@ func (r *lateCompletionLive) upgradeOldViaSupport(role claim.Role, call *paneCal
 	h, input := r.twoTree, r.twoTreeInputs
 	token, idleToken := r.token(role), r.token(claim.RoleTester)
 	r.await("the OLD tester's completed turn to be idle", time.Minute, func() bool {
-		state := r.claim(idleToken).State
-		return state == "idle" || state == "ready"
+		held := r.claim(idleToken)
+		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
 	})
 	before := &twoTreeOldTurn{held: h.pane(token), idle: h.pane(idleToken)}
 	turn := r.oldTurnEvidence(token)
@@ -312,7 +291,7 @@ func (r *lateCompletionLive) upgradeOldViaSupport(role claim.Role, call *paneCal
 		r.d = h.boot(build, build, nil)
 		got := h.pane(token)
 		actualTurn := r.oldTurnEvidence(token)
-		if !sameOldPane(before.held, got) || got.Claim.State != "working" ||
+		if !sameOldPane(before.held, got) || !twoTreeClaimHeldIn(got.Claim, supervise.StateWorking) ||
 			got.Claim.PluginContract != input.Old.Contract || !reflect.DeepEqual(turn, actualTurn) {
 			r.t.Fatalf("old-held-turn: original OLD process/session/run changed across %s: before %+v turn %v; after %+v turn %v",
 				build.Commit, before.held, turn, got, actualTurn)
@@ -340,13 +319,17 @@ func sameOldPane(before, after twoTreePane) bool {
 		reflect.DeepEqual(before.PluginPaths, after.PluginPaths) && reflect.DeepEqual(before.PluginDigests, after.PluginDigests)
 }
 
+func twoTreeClaimHeldIn(c api.OperatorClaim, want supervise.ClaimState) bool {
+	return claimHeldIn(c, want, nil) || c.State == string(want)
+}
+
 func (r *lateCompletionLive) oldReplacement(previous twoTreePane, build twoTreeBuild) twoTreePane {
 	h, token := r.twoTree, previous.Claim.Token
 	h.await("the native idle replacement of "+string(token), func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token && c.Session != "" && c.PluginContract == build.Contract && c.Locator != nil &&
 				c.Generation > previous.Claim.Generation && c.Locator.Incarnation != previous.Claim.Locator.Incarnation &&
-				(c.State == "idle" || c.State == "ready") {
+				(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady)) {
 				return true
 			}
 		}
@@ -393,8 +376,8 @@ func (r *lateCompletionLive) oldRuntimeBuild(role claim.Role, build twoTreeBuild
 	h.observe("old-runtime-build", map[string]any{"pane": twoTreePaneEvidence(after), "input": map[string]any{"op": "read_build"},
 		"toolError": answer.isError, "raw": answer.text, "pluginContract": read.PluginContract, "daemonContract": read.DaemonContract})
 	r.await("the replacement's read_build turn to finish", time.Minute, func() bool {
-		state := r.claim(token).State
-		return state == "idle" || state == "ready"
+		held := r.claim(token)
+		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
 	})
 }
 
@@ -426,7 +409,7 @@ func (r *lateCompletionLive) releaseOldTurn(before *twoTreeOldTurn) {
 	h := r.twoTree
 	pane := h.pane(before.held.Claim.Token)
 	turn := r.oldTurnEvidence(before.held.Claim.Token)
-	if !sameOldPane(before.held, pane) || pane.Claim.State != "working" || !reflect.DeepEqual(before.turn, turn) {
+	if !sameOldPane(before.held, pane) || !twoTreeClaimHeldIn(pane.Claim, supervise.StateWorking) || !reflect.DeepEqual(before.turn, turn) {
 		r.t.Fatalf("old-held-release: original OLD process or turn changed before its native call: before %+v turn %v; after %+v turn %v",
 			before.held, before.turn, pane, turn)
 	}

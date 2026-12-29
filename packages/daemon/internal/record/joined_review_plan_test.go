@@ -16,21 +16,12 @@ import (
 )
 
 const (
-	// joinedReviewIssue runs `implementer tester+reviewer acceptance:owner` (joinedPlan), and
-	// joinedCheckIssue `implementer tester+checker acceptance:owner`: each stores a join and stands
-	// at its first step, and only the first joins the reviewer's step.
 	joinedReviewIssue = "LEGION-6000"
 	joinedCheckIssue  = "LEGION-6001"
 )
 
-// serialRunKey is the key of the n-th issue of seedJoinedReviewRuns whose plan joins nothing, from
-// number 10000 up, clear of joinedReviewIssue and joinedCheckIssue whatever the count.
 func serialRunKey(n int) string { return fmt.Sprintf("LEGION-%d", 10000+n) }
 
-// seedJoinedReviewRuns stores serial issues in testing whose plans join nothing, each
-// `implementer tester reviewer acceptance:owner` running at its tester's step 2, and
-// joinedReviewIssue and joinedCheckIssue, each at generation 1, then analyzes the tables the
-// issue list reads, so the planner plans over the rows as they stand.
 func seedJoinedReviewRuns(t *testing.T, st *store.Store, serial int) {
 	t.Helper()
 	ctx := context.Background()
@@ -52,25 +43,13 @@ func seedJoinedReviewRuns(t *testing.T, st *store.Store, serial int) {
 			steps[2].Role, steps[2].Type, steps[2].Agent = "checker", plan.TypeTesting, "checker"
 		})
 	})
-	if _, err := st.Pool().Exec(ctx, "analyze issues, issue_plans, plan_tasks, plan_steps"); err != nil {
+	if _, err := st.Pool().Exec(ctx, "analyze issues, issue_plans, plan_tasks, retained_task_roles"); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 }
 
-// The read of the tasks that stand at a join holding the reviewer's step
-// (pods.JoinedReviewColumn) runs only for the runs that store a join. Over 200 issues whose
-// plans join nothing, each running at its tester's step, and two that join, joinedReviewIssue and
-// joinedCheckIssue, the column's plan over every issue scans plan_tasks once for each of the two,
-// and no scan of plan_tasks or plan_steps runs more often than that, whatever the number of
-// issues: the guard on a stored join is one scan of plan_steps, and the read of the tasks runs
-// behind it. The answer is the read's own: Issues reads joinedReviewIssue with its task default,
-// joinedCheckIssue with none, since its join holds no reviewer's step, and each serial issue with
-// none, and Issue reads joinedReviewIssue with its task default too.
-//
-// The fault it catches is a read of the tasks, and its probe of plan_steps, for every issue of the
-// list. Its control is JoinedReviewColumn without its guard, the column before this test, under
-// which plan_tasks and plan_steps are each scanned once for each of the 202 issues.
 func TestTheJoinedReviewReadRunsOnlyForTheRunsThatJoin(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	const serial, joined = 200, 2
@@ -83,7 +62,7 @@ func TestTheJoinedReviewReadRunsOnlyForTheRunsThatJoin(t *testing.T) {
 	}
 	analyzed := pgplan.OnePlan(t, raw)
 	var taskLoops float64
-	for _, relation := range []string{"plan_tasks", "plan_steps"} {
+	for _, relation := range []string{"plan_tasks", "retained_task_roles"} {
 		scans := pgplan.Scans(t, analyzed, relation)
 		if len(scans) == 0 {
 			t.Fatalf("the column's plan holds no scan of %s, so it says nothing of how often the read runs:\n%s",

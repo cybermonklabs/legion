@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// paneLeftMark is in the name of every entry these rows leave as a pane would, so a row picks out
-// the boot's lines that name one.
 const paneLeftMark = "pane-left-entry-"
 
-// jsonRecords is every record of logs, a JSON handler's output, that holds text, decoded.
 func jsonRecords(t *testing.T, logs, text string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -36,8 +33,6 @@ func jsonRecords(t *testing.T, logs, text string) []map[string]any {
 	return records
 }
 
-// oneCount fails t unless logs holds exactly one record that counts entries it named no line
-// for, and that count is want.
 func oneCount(t *testing.T, logs string, want int) {
 	t.Helper()
 	counted := jsonRecords(t, logs, `"`+UnnamedEntriesKey+`"`)
@@ -46,10 +41,6 @@ func oneCount(t *testing.T, logs string, want int) {
 	}
 }
 
-// A pane that fills a row the earlier-clone read walks with entries of its own adds a bounded
-// number of lines to every boot's log: the read names the first EntriesLogged with a line each and
-// counts the rest in one line, and it still passes every one of them, so the count and the lines
-// together are every entry the pane left.
 func TestTheEarlierCloneReadNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	const over = 3
@@ -73,14 +64,8 @@ func TestTheEarlierCloneReadNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *tes
 	oneCount(t, logs.String(), over)
 }
 
-// A pane whose loop puts an entry back at both of the names the boot makes a directory of its own
-// at, at every one of the boot's attempts, has the boot rename aside more entries than it names:
-// the boot names the first EntriesLogged with a line each and counts the rest in one line, and it
-// still renames aside every one of them.
-//
-// Not parallel: it moves the hook the boot calls (beforeMake).
+//nolint:paralleltest // it sets beforeMake, a hook of the whole test binary.
 func TestABootNamesTheFirstEntriesItRenamesAsideAndCountsTheRest(t *testing.T) {
-	// Not parallel: it sets beforeMake, a hook of the whole test binary.
 	modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 	stateDir := filepath.Join(t.TempDir(), "state")
 	if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
@@ -122,9 +107,6 @@ func TestABootNamesTheFirstEntriesItRenamesAsideAndCountsTheRest(t *testing.T) {
 	oneCount(t, logs.String(), renamed-EntriesLogged)
 }
 
-// A value a pane wrote is logged cut to LineKept bytes at the start of a character, so what is
-// kept is still valid UTF-8, and the record's CutBytesKey says how many bytes the cut took off; a
-// value within the bound is logged whole, with no such key.
 func TestAValueAPaneWroteIsCutAtACharacterWithinTheBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -153,10 +135,6 @@ func TestAValueAPaneWroteIsCutAtACharacterWithinTheBound(t *testing.T) {
 	}
 }
 
-// A value the URL rule makes longer, a URL's userinfo written as redact.URLWithCredentials, is
-// cut and counted against what the rule left of it: a value of 4,091 bytes that ends in such a URL
-// is past the bound once the rule has read it, so its record carries the first LineKept bytes of
-// the rule's text and names the rest of that text as cut, a count above zero.
 func TestAValueTheURLRuleMakesLongerIsCountedAgainstWhatTheRuleLeft(t *testing.T) {
 	t.Parallel()
 	const url = " https://a@b"
@@ -179,8 +157,6 @@ func TestAValueTheURLRuleMakesLongerIsCountedAgainstWhatTheRuleLeft(t *testing.T
 	}
 }
 
-// A list a pane chose that a record carries — what a launch's session search skipped — names its
-// first EntriesLogged entries, each cut as a value is, counts the rest, and names the bytes cut.
 func TestAListAPaneChoseIsNamedWithinTheBound(t *testing.T) {
 	t.Parallel()
 	const over = 3
@@ -208,29 +184,17 @@ func TestAListAPaneChoseIsNamedWithinTheBound(t *testing.T) {
 	}
 }
 
-// The text the daemon reads into an error of what a pane-user process wrote (CutText), and the
-// error it builds of it (CutError), is that text whole where it is within the bound, with no word
-// of a cut, and otherwise both its ends with ` [<n> bytes cut] ` between them, at most LineKept
-// bytes in all, the mark included: the start the first half of what the mark leaves of the bound
-// and the end the rest, each cut where a character starts, so it is still valid UTF-8, the mark
-// counting every byte left out.
 func TestAnErrorAPaneWroteKeepsBothEndsAndNamesTheBytesCut(t *testing.T) {
 	t.Parallel()
-	// Every text past the bound below is 4,097 to 9,999 bytes long, so the mark the cut keeps
-	// room for is as long for each, and so is the half of what is left that the start gets.
 	half := (LineKept - len(redact.EndsMark(LineKept+1))) / 2
 	for _, tc := range []struct {
 		name, text string
-		// head and tail are the two ends the cut keeps, and cut the bytes it leaves out between
-		// them: none for a text within the bound, which is kept whole.
 		head, tail string
 		cut        int
 	}{
 		{name: "within the bound", text: strings.Repeat("x", LineKept), head: strings.Repeat("x", LineKept)},
 		{name: "past the bound", text: strings.Repeat("a", LineKept) + strings.Repeat("z", LineKept),
 			head: strings.Repeat("a", half), tail: strings.Repeat("z", half), cut: 2*LineKept - 2*half},
-		// é is two bytes and € three, and a cut falls inside each: the start ends before é and
-		// the end begins after €, and both are counted with the bytes cut.
 		{name: "past the bound with a character across each cut", text: strings.Repeat("a", half-1) + "é" + strings.Repeat("m", 100) + "€" + strings.Repeat("z", half-1),
 			head: strings.Repeat("a", half-1), tail: strings.Repeat("z", half-1), cut: 2 + 100 + 3},
 	} {
@@ -255,10 +219,6 @@ func TestAnErrorAPaneWroteKeepsBothEndsAndNamesTheBytesCut(t *testing.T) {
 	}
 }
 
-// What the daemon reads of a text a pane-user process wrote holds at most LineKept bytes, the
-// words that name the bytes cut among them, so a text cut once and read again is read as it was:
-// a cut of a cut text is that text, and keeps the first cut's count of the bytes cut. Each cut
-// starts and ends where a character does, so text of valid UTF-8 stays valid at both of them.
 func TestACutOfACutTextIsThatText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, text string }{

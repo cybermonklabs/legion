@@ -1,10 +1,5 @@
 package intake
 
-// ApplyFact measured through a proxy that holds or cuts its commit's reply on the way to a real
-// PostgreSQL (testdb.CommitFaults): a fact whose commit landed is reported applied and runs its
-// commit hooks, whatever became of the reply; a fact whose commit never landed runs none, and its
-// retry applies; and a fact whose outcome the store cannot say yet runs its hooks once it can.
-
 import (
 	"context"
 	"errors"
@@ -20,15 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// factCommitMatch is the SQL every fact's transaction sends (SerializeFacts), which each fault is
-// armed on.
-const factCommitMatch = "legion.apply_fact"
+const factCommitMatch = "legion_take_exclusive"
 
-// factFaultRig is one cloned database reached two ways: direct, which observes what committed,
-// and faulted, through a proxy whose armed fault holds or cuts one transaction's commit. Both pools
-// close before the proxy and the clone at the test's end.
 type factFaultRig struct {
 	direct  *pgxpool.Pool
 	faulted *pgxpool.Pool
@@ -41,7 +32,7 @@ func newFactFaultRig(t *testing.T) *factFaultRig {
 	dsn := testpg.Clone(t, "legion_intake_test")
 	proxied, fault := testdb.CommitFaults(t, dsn)
 	rig := &factFaultRig{direct: openFactPool(t, dsn), faulted: openFactPool(t, proxied), fault: fault}
-	rig.counted = store.NewPool(rig.faulted)
+	rig.counted = testpg.ForProject(rig.faulted).(*store.Pool)
 	createWrites(t, rig.direct)
 	return rig
 }
@@ -56,7 +47,6 @@ func openFactPool(t *testing.T, dsn string) *pgxpool.Pool {
 	return pool
 }
 
-// hooked is a fact's one handler: one write, and a hook that counts in ran.
 func hooked(ran *atomic.Int32) Handler {
 	return handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 		if _, err := writeHandler("first", nil).Apply(ctx, tx, fact); err != nil {
@@ -67,14 +57,11 @@ func hooked(ran *atomic.Int32) Handler {
 	})
 }
 
-// applied is what an ApplyFact run on its own goroutine returned.
 type applied struct {
 	result Result
 	err    error
 }
 
-// apply applies one hooked fact with eventID on the faulted pool, on a goroutine of its own, so the
-// test can meet its fault meanwhile.
 func (r *factFaultRig) apply(ctx context.Context, eventID string, ran *atomic.Int32) <-chan applied {
 	done := make(chan applied, 1)
 	go func() {
@@ -84,7 +71,6 @@ func (r *factFaultRig) apply(ctx context.Context, eventID string, ran *atomic.In
 	return done
 }
 
-// waitApplied waits for the run apply started, failing the test rather than hanging it.
 func waitApplied(t *testing.T, done <-chan applied) applied {
 	t.Helper()
 	select {
@@ -96,9 +82,6 @@ func waitApplied(t *testing.T, done <-chan applied) applied {
 	}
 }
 
-// cancelWhileCommitting cancels a fact still waiting for its commit's reply, and returns what
-// ApplyFact returned. A fact that returned before the cancel fails the test: its reply came first,
-// so the cancel tested nothing.
 func cancelWhileCommitting(t *testing.T, done <-chan applied, cancel context.CancelFunc) applied {
 	t.Helper()
 	select {
@@ -110,9 +93,6 @@ func cancelWhileCommitting(t *testing.T, done <-chan applied, cancel context.Can
 	return waitApplied(t, done)
 }
 
-// lostReplyAfterTheCancel applies a fact whose commit's reply the proxy holds for hold, cancels its
-// context once its write is visible, and checks that the fact is reported applied with its hook
-// run, and that its retry is a duplicate that runs no hook.
 func lostReplyAfterTheCancel(t *testing.T, eventID string, hold time.Duration) {
 	rig := newFactFaultRig(t)
 	var ran atomic.Int32
@@ -146,8 +126,8 @@ func lostReplyAfterTheCancel(t *testing.T, eventID string, hold time.Duration) {
 	}
 }
 
+//nolint:paralleltest // its cancel has to land inside the commit reply's 300 ms hold, a margin the load of tests beside it can eat.
 func TestAFactWhoseCommitReplyComesAfterTheCancelIsAppliedAndRunsItsHooks(t *testing.T) {
-	// Not parallel: its cancel has to land inside the commit reply's 300 ms hold, a margin the load of tests beside it can eat.
 	lostReplyAfterTheCancel(t, "event-reply-after-the-cancel", 300*time.Millisecond)
 }
 
@@ -190,6 +170,99 @@ func TestAFactCutBeforeItsCommitRunsNoHookAndItsRetryApplies(t *testing.T) {
 	}
 }
 
+type pendingProcessStart struct {
+	settle func(context.Context) error
+}
+
+func (*pendingProcessStart) Error() string { return "process start is pending" }
+
+func (p *pendingProcessStart) SettleProcessStart(ctx context.Context) error {
+	return p.settle(ctx)
+}
+
+func TestApplyFactSettlesAnOwnedProcessStartAndCommitsOnce(t *testing.T) {
+	t.Parallel()
+	raw := migratedPool(t)
+	createWrites(t, raw)
+	pool := testpg.ForProject(raw)
+	const source, eventID = "dispatch", "pending-process-start"
+	fact := DispatchIssue{Key: "LEGION-208"}
+	var commits atomic.Int32
+	var attempts, settlements int
+	pending := &pendingProcessStart{settle: func(ctx context.Context) error {
+		settlements++
+		if pg.CommitScoped(ctx) {
+			t.Error("the process settled inside a write transaction")
+		}
+		if writes := writeCount(t, raw); writes != 0 {
+			t.Errorf("before settling the process, %d committed writes, want 0", writes)
+		}
+		return nil
+	}}
+	handle := handlerFunc(func(ctx context.Context, tx pgx.Tx, got Fact) (Result, error) {
+		attempts++
+		if issue, ok := got.(DispatchIssue); !ok || issue.Key != fact.Key {
+			t.Errorf("attempt %d received %+v, want the original fact for %s", attempts, got, fact.Key)
+		}
+		if _, err := hooked(&commits).Apply(ctx, tx, got); err != nil {
+			return Result{}, err
+		}
+		if settlements == 0 {
+			return Result{}, pending
+		}
+		return Result{}, nil
+	})
+	got, err := ApplyFact(t.Context(), pool, source, eventID, fact, handle)
+	if err != nil || got.Duplicate {
+		t.Fatalf("ApplyFact = %+v, %v, want the original event applied", got, err)
+	}
+	again, err := ApplyFact(t.Context(), pool, source, eventID, fact, handle)
+	if err != nil || !again.Duplicate {
+		t.Fatalf("replaying the same event = %+v, %v, want a duplicate", again, err)
+	}
+	if writes := writeCount(t, raw); attempts != 2 || settlements != 1 || writes != 1 || commits.Load() != 1 {
+		t.Errorf("attempts=%d settlements=%d writes=%d commit hooks=%d, want 2, 1, 1, 1", attempts, settlements, writes, commits.Load())
+	}
+}
+
+func TestApplyFactReturnsThePendingProcessToTheTransactionOwner(t *testing.T) {
+	t.Parallel()
+	pool := testpg.ForProject(migratedPool(t))
+	pending := &pendingProcessStart{settle: func(context.Context) error {
+		t.Error("ApplyFact tried to settle a process from a joined transaction")
+		return errors.New("cannot settle inside the transaction")
+	}}
+	handle := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+		return Result{}, pending
+	})
+	err := store.TransactScoped(t.Context(), pool, "own the pending intake fact", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
+		_, err := ApplyFact(ctx, pool, "dispatch", "joined-start", DispatchIssue{Key: "LEGION-208"}, handle)
+		if !errors.Is(err, pending) {
+			t.Errorf("inside the outer transaction ApplyFact returned %v, want the same pending error", err)
+		}
+		return err
+	})
+	if !errors.Is(err, pending) {
+		t.Errorf("the transaction returned %v, want the pending error", err)
+	}
+}
+
+func TestApplyFactPreservesAnOwnedProcessSettlementError(t *testing.T) {
+	t.Parallel()
+	pool := testpg.ForProject(migratedPool(t))
+	refused := errors.New("the process could not settle")
+	pending := &pendingProcessStart{settle: func(context.Context) error { return refused }}
+	var attempts int
+	handle := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+		attempts++
+		return Result{}, pending
+	})
+	_, err := ApplyFact(t.Context(), pool, "dispatch", "refused-settlement", DispatchIssue{Key: "LEGION-208"}, handle)
+	if err != refused || attempts != 1 {
+		t.Errorf("ApplyFact tried %d times and returned %v, want one attempt and the settlement error", attempts, err)
+	}
+}
+
 func TestAFactWhoseOutcomeTheStoreCannotSayRunsItsHooksOnceItCan(t *testing.T) {
 	t.Parallel()
 	rig := newFactFaultRig(t)
@@ -226,11 +299,6 @@ func TestAFactWhoseOutcomeTheStoreCannotSayRunsItsHooksOnceItCan(t *testing.T) {
 	}
 }
 
-// A fact whose commit's outcome the store cannot say runs the hooks it registered for that case
-// (pg.OnCommitOutcomeUnknown) while it still holds its pool's fact turn, before ApplyFact
-// returns, and hands the turn on as ApplyFact returns, while its commit hooks still wait for the
-// store's answer: what such a hook records is there for the next fact to read under the fact lock,
-// and the next fact does not wait for the store.
 func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn(t *testing.T) {
 	t.Parallel()
 	rig := newFactFaultRig(t)
@@ -245,7 +313,7 @@ func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn
 			unsure.Add(1)
 			taking, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
-			release, err := pool.FactTurn(taking)
+			release, err := pool.FactGate(taking, true)
 			if err == nil {
 				release()
 			}
@@ -269,7 +337,7 @@ func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn
 	}
 	taking, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
 	defer cancel()
-	release, err := pool.FactTurn(taking)
+	release, err := pool.FactGate(taking, true)
 	if err != nil {
 		t.Fatalf("the next fact's turn after ApplyFact returned: %v, want it free while the store cannot say the outcome", err)
 	}

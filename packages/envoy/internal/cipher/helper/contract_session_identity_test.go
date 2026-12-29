@@ -1,10 +1,5 @@
-// packages/envoy/internal/cipher/helper/contract_session_identity_test.go
 //go:build linux
 
-// A named session's grant surviving a reboot, against a REAL broker (ciphertest.Rig), not the
-// package's hand-rolled fake: the whole point of dispatch://INFRA-1167 is a property of the
-// broker's own enrollment conflict path (enroll.recoverConflict) and of what endEnrollment
-// cancels, and only an end-to-end run proves the helper's half lines up with it.
 package helper
 
 import (
@@ -34,8 +29,6 @@ type contractValues struct {
 	Values map[string]string `json:"values"`
 }
 
-// sessionReq makes one broker call signed as the session: the proof a session's own key makes
-// for that exact method and URL, which is how every session route authenticates.
 func (cr *contractRig) sessionReq(t *testing.T, sess *Session, method, path string, body any) (int, []byte) {
 	t.Helper()
 	signed, err := proof.Sign(sess.identity().Key, sess.identity().EnrollmentID, method, cr.broker.URL+path, time.Now())
@@ -45,13 +38,6 @@ func (cr *contractRig) sessionReq(t *testing.T, sess *Session, method, path stri
 	return cr.broker.Req(t, method, path, map[string]string{"Proof": signed}, body)
 }
 
-// TestContractARebootKeepsAGrantTheSessionWasGiven drives the whole case Sami hit on
-// 2026-11-04: a session asks for a human-tier secret, he approves it, the machine reboots, and
-// the session resumes. Before this change the resumed session enrolled afresh — a new pid, new
-// start ticks, a new key — and the broker answered its release NOT_YOURS, because a grant is
-// bound to the enrollment id alone. Now the session names itself, keeps its key in the records
-// file, and the broker hands back the enrollment it already has, so the release still works and
-// nobody is asked to approve anything twice.
 func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	t.Setenv("HOME", t.TempDir())
@@ -59,7 +45,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	cr.login(t)
 	sessionID := "11111111-2222-4333-8444-66666666cafe"
 
-	// --- the session registers under its omp session id ---
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 5, SessionID: &sessionID})
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
 		t.Fatalf("register --session-id: %+v", reg)
@@ -72,7 +57,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatal("the registered session is not in the registry")
 	}
 
-	// --- it asks for a human-tier secret, and the request is pending on a person ---
 	signed := cr.call(t, Request{Op: "sign-request", Secrets: []string{"TEST_SECRET"}, Reason: "the reboot case"})
 	if !signed.OK || signed.RequestObject == "" {
 		t.Fatalf("sign-request: %+v", signed)
@@ -87,7 +71,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatalf("a human-tier secret must wait on a person: %+v", created)
 	}
 
-	// --- the person approves it ---
 	cr.broker.Decide(t, *created.RecordID, true)
 	status, body = cr.sessionReq(t, before, http.MethodGet, "/v1/requests/"+created.RequestID, nil)
 	if status != http.StatusOK {
@@ -98,7 +81,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatalf("after the approval: %+v", granted)
 	}
 
-	// --- the machine reboots: the helper stops, and the recorded process is gone ---
 	rebootRecords(t, cr)
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -110,7 +92,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
-		// Remove closes each session's stop channel and ends watchExit, which closes the peer.
 		for _, sess := range next.Registry.List() {
 			next.Registry.Remove(sess)
 		}
@@ -118,7 +99,7 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		cancel()
 		next.Broker.Close()
 	})
-	if err := next.Broker.Start(ctx); err != nil { // resumes the machine login it kept
+	if err := next.Broker.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	waitForIssued(t, next.Broker)
@@ -127,7 +108,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatal("after a reboot the session's identity must be kept for it, not revoked")
 	}
 
-	// --- the session resumes under the same id ---
 	peer, err := PinPID(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +121,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 		t.Fatal("the resumed session must present the key the broker knows")
 	}
 
-	// --- and the grant Sami approved before the reboot still releases its value ---
 	status, body = cr.sessionReq(t, after, http.MethodPost, "/v1/grants/"+*granted.GrantID+"/values", nil)
 	if status != http.StatusOK {
 		t.Fatalf("POST /v1/grants/{id}/values after the reboot = %d: %s; the grant did not survive", status, body)
@@ -151,16 +130,6 @@ func TestContractARebootKeepsAGrantTheSessionWasGiven(t *testing.T) {
 	}
 }
 
-// rebootRecords stops cr's helper and rewrites its records file as a reboot leaves it: every
-// recorded process is gone, so each record names a pid whose start ticks no live process can
-// match. Everything else — the session id, the runtime id, the key and the enrollment — is exactly
-// what the helper wrote, because that file is all a reboot leaves behind.
-//
-// The helper answers a register as soon as its enrollment is recorded in memory, and saves the
-// file just after (enrollLoop), so a reboot read at once can find the record without its
-// enrollment: the sweep then revokes nothing and the grant answers on, which failed the dormant
-// sweep test under load (the pull request records the runs). So the reboot first waits, under the
-// test's own deadline, until the file names every enrollment the helper's sessions hold.
 func rebootRecords(t *testing.T, cr *contractRig) {
 	t.Helper()
 	awaitEnrollmentsSaved(t, cr)
@@ -185,9 +154,6 @@ func rebootRecords(t *testing.T, cr *contractRig) {
 	}
 }
 
-// awaitEnrollmentsSaved waits, through the shared wait (testwait.Until) and no bound of its own,
-// until cr's records file names, for every session the helper holds with an enrollment, that
-// session's runtime id with that enrollment.
 func awaitEnrollmentsSaved(t *testing.T, cr *contractRig) {
 	t.Helper()
 	testwait.Until(t, "the helper to save to "+cr.sessionsPath+" the enrollments its sessions hold", func() (map[string]string, bool) {
@@ -210,13 +176,6 @@ func awaitEnrollmentsSaved(t *testing.T, cr *contractRig) {
 	})
 }
 
-// TestContractASessionThatDoesNotComeBackLosesItsGrant is the other half: the same reboot, and
-// the session never resumes. Its enrollment is revoked once the grace passes, so the session
-// that is gone can release nothing: every call it signs names an enrollment the broker has
-// ended. The grant row itself outlives it by the broker's own carry window — a revoke by a
-// launcher is an end of the box, not of the session (endMayCarry) — and is reachable only
-// through a later enrollment of the same session name, which is what this test shows nothing
-// here has.
 func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	t.Setenv("HOME", t.TempDir())
@@ -248,9 +207,6 @@ func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
 
 	rebootRecords(t, cr)
 
-	// The grace is the Server's, never a package variable: a test writing a global that the
-	// Server's goroutines read is a data race, and was one.
-
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	next := &Server{
 		Registry: NewRegistry(cr.sessionsPath),
@@ -268,10 +224,6 @@ func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
 	next.Recover(ctx)
 	next.SweepDormant(ctx)
 
-	// The sweep fires each revoke off rather than holding its own goroutine on one
-	// (SweepDormant). The test waits for every revoke the helper fired to return (waitRevokes,
-	// goCounted), so the broker has answered the revoke before the grant is read, however long a
-	// loaded machine takes.
 	next.waitRevokes(t)
 	status, body = cr.sessionReq(t, sess, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
 	if status == http.StatusOK {
@@ -285,15 +237,6 @@ func TestContractASessionThatDoesNotComeBackLosesItsGrant(t *testing.T) {
 	}
 }
 
-// TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing is the defect the two
-// tests above could not catch, because each hands the helper a records path of its own: in
-// production the path comes from the launcher, and until dispatch://INFRA-1167 it was
-// `$XDG_RUNTIME_DIR/agent-secrets/sessions.json`, beside the socket — tmpfs, gone at the very
-// reboot the key must survive. This drives the paths a real helper derives from the socket and
-// the machine login it is configured with (cmd/cipher-helper's loadConfig), removes the
-// whole runtime directory as a reboot does, and shows the records, the key in them and the
-// enrollment still there afterwards; it also shows a helper upgraded in place carrying the
-// records it finds at the old path over to the new one.
 func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -307,10 +250,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		}
 		return ""
 	}
-	// What a helper with nothing set is configured with, as loadConfig defaults them: the
-	// socket under the runtime directory, the machine login under HOME. The records follow
-	// those two files rather than the environment, so a helper installed with a socket or a
-	// machine file of its own keeps its own records and migrates its own old ones.
 	socket, machineFile := DefaultSocket(getenv), filepath.Join(home, ".config", "agent-secrets", "machine.json")
 	legacy, durable := LegacyStatePath(socket), StatePath(machineFile)
 	if filepath.Dir(legacy) != filepath.Join(runtime, "agent-secrets") {
@@ -320,8 +259,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		t.Fatalf("the records must live beside the machine login, not in tmpfs: %s", durable)
 	}
 
-	// A helper of the previous release left its records at the old path; the first start of
-	// this one carries them over before Recover reads them.
 	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +277,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		t.Fatalf("the carried-over records are mode %04o; they hold a session key", perm)
 	}
 
-	// The reboot: the whole runtime directory goes, socket, old records and all.
 	if err := os.RemoveAll(runtime); err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +300,6 @@ func TestContractTheProductionRecordsPathSurvivesTheRuntimeDirectoryGoing(t *tes
 		t.Fatal("the key that survived the reboot is not the one the session had, so the broker would not hand its enrollment back")
 	}
 
-	// And a second migration is a no-op: nothing overwrites the records that are now live.
 	if err := MigrateStateFile(legacy, durable); err != nil {
 		t.Fatalf("a second migration must do nothing: %v", err)
 	}

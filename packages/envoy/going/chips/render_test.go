@@ -1,7 +1,5 @@
 package chips
 
-//ci:reads packages/contracts/fixtures/rendered-answers.json os.ReadFile (../../../contracts/fixtures/rendered-answers.json): TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt holds RenderAnswer to the text the web's MarkdownBody draws
-
 import (
 	"encoding/json"
 	"os"
@@ -9,10 +7,6 @@ import (
 	"testing"
 )
 
-// TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt:
-// packages/contracts/fixtures/rendered-answers.json holds answers with the issues and project
-// documents they link and the rendered text each produces, and RenderAnswer writes each as the
-// fixture says, so a change to it fails this test until the fixture agrees.
 func TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt(t *testing.T) {
 	raw, err := os.ReadFile("../../../contracts/fixtures/rendered-answers.json")
 	if err != nil {
@@ -60,10 +54,6 @@ func TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt(t *testing.T) 
 	}
 }
 
-// TestDropCodeBlocksTakesOutTheBlocksItIsToldTo: a fenced code block that drop names is taken out
-// with its fences, an unclosed one to the end of the answer, and drop is given each block's info
-// string and its body. Every other block and all other text stay byte for byte, and an answer
-// with no block to take out is answered as it came.
 func TestDropCodeBlocksTakesOutTheBlocksItIsToldTo(t *testing.T) {
 	type block struct{ info, body string }
 	var given []block
