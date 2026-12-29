@@ -284,6 +284,10 @@ pub struct Unit {
     /// It makes other units. Once it is settled, the engine asks which, and a unit that needs this one needs them too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub makes: bool,
+    /// With `makes`: a unit that needs this one needs none of those that this one makes. It is ready once those are listed,
+    /// and names each of them that it needs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needed_alone: bool,
     /// How many requests to run units may be open while this one runs, its own included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beside: Option<usize>,
