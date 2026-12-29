@@ -68,6 +68,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
