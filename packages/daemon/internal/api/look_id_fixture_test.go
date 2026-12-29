@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -101,12 +100,14 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 	}, claims, nil
 }
 
-func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
-	return p.State(ctx, tx)
+func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string) (State, error) {
+	state, _, err := p.State(ctx, tx)
+	return state, err
 }
 
-func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	return p.State(ctx, tx)
+func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State, error) {
+	state, _, err := p.State(ctx, tx)
+	return state, err
 }
 
 func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
@@ -144,7 +145,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		Record:            record.NewStore(),
 		Releaser:          h.runtime,
 		Trees:             h.store,
-		ReleaseRecords:    h.store,
 		ClaimActivity:     h.store,
 		Handlers:          []intake.Handler{engine},
 		Dispatch:          h.handoffs,

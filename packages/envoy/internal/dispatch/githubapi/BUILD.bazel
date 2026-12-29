@@ -29,6 +29,7 @@ go_test(
         "proxy_facts_test.go",
         "proxy_names_test.go",
         "proxy_no_answer_test.go",
+        "proxy_refusals_test.go",
         "proxy_test.go",
         "proxy_upstream_test.go",
         "sha256_commits_test.go",
@@ -39,7 +40,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs:testdata/github-repository-names.json",  # keep
     ],
     embed = [":githubapi"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",

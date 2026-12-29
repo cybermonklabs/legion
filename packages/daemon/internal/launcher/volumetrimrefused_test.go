@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestARefusedAnswerStopsTheSweepInFlight(t *testing.T) {
+	t.Parallel()
 	f := newTrimFixture(t, 25)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())

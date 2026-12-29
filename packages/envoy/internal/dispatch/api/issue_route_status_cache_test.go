@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,6 +43,29 @@ func readRoster(t *testing.T, served *server, ctx context.Context) routeRoster {
 		t.Errorf("read the route roster: %v", err)
 	}
 	return roster
+}
+
+type rosterRead struct {
+	roster routeRoster
+	err    error
+}
+
+func startRosterRead(served *server) <-chan rosterRead {
+	answer := make(chan rosterRead, 1)
+	go func() {
+		roster, err := served.readRouteRoster(context.Background())
+		answer <- rosterRead{roster: roster, err: err}
+	}()
+	return answer
+}
+
+func receiveRoster(t *testing.T, what string, answer <-chan rosterRead) routeRoster {
+	t.Helper()
+	read := testwait.Receive(t, what, answer)
+	if read.err != nil {
+		t.Errorf("read the route roster: %v", read.err)
+	}
+	return read.roster
 }
 
 var rosterTestStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -158,6 +184,16 @@ func TestAnIssueReadAfterTheTTLAsksTheListenerAgain(t *testing.T) {
 		t.Fatalf("the answer is stored for %s from its send, want the answered TTL %s, not the silence TTL %s",
 			expires.Sub(sent), served.rosters.ttl, served.rosters.silenceTTL)
 	}
+	var began time.Time
+	var batch pgx.Batch
+	batch.Queue(`select now() from pg_sleep(0.001)`).QueryRow(func(row pgx.Row) error { return row.Scan(&began) })
+	read := served.queueRouteRoster(&batch)
+	if err := served.deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+		t.Fatalf("read the stored answer behind another statement of its batch: %v", err)
+	}
+	if !read.now.After(began) {
+		t.Fatalf("the stored answer is judged at %s, when its batch began, not when its own statement ran", read.now)
+	}
 	roster.end("ses-sre")
 	expireStoredRoster(t, served)
 	if got := detailReach(t, handler, key); got != "no_holder null" {
@@ -226,12 +262,11 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 	served.rosters.silenceTTL = pastTheRun
 	bound := rosterTestStart.Add(routeRosterTimeout)
 
-	answer := make(chan routeRoster, 1)
-	go func() { answer <- readRoster(t, served, context.Background()) }()
+	answer := startRosterRead(served)
 	fake.AwaitArmedAt(t, "the fetch's bound", bound)
 	awaitCalls(t, calls, 1)
 	fake.Set(bound)
-	roster := testwait.Receive(t, "the first read's answer once its fetch's bound ran out", answer)
+	roster := receiveRoster(t, "the first read's answer once its fetch's bound ran out", answer)
 	if roster.answered {
 		t.Fatal("a read answered a roster though the listener never answered")
 	}
@@ -239,10 +274,7 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 		t.Fatalf("the first read's fetch ended with %v, want its own %s bound's %v, not the listener client's window (%v)", roster.err, routeRosterTimeout, context.DeadlineExceeded, envoy.ErrCallWindow)
 	}
 	sent, _ := storedRosterTimes(t, served)
-	var second routeRoster
-	testwait.Returns(t, "a read inside the silence window to answer from the stored silence", func() {
-		second = readRoster(t, served, context.Background())
-	})
+	second := receiveRoster(t, "a read inside the silence window to answer from the stored silence", startRosterRead(served))
 	if second.answered {
 		t.Fatal("a read inside the silence window answered a roster")
 	}
@@ -254,12 +286,11 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	t.Parallel()
 	served, calls, release := heldRosterServer(t)
-	answer := make(chan routeRoster, 1)
-	go func() { answer <- readRoster(t, served, context.Background()) }()
+	answer := startRosterRead(served)
 	awaitCalls(t, calls, 1)
 	held := databaseNow(t, served.deps.Store.Pool)
 	release()
-	if !testwait.Receive(t, "the first read's answer once the listener was released", answer).answered {
+	if !receiveRoster(t, "the first read's answer once the listener was released", answer).answered {
 		t.Fatal("the first read did not answer")
 	}
 	sent, expires := storedRosterTimes(t, served)
@@ -276,6 +307,73 @@ func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	}
 }
 
+type heldSnapshot struct {
+	armed atomic.Bool
+	act   func()
+}
+
+func (*heldSnapshot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*heldSnapshot) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*heldSnapshot) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (h *heldSnapshot) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if (data.SQL == inboxRowsQuery(false) || data.SQL == askSnapshotV2Query) && h.armed.CompareAndSwap(true, false) {
+		h.act()
+	}
+}
+
+func (*heldSnapshot) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, kept := range []struct {
+		name      string
+		expires   bool
+		wantRoute string
+		wantCalls int32
+	}{
+		{"the kept answer still holds", false, model.RouteLive, 1},
+		{"the kept answer has expired", true, model.RouteNoHolder, 2},
+	} {
+		for index, list := range []string{"the Inbox", "the ask list"} {
+			t.Run(kept.name+"/"+list, func(t *testing.T) {
+				t.Parallel()
+				roster, snapshot := &fakeRoster{}, &heldSnapshot{}
+				roster.set("s1")
+				handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: rosterListenerURL(t, roster), clock: clocktest.Held(), tracer: snapshot})
+				served.rosters.ttl = pastTheRun
+				openAskAs(t, handler, routedIssueKey(t, handler, "session:s1"), "s1", "Routed question?")
+				roundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
+				expireStoredRoster(t, served)
+				before := roster.lookups.Load()
+				snapshot.act = func() {
+					roundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
+					roster.end("s1")
+					if kept.expires {
+						served.rosters.ttl = time.Nanosecond
+					}
+				}
+				snapshot.armed.Store(true)
+				read := dispatchRequest(t, handler, http.MethodGet, routedListTargets[index], nil, "alice")
+				requireRoundTripSeedResponse(t, read, http.StatusOK, "read "+list)
+				if snapshot.armed.Load() {
+					t.Fatalf("%s never read its rows in a batch, so nothing was refreshed behind its snapshot", list)
+				}
+				calls := roster.lookups.Load() - before
+				if want := `"route_status":"` + kept.wantRoute + `"`; !strings.Contains(read.Body.String(), want) || calls != kept.wantCalls {
+					t.Errorf("%s made %d listener calls and answered %s, want %d and %s", list, calls, read.Body.String(), kept.wantCalls, want)
+				}
+			})
+		}
+	}
+}
+
 func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(rosterTestStart)
@@ -283,13 +381,12 @@ func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	served.rosters.silenceTTL = pastTheRun
 	bound := rosterTestStart.Add(routeRosterTimeout)
 
-	answer := make(chan routeRoster, 1)
-	go func() { answer <- readRoster(t, served, context.Background()) }()
+	answer := startRosterRead(served)
 	fake.AwaitArmedAt(t, "the fetch's bound", bound)
 	awaitCalls(t, calls, 1)
 	held := databaseNow(t, served.deps.Store.Pool)
 	fake.Set(bound)
-	if testwait.Receive(t, "the first read's answer once its fetch's bound ran out", answer).answered {
+	if receiveRoster(t, "the first read's answer once its fetch's bound ran out", answer).answered {
 		t.Fatal("a listener that hangs answered")
 	}
 	sent, expires := storedRosterTimes(t, served)
@@ -300,10 +397,7 @@ func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 		t.Fatalf("the silence expires at %s, %s after its call was sent, want at least the %s window past %s, the database's clock while the listener still held the call: the window must count from when the call timed out",
 			expires, expires.Sub(sent), served.rosters.silenceTTL, held)
 	}
-	var second routeRoster
-	testwait.Returns(t, "a read inside the silence window to answer from the stored silence", func() {
-		second = readRoster(t, served, context.Background())
-	})
+	second := receiveRoster(t, "a read inside the silence window to answer from the stored silence", startRosterRead(served))
 	if second.answered {
 		t.Fatal("a read inside the silence window answered a roster")
 	}
@@ -320,11 +414,10 @@ func TestAShutdownEndsAFetchInFlight(t *testing.T) {
 	lifetime, shutdown := context.WithCancel(t.Context())
 	defer shutdown()
 	served, calls, _ := heldRosterServerOn(t, testServerOptions{clock: clocktest.Held(), lifetime: lifetime})
-	answer := make(chan routeRoster, 1)
-	go func() { answer <- readRoster(t, served, context.Background()) }()
+	answer := startRosterRead(served)
 	awaitCalls(t, calls, 1)
 	shutdown()
-	roster := testwait.Receive(t, "the answer of a read waiting on a listener that hangs, once the shutdown began", answer)
+	roster := receiveRoster(t, "the answer of a read waiting on a listener that hangs, once the shutdown began", answer)
 	if roster.answered {
 		t.Fatal("a read answered a roster after the shutdown")
 	}
@@ -337,19 +430,18 @@ func TestConcurrentReadsOnAColdCacheMakeOneListenerCall(t *testing.T) {
 	t.Parallel()
 	served, calls, release := heldRosterServer(t)
 	const readers = 16
-	results := make([]routeRoster, readers)
-	var done sync.WaitGroup
-	done.Add(readers)
-	for index := range readers {
-		go func() {
-			defer done.Done()
-			results[index] = readRoster(t, served, context.Background())
-		}()
+	answers := make([]<-chan rosterRead, readers)
+	for index := range answers {
+		answers[index] = startRosterRead(served)
 	}
 	awaitCalls(t, calls, 1)
 	awaitRosterWaits(t, served, calls, readers)
 	release()
-	testwait.Returns(t, fmt.Sprintf("the %d reads to answer once the listener answered its one call", readers), done.Wait)
+	what := fmt.Sprintf("the %d reads to answer once the listener answered its one call", readers)
+	results := make([]routeRoster, readers)
+	for index, answer := range answers {
+		results[index] = receiveRoster(t, what, answer)
+	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("%d concurrent reads on a cold cache made %d listener calls, want 1", readers, got)
 	}

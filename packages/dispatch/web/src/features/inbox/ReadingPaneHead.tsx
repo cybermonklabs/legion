@@ -8,6 +8,7 @@ import type {
   InboxRow,
   MyReplyRow,
 } from "../../api/types";
+import { PriorityControl } from "../../components/list/priority";
 import { approvalPillClassName } from "../../components/Pill";
 import { issueProject } from "../../lib/issue-key";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -16,7 +17,6 @@ import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";

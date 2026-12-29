@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The identity of a recorded comment says `direct` where the comment is a direct post, and a
+  `withdrawn` outcome says `knownToDispatch` where Dispatch itself told of the withdrawal.
+time: 2026-12-27T19:30:00Z
+custom:
+  Issue: INFRA-8612

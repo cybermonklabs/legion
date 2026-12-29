@@ -43,7 +43,7 @@ func TestEachSessionFormCountsInTheClassItDeclares(t *testing.T) {
 			t.Fatalf("the pooled session in %s took %d of the pool's connections, want one", class, acquired)
 		}
 		if class == ClassBoot {
-			if err := session.Migrate(ctx, func(ctx context.Context, tx *MigrationTx) error {
+			if err := session.MigrateUngated(ctx, func(ctx context.Context, tx *MigrationTx) error {
 				_, err := tx.Exec(ctx, "set statement_timeout = '77s'")
 				return err
 			}); err != nil {

@@ -8,6 +8,7 @@ import {
   openModel,
   openReadModel,
   readFailureCause,
+  type SurfacePreparation,
   stageMarksMissingDetail,
   surfacePreparation,
 } from "./model";
@@ -18,6 +19,7 @@ import {
   readHostCoverage,
   type SelectionRead,
   scopeFilter,
+  surfaceSource,
   withSelection,
 } from "./selection";
 import { StoreResponseError } from "./sources/store";
@@ -649,4 +651,49 @@ test("a project's missing stage marks show only in a selection that can hold its
     errors.mockRestore();
     model.close();
   }
+});
+
+const sourceGeneration = "g2";
+const sourceObserved = Date.parse("2026-12-26T12:00:00Z");
+const kept = (fields: Partial<SurfacePreparation>): SurfacePreparation => ({
+  generation: sourceGeneration,
+  observedAt: sourceObserved,
+  completeFrom: null,
+  failedAt: null,
+  reason: null,
+  ...fields,
+});
+
+test("a surface kept in this data set is a source with its read time and no reason", () => {
+  expect(surfaceSource(kept({ reason: "an earlier refresh failed" }), sourceGeneration)).toEqual({
+    observedAt: new Date(sourceObserved).toISOString(),
+    reason: null,
+  });
+});
+
+test("a surface left behind by the last refresh keeps its read time and its own reason", () => {
+  expect(
+    surfaceSource(kept({ generation: "g1", reason: "the store was busy" }), sourceGeneration)
+  ).toEqual({ observedAt: new Date(sourceObserved).toISOString(), reason: "the store was busy" });
+});
+
+test("a surface left behind with no recorded reason still gives one", () => {
+  const source = surfaceSource(kept({ generation: "g1" }), sourceGeneration);
+  expect(source.observedAt).toBe(new Date(sourceObserved).toISOString());
+  expect(source.reason).not.toBeNull();
+});
+
+test("a surface with no preparation has no read time and a reason", () => {
+  const source = surfaceSource(null, sourceGeneration);
+  expect(source.observedAt).toBeNull();
+  expect(source.reason).not.toBeNull();
+});
+
+test("a surface that never kept a write has no read time and its failure's reason", () => {
+  expect(
+    surfaceSource(
+      kept({ generation: null, observedAt: null, reason: "its refresh failed" }),
+      sourceGeneration
+    )
+  ).toEqual({ observedAt: null, reason: "its refresh failed" });
 });

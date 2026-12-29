@@ -55,9 +55,9 @@ func (h Head) statusContexts() map[string]bool {
 	return contexts
 }
 
-// SelectionInput is what the selection (cichecks.Select) reads of h, built here for every caller of
-// the selection (the results routes and the check states settler, and the merge bot gate through
-// the results read), so nothing builds a second input. It reads h's check-only view (Head.Checks):
+// SelectionInput is what the selection (cichecks.Select) reads of h in the event mode, built here
+// for each event-mode caller of the selection (the results routes and the check states settler, and
+// the merge bot gate through the results read). It reads h's check-only view (Head.Checks):
 // each run the record holds, with its App, suite, start, end, status, conclusion and URL, but each
 // run Dispatch writes itself (dispatch.Written), which is no CI evidence; each GitHub Actions
 // suite's workflow file, event, workflow run and attempts; and Unread, which answers, for a
@@ -73,7 +73,7 @@ func (h Head) statusContexts() map[string]bool {
 // its answer says a run Dispatch writes proves no check. The caller sets the CI checks map, whether
 // the head is an open pull request's current head, and the words that name the head.
 func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
-	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
+	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites)), RunsWhole: true}
 	written, kept := map[string]bool{}, map[string]bool{}
 	read := h.Checks()
 	read.Runs = make([]cievidence.CheckRun, 0, len(h.Runs))

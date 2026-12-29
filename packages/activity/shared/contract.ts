@@ -120,7 +120,8 @@ function single(search: URLSearchParams, field: string) {
 
 export function selectionFrom(
   search: URLSearchParams,
-  additionalParameters?: readonly { name: string }[]
+  additionalParameters?: readonly { name: string }[],
+  fixedWindow?: (from: string, to: string) => Window
 ): Selection {
   for (const field of search.keys()) {
     if (
@@ -171,6 +172,8 @@ export function selectionFrom(
   }
   if (from === undefined)
     return { scope: scope.data, window: { hours: hours === "168" ? 168 : 24 } };
+  if (fixedWindow !== undefined && to !== undefined)
+    return { scope: scope.data, window: fixedWindow(from, to) };
   const result = windowSchema.safeParse({ from, to });
   if (!result.success)
     throw new SelectionError("Use a start time before the end time. Set both times in UTC.");

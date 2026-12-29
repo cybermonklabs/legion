@@ -18,6 +18,7 @@ import {
 } from "./read-pool.fixture";
 import { childProcesses, serviceEntry, serviceSettings, startService } from "./service.fixture";
 import { createReader } from "./sources/store";
+import { storeAnswer } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
 import {
   loadSurfaceModules,
@@ -806,7 +807,7 @@ processRow(
     const directory = temp();
     const web = join(directory, "web");
     await Bun.write(join(web, "index.html"), "<!doctype html>");
-    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
     const database = join(directory, "data", "model.sqlite");
     mkdirSync(join(directory, "data"), { mode: 0o700 });
     const writer = registerSurfaces(
@@ -929,7 +930,7 @@ if (process.argv[2] === "--read") process.exit(3);
 await runService({ ...(await serviceEntry()), path: import.meta.path });
 `
     );
-    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
     const service = await start(await serviceSettings(directory, store.url), {
       ...(await serviceEntry()),

@@ -4,12 +4,17 @@ import {
   QueryClient,
   QueryClientProvider,
   QueryObserver,
+  useQuery,
 } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, realClock, settle, tick } from "../__tests__/fake-clock";
-import { REQUEST_DEADLINE_MS } from "./client";
+import { userOnFakeClock } from "../__tests__/user";
+import { holdHandOff, pressOfWrite } from "../components/focus-place";
+import { heldPress } from "../components/held-press";
+import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { ApiError, REQUEST_DEADLINE_MS } from "./client";
 import { DispatchQueryClient, waitingForPausedReads } from "./query-client";
 import { readWithinBound, useListReadBound, useReadBound } from "./read-bound";
 
@@ -376,4 +381,52 @@ test("useListReadBound says why the latest read has not settled for the row whos
     secondRow.unmount();
     realClock();
   }
+});
+
+test("a hold whose read got no answer lets its control go, and its press hands the focus on at the next answer", async () => {
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    let answer: () => Promise<string> = () => Promise.reject(new ApiError(503, { error: "down" }));
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["rows"], "before");
+    function Rows(): ReactNode {
+      const rows = useQuery({
+        queryFn: () => answer(),
+        queryKey: ["rows"],
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      const [, holdThrough] = useReadBound(["rows"]);
+      const move = heldPress(false, () => {
+        const press = pressOfWrite();
+        const held = holdHandOff(press);
+        void Promise.resolve().then(async () => {
+          await holdThrough(client.invalidateQueries({ queryKey: ["rows"] }), press);
+          held();
+        });
+      });
+      const row = createElement("button", { key: "move", type: "button", ...move }, "Move");
+      const next = createElement("button", { key: "next", type: "button" }, "Next");
+      return createElement("main", null, rows.data === "after" ? [next] : [row, next]);
+    }
+    const stopFixup = emulateChromiumFocusFixup();
+    const view = render(createElement(QueryClientProvider, { client }, createElement(Rows)));
+    try {
+      const move = view.getByRole("button", { name: "Move" });
+      act(() => move.focus());
+      await user.keyboard("{Enter}");
+      await tick(90_000, 5_000);
+      expect(client.getQueryState(["rows"])?.status).toBe("error");
+      expect(move).toHaveFocus();
+
+      answer = async () => "after";
+      await act(async () => client.invalidateQueries({ queryKey: ["rows"] }));
+      await tick(1_000, 100);
+      expect(move).not.toBeInTheDocument();
+      expect(view.getByRole("button", { name: "Next" })).toHaveFocus();
+    } finally {
+      view.unmount();
+      client.clear();
+      stopFixup();
+    }
+  });
 });

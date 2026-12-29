@@ -24,8 +24,10 @@ Do these steps in this order:
 
 1. **Have every running issue's work pushed, and confirm it, while this release still runs.**
    List the issue pods (`kubectl -n <namespace> get pods -l 'legion.dev/project=<project>,legion.dev/issue'
-   -L legion.dev/issue`), ask the role with work in hand on each, through Dispatch, to push it to `legion/<KEY>`, and confirm each push as the cutover does ([Cutting over to the pod-owned disk](../../kubernetes/cutting-over-to-the-pod-owned-disk.md#cutting-over-to-the-pod-owned-disk), step 1).
-   The pushed branch is the only copy of an issue's work the rollback keeps.
+   -L legion.dev/issue`), then ask the role with work in hand on each, through Dispatch, to push deliverable work to its assigned branch when safe and permitted.
+   Confirm each assigned-branch push as the cutover does ([Cutting over to the pod-owned disk](../../kubernetes/cutting-over-to-the-pod-owned-disk.md#cutting-over-to-the-pod-owned-disk), step 1).
+   For work saved on a recovery branch, confirm that the recorded full ref in the recorded repository points to the recorded commit.
+   Pushed work remains on its assigned branch or recovery branch after rollback.
 
 2. **Stop this release's daemon and keep it stopped:**
 
@@ -84,7 +86,7 @@ Do these steps in this order:
      `capabilities`, `production_check_hours`, `pod_update_max_open_rounds`, `pod_update_rounds_per_minute`, `worker_backends` and `role_config_files`;
 
    - under `projects.<KEY>`, the `repo` the earlier release requires (`projects.<KEY>.repo must
-     be "owner/name" (got "undefined")`, `readProject` in `internal/config/stage3.go` at that tag) and every key this release added there, `commit_issue_trailer_repos`, `deploys`, `memory`, `merge`, `production_check` and `slack_channels`, each `Unknown key "projects.<KEY>.<key>"`;
+     be "owner/name" (got "undefined")`, `readProject` in `internal/config/stage3.go` at that tag) and every key this release added there, `commit_issue_trailer_repos`, `deploys`, `memory`, `merge` and `production_check`, each `Unknown key "projects.<KEY>.<key>"`;
 
    - `tree_volume` where this release's file sets `issue_volume` (`unknown key
      runtime.kubernetes.issue_volume`, `members` in `internal/config/config.go` at that tag), one `resources.<role>` entry per workflow role where it sets `resources.issue` (`runtime.kubernetes.resources key "issue" must be a role (architect, planner, implementer,

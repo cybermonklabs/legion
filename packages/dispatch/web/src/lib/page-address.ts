@@ -289,17 +289,6 @@ export function useCappedAddressParam(name: string): readonly [string, (next: st
   return useAddressParam(name, CAPPED_TEXT);
 }
 
-export function useRepeatableAddressParams<K extends string>(
-  keys: readonly K[]
-): Record<K, string[]> {
-  const params = useAddressParams();
-  return useMemo(() => {
-    const result = {} as Record<K, string[]>;
-    for (const key of keys) result[key] = params.getAll(key);
-    return result;
-  }, [keys, params]);
-}
-
 export interface TableAddressView {
   sorting: SortingState;
   grouping: GroupingState;

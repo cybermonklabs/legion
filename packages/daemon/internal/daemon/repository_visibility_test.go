@@ -64,6 +64,7 @@ func TestProjectVisibilityExpiresFromTheGitHubRead(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // githubrest.SetTransport changes the process's GitHub transport.
 func TestProjectVisibilityCountsUnderItsOwnKind(t *testing.T) {
 	var reads []string
 	githubrest.SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {

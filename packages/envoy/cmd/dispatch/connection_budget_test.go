@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -93,7 +93,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	processes[0] = start(0, app)
 	phase = time.Now()
 	processes[0].waitHealthy(t)
-	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchLegionStateDurable) {
+	for _, durable := range append(slices.Clone(deliveryDurables), envoybustest.DispatchLegionStateDurable) {
 		processes[0].awaitLog(t, bound, "name="+durable)
 	}
 	t.Logf("process 0 became healthy and bound its initial durables in %v after start", time.Since(phase).Round(time.Millisecond))
@@ -281,6 +281,14 @@ func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *t
 		{
 			name:   "a port and a count that hold " + pgerrcode.TooManyConnections,
 			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} host=127.0.0.1:53300 status=200 elapsed_ms=86 bytes=1533004`,
+		},
+		{
+			name:   "an artifact id that holds 53300, in the JSON request line the server writes now",
+			output: `{"time":"2026-12-09T18:39:29.656123456Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/artifacts/{id}/text","path":"/api/v1/artifacts/6fcbda5b-fb97-479d-8628-da5653300d22/text","caller_kind":"user","caller":"alice","status":200}`,
+		},
+		{
+			name:   "a port and a count that hold 53300, in the JSON request line the server writes now",
+			output: `{"time":"2026-12-09T18:39:29.656123456Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/issues/{key}","host":"127.0.0.1:53300","status":200,"elapsed_ms":86,"bytes":1533004}`,
 		},
 		{
 			name:   "pgx's refused connect when every slot is taken",

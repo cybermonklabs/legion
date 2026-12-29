@@ -65,7 +65,7 @@ func resumedBy(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, rol
 		if err != nil {
 			return err
 		}
-		_, err = engine.startSuspendedOwner(ctx, tx, owner, record.Run{})
+		_, err = engine.startQueuedOwner(ctx, tx, owner, record.Run{})
 		return err
 	})
 	resumed := lastStart(t, pool, key, role)

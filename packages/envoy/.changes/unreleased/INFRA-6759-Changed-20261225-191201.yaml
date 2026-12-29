@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A new Go build tag is declared only in the `BUILD.bazel` of the package that uses it. The vets
+  that run over the whole module (`//packages/envoy:code_rules_vet`,
+  `//packages/envoy:go_vet_darwin`) read their tag sets off those declarations and the files' own
+  build constraints (`bazel/go/vet_tags_repository.bzl`), rather than off a list in
+  `packages/envoy/BUILD.bazel` that every change adding a tag had to edit. The module is vetted
+  under every declared tag, and under a further set for each file no earlier set builds, such as
+  one built only while a tag is off. `code_rules_vet_tag_sets` and `go_vet_darwin_tag_sets` now
+  check those sets with `go list`: they fail naming a file no set builds, which is what a file
+  under a tag no package declares is, and a tag the sets name that no build constraint does.
+time: 2026-12-25T19:12:01Z
+custom:
+    Issue: INFRA-6759

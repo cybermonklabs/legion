@@ -26,6 +26,17 @@ export class StoreResponseError extends Error {
   }
 }
 
+/** The store returned a body that could not be decoded. The message carries no body text. */
+export class StoreAnswerError extends Error {}
+
+function answerText(utf8: TextDecoder, bytes?: Uint8Array): string {
+  try {
+    return utf8.decode(bytes, { stream: bytes !== undefined });
+  } catch {
+    throw new StoreAnswerError("The activity store returned invalid UTF-8.");
+  }
+}
+
 /**
  * A read in parts whose parts for these sessions failed after their tries, while the other parts
  * were read. The reader throws it after the last part, so its caller has every row that it read.
@@ -82,19 +93,38 @@ async function errorText(response: Response) {
 }
 
 /**
- * An answer with status 200 whose rows stop before the server's own count of them (`result_rows`
- * in `X-ClickHouse-Summary`). ClickHouse sends the whole answer only after the query ends
- * (`wait_end_of_query`), and our login throws on every overflow, so a short answer can come only
- * from something between us and the server that ended the stream early. It is never a result.
+ * An answer with status 200 that cannot show it is whole: it carries no server count of its rows
+ * (`result_rows` in `X-ClickHouse-Summary`; `expected` is then null and no row was read), or its
+ * rows stop before or run past that count. ClickHouse sends the whole answer, with the final count,
+ * only after the query ends (`wait_end_of_query`), and our login throws on every overflow, so a
+ * short or uncounted answer can come only from something between us and the server. It is never a
+ * result.
  */
 export class StoreIncompleteError extends Error {
+  readonly rowCountFailure: keyof typeof incompleteRowCountReason;
+
   constructor(
-    readonly expected: number,
+    readonly expected: number | null,
     readonly received: number
   ) {
-    super(`The activity store answer ended after ${received} of ${expected} rows.`);
+    const rowCountFailure =
+      expected === null ? "missing" : received > expected ? "surplus" : "short";
+    super(
+      rowCountFailure === "missing"
+        ? "The activity store answer carries no row count (result_rows in X-ClickHouse-Summary), so it cannot show that it is whole."
+        : rowCountFailure === "surplus"
+          ? `The activity store answer returned ${received} row${received === 1 ? "" : "s"}, more than the ${expected} announced.`
+          : `The activity store answer ended after ${received} of ${expected} rows.`
+    );
+    this.rowCountFailure = rowCountFailure;
   }
 }
+
+export const incompleteRowCountReason = {
+  missing: "answer had no row count",
+  short: "answer ended early",
+  surplus: "answer had more rows than announced",
+} as const;
 
 /**
  * A read the store's door refused (502, 503 or 504), or whose connection closed or was refused,
@@ -166,7 +196,9 @@ export function operatorCause(error: unknown): string {
     return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${sessions} session${sessions === 1 ? "" : "s"})`;
   }
   if (error instanceof StoreIncompleteError)
-    return `StoreIncompleteError (${error.received} of ${error.expected} rows)`;
+    return error.expected === null
+      ? "StoreIncompleteError (no row count)"
+      : `StoreIncompleteError (${error.received} of ${error.expected} rows)`;
   if (error instanceof StoreResponseError)
     return error.clickHouseCode === undefined
       ? `StoreResponseError (HTTP ${error.status})`
@@ -190,7 +222,7 @@ export function operatorCause(error: unknown): string {
 /** Identifies a store failure without exposing a response body or connection details. */
 export function recoveryFailureSummary(error: unknown) {
   const cause = error instanceof StoreUnavailableError ? error.cause : error;
-  if (cause instanceof StoreIncompleteError) return "answer ended early";
+  if (cause instanceof StoreIncompleteError) return incompleteRowCountReason[cause.rowCountFailure];
   if (cause instanceof StoreResponseError)
     return cause.clickHouseCode === undefined
       ? `HTTP ${cause.status}`
@@ -247,6 +279,132 @@ function resultRows(summary: string | null): number | undefined {
   }
 }
 
+const gradedRuns = /\bgraded_runs\b/i;
+const gradeReadRefusal =
+  "The activity store reader refuses a statement that names events.graded_runs; read grades through the scoped grade read events.experiment_grade_facts_scoped(project, experiment_id, since, until).";
+
+function quotedEnd(sql: string, start: number, quote: string) {
+  for (let i = start + 1; i < sql.length; i++) {
+    if (sql.charAt(i) === "\\") i++;
+    else if (sql.charAt(i) === quote) {
+      if (sql.charAt(i + 1) !== quote) return i + 1;
+      i++;
+    }
+  }
+  return sql.length;
+}
+
+function quotedText(token: string, quote: string) {
+  let text = " ";
+  for (let i = 1; i < token.length; i++) {
+    const char = token.charAt(i);
+    const next = token.charAt(i + 1);
+    if (char === quote && next === quote) {
+      text += quote;
+      i++;
+    } else if (char === quote) {
+      text += " ";
+    } else if (char === "\\" && next === "x") {
+      const byte = [token.charAt(i + 2), token.charAt(i + 3)].reduce(
+        (value, digit) =>
+          value * 0x10 + (/^[\da-f]$/i.test(digit) ? Number.parseInt(digit, 16) : 0xff),
+        0
+      );
+      text += String.fromCharCode(byte & 0xff);
+      i += 3;
+    } else if (char === "\\") {
+      if (next !== "N") text += /^[abefnrtv0]$/.test(next) ? " " : next;
+      i++;
+    } else {
+      text += char;
+    }
+  }
+  return `${text} `;
+}
+
+function blockCommentEnd(sql: string, start: number) {
+  let depth = 1;
+  let i = start + 2;
+  while (i + 2 <= sql.length) {
+    if (sql.startsWith("/*", i)) {
+      depth++;
+      i += 2;
+    } else if (sql.startsWith("*/", i)) {
+      depth--;
+      i += 2;
+      if (depth === 0) return i;
+    } else {
+      i++;
+    }
+  }
+  return sql.length;
+}
+
+function heredoc(sql: string, start: number) {
+  const tagEnd = sql.indexOf("$", start + 1);
+  if (tagEnd < 0 || !/^\w*$/.test(sql.slice(start + 1, tagEnd))) return undefined;
+  const tag = sql.slice(start, tagEnd + 1);
+  const close = sql.indexOf(tag, tagEnd + 1);
+  return close < 0 ? undefined : { content: sql.slice(tagEnd + 1, close), end: close + tag.length };
+}
+
+function statementText(sql: string) {
+  let text = "";
+  let i = 0;
+  while (i < sql.length) {
+    const char = sql.charAt(i);
+    const next = sql.charAt(i + 1);
+    const here = char === "$" ? heredoc(sql, i) : undefined;
+    let end = i + 1;
+    let token = char;
+    if (
+      (char === "-" && next === "-") ||
+      (char === "/" && next === "/") ||
+      (char === "#" && (next === " " || next === "!"))
+    ) {
+      end = sql.includes("\n", i) ? sql.indexOf("\n", i) : sql.length;
+      token = " ";
+    } else if (char === "/" && next === "*") {
+      end = blockCommentEnd(sql, i);
+      token = " ";
+    } else if (char === "'" || char === '"' || char === "`") {
+      end = quotedEnd(sql, i, char);
+      token = quotedText(sql.slice(i, end), char);
+    } else if (char === "\u2018" || char === "\u201c") {
+      const close = sql.indexOf(char === "\u2018" ? "\u2019" : "\u201d", i + 1);
+      end = close < 0 ? sql.length : close + 1;
+      token = ` ${sql.slice(i + 1, close < 0 ? sql.length : close)} `;
+    } else if (here) {
+      end = here.end;
+      token = ` ${here.content} `;
+    } else if (/\w/.test(char) || (char === "$" && /\w/.test(next))) {
+      const word = /\d/.test(char) ? /\w*/y : /[\w$]*/y;
+      word.lastIndex = i + 1;
+      word.test(sql);
+      end = word.lastIndex;
+      token = sql.slice(i, end);
+    }
+    text += token;
+    i = end;
+  }
+  return text;
+}
+
+function namesGradedRuns(value: Param): boolean {
+  if (typeof value === "number") return false;
+  if (typeof value === "string") return gradedRuns.test(value);
+  return value.some(namesGradedRuns);
+}
+
+/**
+ * Reads the activity store over HTTP with the configured identity. A read is refused before it
+ * reaches the store when its statement has the word `graded_runs`, in any case, outside comments as
+ * ClickHouse 26.8 finds them and including the text of its quoted names, strings and heredocs with
+ * their escapes decoded, or when a string in its query parameters has that word. The Experiment
+ * page's grade read is the scoped grade read
+ * `events.experiment_grade_facts_scoped(project, experiment_id, since, until)`, which is reserved
+ * and not deployed or granted yet.
+ */
 export function createReader(
   env: NodeJS.ProcessEnv,
   options: { retry?: StoreRetry } = {}
@@ -276,6 +434,8 @@ export function createReader(
     queryId?: string
   ): AsyncIterable<T> {
     const attempts = (retry?.delaysMs.length ?? 0) + 1;
+    if (gradedRuns.test(statementText(sql)) || Object.values(params).some(namesGradedRuns))
+      throw new Error(gradeReadRefusal);
     for (let attempt = 1; ; attempt++) {
       let returnedRows = false;
       try {
@@ -341,7 +501,7 @@ export function createReader(
         signal,
         redirect: "error",
       });
-      if (!response.ok || response.headers.has("X-ClickHouse-Exception-Code") || !response.body) {
+      if (!response.ok || response.headers.has("X-ClickHouse-Exception-Code")) {
         const code = response.headers.get("X-ClickHouse-Exception-Code");
         throw new StoreResponseError(
           response.status,
@@ -349,8 +509,13 @@ export function createReader(
           await errorText(response)
         );
       }
-      // The server's own count of the answer's rows, when the door passes it on (it does).
+      if (!response.body) throw new StoreAnswerError("The activity store returned no answer body.");
+      // The server's count of the answer's rows; an answer without one cannot show it is whole.
       const expected = resultRows(response.headers.get("X-ClickHouse-Summary"));
+      if (expected === undefined) {
+        await response.body.cancel().catch(() => undefined);
+        throw new StoreIncompleteError(null, 0);
+      }
       let received = 0;
       const reader = response.body.getReader();
       const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -360,7 +525,7 @@ export function createReader(
           signal.throwIfAborted();
           const next = await reader.read();
           if (next.done) break;
-          pending += utf8.decode(next.value, { stream: true });
+          pending += answerText(utf8, next.value);
           let start = 0;
           for (let end = pending.indexOf("\n"); end >= 0; end = pending.indexOf("\n", start)) {
             signal.throwIfAborted();
@@ -372,22 +537,21 @@ export function createReader(
           }
           pending = pending.slice(start);
         }
-        pending += utf8.decode();
+        pending += answerText(utf8);
         signal.throwIfAborted();
         if (pending.trim()) {
           received++;
           yield decode(JSON.parse(pending));
         }
         signal.throwIfAborted();
-        if (expected !== undefined && received !== expected)
-          throw new StoreIncompleteError(expected, received);
+        if (received !== expected) throw new StoreIncompleteError(expected, received);
       } finally {
         await reader.cancel().catch(() => undefined);
       }
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof SyntaxError)
-        throw new Error("The activity store returned invalid JSON.");
+        throw new StoreAnswerError("The activity store returned invalid JSON.");
       throw error;
     }
   }

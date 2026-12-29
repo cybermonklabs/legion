@@ -200,7 +200,7 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		}
 		written = commented.Comments()
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		return false, objectPassDebt{}, fmt.Errorf("write what the events after the cursor name: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

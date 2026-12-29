@@ -441,7 +441,8 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	if asks {
 		columns = append(columns, nulls(threadPartColumns)...)
 	} else {
-		columns = append(columns, buildThreadParts(sh, login)...)
+		visibility := b.bind(func(r Request) any { return refs.VisibilityArg(r.Who) })
+		columns = append(columns, buildThreadParts(sh, login, visibility)...)
 	}
 	if asks && sh.trees {
 		latest := b.bind(fixed(int16(pmdoc.DisplayLatest))) + `::smallint`
@@ -522,6 +523,10 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	ask_edits(ask_id, previous, edited_by, at) as materialized (
 		select * from (` + bindFragment(inboxsql.AskEdits(ctx), pageAsks+`::text[]`) + `) edit
 	)`
+	replyScopes := refs.CommentScopesForRows(`select distinct on (r.id)
+		r.id::uuid as id, r.issue_key, r.artifact_id::uuid as artifact_id, r.anchor,
+		r.ask_id::uuid as ask_id, r.reply_to::uuid as reply_to, r.replies_to_block
+		from ask_replies r`, `array(select distinct r.ask_id::uuid from ask_replies r where r.ask_id is not null)`, visibility)
 	var replySides string
 	if cut, ok := asof.CutFrom(ctx); ok {
 		replySides = bindFragment(inboxsql.CommentSideTablesAtCut, pageReplies, cut.Literal())
@@ -540,13 +545,16 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 			select ` + inboxsql.AskReadColumns + `,
 			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,
-			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `
+			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `,
+			       ` + refs.ScopeColumn("ask", "a.id", visibility) + `
 			` + inboxsql.AskReadFrom + `
 			` + refs.IssuePriorityJoin + snoozeJoin + rankJoin(atCut, `a.issue_key`) + `
 			where a.id = any(` + pageAsks + `)
 			order by array_position(` + pageAsks + `, a.id)
 		) listed)`,
-		`array(select row(r.*) from ask_replies r)`,
+		`array(select row(r.*, scopes.body_scope, scopes.block_scope)
+			from ask_replies r left join ` + replyScopes + ` scopes on scopes.id = r.id::uuid
+			order by r.thread_id::uuid, r.created_at, r.id::uuid)`,
 		`array(select row(side.*) from (` + replySides + `) side)`,
 		`array(select row(b.*) from ask_named b)`,
 		`array(select row(b.*) from comment_named b)`,
@@ -576,7 +584,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 // page's thread rows as readMyReplies reads them, the answers of the asks whose newest write by
 // somebody else is that answer, each row's priority rank, and the agent rows with their sessions'
 // names, which an owner's narrowing leaves out.
-func buildThreadParts(sh shape, login string) []string {
+func buildThreadParts(sh shape, login, visibility string) []string {
 	answered := `array(select u.thread_id from user_threads u
 				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `)
 				  and u.kind = 'ask' and u.last_reply_id = u.thread_id)`
@@ -595,7 +603,7 @@ func buildThreadParts(sh shape, login string) []string {
 					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version
 					from user_threads kept
 					where kept.login = ` + login + ` and kept.thread_id = any(` + pageThreads + `)
-				),` + bindFragment(inboxsql.MyRepliesPageRest, login) + `
+				),` + bindFragment(inboxsql.MyRepliesPageRestFor("$2"), login, visibility) + `
 				order by array_position(` + pageThreads + `, p.thread_id)
 			) listed)`,
 		`array(select row(answer.*) from (` + bindFragment(inboxsql.MyReplyAnswers, answered) + `) answer)`,

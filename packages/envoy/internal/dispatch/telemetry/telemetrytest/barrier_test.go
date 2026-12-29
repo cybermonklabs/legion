@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 )
 
 func TestAHeldInsertsHeldUntilIsNoLaterThanItsRelease(t *testing.T) {
@@ -39,7 +37,7 @@ func TestAHeldInsertsHeldUntilIsNoLaterThanItsRelease(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	store := &Store{servers: []helper.Server{{Name: "clickhouse-1", URL: server.URL}}, down: map[string]bool{}}
+	store := &Store{servers: []Server{{Name: "clickhouse-1", URL: server.URL}}, down: map[string]bool{}}
 
 	held := (&InsertBarrier{store: store, trigger: 250}).Await(t, time.Now().Add(time.Minute))
 	returned := time.Now()

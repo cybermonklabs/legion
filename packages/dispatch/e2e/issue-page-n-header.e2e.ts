@@ -361,10 +361,11 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     const openUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/101`;
     const mergedUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/102`;
     const link = () => propertiesLine(page).getByRole("link");
+    const traffic = watchApiRequests(page);
     const loadAt = async (width: number) => {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}`);
-      await expectHeaderDrawn(page);
+      await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
     };
     const lineParts = () =>
       lineOrder(page, [

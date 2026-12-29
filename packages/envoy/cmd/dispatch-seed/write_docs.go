@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func (r *seedRun) writeDocuments(ctx context.Context) error {
@@ -99,11 +100,19 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		return created.Add(time.Duration(number-1) * versionStep)
 	}
 	rows := make([][]any, 0, document.Versions)
+	var starts map[string]int
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
+		if r.form.HasTaskRunStarts() {
+			var err error
+			starts, err = versions.TaskRunStarts(number, markdown, starts)
+			if err != nil {
+				return fmt.Errorf("version %d task run starts: %w", number, err)
+			}
+		}
 		row, err := r.form.CopyRow(
 			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
 			document.ID, number, markdown, "[]", number%7 == 0,
-			versionAt(number), schemaVersion,
+			versionAt(number), schemaVersion, starts,
 		)
 		if err != nil {
 			return fmt.Errorf("version %d row: %w", number, err)

@@ -144,6 +144,13 @@ func TestIAPIdentityRefusesAllButAVerifiedMember(t *testing.T) {
 	if len(rig.people.people) != 0 {
 		t.Errorf("refused requests recorded people: %#v", rig.people.people)
 	}
+	logged.Reset()
+	if _, err := rig.login(rig.assertion(t, rig.signing, "other.example", nil), nil); !errors.Is(err, ErrNoIdentity) {
+		t.Errorf("an account outside the domain: Login = %v, want ErrNoIdentity", err)
+	}
+	if line := strings.TrimSpace(logged.String()); !strings.Contains(line, "IAP person refused") || !strings.Contains(line, "reason=not-in-domain") {
+		t.Errorf("an account outside the domain logged %q, want its refusal with reason=not-in-domain", line)
+	}
 	if _, err := rig.login(rig.assertion(t, rig.signing, "example.com", nil), nil); err != nil {
 		t.Fatalf("control: a member's assertion: %v", err)
 	}

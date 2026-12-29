@@ -5,7 +5,19 @@
       "stoppable": false,
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
+      "seq": 1794614360000003,
+      "v": 1
+    },
+    {
+      "entries": [],
+      "kind": "plan",
       "seq": 1794614360000001,
+      "v": 1
+    },
+    {
+      "kind": "subagents",
+      "seq": 1794614360000002,
+      "subagents": [],
       "v": 1
     },
     {
@@ -307,7 +319,7 @@
         }
       ],
       "kind": "commands",
-      "seq": 1794614360000002,
+      "seq": 1794614360000004,
       "v": 1
     },
     {
@@ -330,7 +342,7 @@
         "levels": ["low", "medium", "high", "xhigh", "max"]
       },
       "kind": "settings",
-      "seq": 1794614360000003,
+      "seq": 1794614360000005,
       "v": 1
     },
     {
@@ -347,7 +359,7 @@
         "role": "user",
         "streaming": false
       },
-      "seq": 1794614360000004,
+      "seq": 1794614360000006,
       "v": 1,
       "publishedAt": 1794614360300
     },
@@ -357,7 +369,7 @@
       "stoppable": false,
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
-      "seq": 1794614360000005,
+      "seq": 1794614360000007,
       "v": 1
     },
     {
@@ -370,7 +382,7 @@
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000006,
+      "seq": 1794614360000008,
       "v": 1,
       "publishedAt": 1794614360500
     },
@@ -394,7 +406,7 @@
         "levels": ["low", "medium", "high", "xhigh", "max"]
       },
       "kind": "settings",
-      "seq": 1794614360000007,
+      "seq": 1794614360000009,
       "v": 1
     },
     {
@@ -412,7 +424,7 @@
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000008,
+      "seq": 1794614360000010,
       "v": 1,
       "publishedAt": 1794614360600
     },
@@ -431,7 +443,7 @@
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000009,
+      "seq": 1794614360000011,
       "v": 1,
       "publishedAt": 1794614360700
     },
@@ -450,7 +462,7 @@
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000010,
+      "seq": 1794614360000012,
       "v": 1,
       "publishedAt": 1794614360800
     },
@@ -468,14 +480,15 @@
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/present.txt\"\n}",
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
           }
         ],
         "role": "assistant",
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000011,
+      "seq": 1794614360000013,
       "v": 1,
       "publishedAt": 1794614361100
     },
@@ -488,7 +501,7 @@
         "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
         "toolName": "Read"
       },
-      "seq": 1794614360000012,
+      "seq": 1794614360000014,
       "v": 1,
       "publishedAt": 1794614361200
     },
@@ -506,20 +519,22 @@
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/present.txt\"\n}",
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
           },
           {
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
             "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
           }
         ],
         "role": "assistant",
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000013,
+      "seq": 1794614360000015,
       "v": 1,
       "publishedAt": 1794614361400
     },
@@ -532,7 +547,7 @@
         "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
         "toolName": "Read"
       },
-      "seq": 1794614360000014,
+      "seq": 1794614360000016,
       "v": 1,
       "publishedAt": 1794614361500
     },
@@ -550,20 +565,22 @@
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/present.txt\"\n}",
             "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
           },
           {
             "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
             "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
             "toolName": "Read",
-            "type": "tool-call"
+            "type": "tool-call",
+            "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
           }
         ],
         "role": "assistant",
         "streaming": false,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000015,
+      "seq": 1794614360000017,
       "v": 1,
       "publishedAt": 1794614361600
     },
@@ -577,7 +594,7 @@
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000016,
+      "seq": 1794614360000018,
       "v": 1,
       "publishedAt": 1794614361700
     },
@@ -596,7 +613,7 @@
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000017,
+      "seq": 1794614360000019,
       "v": 1,
       "publishedAt": 1794614361800
     },
@@ -615,7 +632,7 @@
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000018,
+      "seq": 1794614360000020,
       "v": 1,
       "publishedAt": 1794614361900
     },
@@ -634,7 +651,7 @@
         "streaming": true,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000019,
+      "seq": 1794614360000021,
       "v": 1,
       "publishedAt": 1794614362000
     },
@@ -657,7 +674,7 @@
         "streaming": false,
         "model": "anthropic/claude-opus-5-5"
       },
-      "seq": 1794614360000020,
+      "seq": 1794614360000022,
       "v": 1,
       "publishedAt": 1794614362300
     },
@@ -666,7 +683,19 @@
       "stoppable": false,
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
-      "seq": 1794614360000021,
+      "seq": 1794614360000023,
+      "v": 1
+    },
+    {
+      "entries": [],
+      "kind": "plan",
+      "seq": 1794614360000001,
+      "v": 1
+    },
+    {
+      "kind": "subagents",
+      "seq": 1794614360000002,
+      "subagents": [],
       "v": 1
     }
   ],
@@ -686,7 +715,7 @@
           "role": "user",
           "streaming": false
         },
-        "seq": 1794614360000004,
+        "seq": 1794614360000006,
         "v": 1
       },
       {
@@ -703,20 +732,22 @@
               "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/present.txt\"\n}",
               "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
               "toolName": "Read",
-              "type": "tool-call"
+              "type": "tool-call",
+              "title": "/legion/scratch/tmp/infra-1026-capture/work/present.txt"
             },
             {
               "argsText": "{\n  \"file_path\": \"/legion/scratch/tmp/infra-1026-capture/work/missing.txt\"\n}",
               "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
               "toolName": "Read",
-              "type": "tool-call"
+              "type": "tool-call",
+              "title": "/legion/scratch/tmp/infra-1026-capture/work/missing.txt"
             }
           ],
           "role": "assistant",
           "streaming": false,
           "model": "anthropic/claude-opus-5-5"
         },
-        "seq": 1794614360000015,
+        "seq": 1794614360000017,
         "v": 1
       },
       {
@@ -728,7 +759,7 @@
           "toolCallId": "toolu_01FwugpZwCjbRBwdaY1fYo2A",
           "toolName": "Read"
         },
-        "seq": 1794614360000012,
+        "seq": 1794614360000014,
         "v": 1
       },
       {
@@ -740,7 +771,7 @@
           "toolCallId": "toolu_01VuHkzwLXgS4FMRQsMeT1tn",
           "toolName": "Read"
         },
-        "seq": 1794614360000014,
+        "seq": 1794614360000016,
         "v": 1
       },
       {
@@ -762,7 +793,7 @@
           "streaming": false,
           "model": "anthropic/claude-opus-5-5"
         },
-        "seq": 1794614360000020,
+        "seq": 1794614360000022,
         "v": 1
       },
       {
@@ -770,7 +801,7 @@
         "stoppable": false,
         "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
         "kind": "turn",
-        "seq": 1794614360000021,
+        "seq": 1794614360000023,
         "v": 1
       },
       {
@@ -793,7 +824,7 @@
           "levels": ["low", "medium", "high", "xhigh", "max"]
         },
         "kind": "settings",
-        "seq": 1794614360000007,
+        "seq": 1794614360000009,
         "v": 1
       },
       {
@@ -1095,7 +1126,7 @@
           }
         ],
         "kind": "commands",
-        "seq": 1794614360000002,
+        "seq": 1794614360000004,
         "v": 1
       }
     ],

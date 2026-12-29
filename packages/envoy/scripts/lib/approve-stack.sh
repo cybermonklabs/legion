@@ -71,7 +71,7 @@ approve_proxy_check() {
     return 1
   fi
   local state
-  state="$(jq -Rnr '[inputs | fromjson? | select(.message == "broker: the approve capability") | .state][0] // empty' "$BROKER_LOG")"
+  state="$(jq -Rnr '[inputs | fromjson? | objects | select(.message == "broker: the approve capability") | .state][0] // empty' "$BROKER_LOG")"
   if [ "$state" != on ]; then
     echo "dev-stack: the broker serves no approve capability (state '${state}'); see $BROKER_LOG" >&2
     return 1

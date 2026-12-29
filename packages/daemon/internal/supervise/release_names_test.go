@@ -24,11 +24,10 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		h := newHarness(t)
 		broker := h.withSecrets()
 		h.reach(StateReady)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
+		h.must(RequestEnd{Claim: h.token})
+		h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
 		const fresh, freshFile = "ses_after_forget", "/state/sessions/after-forget.jsonl"
 		h.store.fillHolds(h.token, MaxHeldNamesPerClaim-h.store.heldBy(h.token)-len(RecordedHolds(fresh, freshFile))+1)
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 		h.connect()
 		registerFresh := func() error {
 			return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: fresh, SessionFile: freshFile,
@@ -177,8 +176,8 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		h := newHarness(t)
 		broker := h.withSecrets()
 		h.reach(StateReady)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
+		h.must(RequestEnd{Claim: h.token})
+		h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
 		h.store.mu.Lock()
 		for name, holder := range h.store.holds {
 			if holder == h.token {
@@ -208,8 +207,8 @@ func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
 	h := newHarness(t)
 	h.withSecrets()
 	h.reach(StateReady)
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
 	held := h.store.heldBy(h.token)
 	if held == 0 {
 		t.Fatal("the claim holds no name of the session it abandoned, so a release would free nothing")
@@ -243,6 +242,50 @@ func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
 	}
 }
 
+func TestAReleaseMarksTheSessionWhoseNamesItFrees(t *testing.T) {
+	t.Parallel()
+	for name, lose := range map[string]func(*harness, error){
+		"the store took the replacement and its answer was lost": func(h *harness, err error) { h.store.lostAnswer = err },
+		"the store did not take the replacement":                 func(h *harness, err error) { h.store.fail("PutClaim", err) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, controllerClaim())
+			h.withSecrets()
+			earlier, old := agedSession(h.clock.Now(), 2*time.Hour), agedSession(h.clock.Now(), time.Hour)
+			const oldFile = "/state/sessions/old.jsonl"
+			h.upOn(earlier)
+			h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
+			h.connect()
+			h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: old, SessionFile: oldFile,
+				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: old})
+			if a := h.store.load(h.token).Abandoned; a.Session != earlier || !a.Released.IsZero() {
+				t.Fatalf("UNKNOWN: the claim left %+v behind, want %s with its names held, or this case tests nothing", a, earlier)
+			}
+
+			h.withSessionAge(time.Minute)
+			lose(h, dialFailure(t))
+			if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err == nil {
+				t.Fatal("UNKNOWN: the write of the replacement was answered, so this case tests nothing")
+			}
+			lose(h, nil)
+			released, err := h.m.ReleaseNames(h.ctx)
+			if err != nil {
+				t.Fatalf("the release while the replacement waits = %v", err)
+			}
+			for where, a := range map[string]AbandonedSession{"store": h.store.load(h.token).Abandoned, "memory": h.m.View().Claim.Abandoned} {
+				if a.Session != old || a.Released.IsZero() || released.Abandoned != old {
+					t.Fatalf("the release marked %q, and the %s has %+v; want %s marked released in both", released.Abandoned, where, a, old)
+				}
+			}
+			if held := h.store.heldBy(h.token); held != 0 {
+				t.Fatalf("the claim holds %d names, though its session %s is marked released", held, old)
+			}
+		})
+	}
+}
+
 type unlistedAnswer struct{}
 
 func (unlistedAnswer) Error() string {
@@ -252,11 +295,11 @@ func (unlistedAnswer) UnlistedCarry() bool { return true }
 
 type lostAnswerStore struct{ Store }
 
-func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
-	if _, err := s.Store.ReleaseHolds(ctx, c, holds); err != nil {
-		return nil, err
+func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
+	if _, _, err := s.Store.ReleaseHolds(ctx, c, holds); err != nil {
+		return nil, false, err
 	}
-	return nil, cutAfterTheBegin
+	return nil, false, cutAfterTheBegin
 }
 
 func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {

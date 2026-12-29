@@ -50,9 +50,3 @@ export function columnWords(column: string): string {
 export function cellNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
-
-const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
-export function clockWords(at: number): string {
-  return CLOCK.format(at);
-}

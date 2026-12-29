@@ -1,0 +1,65 @@
+import { expect, test } from "bun:test";
+
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  failedSendText,
+  sendNeverTried,
+} from "./dispatch-api-constants";
+
+const first_tried_at = "2026-12-27T10:02:40.500000Z";
+const stopped_at = "2026-12-28T10:02:59Z";
+const moment = (at: string) => `<${at}>`;
+
+for (const { name, reason, attempt, words, never = false } of [
+  ...(
+    [
+      ["2026-12-27T10:03:41Z", "1 minute"],
+      ["2026-12-27T10:14:50Z", "12 minutes"],
+      ["2026-12-27T12:02:10Z", "1 hour"],
+      ["2026-12-28T10:02:39Z", "24 hours"],
+      ["2026-12-30T10:02:44Z", "72 hours"],
+    ] as const
+  ).map(([stopped, span]) => ({
+    name: `a send tried for ${span} says how long, in its largest whole unit`,
+    reason: "no live session s1",
+    attempt: { first_tried_at, stopped_at: stopped },
+    words: `no live session s1. First tried at <${first_tried_at}>. Dispatch gave up after ${span}, at <${stopped}>.`,
+  })),
+  {
+    name: "a send that ended less than a minute after its first try says one time",
+    reason: "no live session s1",
+    attempt: { first_tried_at, stopped_at: "2026-12-27T10:03:40Z" },
+    words: `no live session s1. Dispatch tried at <${first_tried_at}> and gave up within a minute.`,
+  },
+  {
+    name: "a send that was never tried says so",
+    reason: "not sent",
+    attempt: { stopped_at },
+    words: `not sent. Dispatch never tried to send it, and gave up at <${stopped_at}>.`,
+    never: true,
+  },
+  {
+    name: "a reason that ends its own sentence gets no second full stop",
+    reason: "The listener did not answer.",
+    attempt: { stopped_at },
+    words: `The listener did not answer. Dispatch never tried to send it, and gave up at <${stopped_at}>.`,
+    never: true,
+  },
+  {
+    name: "an attempt with no stop reads as its reason alone",
+    reason: "not sent",
+    attempt: {},
+    words: "not sent",
+  },
+  {
+    name: "an attempt that the post's delete ended reads as its reason alone",
+    reason: DELETED_POST_DELIVERY_ERROR,
+    attempt: { first_tried_at, stopped_at },
+    words: DELETED_POST_DELIVERY_ERROR,
+  },
+]) {
+  test(name, () => {
+    expect(failedSendText(reason, attempt, moment)).toBe(words);
+    expect(sendNeverTried(attempt)).toBe(never);
+  });
+}

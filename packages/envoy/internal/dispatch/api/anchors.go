@@ -40,6 +40,16 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	if artifact.Kind != "doc" {
 		return nil, "", nil, errorf(apicode.NotDocument, "anchors require a document artifact")
 	}
+	mutation := goingMutation(ctx)
+	if mutation != nil && kind == docs.MarkSuggestion {
+		if input.Quote == nil {
+			return nil, "", nil, errGoingMutation
+		}
+		ctx, err = mutation.guardDocument(ctx, artifact)
+		if err != nil {
+			return nil, "", nil, err
+		}
+	}
 
 	anchor := model.Anchor{ArtifactID: artifact.ID}
 	var anchored docs.Anchored

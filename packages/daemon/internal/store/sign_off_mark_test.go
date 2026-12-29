@@ -17,7 +17,7 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	c.LastStartRow = 41
 	put := func() {
 		t.Helper()
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,25 +92,14 @@ func TestASignOffMarkStandsForItsStartRowUntilTheMergersReadyOrTurnOrALaterStart
 	read("a write of the end of the older mark after a newer one", 46, fifth, true)
 
 	c.SignOffMarkRow, c.SignOffMarkAt = 46, fifth
-	c.State = supervise.StateRetired
+	c.State = supervise.StateQueued
 	put()
-	read("the retirement", 46, time.Time{}, false)
-	var ended bool
-	if err := st.Pool().QueryRow(ctx, `select sign_off_mark_row = 46 and sign_off_mark_at is null from claims where token = $1`,
-		string(c.Token)).Scan(&ended); err != nil {
-		t.Fatal(err)
-	}
-	if !ended {
-		t.Fatal("the retirement left the sign-off mark's time set, or dropped its row")
-	}
-	c.SignOffMarkAt = time.Time{}
-
 	sixth := fifth.Add(time.Hour)
 	c.LastStartRow = 47
 	put()
-	mark("the sign-off's start of the retired claim", 47, sixth, 47, sixth)
+	mark("the sign-off's start of the queued claim", 47, sixth, 47, sixth)
 	put()
-	read("the admission of the retired claim", 47, sixth, true)
+	read("the admission of the queued claim", 47, sixth, true)
 	c.State = supervise.StateLaunching
 	put()
 	read("the launch that brings the claim back", 47, sixth, true)
