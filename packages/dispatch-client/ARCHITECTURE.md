@@ -37,3 +37,7 @@ Until the source move, read these in `packages/envoy-client`:
 - `src/dispatch-http.ts`: the HTTP client to the Dispatch service.
 
 - `src/dispatch-config.ts`: how a session resolves its Dispatch URL and credentials.
+
+## Component notes
+
+- `.dispatch/architecture/dispatch-client.md` at the repository root: the Dispatch client.

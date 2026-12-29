@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_build")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -37,6 +37,16 @@ alias(
     name = "dispatch_js",
     actual = ":dispatch_cli_bundle",
     visibility = ["//packages/daemon:__subpackages__"],
+)
+
+bun_test(
+    name = "bun_test",
+    srcs = ["test/bundle.test.ts"],
+    data = [":dispatch_cli_bundle"],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
+    },
+    install = False,
 )
 
 exports_files(
