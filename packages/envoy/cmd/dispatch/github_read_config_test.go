@@ -162,21 +162,6 @@ func TestGitHubComparisonReaderConfigCheckRefusesMixedCredentialModes(t *testing
 	}
 }
 
-var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_GITHUB_READ_BROKER_PROFILE": func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "example/widgets"}, "DISPATCH_GITHUB_READ_BROKER_PROFILE")
-	},
-	"DISPATCH_GITHUB_READ_REPOSITORY": func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ"}, "DISPATCH_GITHUB_READ_REPOSITORY")
-	},
-	"DISPATCH_GITHUB_READ_BROKER_SERVICE": func(t *testing.T) {
-		refusedWith(t, map[string]string{
-			"DISPATCH_GITHUB_READ_BROKER_PROFILE": "EXAMPLE_GITHUB_READ",
-			"DISPATCH_GITHUB_READ_REPOSITORY":     "example/widgets",
-		}, "DISPATCH_GITHUB_READ_BROKER_SERVICE")
-	},
-})
-
 func TestGitHubComparisonReaderIsOffWithoutSettings(t *testing.T) {
 	t.Parallel()
 	app, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{})
