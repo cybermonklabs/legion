@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 type includedStepsRow struct {
@@ -502,6 +505,142 @@ func TestIssueListIncludeStepsRefusesAChangedAfterPollForTheStepsRoute(t *testin
 		}
 		if ids := runIDs(t, remedy, steps.Items); !slices.Contains(ids, run) {
 			t.Errorf("%s, the route %s names, answered the runs %v, want the run %s among them", remedy, path, ids, run)
+		}
+	}
+}
+
+var continuedStepsLists = []string{
+	"/api/v2/projects/LEG/issues",
+	"/api/v2/issues?project=LEG",
+	"/api/v2/projects/LEG/issues?priority=none",
+	"/api/v2/issues?project=LEG&route_status=unknown",
+}
+
+func createRoutedIssues(t *testing.T, handler http.Handler, project string, count int) []string {
+	t.Helper()
+	keys := createListedIssues(t, handler, project, count)
+	for _, key := range keys {
+		wantStatus(t, "put "+key+" on a route", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
+			map[string]any{"route": "role:reviewer"}, "alice"), http.StatusOK)
+	}
+	return keys
+}
+
+func TestEachPageOfAContinuedIssueListCarriesItsIssuesSteps(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	keys := createRoutedIssues(t, handler, "LEG", 5)
+	started := 0
+	start := func(key string) {
+		startRun(t, handler, "LEG", key, "a", "implementer", 1, 1, stepStart.Add(time.Duration(started)*time.Minute))
+		started++
+	}
+	for index, key := range keys {
+		for range index {
+			start(key)
+		}
+	}
+	ownRuns := func(key string) []string {
+		path := "/api/v2/issues/" + key + "/steps?limit=200"
+		var own struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(wantStatus(t, path, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK).Body.Bytes(), &own); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return rawTexts(own.Items)
+	}
+	pageRows := func(resp *httptest.ResponseRecorder) []includedStepsRow {
+		var page struct {
+			Items []includedStepsRow `json:"items"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode a page: %v (%s)", err, resp.Body.String())
+		}
+		return page.Items
+	}
+	for _, list := range continuedStepsLists {
+		first := withQuery(list, "limit=2&continuation=true&include=steps")
+		var wants [][]string
+		wantPage := func(resp *httptest.ResponseRecorder) {
+			for _, row := range pageRows(resp) {
+				wants = append(wants, ownRuns(row.Key))
+			}
+		}
+		send := func(t *testing.T, target string) *httptest.ResponseRecorder {
+			resp := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if resp.Code == http.StatusOK {
+				wantPage(resp)
+			}
+			return resp
+		}
+		walk := walkContinuedList(t, send, first, func(read []string) {
+			for _, key := range keys {
+				if !slices.Contains(read, key) {
+					start(key)
+				}
+			}
+		})
+		if len(walk.responses) != 3 || !slices.Equal(slices.Sorted(slices.Values(walk.keys())), slices.Sorted(slices.Values(keys))) {
+			t.Errorf("%s walks %d pages of the issues %v, want 3 pages of each of %v once", first, len(walk.responses), walk.keys(), keys)
+			continue
+		}
+		place := 0
+		for _, resp := range walk.responses {
+			for _, row := range pageRows(resp) {
+				want := wants[place]
+				place++
+				if row.Steps == nil || row.StepCount == nil {
+					t.Errorf("%s gives %s at %d no steps or step_count member", first, row.Key, place)
+				} else if !slices.Equal(rawTexts(*row.Steps), want) || *row.StepCount != len(want) {
+					t.Errorf("%s gives %s at %d %d runs and the step_count %d, want the %d runs its steps route answers then", first, row.Key, place, len(*row.Steps), *row.StepCount, len(want))
+				}
+			}
+		}
+
+		bare := withQuery(list, "limit=2&continuation=true")
+		for _, resp := range walkContinuedList(t, signedInAs(handler, "alice"), bare, nil).responses {
+			for _, row := range pageRows(resp) {
+				if row.Steps != nil || row.StepCount != nil {
+					t.Errorf("%s gives %s a steps or step_count member", bare, row.Key)
+				}
+			}
+		}
+		withSteps, _ := nextTargetOf(t, dispatchRequest(t, handler, http.MethodGet, first, nil, "alice"))
+		without, _ := nextTargetOf(t, dispatchRequest(t, handler, http.MethodGet, bare, nil, "alice"))
+		for _, target := range []string{strings.Replace(withSteps, "include=steps&", "", 1), without + "&include=steps"} {
+			requireListRefusal(t, target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusBadRequest, apicode.PageTokenFilters)
+		}
+	}
+}
+
+func TestAContinuedPageWhoseStepsCannotBeReadLinksNoNextPage(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createRoutedIssues(t, handler, "LEG", 5)
+	alice := signedInAs(handler, "alice")
+	for _, list := range continuedStepsLists {
+		first := withQuery(list, "limit=2&continuation=true")
+		later, _ := nextTargetOf(t, alice(t, first))
+		firstSteps := first + "&include=steps"
+		laterSteps, _ := nextTargetOf(t, alice(t, firstSteps))
+		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_nodes rename to workflow_nodes_away`); err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range []string{first, later} {
+			if resp := alice(t, target); resp.Code != http.StatusOK || !hasNextLink(resp) {
+				t.Errorf(`control: %s, without include=steps, answers %d %s, want 200 with a rel="next"`, target, resp.Code, resp.Body.String())
+			}
+		}
+		for _, target := range []string{firstSteps, laterSteps} {
+			resp := alice(t, target)
+			if resp.Code != http.StatusInternalServerError {
+				t.Errorf("%s answers %d %s where its steps cannot be read, want 500", target, resp.Code, resp.Body.String())
+			}
+			requireNoNextLink(t, target, resp)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_nodes_away rename to workflow_nodes`); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
