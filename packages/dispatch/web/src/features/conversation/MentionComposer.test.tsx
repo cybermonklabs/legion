@@ -32,6 +32,7 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
+import { keyMinted } from "../../__tests__/kept-sends-harness";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
@@ -93,6 +94,7 @@ import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
+import type { SentRequest } from "./send-request";
 import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
@@ -1543,6 +1545,223 @@ test.each<{
     view.unmount();
     listAgents.mockRestore();
     listAgentStates.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+function keptDeliveryComposer(commentRoute: boolean, currentMode: "aside" | "btw" = "btw") {
+  const body = `Is this yours, ${workerLink}?`;
+  const mutationKey = ["conversation-composer", "CORE-1"];
+  const sendKey = keyMinted(Date.now() - 60_000);
+  const replyTo: ReplyTarget = {
+    ...steerThread,
+    parentKind: "message",
+    thread: { delivery: "btw", target: "session:A" },
+  };
+  const request: SentRequest = {
+    anchor: undefined,
+    ask: { multiple: false, options: [], urgency: "med" },
+    draft: { body, replacement: "" },
+    edit: undefined,
+    kind: "comment",
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    plainDelivery: "steer",
+    replyTo,
+    sendKey,
+  };
+  const wire = {
+    body: commentRoute
+      ? { body, delivery: "btw", mentions: [{ target: "session:A" }], reply_to: replyTo.id }
+      : { body, delivery: "btw", in_reply_to: replyTo.id, target: "session:A" },
+    method: "POST",
+    path: `/api/v1/issues/CORE-1/${commentRoute ? "comments" : "messages"}`,
+  };
+  window.sessionStorage.setItem(
+    `dispatch.write:${sendKey}`,
+    JSON.stringify({
+      carried: "POST",
+      detail: {
+        draft: { ask: request.ask, draft: request.draft },
+        mutationKey,
+        request: {
+          ...request,
+          asWritten: true,
+          ...(commentRoute ? { commentRoutes: true } : {}),
+          edit: null,
+        },
+      },
+      key: sendKey,
+      keyed: true,
+      kind: "composer",
+      label: "Message",
+      login: "alice",
+      made: "delivered",
+      presentation: "composer",
+      pressedAt: Date.now() - 60_000,
+      request: wire,
+      sent: true,
+      state: { refusal: { kind: "stopped" }, status: "refused" },
+      target: null,
+      version: 1,
+    })
+  );
+  const queryClient = signedInAsReader(newQueryClient());
+  const rendered = renderComposer({
+    agents: [
+      { ...planner, capabilities: everyMode },
+      { ...worker, capabilities: ["aside"] },
+    ],
+    mutationKey,
+    queryClient,
+    replyTo: { ...replyTo, thread: { delivery: currentMode, target: "session:A" } },
+  });
+  return { view: rendered.view, body, sendKey, wire };
+}
+
+test.each(["retry", "edit"] as const)(
+  "a kept message-route reply warns only about its recipients until an edit: %s",
+  async (action) => {
+    const user = userEvent.setup();
+    const send = spyOn(api, "send").mockResolvedValue(createdComment);
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const { body, sendKey, view, wire } = keptDeliveryComposer(false);
+    try {
+      await screen.findByRole("button", { name: "Retry" });
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      expect(field.value).toBe(body);
+      expect(screen.queryByText(/Worker does not advertise/)).not.toBeInTheDocument();
+      if (action === "edit") {
+        await user.click(field);
+        await user.keyboard("{End}");
+        await user.paste(" Please check.");
+        expect(screen.getByText(/Worker does not advertise BTW/)).toHaveTextContent(
+          "Prefix with /aside"
+        );
+      }
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      if (action === "retry") {
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        expect(send.mock.calls[0]).toEqual([wire, expect.objectContaining({ key: sendKey })]);
+        expect(createComment).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+        expect(createComment.mock.calls[0]?.[1]).toEqual({
+          body: `${body} Please check.`,
+          delivery: "btw",
+          mentions: [{ target: "session:A" }],
+          reply_to: "message-9",
+        });
+        expect(createComment.mock.calls[0]?.[2].key).not.toBe(sendKey);
+        expect(send).not.toHaveBeenCalled();
+      }
+    } finally {
+      view.unmount();
+      send.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);
+
+test("a kept comment reply warns about its text's recipient in the mode Retry will repeat", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { body, sendKey, view } = keptDeliveryComposer(true, "aside");
+  try {
+    await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getByText(/Worker does not advertise BTW/)).toHaveTextContent(
+      "Prefix with /aside"
+    );
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body,
+      delivery: "btw",
+      mentions: [{ target: "session:A" }],
+      reply_to: "message-9",
+    });
+    expect(createComment.mock.calls[0]?.[2].key).toBe(sendKey);
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("a kept message-route reply keeps its recipients while Retry is out", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<Comment>();
+  const send = spyOn(api, "send").mockReturnValue(answer.promise);
+  const { view } = keptDeliveryComposer(false);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/Worker does not advertise/)).not.toBeInTheDocument();
+    await act(async () => answer.resolve(createdComment));
+  } finally {
+    answer.resolve(createdComment);
+    view.unmount();
+    send.mockRestore();
+  }
+});
+
+test("a stopped comment keeps its notice of the Aside that Retry will repeat", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment").mockRejectedValue(new SendStoppedError());
+  const { view } = renderComposer({
+    agents: [{ ...planner, capabilities: ["aside"] }],
+    seedMentions: [{ target: "session:A", title: "Planner" }],
+  });
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.keyboard("{End}");
+    await user.paste("Status please.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getByText("Sending as Aside: Planner does not advertise Send.")).toBeTruthy();
+    expect(createComment.mock.calls[0]?.[1].delivery).toBe("aside");
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test.each([
+  {
+    kept: "aside",
+    notice: "Sending as Aside: Planner does not advertise Send.",
+    now: ["aside", "btw"],
+    then: ["aside"],
+  },
+  {
+    kept: "steer",
+    notice:
+      "Planner does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
+    now: ["aside"],
+    then: everyMode,
+  },
+])("a stopped reply in a Send thread says that its Retry goes as $kept", async (row) => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment").mockRejectedValue(new SendStoppedError());
+  const { rerender, view } = renderComposer({
+    agents: [{ ...planner, capabilities: row.then }],
+    replyTo: steerThread,
+  });
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste("Status, please.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Retry" });
+    rerender({ agents: [{ ...planner, capabilities: row.now }], replyTo: steerThread });
+    expect(
+      screen.queryAllByText(/ advertises? /, { selector: "p" }).map((line) => line.textContent)
+    ).toEqual([row.notice]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    expect(createComment.mock.calls.map(([, input]) => input.delivery as string)).toEqual([
+      row.kept,
+      row.kept,
+    ]);
+  } finally {
+    view.unmount();
     createComment.mockRestore();
   }
 });

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A conversation's Retry warns about the agents and delivery mode of the request it will send.
+  Editing the draft makes the warning follow its text again. Reply mentions use the agent's
+  displayed name, with Markdown characters escaped and the agent link kept.
+time: 2026-12-29T18:00:00Z
+custom:
+  Issue: INFRA-9373

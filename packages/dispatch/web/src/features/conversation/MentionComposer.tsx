@@ -92,6 +92,7 @@ import {
 } from "../writes/keyed-write";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
+import { writesOf } from "../writes/write-store";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -965,7 +966,7 @@ export function MentionComposer({
   const agents = suppliedAgents ?? parties.agents;
   const options = useMemo(() => mentionOptions(agents, labels), [agents, labels]);
   const modes = resolvePlainDelivery(owner, replyTo, sendParties, options);
-  const { targetOptions, plainMode, threadMode } = modes;
+  const { plainMode, threadMode } = modes;
   const composedRequest = (sentBody = body, sentReplacement = replacement, sentModes = modes) =>
     composeRequest(
       {
@@ -991,10 +992,44 @@ export function MentionComposer({
     held?.pickedDelivery !== undefined && unedited(held, composedRequest(preparedBody))
       ? held.pickedDelivery
       : undefined;
-  const delivery = { heldPicked, owner, parties: sendParties, plainMode, threadMode };
-  const outbound = resolveOutbound(preparedBody, delivery);
+  const repeated =
+    held !== undefined &&
+    !hosted &&
+    edit === undefined &&
+    (outgoing.held?.status !== "refused" ||
+      retriesUnderItsKey(outgoing.held.refusal) ||
+      held.owner.kind === "session") &&
+    unedited(held, composedRequest(preparedBody))
+      ? held
+      : undefined;
+  const messageRoute =
+    repeated?.messageRoute === true && writesOf(queryClient).carried(repeated.sendKey) !== null;
+  const repeatedParties = messageRoute ? { named: false, targets: [] } : sendParties;
+  const targetOptions =
+    repeated === undefined
+      ? modes.targetOptions
+      : effectiveTargetsOf(repeated.owner, repeated.replyTo, repeatedParties).flatMap(
+          (target) => options.find((candidate) => candidate.target === target) ?? []
+        );
+  const delivery =
+    repeated === undefined
+      ? { heldPicked, owner, parties: sendParties, plainMode, threadMode }
+      : {
+          heldPicked:
+            messageRoute && repeated.owner.kind !== "session" ? undefined : repeated.pickedDelivery,
+          owner: repeated.owner,
+          parties: repeatedParties,
+          plainMode: repeated.plainDelivery,
+          threadMode: repeated.replyTo?.thread?.delivery,
+        };
+  const outbound = resolveOutbound(repeated?.draft.body ?? preparedBody, delivery);
   const { outboundMode, unsupportedOptions, unsupported, deaf, plainNotice, alternatives } =
-    resolveOutboundDelivery(outbound, { ...delivery, body, replyTo, targetOptions });
+    resolveOutboundDelivery(outbound, {
+      ...delivery,
+      body,
+      replyTo,
+      targetOptions,
+    });
   const deletedReply = resolveDeletedReply(replyTo, replyParent, answers?.deletedReply, standing);
   const elsewhereReason = elsewhereReasonOf(elsewhere, held, listingOf, answers?.elsewhere);
   const submitReason = resolveSubmitReason(outbound, {
@@ -1179,7 +1214,7 @@ export function MentionComposer({
       hasOutlineAnswers={answers !== undefined}
       mutedTone={mutedTone}
       outboundMode={outboundMode}
-      plainMode={threadMode ?? plainMode}
+      plainMode={delivery.threadMode ?? delivery.plainMode}
       plainNotice={plainNotice}
       unsupported={unsupported}
       unsupportedOptions={unsupportedOptions}
