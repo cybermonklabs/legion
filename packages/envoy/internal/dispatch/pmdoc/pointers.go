@@ -42,7 +42,7 @@ func BlockPointers(tree *Node) []BlockPointer {
 	var pointers []BlockPointer
 	held := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
-		typ, typed := manifest.types[node.Type]
+		_, typed := manifest.types[node.Type]
 		if !typed {
 			return true
 		}
@@ -53,33 +53,43 @@ func BlockPointers(tree *Node) []BlockPointer {
 			}
 			held[id] = struct{}{}
 		}
-		for _, name := range manifest.pointerAttributes[node.Type] {
-			refs, _ := node.Attrs.Block[name].([]string)
-			if len(refs) == 0 {
-				continue
-			}
-			declared := typ.Attributes.Get(name)
-			policy := issueTreeDisabled
-			if version := declared.IssueTreeCreatableSince; version > 0 {
-				policy = issueTreeStaged
-				if version <= manifest.schema.Version {
-					policy = issueTreeWritable
-				}
-			}
-			for _, ref := range refs {
-				target, canonical := text.CanonicalBlockRef(ref)
-				if !canonical {
-					continue
-				}
-				pointers = append(pointers, BlockPointer{
-					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
-					Targets: declared.Targets, Scope: declared.Scope,
-					issueTree: policy,
-				})
-			}
-		}
+		pointers = appendBlockPointers(pointers, manifest, id, node.Type, node.Attrs)
 		return true
 	})
+	return pointers
+}
+
+// BlockPointersOf lists one typed block's pointers; the caller keeps the first typed holder of each id.
+func BlockPointersOf(id, blockType string, attrs Attrs) []BlockPointer {
+	return appendBlockPointers(nil, active.Load(), nulAsReplacement(id), blockType, attrs)
+}
+
+func appendBlockPointers(pointers []BlockPointer, manifest *compiledManifest, id, blockType string, attrs Attrs) []BlockPointer {
+	typ, typed := manifest.types[blockType]
+	if !typed {
+		return pointers
+	}
+	for _, name := range manifest.pointerAttributes[blockType] {
+		values, _ := attrs.Block[name].([]string)
+		declared := typ.Attributes.Get(name)
+		policy := issueTreeDisabled
+		if version := declared.IssueTreeCreatableSince; version > 0 {
+			policy = issueTreeStaged
+			if version <= manifest.schema.Version {
+				policy = issueTreeWritable
+			}
+		}
+		for _, ref := range values {
+			target, canonical := text.CanonicalBlockRef(ref)
+			if !canonical {
+				continue
+			}
+			pointers = append(pointers, BlockPointer{
+				Block: id, BlockType: blockType, Attribute: name, Ref: ref, Target: target,
+				Targets: declared.Targets, Scope: declared.Scope, issueTree: policy,
+			})
+		}
+	}
 	return pointers
 }
 

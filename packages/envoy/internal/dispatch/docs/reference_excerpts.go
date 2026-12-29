@@ -101,6 +101,48 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered.offsets, rendered.tree, settled, nil)
 }
 
+func (s *Service) versionBlockIndex(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []pmdoc.BlockOffset, whole bool) (refs.BlockIndex, error) {
+	var queued refs.BlockIndex
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		queued = ledger.blockIndexes[artifactID]
+	}
+	if !whole {
+		owed, err := documentIndexOwed(ctx, tx, artifactID, s.markingRule)
+		if err != nil {
+			return refs.BlockIndex{}, err
+		}
+		whole = owed
+	}
+	if whole || len(blocks) == 0 {
+		return refs.ReadBlockIndexOver(ctx, tx, artifactID, queued)
+	}
+	return refs.DeriveBlockIndex(ctx, tx, artifactID, markdown, blocks, queued)
+}
+
+func documentIndexOwed(ctx context.Context, tx pgx.Tx, artifactID string, rule int) (bool, error) {
+	var owed bool
+	err := tx.QueryRow(ctx, `
+		select `+refs.OwedMarkListed("b", "$2::integer")+`
+		from document_block_versions b where b.artifact_id = $1
+	`, artifactID, rule).Scan(&owed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether document %s owes its block index: %w", artifactID, err)
+	}
+	return owed, nil
+}
+
+func versionHeldTargets(ctx context.Context, tx pgx.Tx, artifactID string) ([]refs.Target, error) {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		if queued, held := ledger.queuedReferences(refs.Target{Kind: "artifact", ID: artifactID}); held {
+			return queued, nil
+		}
+	}
+	return refs.HeldTargets(ctx, tx, "artifact", artifactID)
+}
+
 var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
 
 const wholeVersionStatementTimeout = versionInsertStatementTimeout
@@ -159,6 +201,10 @@ func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, e
 }
 
 func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	return s.indexVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, false, settled, publicationSeq)
+}
+
+func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, whole bool, settled *askBlockSources, publicationSeq *int64) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	end, err := boundWholeVersionIndex(ctx, tx)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -167,14 +213,23 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
-	tree = versionTree(s.logger, artifactID, markdown, blocks, tree)
+	index, err := s.versionBlockIndex(ctx, tx, artifactID, markdown, blocks, whole)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	held, err := versionHeldTargets(ctx, tx, artifactID)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
+	located := s.versionMentions(reader, markdown, blocks, index, held)
 	pointers := blockPointers(blocks, tree)
+	tree = versionTree(s.logger, artifactID, markdown, blocks, tree)
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
+	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, index, refs.VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
@@ -194,7 +249,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 }
 
 func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) *pmdoc.Node {
-	if tree != nil || len(blocks) == 0 || (!pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks)) {
+	if tree != nil || len(blocks) == 0 || !refs.HoldsTypedBlocks(blocks) {
 		return tree
 	}
 	read, err := pmdoc.ParseRendering(markdown)
@@ -207,10 +262,15 @@ func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []pmdo
 }
 
 func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer {
-	if len(blocks) == 0 || tree == nil || !pmdoc.HasLinkKinds() {
+	if len(blocks) == 0 || !pmdoc.HasLinkKinds() {
 		return nil
 	}
-	found := pmdoc.BlockPointers(tree)
+	var found []pmdoc.BlockPointer
+	if tree != nil {
+		found = pmdoc.BlockPointers(tree)
+	} else {
+		found = blockPointersOfBlocks(blocks)
+	}
 	pointers := make([]refs.Pointer, len(found))
 	for index, pointer := range found {
 		pointers[index] = refs.Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets}
@@ -292,11 +352,7 @@ func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error)
 	return processes.ExcerptsOwedByRow(ctx, db)
 }
 
-func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, writequeue.Step, graphstore.Uncaused, bool, error) {
-	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
-	if err != nil {
-		return nil, nil, graphstore.Uncaused{}, false, err
-	}
+func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, index refs.BlockIndex, version refs.VersionBlocks) ([]refs.Target, writequeue.Step, graphstore.Uncaused, bool, error) {
 	now, err := transactionNow(ctx, tx)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err

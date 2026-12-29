@@ -402,7 +402,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 			}
 		}
 	}
-	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed}
+	d.held = index.heldAfter(d.blocks.refKey, blocks, held, placed)
 	return nil
 }
 
@@ -545,7 +545,7 @@ func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, a
 		return OpenedAskTies{}, err
 	}
 	plan.stated = graphstore.Uncaused{Tuples: tuples}
-	plan.held = BlockIndex{blocks: index.blocks, respellable: index.respellable, links: held, stand: index.stand, placed: index.placed}
+	plan.held = index.heldAfter(plan.blocks.refKey, index.blocks, held, index.placed)
 	reached := make(map[Target]struct{}, len(plan.blocks.moved))
 	for _, target := range plan.blocks.moved {
 		reached[target] = struct{}{}
@@ -591,7 +591,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	for _, ask := range asks {
 		opened[Target{Kind: graphstore.KindAsk, ID: ask}] = struct{}{}
 	}
-	nodes := versionNodes{blocks: blocks, refKey: record.RefKey, repeated: repeatedBlockIDs(blocks)}
+	nodes := versionNodes{blocks: blocks, refKey: record.RefKey, repeated: index.repeatedBlocks(blocks)}
 	written := blockPairs(nodes, located, nil)
 	cited := map[string]struct{}{}
 	for _, pair := range written {
@@ -604,9 +604,12 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	}
 	refKey := record.RefKey
 	above := blockParents(nodes)
-	positions := make(map[string]int, len(nodes.blocks))
+	positions := make(map[string]int, len(cited))
+	for id := range cited {
+		positions[id] = -1
+	}
 	for position, block := range nodes.blocks {
-		if nodes.node(position) {
+		if _, wanted := positions[block.ID]; wanted && nodes.node(position) {
 			positions[block.ID] = position
 		}
 	}
@@ -616,7 +619,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 			block := nodes.blocks[position]
 			_, stored := index.blocks[block.ID]
 			_, walked := added[block.ID]
-			if stored || walked {
+			if stored || index.HasNode(block.ID) || walked {
 				break
 			}
 			added[block.ID] = struct{}{}
@@ -674,7 +677,12 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	plan.stated = graphstore.PlanUncaused(placed, nil)
 	plan.stated.Tuples = slices.Concat(members, parents, links)
 	b.stated = plan.stated
-	plan.held = BlockIndex{blocks: held, respellable: index.respellable, links: heldLinks, stand: index.stand, placed: placement}
+	plan.held = index.heldAfter(refKey, held, heldLinks, placement)
+	plan.held.respellable = maps.Clone(index.respellable)
+	for _, id := range b.ids {
+		delete(plan.held.respellable, id)
+	}
+	plan.held.dropped = droppedWith(index.dropped, nil, held)
 	return plan, nil
 }
 
