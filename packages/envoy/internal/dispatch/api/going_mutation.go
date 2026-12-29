@@ -29,6 +29,9 @@ type goingRouteMutation struct {
 	keptRejection func()
 	answerBody    json.RawMessage
 	made          []string
+	post          string
+	target        string
+	deletes       string
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {
