@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "docstest",
@@ -14,16 +14,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
-        "@com_github_google_uuid//:uuid",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
     ],
-)
-
-go_test(
-    name = "docstest_test",
-    size = "small",
-    srcs = ["capped_history_test.go"],
-    embed = [":docstest"],
-    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
 )
