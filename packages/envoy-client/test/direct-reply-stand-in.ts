@@ -1,6 +1,7 @@
 import { IDEMPOTENCY_KEY_COMMITTED, NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../src/delivery";
+import { shellQuote } from "../src/shell-quote";
 import { keyedLayer } from "./keyed-layer";
 
 export const DIRECT_POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
@@ -156,15 +157,17 @@ export function longestWait({ triedAt }: DirectReplyStandIn): number {
   return Math.max(...triedAt.slice(1).map((at, index) => at - (triedAt[index] ?? at)));
 }
 
-export function cardCommand(frame: string, session: string): string {
+export function cardCommand(frame: string, session: string, answer: string): string {
   const card = decode(renderInbound(frame, session).content) as {
     readonly envoy: { readonly reply_with: { readonly command: string } };
   };
-  return card.envoy.reply_with.command;
+  return card.envoy.reply_with.command.replace("...", () => shellQuote(answer));
 }
 
-export function commandOf(notice: string, answer: string): string[] {
-  const command = /^To send it again: dispatch (.+)$/m.exec(notice)?.[1];
+export function commandOf(notice: string): string[] {
+  const command = /^To send it again: (dispatch [^]+)$/m.exec(notice)?.[1];
   if (command === undefined) throw new Error(`the notice names no command: ${notice}`);
-  return command.split(" ").map((word) => (word === "..." ? answer : word));
+  const stub = `dispatch() { printf '%s\\0' "$@"; }`;
+  const { stdout } = Bun.spawnSync(["bash", "-c", `${stub}\n${command}`]);
+  return stdout.toString().split("\0").slice(0, -1);
 }

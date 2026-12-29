@@ -504,15 +504,19 @@ export function replyWith(envelope: DeliveryEnvelope): ReplyHint | undefined {
   };
 }
 
-export function directReplyCommand(commentId: string): string {
-  return commandLine("dispatch_comment", { reply_to: commentId, body: "..." });
+export function directReplyCommand(commentId: string, body = "..."): string {
+  return commandLine("dispatch_comment", { reply_to: commentId, body });
 }
 
-export function messageReplyCommand(messageId: string, issueKey: string | null): string {
+export function messageReplyCommand(
+  messageId: string,
+  issueKey: string | null,
+  body = "..."
+): string {
   return commandLine("dispatch_message", {
     ...(issueKey === null ? {} : { issue: issueKey }),
     in_reply_to: messageId,
-    body: "...",
+    body,
   });
 }
 

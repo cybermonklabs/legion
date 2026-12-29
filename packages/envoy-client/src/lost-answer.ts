@@ -9,6 +9,8 @@ import { commandLine } from "./dispatch-command";
 import { DispatchWriteLandedError, writeMayBeStored } from "./dispatch-http";
 import { fenceFor } from "./human-edit";
 
+const COMMAND_BYTES_LIMIT = 128 * 1024;
+
 interface LostWords {
   readonly what: string;
   readonly held: string;
@@ -52,7 +54,7 @@ function lostWords(
 
 interface PostCommands {
   readonly name: string;
-  readonly send: string;
+  readonly send: (body?: string) => string | undefined;
   readonly read: string;
 }
 
@@ -61,14 +63,14 @@ function commandsOf(delivery: DispatchDelivery): PostCommands | undefined {
   if (direct === true) {
     return {
       name: `comment ${id}`,
-      send: directReplyCommand(id),
+      send: (body) => directReplyCommand(id, body),
       read: commandLine("dispatch_read", { comment: id }),
     };
   }
   if (resource !== "message" || issueKey !== null) return undefined;
   return {
     name: `message ${id}`,
-    send: messageReplyCommand(id, issueKey),
+    send: (body) => messageReplyCommand(id, issueKey, body),
     read: commandLine("dispatch_read", { message: id }),
   };
 }
@@ -81,13 +83,15 @@ function commandsOfEach(delivery: DispatchDelivery): PostCommands {
     name: `${resource} ${id}`,
     read: commandLine("dispatch_read", { [resource]: id }),
   };
-  if (resource === "message") return { ...post, send: messageReplyCommand(id, issueKey) };
+  if (resource === "message") {
+    return { ...post, send: (body) => messageReplyCommand(id, issueKey, body) };
+  }
   return {
     ...post,
-    send:
+    send: (body = "...") =>
       issueKey === null
-        ? "reply in the thread of that comment"
-        : commandLine("dispatch_comment", { issue: issueKey, reply_to: id, body: "..." }),
+        ? undefined
+        : commandLine("dispatch_comment", { issue: issueKey, reply_to: id, body }),
   };
 }
 
@@ -111,11 +115,14 @@ function noticeOf(
   const { read, send } = commands;
   const { what, held, again } = words;
   const post = postNamed(commands, delivery);
-  const text = quotedAnswer(held, result);
+  const whole = result.body === undefined ? undefined : send(result.body);
+  const complete = whole !== undefined && Buffer.byteLength(whole) < COMMAND_BYTES_LIMIT;
+  const text = complete ? "" : `${quotedAnswer(held, result)}\n`;
+  const how = complete ? whole : (send() ?? "reply in the thread of that comment");
   if (!writeMayBeStored(error)) {
-    return `Dispatch did not store ${what} ${post}\n${text}\nTo ${again}: ${send}`;
+    return `Dispatch did not store ${what} ${post}\n${text}To ${again}: ${how}`;
   }
-  return `Dispatch may have stored ${what} ${post}\n${text}\nRead the conversation first: ${read}\nIf it is not there, ${again}: ${send}`;
+  return `Dispatch may have stored ${what} ${post}\n${text}Read the conversation first: ${read}\nIf it is not there, ${again}: ${how}`;
 }
 
 export function lostAnswerNotice(

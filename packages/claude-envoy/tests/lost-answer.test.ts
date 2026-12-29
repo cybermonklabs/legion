@@ -242,8 +242,7 @@ for (const { host, shown, outcome } of [
       const [notice = ""] = told()
       expect(notice).toContain("did not store")
       expect(notice).toContain(QUESTION)
-      expect(notice).toContain(ANSWER)
-      expect(notice).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`)
+      expect(notice).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION, ANSWER)}`)
     })
 
     test("an answer to a post in the form of a message is told after Dispatch refused it, with the command of its card", async () => {
@@ -259,8 +258,7 @@ for (const { host, shown, outcome } of [
       expect(told()).toHaveLength(1)
       const [notice = ""] = told()
       expect(notice).toContain("did not store your answer")
-      expect(notice).toContain(ANSWER)
-      expect(notice).toEndWith(`: ${cardCommand(raw, SESSION)}`)
+      expect(notice).toEndWith(`: ${cardCommand(raw, SESSION, ANSWER)}`)
     })
 
     test("an answer that a later try stores brings no notice", async () => {
@@ -309,8 +307,7 @@ for (const { host, shown, outcome } of [
       expect(told()).toHaveLength(1)
       const [notice] = told()
       expect(notice).toContain(COMMAND)
-      expect(notice).toContain(outcome)
-      expect(notice).toEndWith(`: ${cardCommand(raw, SESSION)}`)
+      expect(notice).toEndWith(`: ${cardCommand(raw, SESSION, outcome)}`)
     })
 
     for (const [ending, end] of [
@@ -438,7 +435,7 @@ test("a lost word that a command still runs brings no notice, and its lost outco
   running.resolve(outcome)
   await throughRouteWaits(standIn, 5)
   await turnsUntil("the notice", () => told().length > 0)
-  expect(told()).toEqual([expect.stringContaining(`The outcome was:\n\`\`\`\n${outcome}\n`)])
+  expect(told()).toEqual([expect.stringContaining(` --body '${outcome}' `)])
 })
 
 for (const { post, error, settlement, notice } of [

@@ -86,7 +86,7 @@ export async function tellsWhatWasNotStored(
 
   const noticeIn = (turn: ModelTurn, post: string): string | undefined =>
     new RegExp(
-      `Dispatch did not store [^\\n]*\\(comment ${post}\\)[\\s\\S]*?\\nTo send it again: dispatch comment [^\\n]*`
+      `Dispatch did not store [^\\n]*\\(comment ${post}\\)[\\s\\S]*?\\nTo send it again: dispatch comment [\\s\\S]*? --reply-to ${post}`
     ).exec(stringsIn(turn.request.body.messages).join("\n"))?.[0];
   const noticeOf = (post: string): Promise<string> => {
     const held = (): string | undefined => {
@@ -177,10 +177,11 @@ export async function tellsWhatWasNotStored(
   const again: { post: string; text: string; args: string[] }[] = [];
   for (const { post, text } of lost) {
     const notice = await noticeOf(post);
-    expect(notice).toContain(text);
+    const args = commandOf(notice);
+    expect(args).toContain(text);
     expect(triesOf(post, text)).toEqual(Array(ROUTE_TRIES).fill(404));
     expect(await repliesTo(post), `the stored answers to ${post}`).toEqual([]);
-    again.push({ post, text, args: commandOf(notice, text) });
+    again.push({ post, text, args });
   }
 
   const release1 = await phase("release 1 serves again", async () =>
