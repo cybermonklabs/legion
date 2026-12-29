@@ -2152,8 +2152,8 @@ type searchSnippetRead struct {
 }
 
 type searchDocumentDisplay struct {
-	index int
-	read  searchSnippetRead
+	index    int
+	read     searchSnippetRead
 	document bool
 }
 

@@ -668,7 +668,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		}
 	}
 	type shapedApproval struct {
-		ask *shapedAsk
+		ask      *shapedAsk
 		approval displaymodel.ArtifactApprovalWithTree
 	}
 	prepared, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (shapedApproval, error) {

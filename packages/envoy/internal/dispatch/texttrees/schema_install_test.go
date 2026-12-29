@@ -49,10 +49,10 @@ type treesProcessMarker struct {
 // treesProcessReport carries trees as bytes, which JSON writes in base64, so no re-encoding of
 // the report changes a stored tree it compares.
 type treesProcessReport struct {
-	PID          int                                      `json:"pid"`
-	Digest       string                                   `json:"digest"`
-	Identity     string                                   `json:"identity"`
-	QualifiedSum string                                   `json:"qualified_sum"`
+	PID          int                                     `json:"pid"`
+	Digest       string                                  `json:"digest"`
+	Identity     string                                  `json:"identity"`
+	QualifiedSum string                                  `json:"qualified_sum"`
 	Before       map[string]map[pmdoc.DisplayMode][]byte `json:"before"`
 	After        map[string]map[pmdoc.DisplayMode][]byte `json:"after"`
 }

@@ -215,7 +215,7 @@ func (c *commentListCache) nearlyFull() bool {
 
 func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
 	type readAnswer struct {
-		key commentListKey
+		key  commentListKey
 		list *commentList
 	}
 	made, _, err := underDisplaySchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (readAnswer, error) {

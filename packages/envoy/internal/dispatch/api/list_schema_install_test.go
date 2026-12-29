@@ -68,8 +68,8 @@ func TestACommentListAfterASchemaInstallAnswersANewETag(t *testing.T) {
 }
 
 type commentSchemaInstalls struct {
-	mu sync.Mutex
-	match string
+	mu      sync.Mutex
+	match   string
 	install func()
 }
 
@@ -144,7 +144,7 @@ func TestACommentListTwoInstallsOvertakeReturnsNoStaleAnswer(t *testing.T) {
 		reads++
 		since := 1
 		if reads == 2 {
-			since = pmdoc.BuiltSchemaVersion()+1
+			since = pmdoc.BuiltSchemaVersion() + 1
 		}
 		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
 			t.Error(err)
@@ -163,18 +163,15 @@ func TestACommentListTwoInstallsOvertakeReturnsNoStaleAnswer(t *testing.T) {
 func TestEveryConditionalListRetriesItsValidatorUnderTheInstalledSchema(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	installs := &commentSchemaInstalls{}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: installs})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: installs})
 	issue, _ := postSchemaComment(t, handler)
-	var document string
-	if err := database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, issue).Scan(&document); err != nil {
-		t.Fatal(err)
-	}
+	document := createProjectDocument(t, handler, "SCHEMA", "Schema list notes", "A standalone document.\n").ID
 	documentComments := "/api/v2/artifacts/" + document + "/comments"
 	if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments", map[string]any{"body": schemaCommentBody, "actor": sessionActor()}); response.Code >= http.StatusMultipleChoices {
 		t.Fatalf("post a document comment: %d %s", response.Code, response.Body.Bytes())
 	}
 	for _, row := range []struct {
-		path string
+		path  string
 		match string
 	}{
 		{"/api/v1/issues/" + issue + "/comments", "comment_watermarks"},
@@ -221,7 +218,7 @@ func TestEveryConditionalListRetriesItsValidatorUnderTheInstalledSchema(t *testi
 				reads++
 				since := 1
 				if reads == 2 {
-					since = pmdoc.BuiltSchemaVersion()+1
+					since = pmdoc.BuiltSchemaVersion() + 1
 				}
 				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
 					t.Error(err)
