@@ -330,6 +330,8 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	if opts.form != nil {
 		client = a.forms
 		opts.form.setHeaders(req.Header)
+	} else {
+		req.Header.Set("Accept-Encoding", encodingGzip)
 	}
 	if opts.userAgent != "" {
 		req.Header.Set("User-Agent", opts.userAgent)
@@ -350,7 +352,7 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 			res.body, res.bytes, err = opts.form.read(resp)
 			res.cut = err != nil
 		} else {
-			res.body, err = io.ReadAll(resp.Body)
+			res.body, res.bytes, err = readAnswer(resp)
 		}
 		_ = resp.Body.Close()
 	}

@@ -433,11 +433,13 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 	mr.presented(req).Add(1)
 	load.recs.add(reqRec{
 		route: req.entry.Name, status: res.status, code: res.code, connFailure: res.connFailure,
-		transport: res.err != nil,
-		tolerated: res.err == nil && res.status == http.StatusNotModified,
-		at:        res.start,
-		latency:   time.Duration(res.end - res.arrival()),
-		connWait:  res.connWait,
+		transport:    res.err != nil,
+		tolerated:    res.err == nil && res.status == http.StatusNotModified,
+		at:           res.start,
+		latency:      time.Duration(res.end - res.arrival()),
+		connWait:     res.connWait,
+		answerBytes:  res.bytes,
+		decodedBytes: int64(len(res.body)),
 	})
 }
 
@@ -869,6 +871,7 @@ type mixRecord struct {
 	Changes           []mixChange        `json:"changes,omitempty"`
 	Only              string             `json:"only,omitempty"`
 	Entries           []mixEntryRecord   `json:"entries"`
+	AnswerSizes       []routeAnswerSize  `json:"answer_sizes"`
 	Sockets           []mixSocketPlan    `json:"sockets,omitempty"`
 	Unmeasured        bool               `json:"unmeasured"`
 	UnmeasuredEntries []string           `json:"unmeasured_entries,omitempty"`
@@ -982,6 +985,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
 	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
+	out.AnswerSizes = s.answerSizes(recs)
 	mr.targetRecordMu.Lock()
 	out.TargetRecordFailures, out.TargetRecordError = mr.targetRecordFailures, mr.targetRecordError
 	mr.targetRecordMu.Unlock()

@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -91,21 +90,11 @@ func (f *routeForm) setHeaders(h http.Header) {
 }
 
 func (f *routeForm) read(resp *http.Response) ([]byte, int64, error) {
-	wire := &countedReader{r: resp.Body}
 	if !f.keep && resp.StatusCode/100 == 2 {
-		_, err := io.Copy(io.Discard, wire)
-		return nil, wire.n, err
+		n, err := io.Copy(io.Discard, resp.Body)
+		return nil, n, err
 	}
-	var body io.Reader = wire
-	if resp.Header.Get("Content-Encoding") == encodingGzip {
-		gz, err := gzip.NewReader(wire)
-		if err != nil {
-			return nil, wire.n, err
-		}
-		body = gz
-	}
-	b, err := io.ReadAll(body)
-	return b, wire.n, err
+	return readAnswer(resp)
 }
 
 type countedReader struct {

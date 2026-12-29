@@ -95,6 +95,9 @@ func workflowNode(kind string) mixIDTable {
 }
 
 func holeResolver(route, hole string) (resolver string, table mixIDTable) {
+	if hole == "id" && strings.HasSuffix(route, "/issues/{key}/messages/{id}") {
+		return resolveUUID, mixIDTable{Table: "messages", Column: "id", Where: "issue_key is not null", Issue: "issue_key"}
+	}
 	if hole == "id" && strings.Contains(route, "/steps/{id}/rating") {
 		table := workflowNode(workflowstore.KindStep)
 		table.Where += " and attributes->>'kind' = '" + workflowstore.StepKindRetro + "'"

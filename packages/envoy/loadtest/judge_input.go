@@ -293,6 +293,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	j.Outbox = outboxRun
 	if sum.Mix != nil {
 		j.LiveClient = &sum.Mix.Frames.Client
+		j.AnswerSizes = sum.Mix.AnswerSizes
 	}
 	if attributionFound {
 		attribution.withSentBatches(sentBatches)

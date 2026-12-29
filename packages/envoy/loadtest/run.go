@@ -780,18 +780,20 @@ type session struct {
 }
 
 type reqRec struct {
-	route       string
-	value       string
-	status      int
-	code        string
-	tolerated   bool
-	transport   bool
-	connFailure string
-	cut         bool
-	cursor      string
-	at          int64
-	latency     time.Duration
-	connWait    time.Duration
+	route        string
+	value        string
+	status       int
+	code         string
+	tolerated    bool
+	transport    bool
+	connFailure  string
+	cut          bool
+	cursor       string
+	at           int64
+	latency      time.Duration
+	connWait     time.Duration
+	answerBytes  int64
+	decodedBytes int64
 }
 
 type routeSummary struct {

@@ -215,6 +215,11 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	if err := loadMixDocs(ctx, conn, &p, s, projectDocKeys, true); err != nil {
 		return p, fmt.Errorf("mix pools: project documents: %w", err)
 	}
+	if s.seeded() && len(phaseKeys) > 0 {
+		if phaseKeys, err = strs(`select distinct issue_key from public.handoffs where `+mixSourceIssue("issue_key", 1)+` order by issue_key`, s.spans); err != nil {
+			return p, fmt.Errorf("mix pools: the seed's issues with a handoff: %w", err)
+		}
+	}
 	if err := loadMixPhases(ctx, conn, &p, phaseKeys); err != nil {
 		return p, fmt.Errorf("mix pools: handoff phases: %w", err)
 	}

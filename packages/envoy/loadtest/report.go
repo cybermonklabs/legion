@@ -23,6 +23,7 @@ type report struct {
 	Notes              []string             `json:"notes"`
 	Production         *reportProduction    `json:"production"`
 	Measures           []measure            `json:"measures"`
+	AnswerSizes        *reportAnswerSizes   `json:"answer_sizes,omitempty"`
 	Fleet              *reportFleet         `json:"fleet,omitempty"`
 	CPU                *reportCPU           `json:"cpu,omitempty"`
 	Layout             *stepLayout          `json:"layout,omitempty"`

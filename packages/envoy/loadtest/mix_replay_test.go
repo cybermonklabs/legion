@@ -1374,6 +1374,14 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, key := range issueKeys[:3] {
+		if _, err := database.Pool.Exec(ctx, `insert into messages (issue_key, author, body) select $1, '{"kind":"user","id":"alice"}', 'note ' || n from generate_series(1, 4) n`, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into messages (target, author, body) select 'session:ses-1', '{"kind":"user","id":"alice"}', 'direct ' || n from generate_series(1, 40) n`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.Pool.Exec(ctx, `insert into spec_sources (project_key, repo, branch, created_by) values ('ACME', 'octo/dispatch', 'main', '{}')`); err != nil {
 		t.Fatal(err)
 	}
@@ -1394,6 +1402,8 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 		route("GET", "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}", append(keySpread(issueKeys), spreadOf("slug", []string{"spec"}))),
 		route("GET", "/api/v1/projects/{key}/artifacts/{slug}", append(keySpread([]string{"ACME"}), spreadOf("slug", []string{"charter-md"}))),
 		route("GET", "/api/v1/issues/{key}/handoffs/{phase}/latest", keySpread(issueKeys[:3])),
+		route("GET", "/api/v1/issues/{key}/messages/{id}", append(keySpread(issueKeys), spreadOf("id", []string{"5b1f6c1e-2a3d-4e5f-8a9b-0c1d2e3f4a5b"}))),
+		route("GET", "/api/v1/messages/{id}", []mixKeySpread{{Hole: "id", Top: []mixKeyWeight{{Key: "5b1f6c1e-2a3d-4e5f-8a9b-0c1d2e3f4a5b", Weight: 0.5}}, Distinct: 60, RestWeight: 0.5}}),
 		route("GET", "/api/v1/artifacts/{id}/blocks/{block_id}", nil),
 		route("GET", "/api/v1/github/app-installation/{owner}/{repo}", nil),
 		route("GET", "/api/v2/artifacts/{id}/versions/{number}", nil),
@@ -1439,6 +1449,7 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 	loadKeys("ver", `select a.issue_key, a.slug, av.number::text from artifact_versions av join artifacts a on a.id = av.artifact_id where a.issue_key is not null`, 3)
 	loadKeys("pdoc", `select project_key, slug from artifacts where issue_key is null and kind = 'doc'`, 2)
 	loadKeys("handoff", `select issue_key, phase from handoffs`, 2)
+	loadKeys("message", `select issue_key, id::text from messages where issue_key is not null`, 2)
 	loadKeys("block", `select artifact_id::text, block_id from document_block_texts`, 2)
 	loadKeys("repo", `select repo from spec_sources`, 1)
 	loadKeys("aver", `select artifact_id::text, number::text from artifact_versions`, 2)
@@ -1476,6 +1487,10 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 			if !holds("handoff", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("handoff path %s names no held handoff", p)
 			}
+		case "/api/v1/issues/{key}/messages/{id}":
+			if !holds("message", seg(p, 4), seg(p, 6)) {
+				t.Fatalf("message path %s names no message of its issue", p)
+			}
 		case "/api/v1/artifacts/{id}/blocks/{block_id}":
 			if !holds("block", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("block path %s names no held block", p)
@@ -1493,6 +1508,23 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 	for _, rt := range doc.Routes {
 		if seen[rt.Route] == 0 {
 			t.Errorf("the draw never sent %s", rt.Route)
+		}
+	}
+
+	seed := rec
+	seed.Source.Kind = copySourceSeed
+	const latest = "/api/v1/issues/{key}/handoffs/{phase}/latest"
+	s = planAsTheRunDoes(t, database, mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
+		route("GET", latest, append(keySpread([]string{"INFRA-101", "INFRA-202"}), spreadOf("phase", []string{"phase-1", "phase-4"}))),
+	}}, seed)
+	d = newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	for range 200 {
+		req, ok := d.draw(r)
+		if !ok {
+			t.Fatal("the replay of a copy of the seed drew no handoff read")
+		}
+		if p := req.path; !holds("handoff", seg(p, 4), seg(p, 6)) {
+			t.Fatalf("on a copy of the seed, which holds no issue the mix names, handoff path %s names no held handoff", p)
 		}
 	}
 }

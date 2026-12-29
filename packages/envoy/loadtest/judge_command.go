@@ -168,6 +168,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	}
 	code, named := reportExit(measures)
 	logger := newLogger("judge")
+	logSmallAnswers(logger, in.AnswerSizes)
 	passed := "every gated measure passed"
 	for _, m := range measures {
 		if m.Gated && m.State == measureAcceptedException {
@@ -199,7 +200,7 @@ func judgeReport(in judgeInput, run reportRun, measures []measure) report {
 		notes = []string{}
 	}
 	production := reportProduction{AtSnapshot: productionAtSnapshot(in.Copy), Peak: productionPeakLine(in.ProductionPeak, in.Load)}
-	return report{Schema: reportSchema, Run: run, Notes: notes, Production: &production, Measures: measures,
+	return report{Schema: reportSchema, Run: run, Notes: notes, Production: &production, Measures: measures, AnswerSizes: reportAnswerSizesOf(in.AnswerSizes),
 		Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile), Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes,
 		StandIns: in.StandIns, DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation,
 		CopyFill: in.CopyFill, DBReadings: in.DBReadings, UnservedSeries: unservedSeriesOf(in.Window)}

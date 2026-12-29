@@ -71,6 +71,7 @@ type judgeInput struct {
 	TreeFill              *treeFillReading
 	DiskStalls            *diskStallReadings
 	Entries               []replayEntryCounts
+	AnswerSizes           []routeAnswerSize
 	RequestLineP95        map[routeFamily]float64
 	IssueListDBMs         *dbMsReading
 	Fleet                 *reportFleet
@@ -240,7 +241,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
-	return withLackedChanges(withStandInAnswers(measures, in.StandIns), in.NamedChanges)
+	return withLackedChanges(withSmallAnswers(withStandInAnswers(measures, in.StandIns), in.AnswerSizes), in.NamedChanges)
 }
 
 func keepDeliveryPath(path events.DeliveryPath) func(map[string]string) bool {
@@ -915,6 +916,7 @@ func renderReportMarkdown(r report) string {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.ID, state, value, limit, basis, strings.ReplaceAll(m.Reason, "|", "\\|"))
 	}
+	renderAnswerSizesMarkdown(&b, r.AnswerSizes)
 	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
@@ -969,6 +971,7 @@ type judgeInputJSON struct {
 	TreeFill              *treeFillReading         `json:"tree_fill,omitempty"`
 	DiskStalls            *diskStallReadings       `json:"disk_stalls,omitempty"`
 	Entries               []replayEntryCounts      `json:"entries"`
+	AnswerSizes           []routeAnswerSize        `json:"answer_sizes"`
 	RequestLineP95        map[routeFamily]float64  `json:"request_line_p95,omitempty"`
 	IssueListDBMs         *dbMsReading             `json:"issue_list_db_ms,omitempty"`
 	Fleet                 *reportFleet             `json:"fleet,omitempty"`
@@ -1036,6 +1039,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		TreeFill:              j.TreeFill,
 		DiskStalls:            j.DiskStalls,
 		Entries:               j.Entries,
+		AnswerSizes:           j.AnswerSizes,
 		Fleet:                 j.Fleet,
 		RequestLineP95:        j.RequestLineP95,
 		IssueListDBMs:         j.IssueListDBMs,
