@@ -148,7 +148,7 @@ var benchmarkStatements = []string{
 	then 'agent'
 	when a.kind = 'approval' and lr.id = a.handed_back_reply_id
 	then 'human'
-	else coalesce(lr.turn, 'human')
+	else coalesce(lr.turn, a.turn, 'human')
 end
 		from asks a
 		left join lateral (select c.id, c.author, c.created_at, c.turn from comments c
