@@ -33,7 +33,7 @@ func TestComposedWorkflowsOutsideJob(t *testing.T) {
 	evidence := filepath.Join(artifacts, "composed-workflows-"+pick)
 	var command *exec.Cmd
 	var probe string
-	if pick == "red" || pick == "child-wait-open" {
+	if pick == "red" || pick == "child-wait-open" || pick == "join-attestation-811" {
 		natsURL := os.Getenv("LEGION_TEST_NATS_URL")
 		if natsURL == "" {
 			t.Fatal("the Job did not start its NATS server for the tagged probes")
@@ -42,8 +42,11 @@ func TestComposedWorkflowsOutsideJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		probe = "TestComposedWorkflowsOutsideRed"
-		if pick == "child-wait-open" {
+		switch pick {
+		case "child-wait-open":
 			probe = "TestComposedWorkflowOpenChildLive"
+		case "join-attestation-811":
+			probe = "TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItChooses"
 		}
 		command = exec.CommandContext(t.Context(), "go", "-C", "packages/daemon", "test", "-tags", "e2e", "-v", "-count=1",
 			"-run", "^"+probe+"$", "./internal/daemon")

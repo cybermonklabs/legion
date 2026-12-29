@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -88,6 +89,7 @@ type composedWorkerReportInput struct {
 	ExpectClosedStream                      bool
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *api.ReviewSubmitRequest
+	ReadInputNotice                         *composedInputNoticeRequest
 }
 
 type composedWorkerRefusal struct {
@@ -97,13 +99,14 @@ type composedWorkerRefusal struct {
 }
 
 type composedWorkerMessage struct {
-	Start         *composedWorkerStart      `json:"start,omitempty"`
-	ReportKey     string                    `json:"report_key,omitempty"`
-	Receipt       *report.Receipt           `json:"receipt,omitempty"`
-	ReplayReceipt *report.Receipt           `json:"replay_receipt,omitempty"`
-	Refusal       *composedWorkerRefusal    `json:"refusal,omitempty"`
-	Review        *api.ReviewSubmitResponse `json:"review,omitempty"`
-	Error         string                    `json:"error,omitempty"`
+	Start         *composedWorkerStart            `json:"start,omitempty"`
+	ReportKey     string                          `json:"report_key,omitempty"`
+	Receipt       *report.Receipt                 `json:"receipt,omitempty"`
+	ReplayReceipt *report.Receipt                 `json:"replay_receipt,omitempty"`
+	Refusal       *composedWorkerRefusal          `json:"refusal,omitempty"`
+	Review        *api.ReviewSubmitResponse       `json:"review,omitempty"`
+	InputNotice   *composedInputNoticeObservation `json:"input_notice,omitempty"`
+	Error         string                          `json:"error,omitempty"`
 }
 
 type composedWorkerRuntime struct {
@@ -751,6 +754,18 @@ func composedWorkerProcess(t *testing.T) error {
 			} else if err != nil {
 				return err
 			}
+			if request := submission.ReadInputNotice; request != nil {
+				transport, err := composedRoleTransport(setup.Broker, setup.Session, os.Getenv)
+				if err != nil {
+					return err
+				}
+				client.Transport = transport
+				notice := observeComposedInputNotice(t, client, setup.Dispatch, start, *request)
+				if err := output.Encode(composedWorkerMessage{InputNotice: &notice}); err != nil {
+					return err
+				}
+				continue
+			}
 			if submission.Review == nil {
 				break
 			}
@@ -873,6 +888,77 @@ func composedWorkerProcess(t *testing.T) error {
 			return err
 		}
 	}
+}
+
+type composedInputNoticeRequest struct {
+	InputAttempt, Receipt, Change string
+	Repository, Branch            string
+}
+
+type composedInputNoticeObservation struct {
+	Start    composedWorkerStart `json:"start"`
+	ID       string              `json:"id"`
+	Revision string              `json:"revision"`
+	Head     string              `json:"head,omitempty"`
+}
+
+func (f *composedOutside) readInputNotice(worker composedWorker, request composedInputNoticeRequest) composedInputNoticeObservation {
+	f.t.Helper()
+	if err := worker.input.Encode(composedWorkerReportInput{ReadInputNotice: &request}); err != nil {
+		f.t.Fatal(err)
+	}
+	notice := worker.read(f.t).InputNotice
+	if notice == nil || notice.Start != worker.start {
+		f.t.Fatalf("input notice did not come from the original launch %+v: %+v", worker.start, notice)
+	}
+	return *notice
+}
+
+func observeComposedInputNotice(t *testing.T, client *http.Client, base string, start composedWorkerStart, request composedInputNoticeRequest) composedInputNoticeObservation {
+	t.Helper()
+	notice := composedInputNoticeObservation{Start: start}
+	prefix := fmt.Sprintf("(attempt `%s`) %s at revision `", request.InputAttempt, request.Change)
+	reportText := "Report `" + request.Receipt + "`."
+	dependent := fmt.Sprintf("Your task `%s` (attempt `%s`)", start.Task, start.Attempt)
+	path := "/api/v1/issues/" + start.Issue + "/messages"
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "one exact input notice for the original dependent", func() bool {
+		status, body := dispatchAnswerWithClient(t, client, base, http.MethodGet, path, nil, func(*http.Request) {})
+		var threads []struct {
+			Message struct{ ID, Target, Body string } `json:"message"`
+		}
+		if status != http.StatusOK || json.Unmarshal(body, &threads) != nil {
+			t.Fatalf("read input notices as %s: HTTP %d %s", start.Session, status, body)
+		}
+		for _, thread := range threads {
+			m := thread.Message
+			_, suffix, match := strings.Cut(m.Body, prefix)
+			if m.Target != "session:"+start.Session || !match || !strings.Contains(m.Body, reportText) ||
+				!strings.Contains(m.Body, dependent) {
+				continue
+			}
+			revision, _, found := strings.Cut(suffix, "`")
+			if !found || revision == "" || m.ID == "" || notice.ID != "" {
+				t.Fatalf("expected one exact notice for %s and receipt %s: %+v", start.Session, request.Receipt, m)
+			}
+			notice.ID, notice.Revision = m.ID, revision
+		}
+		return notice.ID != ""
+	})
+	if request.Branch != "" {
+		git := fixturegit.Isolated(t, t.TempDir())
+		ref := "refs/heads/" + request.Branch
+		head := git.Run(request.Repository, "git", "rev-parse", ref)
+		selected := notice.Revision
+		tree := git.Run(request.Repository, "git", "merge-tree", "--write-tree", head, selected)
+		notice.Head = git.Run(request.Repository, "git", "commit-tree", tree, "-p", head, "-p", selected, "-m", "Join the attested input")
+		git.Run(request.Repository, "git", "update-ref", ref, notice.Head, head)
+	}
+	ticks, running, err := startTicks(start.PID)
+	if err != nil || !running {
+		t.Fatalf("read the original worker identity: pid=%d running=%t error=%v", start.PID, running, err)
+	}
+	notice.Start.StartTicks = ticks
+	return notice
 }
 
 func composedReportBinding(prompt string, start composedWorkerStart) (string, error) {
