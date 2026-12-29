@@ -76,7 +76,7 @@ func readVersionTaskRunStarts(ctx context.Context, q store.Queryer, artifactID s
 			return candidate, err
 		}
 	}
-	return starts, extendTaskRunsFromStoredVersions(ctx, q, artifactID, selected, starts)
+	return starts, nil
 }
 
 func admitsTaskRuns(ctx context.Context, q store.Queryer, artifactID string, selected int, requested, candidate, indexed map[string]int, verifyMaps bool) (bool, error) {
