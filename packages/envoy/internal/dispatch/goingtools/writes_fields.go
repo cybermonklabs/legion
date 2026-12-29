@@ -39,14 +39,16 @@ const (
 )
 
 type fieldWrite struct {
-	class  WriteClass
-	undo   UndoKind
-	event  string
-	routes []Route
+	class      WriteClass
+	undo       UndoKind
+	event      string
+	routes     []Route
+	alwaysAsks bool
 }
 
 func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
-	return Tool{Spec: spec, Routes: write.routes, Class: write.class, Undo: write.undo, Event: write.event}
+	return Tool{Spec: spec, Routes: write.routes, Class: write.class, Undo: write.undo,
+		Event: write.event, AlwaysAsks: write.alwaysAsks}
 }
 
 // Writes lists typed write metadata for planning in generated tool order. It

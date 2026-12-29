@@ -33,6 +33,10 @@ type Tool struct {
 	Class  WriteClass
 	Undo   UndoKind
 	Event  string
+	// AlwaysAsks says that a row of this operation waits for the person in every approval mode,
+	// Auto-review included: a change of a setting of Dispatch, or of who may see a project and who
+	// its members are. A reader decides by this field alone, never by the operation's name.
+	AlwaysAsks bool
 }
 
 // Lookup returns a bound tool. A write awaiting a v2 route has a nil route slice.

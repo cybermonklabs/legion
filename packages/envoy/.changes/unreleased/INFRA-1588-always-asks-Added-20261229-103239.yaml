@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A command-bar operation can state that a row of it waits for the person in every approval mode, Auto-review included: a change of a setting of Dispatch, or of who may see a project and who its members are. The approval modes read that statement off the operation, not off its name.
+time: 2026-12-29T10:32:39Z
+custom:
+  Issue: INFRA-1588
