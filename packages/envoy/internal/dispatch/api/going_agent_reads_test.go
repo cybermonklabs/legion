@@ -178,11 +178,8 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 	})
 
 	t.Run("a name that resolves to loopback is refused by the production check", func(t *testing.T) {
-		run, token := rig.working(t, "alice", words)
-		kept := rig.agent.web.admit
-		rig.agent.web.admit = goingPublicAddress
-		defer func() { rig.agent.web.admit = kept }()
-		_, err := rig.webRead(t, run, token, 1, named(t, "localhost"))
+		reader := goingWebReader{admit: goingPublicAddress, limit: goingWebReadTime}
+		_, err := reader.read(t.Context(), named(t, "localhost"))
 		requireAgentCode(t, err, agentwire.CodeAddressRefused)
 	})
 
