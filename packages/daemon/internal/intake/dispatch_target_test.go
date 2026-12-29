@@ -357,12 +357,15 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	filters := consumerFilters(consumerInfo(t, consumers.stream, dispatchConsumerName(spec.Project)).Config)
+	asked := make(chan struct{}, len(filters))
 	unanswered := func(reading context.Context) error {
+		asked <- struct{}{}
 		<-reading.Done()
 		return reading.Err()
 	}
 	answers := map[string]func(context.Context) error{}
-	for _, filter := range consumerFilters(consumerInfo(t, consumers.stream, dispatchConsumerName(spec.Project))) {
+	for _, filter := range filters {
 		answers[filter] = unanswered
 	}
 	consumers.stream = filterAnswers{Stream: consumers.stream, answers: answers}
@@ -370,11 +373,18 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 		target int64
 		err    error
 	}
-	got := answerOnceArmed(t, clock, "DispatchTarget", fmt.Sprintf("the reads armed at their one bound of %s", dispatchTargetBound),
-		[]time.Time{clock.Now().Add(dispatchTargetBound)}, func() answer {
-			target, err := consumers.DispatchTarget(ctx)
-			return answer{target, err}
-		})
+	answered := make(chan answer, 1)
+	go func() {
+		target, err := consumers.DispatchTarget(ctx)
+		answered <- answer{target, err}
+	}()
+	testwait.Receive(t, "a read of the last message on one of the consumer's subjects", asked)
+	bound := clock.Now().Add(dispatchTargetBound)
+	if armed := clock.Armed(); !slices.Equal(armed, []time.Time{bound}) {
+		t.Fatalf("the reads are armed at %v, want their one bound of %s, %v", armed, dispatchTargetBound, bound)
+	}
+	clock.Set(bound)
+	got := testwait.Receive(t, "DispatchTarget's answer once the clock reached the bound of its reads", answered)
 	if got.err != nil || got.target != 2 {
 		t.Errorf("DispatchTarget = %d, %v, want the stream's last message, 2", got.target, got.err)
 	}

@@ -107,7 +107,7 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		}
 		first := openIntake(t, js, pool, spec)
 		awaitConnections("one connection for each current, named for its generation", want())
-		wake := WakeConsumerName(spec.Project)
+		wake := wakeConsumerName(spec.Project)
 		gone := currentName(t, pool, wake)
 		if GenerationConnection(gone) != wake+"/"+strings.TrimPrefix(gone, wake+"~") {
 			t.Fatalf("GenerationConnection(%s) = %s, want the logical name, '/' and the generation", gone, GenerationConnection(gone))
@@ -581,7 +581,7 @@ func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 			js, stream, _ := freshJetStream(t)
 			logs := &lockedBuffer{}
 			spec := freshSpec(t, logs, js)
-			wake := WakeConsumerName(spec.Project)
+			wake := wakeConsumerName(spec.Project)
 			seqs := publishWakes(t, js, 5)
 			gone := consumernames.FreshName(wake)
 			putRecord(t, pool, wake, tc.record(gone, sentinelStreamID))
@@ -621,7 +621,7 @@ func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 			cutover(t, pool, consumernames.CutoverDone)
 			js, stream, _ := freshJetStream(t)
 			spec := freshSpec(t, &lockedBuffer{}, js)
-			wake := WakeConsumerName(spec.Project)
+			wake := wakeConsumerName(spec.Project)
 			seqs := publishWakes(t, js, 3)
 			candidate := consumernames.FreshName(wake)
 			reserved := time.Now()
@@ -683,7 +683,7 @@ func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
 	spec := freshSpec(t, &lockedBuffer{}, js)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	unanswered := consumernames.FreshName(wake)
 	putRecord(t, pool, wake, consumernames.Record{Start: 1, Op: &consumernames.Op{
 		Kind: consumernames.OpCreate, Owner: "a daemon whose create went unanswered", Candidate: unanswered, ReservedAt: time.Now().Add(-time.Minute),
