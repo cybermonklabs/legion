@@ -272,11 +272,12 @@ describe("Codex dispatch tool subcommand classification", () => {
     "declare-wait": true,
   }
   const nonSpecAllowed = new Set(
-    COMMANDS_OUTSIDE_THE_SPECS.filter(
-      (cmd) =>
-        Object.hasOwn(DISPATCH_TOOL_COMMANDS, cmd.name) &&
-        dispatchCommandAllowed(DISPATCH_TOOL_COMMANDS[cmd.name]),
-    ).map((cmd) => cmd.name),
+    COMMANDS_OUTSIDE_THE_SPECS.filter((cmd) => {
+      const entry = Object.hasOwn(DISPATCH_TOOL_COMMANDS, cmd.name)
+        ? DISPATCH_TOOL_COMMANDS[cmd.name]
+        : undefined
+      return entry !== undefined && dispatchCommandAllowed(entry)
+    }).map((cmd) => cmd.name),
   )
 
   test("every non-spec allowed command has behavioral launcher coverage", () => {
