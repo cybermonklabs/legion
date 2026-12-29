@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `loadtest/read-limits.sh` measures the ask, Inbox, comment-thread and references reads of a Dispatch build under a fixed mix (`loadtest/routes-read-limits.txt`) and judges p95 and p99 of each route against its limit. Its verdict counts each failed request once, and gives none for a window with no request.
+  `loadgen seed-asks` and `stack.sh seed --asks-census FILE` write asks, comment threads and inbound references at the sizes of a counts-only census. They refuse a census with a question longer than the 1,000 UTF-16 units a create takes before they write anything, and the committed census is one.
+  The load test's sessions register on the topics Dispatch looks up, for issues and documents, so its subscriber reads find subscribers.
+time: 2026-12-28T19:19:00Z
+custom:
+  Issue: read-limits
