@@ -523,6 +523,103 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+func TestASearchsLineNamesItsDegradedReasonAndCause(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		reason, cause string
+		want          []string
+	}{
+		{"embedder_unavailable", "slots_busy", []string{"search_fallback=keyword", "search_degraded=embedder_unavailable", "search_embedder_unavailable=slots_busy"}},
+		{"embedder_unavailable", "embed_failed", []string{"search_fallback=keyword", "search_degraded=embedder_unavailable", "search_embedder_unavailable=embed_failed"}},
+		{"meaning_timeout", "", []string{"search_fallback=keyword", "search_degraded=meaning_timeout"}},
+		{"indexes_building", "", []string{"search_fallback=keyword", "search_degraded=indexes_building"}},
+		{"", "", []string{"search_fallback=keyword"}},
+	} {
+		t.Run(row.reason+"/"+row.cause, func(t *testing.T) {
+			t.Parallel()
+			logged := &lockedBuffer{}
+			HandlerFuncOn("/api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+				NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
+				NoteSearchFallback(r.Context(), "keyword")
+				if row.reason != "" {
+					NoteSearchDegraded(r.Context(), "indexes_building", "replaced")
+					NoteSearchDegraded(r.Context(), row.reason, row.cause)
+				}
+				NoteSearchDegraded(Detached(r.Context()), "detached_reason", "detached_cause")
+			}, nil, slog.New(logging.NewCloudHandler(logged)), nil).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, forbidden := range []string{"detached", "replaced"} {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("access-log line %q carries %q", got, forbidden)
+				}
+			}
+			switch {
+			case row.reason == "":
+				for _, field := range []string{`"search_degraded"`, `"search_embedder_unavailable"`} {
+					if strings.Contains(got, field) {
+						t.Errorf("access-log line %q of a search that noted no reason carries %q", got, field)
+					}
+				}
+			case row.cause == "":
+				if field := `"search_` + row.reason + `"`; strings.Contains(got, field) {
+					t.Errorf("access-log line %q of a reason with no cause carries %q", got, field)
+				}
+			}
+		})
+	}
+}
+
+func TestAnIssueCreatesLineNamesEachSearchStepAndTheMarkOfOneThatDidNotRun(t *testing.T) {
+	t.Parallel()
+	logOf := func(handler http.HandlerFunc) string {
+		t.Helper()
+		logged := &lockedBuffer{}
+		HandlerFuncOn("/api/v1/issues", handler, nil, slog.New(logging.NewCloudHandler(logged)), nil).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil))
+		return line(t, logged)
+	}
+	gate, check, answer, embedding := 37, 120, 9, 412
+	ran := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRefused})
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
+			CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
+		NoteCreateSteps(Detached(r.Context()), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
+	})
+	carries(t, ran, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_answer_ms=9", "related_embed_ms=412")
+
+	unembedded := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer})
+	})
+	carries(t, unembedded, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_answer_ms=9")
+	if strings.Contains(unembedded, "related_embed_ms") {
+		t.Errorf("access-log line %q carries related_embed_ms for a check whose embedding never ran", unembedded)
+	}
+
+	unanswered := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, EmbedMS: &embedding})
+	})
+	carries(t, unanswered, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_embed_ms=412")
+	if strings.Contains(unanswered, "related_answer_ms") {
+		t.Errorf("access-log line %q carries related_answer_ms for a check that chose no answer", unanswered)
+	}
+
+	skipped := logOf(func(w http.ResponseWriter, r *http.Request) {
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
+	})
+	carries(t, skipped, "near_copy_step=external", "related_check_step=refused")
+	for _, forbidden := range []string{"near_copy_ms", "related_check_ms", "related_answer_ms", "related_embed_ms"} {
+		if strings.Contains(skipped, forbidden) {
+			t.Errorf("access-log line %q carries %q for a step that did not run", skipped, forbidden)
+		}
+	}
+
+	if none := logOf(func(http.ResponseWriter, *http.Request) {}); strings.Contains(none, "near_copy") || strings.Contains(none, "related_check") {
+		t.Errorf("access-log line %q carries a create's step that no handler noted", none)
+	}
+}
+
 func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -1059,6 +1156,69 @@ func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *t
 			}
 			if strings.Contains(got, "text-") {
 				t.Errorf("access-log line %q carries text of its query", got)
+			}
+			accesslogtest.Timings(t, got)
+		})
+	}
+}
+
+// The two issue lists of /api/v2 name the page of a continued list on their line:
+// continuation=later on a request whose query holds page_token, whatever else it holds, an empty
+// one or one beside continuation=true among them, and continuation=first on one whose query holds
+// no page_token and continuation=true. The field comes after every field the line carried before
+// it, on a request its handler answered and on one it refused alike, since the recorder reads the
+// query itself, as it reads query_keys. A query with continuation=false, or with neither key,
+// carries no field; so does a request to another route whose query holds either key; and no line
+// names the value of page_token.
+func TestTheRecorderWritesTheContinuationPage(t *testing.T) {
+	const token = "AWJ1c3QtYS10b2tlbi12YWx1ZS10aGF0LWxlYWtz"
+	for _, row := range []struct {
+		name, route, target string
+		status              int
+		want                string
+	}{
+		{name: "a first page", route: "/api/v2/issues", target: "/api/v2/issues?continuation=true&limit=2",
+			status: http.StatusOK, want: ContinuationFirst},
+		{name: "a first page of one project's list", route: "/api/v2/projects/{key}/issues",
+			target: "/api/v2/projects/P/issues?limit=2&continuation=true", status: http.StatusOK, want: ContinuationFirst},
+		{name: "a first page refused for its offset", route: "/api/v2/issues", target: "/api/v2/issues?continuation=true&offset=5",
+			status: http.StatusBadRequest, want: ContinuationFirst},
+		{name: "a later page", route: "/api/v2/issues", target: "/api/v2/issues?limit=2&page_token=" + token,
+			status: http.StatusOK, want: ContinuationLater},
+		{name: "a later page of one project's list beside continuation=true", route: "/api/v2/projects/{key}/issues",
+			target: "/api/v2/projects/P/issues?continuation=true&page_token=" + token, status: http.StatusOK, want: ContinuationLater},
+		{name: "a later page the decoder refused", route: "/api/v2/issues", target: "/api/v2/issues?offset=x&page_token=" + token,
+			status: http.StatusBadRequest, want: ContinuationLater},
+		{name: "a later page whose list expired", route: "/api/v2/projects/{key}/issues",
+			target: "/api/v2/projects/P/issues?page_token=" + token, status: http.StatusGone, want: ContinuationLater},
+		{name: "an empty page_token", route: "/api/v2/issues", target: "/api/v2/issues?page_token=",
+			status: http.StatusBadRequest, want: ContinuationLater},
+		{name: "continuation=false beside an offset", route: "/api/v2/issues", target: "/api/v2/issues?continuation=false&offset=250",
+			status: http.StatusOK},
+		{name: "neither key", route: "/api/v2/projects/{key}/issues", target: "/api/v2/projects/P/issues?limit=2",
+			status: http.StatusOK},
+		{name: "no query", route: "/api/v2/issues", target: "/api/v2/issues", status: http.StatusOK},
+		{name: "another route's page_token", route: "/api/v1/issues", target: "/api/v1/issues?page_token=" + token,
+			status: http.StatusBadRequest},
+		{name: "another route's continuation=true", route: "/api/v2/asks", target: "/api/v2/asks?continuation=true",
+			status: http.StatusBadRequest},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			Handler(row.route, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.status)
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, row.target, nil))
+			got := line(t, logged)
+			page, carried := valueOf(got, "continuation")
+			if carried != (row.want != "") || page != row.want {
+				t.Fatalf("access-log line %q names continuation %q (carried %v), want %q (carried %v)", got, page, carried, row.want, row.want != "")
+			}
+			if read := accesslogtest.Members(got); carried && read[len(read)-1] != [2]string{"continuation", row.want} {
+				t.Errorf("access-log line %q does not end with continuation %s, after the fields it carried before", got, row.want)
+			}
+			carries(t, got, "status="+strconv.Itoa(row.status))
+			if strings.Contains(got, token) {
+				t.Errorf("access-log line %q carries the value of page_token", got)
 			}
 			accesslogtest.Timings(t, got)
 		})
@@ -1750,6 +1910,10 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"read_shape", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
 		member{"envoy_stored_at", text}, member{"plugin_receipt_to_accept_ms", number},
 		member{"search_key", text}, member{"search_shape", text}, member{"search_fallback", text},
+		member{"search_degraded", text}, member{"search_embedder_unavailable", text},
+		member{"near_copy_step", text}, member{"near_copy_ms", number},
+		member{"related_check_step", text}, member{"related_check_ms", number},
+		member{"related_answer_ms", number}, member{"related_embed_ms", number},
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
 		member{"cut", text}, member{"web_build", text}, member{"log_id", text},
@@ -1766,9 +1930,10 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"stream_hold_start_ms", number}, member{"stream_hold_ms", number}, member{"stream_fetches", number},
 		member{"first_byte_ms", number}, member{"stream_end", text}, member{"aborted", truth},
 	)
+	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, memberOf)
+		listed := slices.Concat(every, aborted, answered, streamed, continued, memberOf)
 		for _, field := range lineFields(t) {
 			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
 				t.Errorf("no request of this test writes the line's field %q", field)
@@ -1824,6 +1989,10 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				NoteDeliveryAccept(r.Context(), "message-1", time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), 12.5)
 				NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
 				NoteSearchFallback(r.Context(), "keyword")
+				NoteSearchDegraded(r.Context(), "embedder_unavailable", "slots_busy")
+				gate, check, answer, embedding := 37, 120, 9, 412
+				NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
+					CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
 				NoteReadShape(r.Context(), "exclude=artifacts")
 				NoteCIHeads(r.Context(), CIHeads{Whole: 1, NotWhole: 2, Unknown: 3, Failed: 4})
 				LogID(r.Context())
@@ -1864,6 +2033,12 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			})
 		})
 		check(t, got, streamed)
+	})
+	t.Run("a later page of a continued list", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/api/v2/issues", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/issues?limit=2&page_token=x", nil))
+		check(t, line(t, logged), continued)
 	})
 	t.Run("a member that answered a server fault", func(t *testing.T) {
 		logged := capture(t)

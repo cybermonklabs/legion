@@ -6,7 +6,7 @@ import {
   MEANING_PAUSE_MS,
 } from "../web/src/features/search/useTieredSearch";
 import { createIssue, createProject, search as searchByApi } from "./api";
-import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
+import { forgetEmbedCalls, queryEmbeddings, setEmbedMarkers } from "./fake-embedder-helpers";
 import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { modKey } from "./keyboard-palette";
 import { pauseClock } from "./page-clock";
@@ -74,7 +74,7 @@ async function typeOnHeldClock(
   await page.clock.runFor(MEANING_PAUSE_MS - LETTER_MS - 1);
   await untilRoutesSeeRequests(page);
   expect(meaningSearches(), "a search by meaning went out before the pause was over").toBe(0);
-  expect(await embeddedQueries()).toEqual([]);
+  expect(await queryEmbeddings()).toEqual({});
   await page.clock.resume();
 }
 
@@ -119,7 +119,7 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
       await meaning.release();
     }
 
-    await expect.poll(embeddedQueries).toEqual([query]);
+    await expect.poll(queryEmbeddings).toEqual({ [query]: 1 });
     await expect(options).toHaveCount(3);
     await expect(page.locator(`#search-option-issue-${fixture.octant}`)).toBeVisible();
 
@@ -128,7 +128,7 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     const opened = (highlighted ?? "").replace("search-option-issue-", "");
     await expect(page).toHaveURL(new RegExp(`/issues/${opened}$`));
     expect([fixture.sightings, fixture.brightness]).toContain(opened);
-    expect(await embeddedQueries()).toEqual([query]);
+    expect(await queryEmbeddings()).toEqual({ [query]: 1 });
   } finally {
     await context.close();
   }
@@ -182,10 +182,10 @@ test("a query typed faster than the pause embeds once however many letters it ha
       await meaning.release();
     }
 
-    await expect.poll(embeddedQueries).toEqual([typed]);
+    await expect.poll(queryEmbeddings).toEqual({ [typed]: 1 });
     await expect(dialog.getByRole("option")).toHaveCount(3);
     await expect(page.locator(`#search-option-issue-${fixture.sightings}`)).toBeVisible();
-    expect(await embeddedQueries()).toEqual([typed]);
+    expect(await queryEmbeddings()).toEqual({ [typed]: 1 });
   } finally {
     await context.close();
   }
