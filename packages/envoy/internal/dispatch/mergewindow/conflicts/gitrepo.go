@@ -286,21 +286,29 @@ func (c *memoCache[K, V]) clear() {
 }
 
 func (h *handler) repository(repo string) (*repository, error) {
+	return h.repositoryByIdentity(repo, 0)
+}
+
+func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository, error) {
 	repo, err := ParseRepo(repo)
 	if err != nil {
 		return nil, err
 	}
-	h.reposMu.Lock()
-	defer h.reposMu.Unlock()
-	if r := h.repos[repo]; r != nil {
-		return r, nil
-	}
 	owner, name, _ := strings.Cut(repo, "/")
-	rel, err := filepath.Rel(h.gitDir, filepath.Join(h.gitDir, owner, name))
-	if err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
+	key := filepath.Join(owner, name)
+	if identity > 0 {
+		key = filepath.Join(".review-repositories", strconv.FormatInt(identity, 10), key)
+	}
+	dir := filepath.Join(h.gitDir, key)
+	rel, err := filepath.Rel(h.gitDir, dir)
+	if err != nil || !filepath.IsLocal(rel) || rel != key {
 		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
-	dir := filepath.Join(h.gitDir, rel)
+	h.reposMu.Lock()
+	defer h.reposMu.Unlock()
+	if r := h.repos[key]; r != nil {
+		return r, nil
+	}
 	r := &repository{
 		gitSpace:         h.gitSpace,
 		dir:              dir,
@@ -320,7 +328,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
 		gitStats:         make(map[string]GitCommandStats),
 	}
-	h.repos[repo] = r
+	h.repos[key] = r
 	return r, nil
 }
 

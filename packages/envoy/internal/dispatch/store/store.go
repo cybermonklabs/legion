@@ -610,7 +610,7 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
 		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
 	}) {
-		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+		if err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
 		}
 		migrations = withoutTextsearchCreation(migrations)

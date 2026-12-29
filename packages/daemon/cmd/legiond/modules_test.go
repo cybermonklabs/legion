@@ -183,6 +183,8 @@ sigs.k8s.io/yaml
 
 func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 	t.Parallel()
+	const modulePath = "github.com/sjawhar/legion/daemon"
+	const appPackage = modulePath + "/internal/app"
 	dir := testcheckout.Dir(t)
 	mainFile, err := os.ReadFile(filepath.Join(dir, "main.go"))
 	if err != nil {
@@ -216,7 +218,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 		}
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.Command("go", "list", "-deps", "-json", ".")
+			cmd := exec.Command("go", "list", "-deps", "-json=ImportPath,Imports,Module", ".")
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 			stdout, err := cmd.StdoutPipe()
@@ -245,7 +247,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 					}
 					break
 				}
-				if p.ImportPath == "github.com/sjawhar/legion/daemon/cmd/legiond" {
+				if p.ImportPath == modulePath+"/cmd/legiond" {
 					imports = p.Imports
 				}
 				if p.Module != nil && p.Module.Version != "" {
@@ -256,7 +258,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 				t.Fatalf("go list: %v: %s", err, stderr.String())
 			}
 			slices.Sort(imports)
-			if !slices.Equal(imports, []string{"github.com/sjawhar/legion/daemon/internal/app", "os"}) {
+			if !slices.Equal(imports, []string{appPackage, "os"}) {
 				t.Fatalf("legiond imports = %v", imports)
 			}
 			var got []string

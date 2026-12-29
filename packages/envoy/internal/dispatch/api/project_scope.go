@@ -76,7 +76,10 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
-func projectPathOf(pattern string) projectPath {
+func projectPathOf(stated projectPath, pattern string) projectPath {
+	if stated != projectPathNone {
+		return stated
+	}
 	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
 		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
 			pattern = after
@@ -98,8 +101,6 @@ func projectPathOf(pattern string) projectPath {
 		return projectPathMessage
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
-	case pattern == "/agents/{session_id}/artifacts":
-		return projectPathSession
 	}
 	return projectPathNone
 }

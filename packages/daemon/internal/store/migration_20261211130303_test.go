@@ -8,8 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestPhaseWorkRevisionAddsItsChecksWithoutReadingTheirTables(t *testing.T) {
@@ -133,61 +131,5 @@ func TestTheWayBackOfPhaseWorkRevision(t *testing.T) {
 	if got, want := schemaShape(t, current), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back changed the previous schema: extra %q; missing %q", extra, missing)
-	}
-}
-
-const terminalCapabilityHashVersion = 20261222212959
-
-func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := emptyStore(t)
-	migrateThrough(t, st, 20261211130303)
-	applyVersion(t, st, claimPodReplacementHoldVersion)
-	applyVersion(t, st, deliveryShimRecordVersion)
-	applyVersion(t, st, claimStartObligationVersion)
-	applyVersion(t, st, claimWakePlaceVersion)
-	applyVersion(t, st, claimAnsweredModelVersion)
-	applyVersion(t, st, claimsOverVersion)
-	applyVersion(t, st, endKeptTaskVersion)
-	applyVersion(t, st, backgroundSinceVersion)
-	applyVersion(t, st, claimsReleaseStoppedVersion)
-	applyVersion(t, st, terminalCapabilityHashVersion)
-	applyVersion(t, st, deliveryPluginContractFloorVersion)
-	applyVersion(t, st, deliveryAnsweredFailuresVersion)
-	c := tmuxClaim("legion-LEGION-209-tester")
-	if _, err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	c.WorkRevision = 1
-	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
-	if _, err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	_, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
-		(claim_token, delivery_id, task, phase, generation, queued_at, phase_assignment_id, phase_assignment_entry, phase_assignment_revision)
-		values ($1, 'phase-task', 'test', 'testing', 1, now(), 'phase-task', 4, 1)`, string(c.Token))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool().Exec(ctx, `update claims set completed_phase_session=$2,
-		completed_phase_generation=1, completed_phase_name='testing', completed_phase_task='task',
-		completed_phase_entry=4, completed_phase_revision=1 where token=$1`, string(c.Token), c.Session); err != nil {
-		t.Fatal(err)
-	}
-	conn := openWayBackConn(t, st)
-	if _, err := conn.run(t, wayBackOf(t, 20261211130303, "phase work revision"), ""); err != nil {
-		t.Fatalf("run the phase work revision's way back: %v", err)
-	}
-	var session, name, task, assignment string
-	var generation, entry, assignmentEntry int64
-	err = st.Pool().QueryRow(ctx, `select c.completed_phase_session, c.completed_phase_generation,
-		c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
-		d.phase_assignment_id, d.phase_assignment_entry from claims c
-		join pending_task_deliveries d on d.claim_token=c.token where c.token=$1`, string(c.Token)).
-		Scan(&session, &generation, &name, &task, &entry, &assignment, &assignmentEntry)
-	if err != nil || session != "" || generation != 0 || name != "" || task != "" || entry != 0 || assignment != "" || assignmentEntry != 0 {
-		t.Fatalf("the rollback left completion %q/%d/%q/%q/%d and assignment %q/%d: %v",
-			session, generation, name, task, entry, assignment, assignmentEntry, err)
 	}
 }

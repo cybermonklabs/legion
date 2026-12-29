@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const issueRunPart = 4000
@@ -51,7 +52,10 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactBlocker: {
 		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
-		from: `listed k join issue_links l on l.kind = 'blocked_by' and l.issue_key = k.key`,
+		holds: `cardinality(issue_unmet_blockers(jsonb_build_object(l.target_key, ` +
+			store.IssueBlockerFact("t", "t", "k.key") + `))) > 0`,
+		from: `listed k join page_links l on l.issue_key = k.key
+			left join page_targets t on t.key = l.target_key`,
 	},
 	issueFactOpenAsk: {
 		places: `k.place`,
@@ -94,7 +98,7 @@ var issueFactsQuery = func() string {
 		select r.issue_key as key, k.place::integer as place, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
 		from unnest($1::text[]) with ordinality as k(key, place)
 		join issue_resolved r on r.issue_key = k.key
-	)`
+	), ` + pageBlockerTerms(`l.issue_key = any($1::text[])`)
 	for fact, read := range issueFactReads {
 		if fact > 0 {
 			query += `
@@ -281,6 +285,9 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 	blockers := &facts[issueFactBlocker]
 	for _, at := range blockers.at(place) {
 		row.issue.BlockedBy = append(row.issue.BlockedBy, blockers.first[at])
+		if blockers.holds[at] {
+			row.unmet = append(row.unmet, &blockers.first[at])
+		}
 	}
 	if row.issue.ClosedAt == nil {
 		row.issue.OpenAsks = len(facts[issueFactOpenAsk].at(place))
@@ -316,7 +323,7 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       ` + issueMovedColumns + `,
 	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at, ` + issueClaimColumns + `,
-	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
+	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at, ` + cancelledCloseSequence + `
 	from (select $1::text[] as keys offset 0) block
 	cross join lateral (
 		select ` + issueListRowColumns + `
@@ -342,7 +349,7 @@ func newIssueBlock(moved bool) *issueBlock {
 		&row.issue.Key, &block.project, &row.issue.Title, &row.issue.Status, &row.issue.Priority, &row.issue.Rank, &row.issue.Labels, &row.issue.Parent,
 		&row.issue.MovedAt, &row.movedBy,
 		&row.issue.Assignee, &row.issue.Route, &row.issue.UpdatedAt, &row.issue.LastSeq, &row.createdBy, &row.issue.CreatedAt, &row.claim.actor, &row.claim.at,
-		&row.progress.tasksDone, &row.progress.tasksTotal, &row.repo.own, &row.issue.DueDate, &row.issue.ClosedAt,
+		&row.progress.tasksDone, &row.progress.tasksTotal, &row.repo.own, &row.issue.DueDate, &row.issue.ClosedAt, &row.issue.CancelledCloseSeq,
 	}
 	return block
 }
