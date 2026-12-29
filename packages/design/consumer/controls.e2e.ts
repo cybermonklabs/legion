@@ -865,65 +865,102 @@ test.describe("a small button beside its neighbours", () => {
       const seen = await page.evaluate(() => {
         const frame = document.querySelector('[data-row="small-neighbours"]');
         if (frame === null) return null;
-        const areaOf = (node: Element) => {
+        type Box = { bottom: number; left: number; right: number; top: number };
+        const areaOf = (node: Element): Box => {
           const box = node.getBoundingClientRect();
           const before = getComputedStyle(node, "::before");
           const grown = before.position === "absolute";
-          const width = Math.max(box.width, grown ? Number.parseFloat(before.width) || 0 : 0);
-          const height = Math.max(box.height, grown ? Number.parseFloat(before.height) || 0 : 0);
+          const wide = Math.max(box.width, grown ? Number.parseFloat(before.width) || 0 : 0);
+          const tall = Math.max(box.height, grown ? Number.parseFloat(before.height) || 0 : 0);
           const x = box.left + box.width / 2;
           const y = box.top + box.height / 2;
           return {
-            left: x - width / 2,
-            right: x + width / 2,
-            top: y - height / 2,
-            bottom: y + height / 2,
+            bottom: y + tall / 2,
+            left: x - wide / 2,
+            right: x + wide / 2,
+            top: y - tall / 2,
           };
         };
-        const meets = (
-          one: DOMRect | ReturnType<typeof areaOf>,
-          other: DOMRect | ReturnType<typeof areaOf>
-        ) =>
+        const over = (one: Box, other: Box) =>
+          Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
+        const meets = (one: Box, other: Box) =>
           Math.min(one.right, other.right) - Math.max(one.left, other.left) > 0.5 &&
-          Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top) > 0.5;
+          over(one, other) > 0.5;
+        const named = (node: Element) => (node.textContent ?? "").trim();
         const controls = [...frame.querySelectorAll("button")];
-        const neighbours = [
-          ...controls.map((node) => ({
-            what: `the face of ${(node.textContent ?? "").trim()}`,
-            node,
-          })),
+        const beside = [
           ...[...frame.querySelectorAll("[data-scroller]")].map((node) => ({
-            what: "the scrolling box",
             node,
+            what: "the scrolling box",
           })),
           ...[...frame.querySelectorAll("[data-words]")].map((node) => ({
-            what: "the words",
             node,
+            what: "the words",
           })),
         ];
-        const faults: string[] = [];
-        const faces: string[] = [];
-        for (const control of controls) {
-          const area = areaOf(control);
-          const name = (control.textContent ?? "").trim();
-          faces.push(`${name} ${control.getBoundingClientRect().height.toFixed(0)}`);
-          for (const neighbour of neighbours) {
-            if (neighbour.node === control) continue;
-            const box = neighbour.node.getBoundingClientRect();
-            if (meets(area, box))
-              faults.push(
-                `${name}'s press area reaches over ${neighbour.what} by ${(
-                  Math.min(area.bottom, box.bottom) - Math.max(area.top, box.top)
-                ).toFixed(1)} px`
-              );
+        const measure = () => {
+          const faults: string[] = [];
+          for (const [index, control] of controls.entries()) {
+            const area = areaOf(control);
+            for (const other of controls.slice(index + 1)) {
+              const theirs = areaOf(other);
+              if (meets(area, theirs)) {
+                faults.push(
+                  `the press areas of ${named(control)} and ${named(other)} meet over ${over(
+                    area,
+                    theirs
+                  ).toFixed(1)} px`
+                );
+              }
+            }
+            for (const neighbour of beside) {
+              if (neighbour.node.contains(control) || control.contains(neighbour.node)) continue;
+              const face = neighbour.node.getBoundingClientRect();
+              if (meets(area, face)) {
+                faults.push(
+                  `${named(control)}'s press area reaches over ${neighbour.what} by ${over(
+                    area,
+                    face
+                  ).toFixed(1)} px`
+                );
+              }
+            }
           }
-        }
-        return { faces, faults, wrapped: controls.length };
+          return faults;
+        };
+        const wrapped = frame.querySelector('[data-case="wrapped"]');
+        const lines = [...(wrapped?.querySelectorAll("button") ?? [])].map((node) =>
+          node.getBoundingClientRect()
+        );
+        const first = lines[0];
+        const second = lines[1];
+        const kept = wrapped instanceof HTMLElement ? wrapped.style.rowGap : "";
+        if (wrapped instanceof HTMLElement) wrapped.style.rowGap = "8px";
+        const tooClose = measure();
+        if (wrapped instanceof HTMLElement) wrapped.style.rowGap = kept;
+        return {
+          faces: controls.map(
+            (node) => `${named(node)} ${node.getBoundingClientRect().height.toFixed(0)}`
+          ),
+          faults: measure(),
+          tooClose,
+          wraps:
+            lines.length === 2 && first !== undefined && second !== undefined
+              ? second.top >= first.bottom - 0.5
+              : false,
+        };
       });
       expect(seen, "the page draws no neighbour cases").not.toBeNull();
       console.log(`NEIGHBOURS at ${width} px: faces ${seen?.faces.join(", ")}`);
+      expect(seen?.wraps, "the wrapped case drew its two buttons on one line").toBe(true);
+      expect(seen?.faces.length).toBe(5);
       expect(seen?.faults ?? []).toEqual([]);
-      expect(seen?.wrapped).toBe(4);
+      if (width === 1280) {
+        expect(
+          seen?.tooClose ?? [],
+          "an 8 px gap between two 28 px faces left their press areas apart"
+        ).not.toEqual([]);
+      }
     });
   }
 });

@@ -33,7 +33,7 @@ export {
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { Count } from "./Count";
-export { CONTROL_CLEARANCE, CONTROL_ROW, CONTROL_WRAP } from "./control-size";
+export { CONTROL_CLEARANCE, CONTROL_FOCUS_RING, CONTROL_ROW, CONTROL_WRAP } from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
