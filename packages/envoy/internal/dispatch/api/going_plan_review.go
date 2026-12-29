@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -185,7 +186,10 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
 	}
 	caller, err := s.goingGrantCallerOn(ctx, tx, id, until, true)
-	if err != nil || !caller.actor.SameAs(person) {
+	if err != nil {
+		return nil, endedSignInRefusal(err, "the run's original credential no longer permits approval")
+	}
+	if !caller.actor.SameAs(person) {
 		return nil, errorf(apicode.GoingPlanChanged, "the run's original credential no longer permits approval")
 	}
 	reader, err := s.goingPlanBackend(ctx, tx, caller.actor)
@@ -242,7 +246,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		return nil, err
 	}
 	if _, err := s.goingGrantCallerOn(ctx, tx, id, until, true); err != nil {
-		return nil, errorf(apicode.GoingPlanChanged, "the run's original sign-in ended during review")
+		return nil, endedSignInRefusal(err, "the run's original sign-in ended during review")
 	}
 	if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
 		return nil, err
@@ -268,10 +272,20 @@ func (s *server) ownGoingSignInStands(ctx context.Context, q queryer, signIn goi
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
 		if err := s.ownGoingSignInStands(ctx, q, grant); err != nil {
-			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
+			return endedSignInRefusal(err, "your sign-in ended")
 		}
 	}
 	return nil
+}
+
+// endedSignInRefusal refuses the plan with message where err, from a check of a credential, says that the
+// credential no longer stands or that its sign-in has to be confirmed first. Any other err is a check that
+// failed, which says nothing about the credential, so a retry has to run it again.
+func endedSignInRefusal(err error, message string) error {
+	if goingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable) {
+		return errorf(apicode.GoingPlanChanged, "%s", message)
+	}
+	return err
 }
 
 func goingRowRefusal(code, message string) json.RawMessage {
