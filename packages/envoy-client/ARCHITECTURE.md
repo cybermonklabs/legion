@@ -17,6 +17,10 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
   "Role mail" below says how it is divided.
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
+- Transport selection (`src/host/transport-path.ts`): one session controller reads the broker client's parsed path answer and serializes closing one transport before starting the other.
+  Its request builder advertises native only with durable host records, subscription removals and all required mail-library parts.
+  Hosts supply lazy connection factories; the controller imports no native library and starts none while delivery modes are unknown.
+
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
