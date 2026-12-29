@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -70,7 +71,10 @@ func TestAHeadsWorkflowRunListIsNotModifiedUntilItGainsARun(t *testing.T) {
 	github := newFakeGitHub(t)
 	github.countable = true
 	github.setCheckRuns(gitHubRepository, headSHA, checkRun(81, "go-checks", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
-	github.setWorkflowRuns(gitHubRepository, headSHA, ciRun())
+	completedAt := harnessStart.Add(4 * time.Minute).Format(time.RFC3339)
+	ciAnswer := ciRun()
+	ciAnswer["updated_at"] = completedAt
+	github.setWorkflowRuns(gitHubRepository, headSHA, ciAnswer)
 	counter := githubrate.NewCounterWithClock(github.clock.Now)
 	r, head := headReader(t, github, githubapp.WithRateCounter(counter))
 	whole, err := r.readWhole(t.Context(), head, &counts{})
@@ -109,13 +113,19 @@ func TestAHeadsWorkflowRunListIsNotModifiedUntilItGainsARun(t *testing.T) {
 
 	first, second := read(1), read(2)
 	github.setWorkflowRuns(gitHubRepository, headSHA,
-		workflowRun(5002, 901, "push", ".github/workflows/nightly.yaml", 1, "2026-11-05T03:05:00Z"), ciRun())
+		workflowRun(5002, 901, "push", ".github/workflows/nightly.yaml", 1, "2026-11-05T03:05:00Z"), ciAnswer)
 	third := read(3)
 
 	t.Logf("GitHub's answers to three reads of a head's workflow runs, the third after the list gained a run: %d, %d, %d; core calls counted after each: %d, %d, %d",
 		first.status, second.status, third.status, first.counted, second.counted, third.counted)
-	ci := githubapp.HeadWorkflowRun{ID: 5001, CheckSuiteID: 900, Event: "pull_request", Path: ".github/workflows/ci.yaml", RunAttempt: 1, RunStartedAt: "2026-11-05T03:00:00Z"}
-	nightly := githubapp.HeadWorkflowRun{ID: 5002, CheckSuiteID: 901, Event: "push", Path: ".github/workflows/nightly.yaml", RunAttempt: 1, RunStartedAt: "2026-11-05T03:05:00Z"}
+	ci := githubapp.HeadWorkflowRun{
+		ID: 5001, CheckSuiteID: 900, Event: "pull_request", Path: ".github/workflows/ci.yaml", RunAttempt: 1,
+		RunStartedAt: "2026-11-05T03:00:00Z", Status: "completed", Conclusion: "success", UpdatedAt: completedAt,
+	}
+	nightly := githubapp.HeadWorkflowRun{
+		ID: 5002, CheckSuiteID: 901, Event: "push", Path: ".github/workflows/nightly.yaml", RunAttempt: 1,
+		RunStartedAt: "2026-11-05T03:05:00Z", Status: "completed", Conclusion: "success",
+	}
 	if first.status != http.StatusOK || first.ifNoneMatch != "" || first.etag == "" || first.counted != 1 ||
 		!slices.Equal(first.runs, []githubapp.HeadWorkflowRun{ci}) {
 		t.Fatalf("the first read was %+v, want run 5001 from a 200 with an ETag, to a request with no If-None-Match, and one core call counted", first)
