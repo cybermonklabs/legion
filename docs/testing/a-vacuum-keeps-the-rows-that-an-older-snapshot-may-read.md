@@ -8,8 +8,9 @@ Autovacuum turned off on the test's table does not prevent this.
 So such a test asks for no dead rows in one of a few tries, each on a new database.
 A snapshot that held the rows by chance costs another try, and a vacuum that does not do its work fails each of them.
 
-Such a test makes its table as `stampedTable` in `packages/envoy/internal/dispatch/store/baseline_runner_test.go` does: autovacuum is off, and each dead row comes from one change of a B-tree-indexed value.
+Such a test makes its table as `stampedTable` in `packages/envoy/internal/dispatch/store/baseline_runner_test.go` does: autovacuum is off, each dead row comes from one change of a B-tree-indexed value, and the changed rows lie on fewer than 2 % of the table's pages.
 An autovacuum could remove the rows before the count, and a HOT update leaves no identifier to count.
+From 2 % of the pages on, a plain `VACUUM` also cleans the indexes, so the test would pass without the `INDEX_CLEANUP` that it checks.
 A case without the vacuum wants every dead row counted, and so shows that the table is right.
 
 It counts the dead rows by a second `VACUUM (VERBOSE)`, as the sum of three figures of its report, since each can be 0 while another is not:

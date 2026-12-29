@@ -366,8 +366,8 @@
 #                                 a key=value connection string: services_up refuses one, since
 #                                 the batch can take a password out of a URL alone. It must hold
 #                                 no sslpassword parameter, a client key's passphrase, its key
-#                                 percent-decoded as safe_url decodes it (`%73slpassword=` is
-#                                 `sslpassword=`): services_up refuses one, as pg-url.sh does,
+#                                 percent-decoded (`%73slpassword=` is `sslpassword=`):
+#                                 services_up refuses one, as pg-url.sh does,
 #                                 since psql takes a passphrase in its URL alone, and every user
 #                                 of this machine can read psql's arguments. It must be the
 #                                 Postgres on this machine: services_up reads the URL with
