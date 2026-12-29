@@ -214,7 +214,7 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	seedExec(t, rig.database, "a visible timeline session", `
 		insert into agent_sessions (id, project_key, placed_by_broker, person)
-		values ('timeline-visible', $1, true, 'alice')`, brokerTestProject)
+		values ('timeline-visible', $1, true, 'alice'), ('timeline-readable-group', $1, true, 'alice')`, brokerTestProject)
 	seedExec(t, rig.database, "a hidden timeline session", `
 		insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ('timeline-hidden', $1, true, 'alice')`, privateTestProject)
@@ -222,6 +222,7 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 		"timeline-visible": "Visible planner", "timeline-hidden": "Hidden planner",
 	})
 	group := createSessionGroup(t, rig.database, "Mixed crew", "timeline-visible", "timeline-hidden")
+	readable := createSessionGroup(t, rig.database, "Visible crew", "timeline-readable-group")
 	hiddenIssue := rig.issue(t, privateTestProject, "Hidden delivery attribution", map[string]any{"priority": 2})
 	visibleIssue := rig.issue(t, brokerTestProject, "Visible inherited delivery", map[string]any{"parent": hiddenIssue})
 	seedExec(t, rig.database, "hidden pull-request attribution", `
@@ -275,8 +276,9 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 		if err := json.Unmarshal(response, &body); err != nil {
 			t.Fatalf("decode timeline as %s: %v", person, err)
 		}
-		if len(body.SessionGroups) != 0 {
-			t.Errorf("%s reads hidden mixed group %+v; want none", person, body.SessionGroups)
+		if len(body.SessionGroups) != 1 || body.SessionGroups[0].ID != readable.ID || body.SessionGroups[0].Name != "Visible crew" ||
+			!reflect.DeepEqual(body.SessionGroups[0].Sessions, []string{"timeline-readable-group"}) {
+			t.Errorf("%s reads session groups %+v; want the whole visible crew", person, body.SessionGroups)
 		}
 		if strings.Contains(string(response), "Mixed crew") || strings.Contains(string(response), group.ID) {
 			t.Errorf("%s timeline discloses hidden group %s: %s", person, group.ID, response)
@@ -331,8 +333,8 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	if err := json.Unmarshal(authorized, &inside); err != nil {
 		t.Fatalf("decode authorized timeline: %v", err)
 	}
-	if len(inside.SessionGroups) != 1 || inside.SessionGroups[0].ID != group.ID {
-		t.Fatalf("authorized timeline reader session_groups = %+v; want %s", inside.SessionGroups, group.ID)
+	if len(inside.SessionGroups) != 2 || inside.SessionGroups[0].ID != group.ID || inside.SessionGroups[1].ID != readable.ID {
+		t.Fatalf("authorized timeline reader session_groups = %+v; want %s and %s", inside.SessionGroups, group.ID, readable.ID)
 	}
 	if got := deliveryPRIDsOf(inside); !reflect.DeepEqual(got, []string{"acme/widgets#1", "acme/widgets#2", "acme/widgets#3", "acme/widgets#4"}) {
 		t.Errorf("authorized reader lost attributed pull requests: %v", got)
@@ -446,6 +448,10 @@ func TestSessionGroupSocketReadUsesItsReader(t *testing.T) {
 		insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ('socket-hidden-session', $1, true, 'alice')`, privateTestProject)
 	createSessionGroup(t, rig.database, "Socket private crew", "socket-hidden-session")
+	seedExec(t, rig.database, "a visible socket group member", `
+		insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ('socket-visible-session', $1, true, 'alice')`, brokerTestProject)
+	readable := createSessionGroup(t, rig.database, "Socket visible crew", "socket-visible-session")
 	rig.makePrivate(t)
 	requests := storetest.Request(t, rig.database)
 	for _, viewer := range []*model.Viewer{
@@ -455,8 +461,18 @@ func TestSessionGroupSocketReadUsesItsReader(t *testing.T) {
 	} {
 		ctx := model.WithSocketReader(store.WithSystemWork(t.Context()), model.Actor{Kind: "user", ID: "bob", Viewer: viewer})
 		groups, err := delivery.ListSessionGroups(ctx, requests.Pool)
-		if err != nil || len(groups) != 0 {
-			t.Fatalf("socket reader %+v reads groups %+v, error %v; want none", viewer, groups, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if viewer == nil {
+			if len(groups) != 0 {
+				t.Fatalf("a socket without a viewer reads groups %+v; want none", groups)
+			}
+			continue
+		}
+		if len(groups) != 1 || groups[0].ID != readable.ID || groups[0].Name != "Socket visible crew" ||
+			!reflect.DeepEqual(groups[0].Sessions, []string{"socket-visible-session"}) {
+			t.Fatalf("socket reader %+v reads groups %+v; want the whole visible crew", viewer, groups)
 		}
 	}
 	ctx := model.WithSocketReader(store.WithSystemWork(t.Context()), model.Actor{
@@ -464,7 +480,9 @@ func TestSessionGroupSocketReadUsesItsReader(t *testing.T) {
 		Viewer: &model.Viewer{Open: true, Person: "alice", Sees: []string{brokerTestProject, privateTestProject}},
 	})
 	groups, err := delivery.ListSessionGroups(ctx, requests.Pool)
-	if err != nil || len(groups) != 1 || groups[0].Name != "Socket private crew" {
-		t.Fatalf("authorized socket reader reads groups %+v, error %v; want the private crew", groups, err)
+	if err != nil || len(groups) != 2 || groups[0].Name != "Socket private crew" ||
+		groups[1].ID != readable.ID || groups[1].Name != "Socket visible crew" ||
+		!reflect.DeepEqual(groups[1].Sessions, []string{"socket-visible-session"}) {
+		t.Fatalf("authorized socket reader reads groups %+v, error %v; want both crews", groups, err)
 	}
 }

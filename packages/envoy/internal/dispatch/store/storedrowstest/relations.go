@@ -180,7 +180,7 @@ var relations = map[string]relation{
 	"merge_window_merge_groups": {
 		Place{kinds: groupKinds, number: fmt.Sprintf(numberOfBuilt, "head_sha")},
 		`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha, received_at)
-			select repo, built, coalesce('refs/heads/gh-readonly-queue/main/pr-' || listed[1] || '-' || repeat('b', 40), ''), known.base_sha, at
+			select s.repo, built, coalesce('refs/heads/gh-readonly-queue/main/pr-' || listed[1] || '-' || repeat('b', 40), ''), known.base_sha, at
 			from s join merge_window_repositories known on known.repo = s.repo`,
 	},
 	"merge_window_repositories": ofCommits([]Kind{NoPullRequest}, "base_sha", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
