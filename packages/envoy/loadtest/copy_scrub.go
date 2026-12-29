@@ -776,6 +776,9 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	if err != nil {
 		return err
 	}
+	if table == "session_titles" {
+		where = privateSessionTitlesWhere(where)
+	}
 	if len(rule.PKCols) == 0 {
 		return fmt.Errorf("table %s has TextCols but no PKCols", table)
 	}
@@ -908,6 +911,12 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 			orig := rawVals[len(rule.PKCols)+i]
 			if value, ok := orig.(string); ok && (types[col].udtName == "json" || types[col].udtName == "jsonb") {
 				orig = []byte(value)
+			}
+			if table == "session_titles" {
+				if title, ok := privateSessionTitle(orig, seedBase); ok {
+					newVals[i] = title
+					continue
+				}
 			}
 			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, kind), rowKept)
 			if err != nil {

@@ -926,7 +926,7 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		if err := populateIssueRankMap(ctx, tx, mp.rec.Multiple); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, copyFunctionsSQL); err != nil {
+		if _, err := tx.Exec(ctx, copyFunctionsSQL+copySessionTitleSQL()); err != nil {
 			return fmt.Errorf("copy functions: %w", err)
 		}
 		if _, err := tx.Exec(ctx, copyEventPayloadFunctionsSQL()); err != nil {

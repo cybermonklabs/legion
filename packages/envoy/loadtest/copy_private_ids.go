@@ -851,12 +851,51 @@ func (x *copyPrivateIDs) origin(origin map[string]any, changed *bool) map[string
 }
 
 var copyOriginTexts = map[string]map[string]string{
-	"session_titles":     {"title": "loadtest_copy.xs"},
+	"session_titles":     {"title": "loadtest_copy.session_title"},
 	"message_deliveries": {"error": "loadtest_copy.xtitle"},
 	"comment_deliveries": {"error": "loadtest_copy.xtitle", "resolve_error": "loadtest_copy.xtitle"},
 }
 
 const copyDeliveryEventTypes = `('message.delivery', 'comment.delivery')`
+
+// copySessionTitleSQL keeps a title of the form Legion gives its own sessions where it names an
+// issue, or a controller's project, of the copy, and masks every other. Production knows whose work
+// an event is by its session's title alone (legion.ParseSessionTitle), so a server on a copy with
+// every title masked deletes each Legion project's issue_facts and issue_filings as it recomputes
+// them.
+func copySessionTitleSQL() string {
+	return `
+create function loadtest_copy.session_title(t text) returns text language sql stable strict as $f$
+	select case when exists (
+		select from regexp_match(t, '^Legion (\S+) · (\S+)$') m
+		where m[1] ~ ` + store.QuoteLiteral(legionclaim.RolePattern) + ` and case m[1]
+			when 'controller' then exists (select from public.projects where key = m[2])
+			else exists (select from public.issues where key = m[2]) end
+	) then t else loadtest_copy.xs(t) end
+$f$;`
+}
+
+// privateSessionTitlesWhere adds to the private sessions, which where selects, each whose title
+// names an issue of a private project: a role in it may be that project's own word.
+func privateSessionTitlesWhere(where string) string {
+	return "(" + where + " or split_part(split_part(t.title, ' · ', 2), '-', 1) = any($1::text[]))"
+}
+
+// privateSessionTitle is a private session's title where Legion gave it, with a role that only its
+// project has read as the made-up word that stands for the role in every other column. The rename of
+// the private keys reaches the issue or project it names.
+func privateSessionTitle(title any, seed uint64) (string, bool) {
+	text, _ := title.(string)
+	parsed, ok := legion.ParseSessionTitle(text)
+	if !ok {
+		return "", false
+	}
+	if parsed.Controller {
+		return "Legion " + parsed.Role + " · " + parsed.Project, stubLegionProjectKey.MatchString(parsed.Project)
+	}
+	role, _ := copyKept{fields: map[string]copyKeptField{"role": copyRoleKept}, seed: seed}.value("role", parsed.Role)
+	return "Legion " + role + " · " + parsed.Issue, scrubIssueKeyRE.MatchString(parsed.Issue)
+}
 
 type copyGroupName struct {
 	ID     string
