@@ -88,6 +88,9 @@ _UNREAD = "nobody looked which variables the command or script of {} names, so n
 _LEFT_UNSEEN = (
     "a stage before it in the same process used {}; if C code or a library kept that, nobody saw it"
 )
+# A program such as bun goes up from the project and lists each directory on its way. What others put
+# there would run the stage again.
+_ABOVE = "a program listed directories above the project; what comes or goes there is not compared"
 # So many names are said, and of the others how many there are.
 _NAMED = 5
 _CONTAINERS = {"docker", "podman", "nerdctl"}
@@ -485,6 +488,8 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
     elif kind == "b":
         seen.read(path)
         seen.wrote.add(path)
+    elif kind == "d" and _places.is_above(path):
+        seen.missed[_ABOVE] = None
     elif kind == "d":
         seen.list(path)
     elif kind == "m":

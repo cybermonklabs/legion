@@ -16,7 +16,7 @@ from collections.abc import Callable
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _explain
+from incremental_watch import _explain, _stage
 
 CRATE = pathlib.Path(__file__).parent.parent
 WORKER = """
@@ -160,6 +160,22 @@ def test_what_a_program_and_those_that_it_starts_use(stages: Stages, starts: str
     assert "notes" in one["dirs"]
     assert "maybe.txt" in one["links"]
     assert one["missed"] == []
+
+
+def test_a_program_that_lists_a_directory_above_the_project(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    (root.parent / "beside").mkdir()
+    program, above, stage = stages(
+        "import subprocess; subprocess.run(['ls', '..', '/', '../beside', '.'], check=True)",
+        "import subprocess; subprocess.run(['ls', '..'], check=True)",
+        "import os; os.listdir('..')",
+    )
+    assert program["dirs"] == sorted([".", str(root.parent / "beside")])
+    assert above["dirs"] == []
+    assert _stage._ABOVE in program["missed"] and _stage._ABOVE in above["missed"]
+    assert stage["dirs"] == [str(root.parent)]
+    assert _stage._ABOVE not in stage["missed"]
 
 
 def test_a_file_that_a_program_changes(root: pathlib.Path, stages: Stages) -> None:

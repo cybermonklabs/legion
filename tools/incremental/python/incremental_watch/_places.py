@@ -52,6 +52,11 @@ class Places:
             return path.startswith(self._below)
         return path.startswith(self._installed)
 
+    def is_above(self, path: str) -> bool:
+        """Whether the root lies in this directory."""
+        whole_path = path.rstrip("/") + "/"
+        return whole_path != self.root and self.root.startswith(whole_path)
+
     def is_own(self, path: str) -> bool:
         return path.startswith(self.own)
 
