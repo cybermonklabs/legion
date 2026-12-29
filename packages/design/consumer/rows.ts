@@ -40,6 +40,26 @@ export async function openPage(
   await expect(page.getByRole("heading", { name: heading })).toBeVisible();
 }
 
+export async function windowOfThePage(page: Page, width: number): Promise<void> {
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  if (height > 900) await page.setViewportSize({ width, height });
+}
+
+export async function expectInsideTheWindow(
+  page: Page,
+  { x, y }: { x: number; y: number },
+  what: string
+): Promise<void> {
+  const window = await page.evaluate(() => ({
+    height: globalThis.innerHeight,
+    width: globalThis.innerWidth,
+  }));
+  expect(
+    x >= 0 && y >= 0 && x < window.width && y < window.height,
+    `the press on ${what} at ${Math.round(x)},${Math.round(y)} lies inside the ${window.width} by ${window.height} window`
+  ).toBe(true);
+}
+
 export async function seriousAxeFindings(page: Page): Promise<string[]> {
   const { violations } = await new AxeBuilder({ page })
     .exclude("[data-base-ui-focus-guard]")
