@@ -219,7 +219,9 @@ describe("the built Codex plugin", () => {
 
 describe("the independent codex-envoy package", () => {
   const pluginRoot = resolve(packageRoot, "..", "..", "plugins", "codex-envoy")
-  const pluginJson = JSON.parse(readFileSync(join(pluginRoot, ".codex-plugin", "plugin.json"), "utf8"))
+  const pluginJson = JSON.parse(
+    readFileSync(join(pluginRoot, ".codex-plugin", "plugin.json"), "utf8"),
+  )
   const hooksJson = JSON.parse(readFileSync(join(pluginRoot, "hooks", "hooks.json"), "utf8"))
   const pkg = JSON.parse(readFileSync(join(pluginRoot, "package.json"), "utf8"))
 
@@ -269,7 +271,9 @@ describe("the independent codex-envoy package", () => {
   })
 
   test("the env_vars match the canonical codex plugin", () => {
-    const canonical = JSON.parse(readFileSync(join(packageRoot, "codex", ".codex-plugin", "plugin.json"), "utf8"))
+    const canonical = JSON.parse(
+      readFileSync(join(packageRoot, "codex", ".codex-plugin", "plugin.json"), "utf8"),
+    )
     const canonicalVars = new Set(canonical.mcpServers.envoy.env_vars as string[])
     const independentVars = new Set(pluginJson.mcpServers.envoy.env_vars as string[])
     const missing = [...canonicalVars].filter((v) => !independentVars.has(v))
@@ -327,8 +331,12 @@ describe("the independent codex-envoy package", () => {
 
 describe("the independent codex-dispatch package", () => {
   const dispatchRoot = resolve(packageRoot, "..", "..", "plugins", "codex-dispatch")
-  const dispatchPluginJson = JSON.parse(readFileSync(join(dispatchRoot, ".codex-plugin", "plugin.json"), "utf8"))
-  const dispatchHooksJson = JSON.parse(readFileSync(join(dispatchRoot, "hooks", "hooks.json"), "utf8"))
+  const dispatchPluginJson = JSON.parse(
+    readFileSync(join(dispatchRoot, ".codex-plugin", "plugin.json"), "utf8"),
+  )
+  const dispatchHooksJson = JSON.parse(
+    readFileSync(join(dispatchRoot, "hooks", "hooks.json"), "utf8"),
+  )
   const dispatchPkg = JSON.parse(readFileSync(join(dispatchRoot, "package.json"), "utf8"))
 
   test("the build script produces every dist/ file the manifests reference", () => {
@@ -342,7 +350,9 @@ describe("the independent codex-dispatch package", () => {
     }
 
     // hook commands
-    for (const phase of Object.values(dispatchHooksJson.hooks) as { hooks: { command: string }[] }[][]) {
+    for (const phase of Object.values(dispatchHooksJson.hooks) as {
+      hooks: { command: string }[]
+    }[][]) {
       for (const group of phase) {
         for (const hook of group.hooks) {
           const match = hook.command.match(/\$\{PLUGIN_ROOT\}\/(dist\/[^ "]+)/)

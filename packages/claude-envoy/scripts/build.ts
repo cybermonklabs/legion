@@ -415,13 +415,7 @@ async function bundleFromPackageRoot(
   return inputs.map((input) => resolve(packageRoot, input))
 }
 
-const PLUGIN_SOURCES = [
-  ".claude-plugin",
-  ".mcp.json",
-  ".omp-plugin",
-  "bin",
-  "hooks",
-] as const
+const PLUGIN_SOURCES = [".claude-plugin", ".mcp.json", ".omp-plugin", "bin", "hooks"] as const
 
 export function shippedSkills(
   plugin: "claude-envoy" | "codex-envoy",
@@ -581,7 +575,10 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
   for (const source of CODEX_SOURCES) {
     await cp(join(packageRoot, "codex", source), join(out, source), { recursive: true })
   }
-  for (const [name, source] of shippedSkills("codex-envoy", join(repoRoot, "plugins", "codex-envoy", "skills"))) {
+  for (const [name, source] of shippedSkills(
+    "codex-envoy",
+    join(repoRoot, "plugins", "codex-envoy", "skills"),
+  )) {
     const { skill, openaiYaml } = codexSkill(name, await readFile(join(source, "SKILL.md"), "utf8"))
     const target = resolve(out, "skills", name)
     const skillFile = join(target, "SKILL.md")

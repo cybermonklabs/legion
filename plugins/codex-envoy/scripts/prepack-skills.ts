@@ -11,18 +11,22 @@
  * state (--restore) so the working tree is not left with a partial
  * transform.
  */
-import { chmodSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs"
-import { join, resolve } from "node:path"
-import { codexSkill } from "../../../packages/claude-envoy/scripts/build"
-import { execSync } from "node:child_process"
 
-const pluginRoot = resolve(import.meta.dir, "..")
-const skillsDir = join(pluginRoot, "skills")
-const restoreScript = resolve(pluginRoot, "..", "..", "scripts", "fronted-pack-skills.sh")
+import { execSync } from "node:child_process";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { codexSkill } from "../../../packages/claude-envoy/scripts/build";
+
+const pluginRoot = resolve(import.meta.dir, "..");
+const skillsDir = join(pluginRoot, "skills");
+const restoreScript = resolve(pluginRoot, "..", "..", "scripts", "fronted-pack-skills.sh");
 
 function restore(): void {
   try {
-    execSync(`bash ${JSON.stringify(restoreScript)} --restore`, { cwd: pluginRoot, stdio: "inherit" })
+    execSync(`bash ${JSON.stringify(restoreScript)} --restore`, {
+      cwd: pluginRoot,
+      stdio: "inherit",
+    });
   } catch {
     // best effort
   }
@@ -32,24 +36,24 @@ function restore(): void {
 // Apply the codexSkill transform to each.
 try {
   for (const name of readdirSync(skillsDir)) {
-    if (name === ".gitkeep") continue
-    const skillFile = join(skillsDir, name, "SKILL.md")
-    const source = readFileSync(skillFile, "utf8")
-    const { skill, openaiYaml } = codexSkill(name, source)
+    if (name === ".gitkeep") continue;
+    const skillFile = join(skillsDir, name, "SKILL.md");
+    const source = readFileSync(skillFile, "utf8");
+    const { skill, openaiYaml } = codexSkill(name, source);
     if (skill !== source) {
-      writeFileSync(skillFile, skill)
-      chmodSync(skillFile, 0o644)
+      writeFileSync(skillFile, skill);
+      chmodSync(skillFile, 0o644);
     }
     if (openaiYaml !== null) {
-      const agents = join(skillsDir, name, "agents")
-      mkdirSync(agents, { recursive: true })
-      chmodSync(agents, 0o755)
-      const openaiFile = join(agents, "openai.yaml")
-      writeFileSync(openaiFile, openaiYaml)
-      chmodSync(openaiFile, 0o644)
+      const agents = join(skillsDir, name, "agents");
+      mkdirSync(agents, { recursive: true });
+      chmodSync(agents, 0o755);
+      const openaiFile = join(agents, "openai.yaml");
+      writeFileSync(openaiFile, openaiYaml);
+      chmodSync(openaiFile, 0o644);
     }
   }
 } catch (error) {
-  restore()
-  throw error
+  restore();
+  throw error;
 }
