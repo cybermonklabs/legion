@@ -16,7 +16,8 @@ import (
 // Sender makes one try of a send. It returns no error, so that every try has a decision: a try that
 // nobody answers, or whose answer cannot be read, is Unavailable with MaybeStored, one that nobody
 // listens for is Unavailable with no reason, and one that the role service answers with a bare status
-// is StatusAnswer.
+// is StatusAnswer. Send returns soon after ctx ends, since a stopping outbox waits for the answer that
+// tells whether the message may have gone out.
 type Sender interface {
 	Send(ctx context.Context, request Request) Answer
 }
@@ -41,11 +42,25 @@ type Request struct {
 	Deadline func() time.Time
 }
 
-// Projects lists the project of an item and the project of the child issue that it is about, for
+// SecondIssue is the key of the issue that an event with payload tells its owner of, and whether it tells
+// of one: a child, or the issue that recorded a result for a check of the owner. An event of a step or a
+// plan names its owner there.
+func SecondIssue(payload any) (key string, told bool) {
+	fields, _ := payload.(map[string]any)
+	for _, field := range []string{contracts.DispatchChildKeyField, "issue"} {
+		if value, has := fields[field]; has {
+			key, _ := value.(string)
+			return key, true
+		}
+	}
+	return "", false
+}
+
+// Projects lists the project of an item and the project of the second issue that it tells of, for
 // Request. Each may be empty.
-func Projects(own, childKey string) []string {
-	child, _ := contracts.IssueProject(childKey)
-	named := slices.DeleteFunc([]string{own, child}, func(project string) bool { return project == "" })
+func Projects(own, secondKey string) []string {
+	second, _ := contracts.IssueProject(secondKey)
+	named := slices.DeleteFunc([]string{own, second}, func(project string) bool { return project == "" })
 	slices.Sort(named)
 	return slices.Compact(named)
 }
@@ -271,13 +286,23 @@ func TellAnswer(kept string, answer Answer) Account {
 	}
 }
 
-// TellExpiry tells of a message that Envoy kept for the role until its time ran out. No session took
+// TellExpiry is Tell for a message that Envoy kept for the role until its time ran out. No session took
 // it, unless Envoy forwarded it and heard nothing of that forward (forwardUnconfirmed).
-func TellExpiry(forwardUnconfirmed bool) Account {
+func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 	if forwardUnconfirmed {
-		return Tell("", contracts.KeptForwardUnconfirmedCause)
+		return Tell(kept, contracts.KeptForwardUnconfirmedCause)
 	}
-	return Tell("", Words(expired))
+	return Tell(kept, Words(expired))
+}
+
+// LastingCause is the kept Failure where it says that a try may have arrived, and empty otherwise. A
+// later try that Envoy keeps for the role's next holder does not take it back: the session that may have
+// the message is not the one that Envoy keeps it for.
+func LastingCause(kept string) string {
+	if mayHaveArrived(kept) {
+		return kept
+	}
+	return ""
 }
 
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
@@ -287,7 +312,7 @@ func TellExpiry(forwardUnconfirmed bool) Account {
 func Tell(kept, last string) Account {
 	told := Account{Failure: last, Arrival: NotDelivered, Why: last, Own: ownSentences[last]}
 	if mayHaveArrived(kept) {
-		told.Failure, told.Arrival, told.Why = kept, MayHaveArrived, last+", but an earlier try may have arrived"
+		told = told.AfterLostTry(kept)
 	}
 	switch {
 	case last == UnreadCause:
@@ -298,6 +323,13 @@ func Tell(kept, last string) Account {
 		told.Arrival, told.Why, told.Own = MayHaveArrived, plainWords[MaybeStored], true
 	}
 	return told
+}
+
+// AfterLostTry is a where an earlier try may have arrived, for the cause that is one of
+// PossiblyDeliveredCauses.
+func (a Account) AfterLostTry(cause string) Account {
+	a.Failure, a.Arrival, a.Why = cause, MayHaveArrived, a.Why+", but an earlier try may have arrived"
+	return a
 }
 
 func mayHaveArrived(text string) bool {

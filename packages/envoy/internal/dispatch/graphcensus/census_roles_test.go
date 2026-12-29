@@ -330,8 +330,7 @@ func (w addressingWrites) editAddingRoleMention(t *testing.T, key, commentID, me
 
 // answerNamingRole answers an ask on issue key as the API's answerAsk writes the answer: the ask's
 // row answered, and the ask.answered event recording the role its text names among the parties it
-// names (model.AskAnsweredEventPayload.NamedTargets), whom the outbox sends the answer to. No row
-// holds that role: only the event names it.
+// names (model.AskAnsweredEventPayload.NamedTargets), whom the outbox sends the answer to.
 func (w addressingWrites) answerNamingRole(t *testing.T, key, role string, by model.Actor) model.Event {
 	t.Helper()
 	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
@@ -467,8 +466,8 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 //     names the role, and so does the comment.created event's mention.
 //   - A route an agent's session sets, whose event wakes nobody (events.Broker.Notify), so the
 //     outbox routes nothing to it: issues.route names the role, and so does the event.
-//   - An answer whose text names a role: the outbox sends the answer to it (addAnswerParties) and
-//     so writes its node, and no row names the role, only the ask.answered event's named_targets.
+//   - An answer whose text names a role: the outbox sends the answer to it and so writes its node,
+//     and the ask.answered event's named_targets names the role.
 //   - A role mention an edit adds (dispatch://INFRA-7343, plan v9, W3's edit and its shapes
 //     table): comment_deliveries.target names the role, as the edit opens the added mention's
 //     attempt, and of the events only the edit's comment.edited does, whose payload lists the
