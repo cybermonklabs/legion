@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type SyntheticEvent, useEffect, useId, useRef, useState } from "react";
@@ -222,6 +222,149 @@ test.each([
     stopFocusFixup();
   }
 });
+
+const STOOD: Readonly<Record<string, readonly string[]>> = {
+  "after the rows": ["One", "Two"],
+  "before older rows": ["Three", "Four"],
+};
+
+function GrowingList({
+  answer,
+  box: Box,
+  control,
+  redraws,
+}: {
+  answer: Promise<void>;
+  box: "article" | "section";
+  control:
+    | "after the rows"
+    | "before the rows"
+    | "before older rows"
+    | "before rows and a button"
+    | "before a document"
+    | "under a heading";
+  redraws: boolean;
+}): ReactNode {
+  const [held, setHeld] = useState(false);
+  const [landed, setLanded] = useState(false);
+  const stood = STOOD[control] ?? [];
+  const names = landed ? ["One", "Two", "Three", "Four"] : stood;
+  const more = landed ? null : (
+    <p>
+      <button
+        {...heldPress(held, () => {
+          setHeld(true);
+          void answer.then(() => setLanded(true));
+        })}
+        type="button"
+      >
+        More
+      </button>
+    </p>
+  );
+  return (
+    <main>
+      <ul>
+        <li>
+          <button type="button">Filter</button>
+        </li>
+      </ul>
+      <Box>
+        {control === "under a heading" ? <h2>Rows</h2> : null}
+        {control === "after the rows" ? null : more}
+        {control === "before a document" && landed ? <button type="button">Rename</button> : null}
+        {names.length === 0 ? null : (
+          <ul>
+            {names.map((name) => (
+              <li key={landed && redraws ? `${name} redrawn` : name}>
+                <button type="button">{name}</button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {control === "after the rows" ? more : null}
+        {control === "before rows and a button" && landed ? (
+          <button type="button">Next</button>
+        ) : null}
+      </Box>
+    </main>
+  );
+}
+
+async function landingOf(
+  { box, control, redraws }: Omit<Parameters<typeof GrowingList>[0], "answer">,
+  tops: Readonly<Record<string, number>> = {}
+): Promise<string> {
+  const answer = Promise.withResolvers<void>();
+  const user = userEvent.setup();
+  const boxes = spyOn(HTMLButtonElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLButtonElement) {
+      return new DOMRect(0, tops[this.textContent] ?? 200, 200, 40);
+    }
+  );
+  const view = render(
+    <GrowingList answer={answer.promise} box={box} control={control} redraws={redraws} />
+  );
+  try {
+    const more = screen.getByRole("button", { name: "More" });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more).toHaveFocus();
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    expect(more).not.toBeInTheDocument();
+    const focused = document.activeElement;
+    return focused === screen.getByRole("main") ? "the main content" : (focused?.textContent ?? "");
+  } finally {
+    disarm();
+    view.unmount();
+    boxes.mockRestore();
+  }
+}
+
+test.each([
+  ["rows arriving above it", "Two", "section", "after the rows", false],
+  ["rows arriving between it and older ones", "Three", "section", "before older rows", false],
+  ["the first rows of its list arriving", "One", "section", "before the rows", false],
+  ["the first rows of its own card arriving", "One", "article", "before the rows", false],
+  ["the first rows arriving under a heading", "One", "section", "under a heading", false],
+  ["the first rows and a button arriving", "One", "section", "before rows and a button", false],
+  ["every row drawn again", "Four", "section", "after the rows", true],
+  ["a document with rows of its own arriving", "Four", "section", "before a document", false],
+] as const)(
+  "when the landing takes a held press's control away with %s, the focus goes to %s",
+  async (_rows, name, box, control, redraws) => {
+    expect(await landingOf({ box, control, redraws })).toBe(name);
+  }
+);
+
+test.each([
+  ["no row above it in sight", "Three", "after the rows", { Filter: -900, One: -120, Two: -60 }],
+  [
+    "the row above it half in sight",
+    "Three",
+    "after the rows",
+    { Filter: -900, One: -80, Two: -20 },
+  ],
+  [
+    "the row above it half in sight and no new row in sight",
+    "Two",
+    "after the rows",
+    { Filter: -900, Four: 2_060, One: -80, Three: 2_000, Two: -20 },
+  ],
+  [
+    "none of the first rows of its list in sight",
+    "the main content",
+    "before the rows",
+    { Four: 2_180, One: 2_000, Three: 2_120, Two: 2_060 },
+  ],
+] as const)(
+  "when the landing takes a held press's control away with %s, the focus goes to %s",
+  async (_sight, name, control, tops) => {
+    expect(await landingOf({ box: "section", control, redraws: false }, tops)).toBe(name);
+  }
+);
 
 test.each([
   ["heldChoice refuses a change and keeps the checked box focused", true],

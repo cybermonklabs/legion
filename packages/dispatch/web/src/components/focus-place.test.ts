@@ -786,6 +786,8 @@ interface ArmedLineProps {
   readonly held?: readonly string[];
   readonly labels: readonly string[];
   readonly list?: boolean;
+  readonly row?: boolean;
+  readonly rows?: readonly string[];
   readonly shown?: boolean;
 }
 
@@ -795,7 +797,8 @@ function ArmedLine(props: ArmedLineProps): ReactNode {
     (element) => (line.current?.contains(element) ? line.current : null),
     () => props.fallback?.() ?? null
   );
-  const { box = false, disabled = [], held = [], labels, list = false, shown = true } = props;
+  const { box = false, disabled = [], held = [], labels, list = false } = props;
+  const { row = false, rows = [], shown = true } = props;
   const buttons = labels.map((label) =>
     createElement(
       "button",
@@ -822,7 +825,14 @@ function ArmedLine(props: ArmedLineProps): ReactNode {
                 type: "checkbox",
               })
             : null,
-          buttons
+          createElement(
+            "ul",
+            null,
+            rows.map((name) =>
+              createElement("li", { key: name }, createElement("button", { type: "button" }, name))
+            )
+          ),
+          row ? createElement("article", null, buttons) : buttons
         )
       : null,
     list
@@ -909,6 +919,50 @@ test("an armed press whose commit takes its control away hands the focus to the 
     landed: "Three",
     moves: [{ move: "focus", of: "Three", options: { preventScroll: true } }],
   });
+});
+
+test("an armed press whose commit puts new controls where its own stood in its row hands the focus to the control after them", async () => {
+  const landed = await inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: LINE, row: true });
+    try {
+      clickPress(line.button("Two"));
+      line.redraw({ labels: ["One", "Undo", "Edit", "Three"], row: true });
+      return landing();
+    } finally {
+      line.remove();
+    }
+  });
+  expect(landed).toBe("Three");
+});
+
+test("an armed press whose commit takes its control away as rows arrive above it hands the focus to the first new row when the last old one is out of sight", async () => {
+  const landed = await inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: ["More"], rows: ["One", "Two"] });
+    try {
+      placeAt(line.button("One"), -120);
+      placeAt(line.button("Two"), -60);
+      clickPress(line.button("More"));
+      line.redraw({ labels: [], rows: ["One", "Two", "Three", "Four"] });
+      return landing();
+    } finally {
+      line.remove();
+    }
+  });
+  expect(landed).toBe("Three");
+});
+
+test("an armed press whose commit draws its row again hands the focus to that row", async () => {
+  const landed = await inMain([], async (main) => {
+    const line = armedLineIn(main, { labels: ["Save"], row: true, rows: ["One"] });
+    try {
+      clickPress(line.button("Save"));
+      line.redraw({ labels: [], rows: ["One", "Two"] });
+      return landing();
+    } finally {
+      line.remove();
+    }
+  });
+  expect(landed).toBe("Two");
 });
 
 test("an armed press whose commit leaves its container nothing walks back over the main content to the nearest control in sight", async () => {

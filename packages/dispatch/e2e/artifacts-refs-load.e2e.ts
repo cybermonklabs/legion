@@ -100,8 +100,25 @@ test("Artifacts reads reference counts before opening either disclosure", async 
     .getByRole("listitem");
   await outgoing.click();
   await expect(referenceRows).toHaveCount(50);
-  await panel.getByRole("button", { name: "Show more references", exact: true }).click();
+  const more = panel.getByRole("button", { name: "Show more references", exact: true });
+  await more.evaluate((button) => button.scrollIntoView({ behavior: "instant", block: "end" }));
+  expect(
+    await more.evaluate((button) =>
+      Math.round(innerHeight - button.getBoundingClientRect().bottom)
+    ),
+    "Show more references stands at the window's bottom edge, with no room for a row below it"
+  ).toBe(0);
+  const lastBefore = referenceRows.nth(49);
+  const before = (await lastBefore.boundingBox())?.y;
+  await more.click();
   await expect(referenceRows).toHaveCount(OUTGOING);
+  await expect(
+    lastBefore.locator(":focus"),
+    "the focus Show more references had goes to the last row that stood above it"
+  ).toHaveCount(1);
+  expect((await lastBefore.boundingBox())?.y, "the last row that stood above stays in place").toBe(
+    before
+  );
   await incoming.click();
   await expect(
     panel.getByRole("region", { name: "Referenced by", exact: true }).getByRole("listitem")
