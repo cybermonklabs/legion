@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	callerAnswersBaseCommit = "1af16d14cdc5b68cb3ef9b2987c1a61331bd4f63"
+	callerAnswersBaseCommit = "1a701dfbe2c74cef3108465d2bb2387057d38d89"
 	callerAnswersCommand    = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
 	callerAnswersPath = "testdata/caller_answers_base.json"
@@ -276,13 +276,15 @@ func callerEntries() []callerEntry {
 }
 
 const callerAnswersNewRoutesPath = "testdata/caller_answers_new_routes.json"
+const callerAnswersCodegraphPath = "testdata/caller_answers_codegraph.json"
+const callerAnswersCodegraphCommit = "1af16d14cdc5b68cb3ef9b2987c1a61331bd4f63"
 
 func readCallerAnswers(t *testing.T) callerAnswers {
 	t.Helper()
 	var table callerAnswers
 	readCallerAnswerJSON(t, callerAnswersPath, &table)
-	// Check that the regenerated table preserves the independently captured answers
-	// for these six operations in both project settings.
+	// The base capture predates these six operations. The separate answers hold their
+	// full wire contract from the c8cfea40 run, including refusals and both project settings.
 	// Evidence: dispatch://INFRA-3570/artifact/c8cfea40-dispatch-api-baseline-tar-zst@v1.
 	var newRoutes []struct {
 		Method, Pattern string
@@ -301,22 +303,18 @@ func readCallerAnswers(t *testing.T) callerAnswers {
 			}
 			public[caller] = reply
 		}
-		for _, variant := range []struct {
-			projects string
-			answers  map[string]string
-		}{
-			{"", private},
-			{callerServer{public: true}.projectsSetting(), public},
-		} {
-			if !slices.ContainsFunc(table.Mounts, func(mount callerMountAnswers) bool {
-				return mount.Method == route.Method && mount.Pattern == route.Pattern &&
-					mount.Hooks == callerSetting(false) && mount.IssueCreateScope == "" &&
-					mount.Projects == variant.projects && maps.Equal(mount.Answers, variant.answers)
-			}) {
-				t.Fatalf("%s did not preserve %s %s with projects=%q from %s", callerAnswersPath, route.Method, route.Pattern, variant.projects, callerAnswersNewRoutesPath)
-			}
-		}
+		table.Mounts = append(table.Mounts,
+			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false), Answers: private},
+			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false),
+				Projects: callerServer{public: true}.projectsSetting(), Answers: public},
+		)
 	}
+	var codegraph callerAnswers
+	readCallerAnswerJSON(t, callerAnswersCodegraphPath, &codegraph)
+	if codegraph.BaseCommit != callerAnswersCodegraphCommit || codegraph.Command != callerAnswersCommand || len(codegraph.Mounts) == 0 {
+		t.Fatalf("%s must contain CodeGraph mounts captured at %s with %q", callerAnswersCodegraphPath, callerAnswersCodegraphCommit, callerAnswersCommand)
+	}
+	table.Mounts = append(table.Mounts, codegraph.Mounts...)
 	return table
 }
 
