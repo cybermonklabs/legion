@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -34,9 +36,23 @@ const asOfReachMargin = 50 * time.Millisecond
 
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
+	fillTextVersionsPastWith(t, database, cut, func() { fillTextVersions(t, database) })
+}
+
+func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	fillTextVersionsPastWith(t, database, cut, func() {
+		if err := textversions.FillToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+			t.Fatalf("fill the keyword table: %v", err)
+		}
+	})
+}
+
+func fillTextVersionsPastWith(t *testing.T, database *store.Store, cut asof.Cut, fill func()) {
+	t.Helper()
 	awaitDatabasePast(t, database, cut.Time().Add(cmp.Or(database.TextVersionsReachMargin, time.Second)))
 	testwait.Until(t, "the keyword table's fill to store a reach at or past the cut "+cut.String()+" (the reach it stored)", func() (string, bool) {
-		fillTextVersions(t, database)
+		fill()
 		var stored *time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
 			select (select reach from public.search_text_versions_fill where id = 1 and rules >= $1)
@@ -403,7 +419,6 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 			crowd(items.reserved, reservedNearest+reservedPast, 0.9)
 		}
 	}
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
 	w.fill(t, cut)
 	for _, reader := range []string{"alice", "bob"} {
@@ -511,6 +526,46 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 		}
 		requireNoWord(t, at, "zebrafinch", "the search at the cut for "+q.Get("q"))
 		requireNoWord(t, at, "kingfisher", "the search at the cut for "+q.Get("q"))
+	}
+}
+
+func TestAPastTimeSearchFindsACommentWrittenAfterALaterReleasesDirectPost(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "LTRP", "Chart the channel markers", "The survey's first notes.")
+	post := uuid.NewString()
+	for _, event := range []struct{ kind, id, body string }{
+		{"comment.created", post, "The cormorant nests by the build."},
+		{"comment.answered", uuid.NewString(), "The cormorant left."},
+		{"comment.edited", post, "The cormorant nests by the nightly build."},
+		{"comment.deleted", post, ""},
+	} {
+		seedExec(t, w.database, "a "+event.kind+" of a direct post", `
+			insert into events (seq, type, actor, payload, notify)
+			values (0, $1, '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text, 'direct_session_id', 's-direct', 'body', $3::text), false)
+		`, event.kind, event.id, event.body)
+	}
+	kept := w.comment(t, "The lighthouse keeper signed the log.")
+	cut := w.cut(t)
+	if err := textversions.FillToHorizon(t.Context(), w.database, events.NewHorizon(w.database.Pool), versions.HeadForm); err != nil {
+		t.Errorf("the keyword fill stopped at the direct post: %v", err)
+	} else {
+		w.fill(t, cut)
+	}
+
+	if w.searchAt(t, keywords("lighthouse"), cut).hit("comment", kept) == nil {
+		t.Error("the search at the cut misses the comment written after the direct post")
+	}
+	if found := w.searchAt(t, keywords("cormorant"), cut); found.Total != 0 {
+		t.Errorf("the search at the cut finds %d items by the direct post's word, want none", found.Total)
+	}
+	var held int
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select count(*) from search_text_versions v where v.id = $1 or strpos(v::text, 'cormorant') > 0
+	`, post).Scan(&held); err != nil {
+		t.Fatalf("read the keyword table's rows of the direct post: %v", err)
+	}
+	if held != 0 {
+		t.Errorf("the keyword table holds %d rows of the direct post, want none", held)
 	}
 }
 

@@ -1,0 +1,14 @@
+# nats-writers-resume-names-dispatch: the resume lane's row names the listener beside Dispatch among its writers, which Dispatch's grant denies.
+# package: ./natslayout/reviewed/
+# must fail: TestThePublisherCoverageRowsNameTheStatedWriters
+--- a/packages/envoy/natslayout/reviewed/families.json
++++ b/packages/envoy/natslayout/reviewed/families.json
+@@ -113,7 +113,7 @@
+   },
+   {
+     "pattern": "notifications.envoy.resume.>",
+-    "writers": ["listener", "webhook-listener", "edge-listener"],
++    "writers": ["listener", "webhook-listener", "edge-listener", "dispatch-listener"],
+     "except": [],
+     "class": "may-join",
+     "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },

@@ -89,6 +89,11 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 				t.Error("a pull request listing did not use the read token")
 			}
 			_, _ = fmt.Fprint(w, `[]`)
+		case "GET /repos/acme/web/pulls/1":
+			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
+				t.Error("the review pull read did not use the installation read token")
+			}
+			fmt.Fprint(w, `{"id":101,"number":1,"base":{"sha":"base","repo":{"id":11,"full_name":"acme/web"}},"head":{"sha":"head","repo":{"id":11,"full_name":"acme/web"}}}`)
 		case "POST /repos/acme/web/actions/runs/5/force-cancel":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the force-cancel did not use the token the scoped mint answered")
@@ -197,21 +202,22 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
 	nonMinters := map[string]bool{
 		"AddIssueLabel": true, "AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"BranchRuleChecks": true, "CommitOnBranch": true,
+		"BranchRuleChecks": true, "BranchRuleset": true, "CommitOnBranch": true, "MergeBase": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "GraphQLTimed": true, "HasCommit": true,
 		"Repository": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
-		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true, "RemoveIssueLabel": true,
+		"HeadWorkflowRuns": true, "NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true, "RemoveIssueLabel": true,
 		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"PullRequestCommitMessages": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "ScanCommitCheckRuns": true, "CommitStatuses": true,
+		"PullRequestCommits": true, "CompareCommits": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "ScanCommitCheckRuns": true, "CommitStatuses": true,
 		"Ref": true, "RegisterInstallationToken": true, "ReportCallerHold": true, "RepositoryInstallation": true, "RequestDeadline": true,
 		"SecondaryUntil": true, "SeeInstallation": true, "TokenScope": true, "UpdateCheckRunOutput": true, "WorkflowPath": true,
-		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
+		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true, "CheckRunAnnotations": true,
 		"CheckRunJSON": true, "CheckSuiteJSON": true, "WorkflowRunJSON": true, "WorkflowRunAttemptJSON": true,
-		"WorkflowJobJSON":        true,
-		"SuiteCheckRunsPageJSON": true, "StatusContextJSON": true, "CommitStatusList": true,
+		"WorkflowJobJSON":    true,
+		"ListSuiteCheckRuns": true, "StatusContextJSON": true, "CommitStatusList": true,
 		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
+		"JoinedComponentContentPreserved": true, "JoinedComponentPreserved": true, "ProtectedMergeCandidate": true,
 	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
@@ -247,6 +253,20 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
 			return err
 		}},
+		{"RepositoryContentsAccess", "contents", "read", func(ctx context.Context, c *Client) error {
+			_, id, err := c.RepositoryContentsAccess(ctx, "acme", "web")
+			if err == nil && id != closeTestRepository {
+				err = fmt.Errorf("scoped review access proved repository %d, want %d", id, closeTestRepository)
+			}
+			return err
+		}},
+		{"ReadReviewPullBase", "", "", func(ctx context.Context, c *Client) error {
+			base, err := c.ReadReviewPullBase(ctx, "acme", "web", closeTestRepository, 101, 1, "head")
+			if err == nil && base != "base" {
+				err = fmt.Errorf("review pull base = %q, want base", base)
+			}
+			return err
+		}},
 		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.CheckSource(ctx, "acme", "web")
 			return err
@@ -260,7 +280,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return err
 		}},
 		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
-			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, nil, noActionsItems)
+			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, 0, -1, nil, nil, noActionsItems)
 			return err
 		}},
 		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {

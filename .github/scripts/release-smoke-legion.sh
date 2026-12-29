@@ -11,10 +11,10 @@
 #   .github/scripts/release-smoke-legion.sh
 #
 # No arguments. It reads five variables of the step's environment: $VERSION, the version this run
-# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair the binary links, and
-# $LEGION_CONTRACT_ORDER, the stamp of this commit's contract entries in main's merge order
-# (scripts/daemon-contract-order.sh --stamp), which the step's `env:` carries from the version,
-# plugin_versions and contract_order steps, and $GITHUB_SHA, which the runner sets. It runs
+# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair the binary links (carried
+# from plan_and_reserve's plan output), $LEGION_CONTRACT_ORDER, the stamp of this commit's
+# contract entries in main's merge order (scripts/daemon-contract-order.sh --stamp, carried from
+# the contract_order step), and $GITHUB_SHA, which the runner sets. It runs
 # out/legion-linux-amd64/legion and out/legion-linux-amd64/legiond, which release-build-legion.sh
 # wrote, and reads packages/contracts/fixtures/daemon-api/released-contracts.json, each named by its
 # path from the repository root, so that is the working directory.

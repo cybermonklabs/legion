@@ -69,7 +69,7 @@ func TestListCommands(t *testing.T) {
   quint: {"main": "lock.qnt", "module": "lock", "tests": []}
   properties: [{"name": "mutex", "kind": "hold"}]
   faults: []
-  depths: {"ci": {"limit": "1m", "simulate": {"seed": "0", "samples": 1, "steps": 1}}, "deep": {"simulate": {"samples": 1, "steps": 1}}}
+  depths: {"ci": {"limit": "1m", "simulate": {"seed": "0", "samples": 1, "steps": 1}}, "deep": {"simulate": {"samples": 1, "steps": 1, "timeout": "1m"}}}
   inputs: []
   go_tests: []
 `
@@ -135,7 +135,7 @@ func TestReadsPrintsEachModelsInputsAsJSON(t *testing.T) {
 const lockCatalog = `{"schema":1,"models":[{"id":"lock","kind":"quint","protocol":"A lock.","owner":"DEMO-1","dir":"model",
 		"code":[],"quint":{"main":"lock.qnt","module":"lock","tests":[]},"properties":[{"name":"mutex","kind":"hold"}],
 		"faults":[],"depths":{"ci":{"limit":"1m","simulate":{"seed":"0","samples":1,"steps":1}},
-		"deep":{"simulate":{"samples":1,"steps":1}}},"inputs":[]}]}`
+		"deep":{"simulate":{"samples":1,"steps":1,"timeout":"1m"}}},"inputs":[]}]}`
 
 func runRepo(t *testing.T, catalog string) string {
 	t.Helper()

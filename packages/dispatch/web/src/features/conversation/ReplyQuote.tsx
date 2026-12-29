@@ -59,6 +59,10 @@ export function ReplyQuote({
   const passage = block !== undefined && block !== null;
   const quotedText = passage ? block.text : excerpt;
   const quotedTree = passage ? block.text_tree : excerptTree;
+  const quotedSource =
+    source === undefined || !passage || block.question_document === undefined
+      ? source
+      : { ...source, document: block.question_document };
   const unknownParent = passage ? "Replying to a passage" : "Replying to a message";
   const quoted =
     deleted !== null ? (
@@ -78,7 +82,7 @@ export function ReplyQuote({
         lead={author === undefined ? `${unknownParent}${quotedText === "" ? "" : " — "}` : "— "}
         lines={1}
         markdown={quotedText}
-        source={source}
+        source={quotedSource}
         surface="reply-quote"
         tree={quotedTree}
         wholeText={!passage}

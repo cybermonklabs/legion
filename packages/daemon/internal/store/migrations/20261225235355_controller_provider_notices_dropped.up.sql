@@ -1,0 +1,19 @@
+-- 20261225235355_controller_provider_notices_dropped.up.sql — no queued provider-errors notice to the controller.
+--
+-- The release before told the project's controller of each run of provider errors as well as the
+-- issue's architect: in one transaction it queued a `notice` row of kind `provider-errors` for the
+-- architect, unless the claim was the tree's own architect, and a `controller_notice` row of the
+-- same kind that names the claim. This release tells only the issue's architect
+-- (workflow_supervision.go's providerErrorRunReached queues the same `notice` row) and tells no one
+-- of the errors of the tree's own architect. A queued controller notice is not retargeted to the
+-- architect: the architect's own notice of that run was queued beside it, so a retarget would tell
+-- the architect twice. So each queued controller notice of kind `provider-errors` is deleted.
+--
+-- The way back restores none of them: the release before then tells the controller of no run of
+-- provider errors queued before the upgrade. The architects' notices are rows of the same form in
+-- both releases and stay as they are.
+--
+-- begin;
+-- delete from schema_version where version = 20261225235355;
+-- commit;
+delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'provider-errors';

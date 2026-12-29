@@ -3,8 +3,8 @@ import {
   NO_CREDENTIAL,
   parseEnvoyCredentialArgv,
 } from "../dispatch-envoy-credential-command";
-import { messageFor } from "../errors";
 import { sessionConfigFile, sessionEnvoySettings } from "../session-settings";
+import { tradeFailureReason } from "../trade-failure";
 import { OK, REFUSED, USAGE } from "./exit-codes";
 
 const MINT_DEADLINE_MS = 20_000;
@@ -77,7 +77,9 @@ export async function envoyCredentialCommand(
       AbortSignal.timeout(MINT_DEADLINE_MS)
     );
   } catch (error) {
-    say(`this machine's Envoy credential could not be minted: ${messageFor(error)}`);
+    // A timer's journal keeps this line: it names the failure as every line naming a failed trade
+    // does, so a value a setting holds, which a failure of the setting can quote, is not in it.
+    say(`this machine's Envoy credential could not be minted: ${tradeFailureReason(error)}`);
     return REFUSED;
   }
   io.stdout(

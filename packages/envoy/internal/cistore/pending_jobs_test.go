@@ -24,8 +24,8 @@ func noteBeforeRecord(t *testing.T, s *Store, h head, id uint64) {
 	if err := s.WaitForCacheReady(t.Context()); err != nil {
 		t.Fatalf("cache: %v", err)
 	}
-	if err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: 2}); err != nil {
-		t.Fatalf("note job %d before the record: %v", id, err)
+	if decision, err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: 2}); err != nil || decision != "" {
+		t.Fatalf("note job %d before the record: decision %q, error %v, want pending-only staging with no contribution", id, decision, err)
 	}
 }
 
@@ -35,6 +35,7 @@ func noteBeforeRecord(t *testing.T, s *Store, h head, id uint64) {
 // after the first one closed. A job of attempt 1 keeps no pending entry, since the rule reads
 // attempt 1 as placed nowhere.
 func TestAJobAttemptNotedBeforeItsRecordIsTakenInByTheRecord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		writer func(t *testing.T, first *Store) *Store
@@ -58,11 +59,11 @@ func TestAJobAttemptNotedBeforeItsRecordIsTakenInByTheRecord(t *testing.T) {
 			first := openStore(t, conn)
 			h := head{"Example-Org", "Example-Repo", "61", fmt.Sprintf("%040x", 0x61)}
 			noteBeforeRecord(t, first, h, 6102)
-			if err := first.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6103, Attempt: 1}); err != nil {
-				t.Fatalf("note a job of attempt 1: %v", err)
+			if decision, err := first.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6103, Attempt: 1}); err != nil || decision != "" {
+				t.Fatalf("note a job of attempt 1: decision %q, error %v, want no contribution", decision, err)
 			}
 			writer := tc.writer(t, first)
-			if err := writer.Record(t.Context(), pendingRun(head{"example-org", "example-repo", h.number, h.sha}, "b", 6102)); err != nil {
+			if _, err := writer.Record(t.Context(), pendingRun(head{"example-org", "example-repo", h.number, h.sha}, "b", 6102)); err != nil {
 				t.Fatalf("record the run: %v", err)
 			}
 			st := getState(t, writer, "example-org", "example-repo", h.number, h.sha)
@@ -76,6 +77,7 @@ func TestAJobAttemptNotedBeforeItsRecordIsTakenInByTheRecord(t *testing.T) {
 // The pending entry of a commit holds at most pendingJobsCap jobs: a job past it is not kept, and
 // one WARN line names it.
 func TestAPendingEntryKeepsNoJobPastItsCap(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -116,6 +118,7 @@ func TestAPendingEntryKeepsNoJobPastItsCap(t *testing.T) {
 // No copy keeps a row of a pending entry: DecodeState passes it by, so no reader of the bucket takes
 // it for a record.
 func TestAPendingEntryIsNoRecord(t *testing.T) {
+	t.Parallel()
 	value, err := json.Marshal(pendingJobs{Kind: pendingJobsKind, Owner: "o", Repo: "r", SHA: "s", Jobs: map[checkRunID]int{1: 2}})
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +133,7 @@ func TestAPendingEntryIsNoRecord(t *testing.T) {
 // other listener finds no record anywhere and keeps the note in the pending entry, and the record,
 // once made, reads the entry from the leader and takes it in.
 func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writer := openStore(t, conn)
@@ -146,12 +150,12 @@ func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
 			return
 		}
 		once.Do(func() {
-			if err := other.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6302, Attempt: 2}); err != nil {
+			if _, err := other.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6302, Attempt: 2}); err != nil {
 				t.Errorf("note job 6302 while the record is made: %v", err)
 			}
 		})
 	}
-	if err := writer.Record(t.Context(), pendingRun(h, "b", 6302)); err != nil {
+	if _, err := writer.Record(t.Context(), pendingRun(h, "b", 6302)); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6302]; got != 2 {
@@ -164,6 +168,7 @@ func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
 // record on the stream's leader once it kept the note in the pending entry. The noting store's copy
 // is stopped before the record is made, so it never sees it.
 func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writer := openStore(t, conn)
@@ -175,14 +180,14 @@ func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
 		}
 	}
 	lagging.StopWatch()
-	if err := writer.Record(t.Context(), pendingRun(h, "b", 6502)); err != nil {
+	if _, err := writer.Record(t.Context(), pendingRun(h, "b", 6502)); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	if heads := lagging.heldHeads(h.owner, h.repo, h.sha); len(heads) != 0 {
 		t.Fatalf("the stopped copy holds %v, want no record: the test needs a copy that has not seen it", heads)
 	}
-	if err := lagging.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6502, Attempt: 2}); err != nil {
-		t.Fatalf("note job 6502 from the lagging store: %v", err)
+	if decision, err := lagging.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6502, Attempt: 2}); err != nil || decision != DecisionTransition {
+		t.Fatalf("note job 6502 from the lagging store: decision %q, error %v, want a head change", decision, err)
 	}
 	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6502]; got != 2 {
 		t.Fatalf("the record places job 6502 in attempt %d, want 2", got)
@@ -192,6 +197,7 @@ func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
 // Pending job attempts that would take a new record past its bound give way as a note does: the
 // record is made without them, not marked overflowed, and one WARN line names them.
 func TestPendingJobAttemptsPastTheBoundGiveWay(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -212,7 +218,7 @@ func TestPendingJobAttemptsPastTheBoundGiveWay(t *testing.T) {
 	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), pendingJobsKey(h.owner, h.repo, h.sha), buf); err != nil {
 		t.Fatalf("fill the pending entry: %v", err)
 	}
-	if err := s.Record(t.Context(), pendingRun(h, "b", 6402)); err != nil {
+	if _, err := s.Record(t.Context(), pendingRun(h, "b", 6402)); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	st := getState(t, s, h.owner, h.repo, h.number, h.sha)

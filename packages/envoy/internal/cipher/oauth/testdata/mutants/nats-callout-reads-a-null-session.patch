@@ -1,0 +1,15 @@
+# nats-callout-reads-a-null-session: a stored request whose session is null is taken, and the first use of the session ends the process.
+# package: ./internal/cipher/oauth/
+# must fail: TestARecordThatDoesNotReadIsNoAnswerThatIsMissing/a-null-session
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -305,9 +305,6 @@
+ 	stored.Session = session
+ 	if err := json.Unmarshal(raw, stored); err != nil {
+ 		return fmt.Errorf("%w: decode stored OAuth request: %w", ErrStoredRequestMalformed, err)
+-	}
+-	if stored.Session == nil {
+-		return fmt.Errorf("%w: its session is null", ErrStoredRequestMalformed)
+ 	}
+ 	client, err := s.GetClient(ctx, stored.ClientID)
+ 	if err != nil {

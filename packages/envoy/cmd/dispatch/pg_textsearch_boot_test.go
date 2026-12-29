@@ -47,7 +47,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 		t.Fatalf("read pg_textsearch before the first boot: %v", err)
 	}
 	if inherited {
-		t.Fatal("the database made from template0 already holds pg_textsearch, so a boot cannot prove the migration creates it")
+		t.Fatal("the database made from template0 already holds pg_textsearch, so a boot cannot prove that it creates the extension")
 	}
 	t.Log("before the first boot: pg_extension holds no pg_textsearch")
 

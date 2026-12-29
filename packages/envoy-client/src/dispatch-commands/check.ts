@@ -1,22 +1,23 @@
 import {
   dispatchToolSchema,
   dispatchToolSpecs,
+  isBareCommentReply,
   isIdPrefix,
   PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
   withoutOwnerRule,
-  zodSchemaApi,
 } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
-import { z } from "zod";
+import type { z } from "zod";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
 import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
+import { realZodSchemaApi } from "../zod-schema-api";
 import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
 import {
   asObject,
@@ -219,6 +220,12 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       if (message !== undefined && messageIdOf(message) === undefined) {
         problems.push(messageArgumentProblem("message"));
       }
+      const comment = optionalString(args, "comment");
+      if (comment !== undefined && normalizeUUID(comment) === undefined) {
+        problems.push(
+          "comment must be a full comment id (uuid): a direct conversation belongs to no issue a prefix could be resolved on. Pass a dispatch:// comment reference with --ref"
+        );
+      }
       const historyRef =
         optionalBoolean(args, "history") === true ? optionalString(args, "ref") : undefined;
       const historyKind = historyRef === undefined ? undefined : parseDispatchRef(historyRef)?.kind;
@@ -280,6 +287,7 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
 
 function readWithoutEvents(args: ToolArguments): string | undefined {
   if (optionalString(args, "message") !== undefined) return "a message's conversation";
+  if (optionalString(args, "comment") !== undefined) return "a comment's conversation";
   const ref = optionalString(args, "ref");
   switch (ref === undefined ? undefined : parseDispatchRef(ref)?.kind) {
     case "ask":
@@ -422,7 +430,7 @@ function toolSchema(tool: string): z.ZodType {
   if (cached !== undefined) return cached;
   const spec = dispatchToolSpecs.find((candidate) => candidate.name === tool);
   if (!spec) throw new Error(`Unknown Dispatch tool: ${tool}`);
-  const schema = dispatchToolSchema(spec, zodSchemaApi(z), { strict: true });
+  const schema = dispatchToolSchema(spec, realZodSchemaApi, { strict: true });
   toolSchemas.set(tool, schema);
   return schema;
 }
@@ -581,7 +589,18 @@ export async function resolveOwnerArguments(
   ) {
     return { args, ref, owner: null };
   }
-  if (tool === "dispatch_read" && typeof args.message === "string") {
+  if (
+    tool === "dispatch_read" &&
+    (typeof args.message === "string" || typeof args["comment"] === "string")
+  ) {
+    return { args, ref, owner: null };
+  }
+  const { reply_to: replyTo } = args;
+  if (
+    tool === "dispatch_comment" &&
+    isBareCommentReply(args) &&
+    normalizeUUID(replyTo as string) !== undefined
+  ) {
     return { args, ref, owner: null };
   }
   if (tool === "dispatch_followers" && typeof args["comment"] === "string") {
@@ -596,7 +615,13 @@ export async function resolveOwnerArguments(
   }
   const legionIssue = (context.env ?? process.env).LEGION_ISSUE;
   if (!legionIssue) {
-    problems.push(ownerRequiredProblem);
+    problems.push(
+      tool === "dispatch_comment" &&
+        typeof replyTo === "string" &&
+        normalizeUUID(replyTo) === undefined
+        ? `${ownerRequiredProblem}, or give reply_to a whole comment id, which needs neither`
+        : ownerRequiredProblem
+    );
     return { args, ref, owner: null, ownerMissing: true };
   }
   if (nativeIssueKeyPattern.test(legionIssue) || externalIssueRefPattern.test(legionIssue)) {

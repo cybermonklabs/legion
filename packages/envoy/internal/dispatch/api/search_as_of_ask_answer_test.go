@@ -134,22 +134,23 @@ func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.
 	})
 
 	type routeRead struct {
+		name   string
 		target string
 		lists  []string
 	}
 	var reads []routeRead
 	for _, ask := range asks {
-		reads = append(reads, routeRead{target: "/api/v1/asks/" + ask.id, lists: []string{ask.id}})
+		reads = append(reads, routeRead{name: "the ask's own read, " + ask.name, target: "/api/v1/asks/" + ask.id, lists: []string{ask.id}})
 	}
 	reads = append(reads,
-		routeRead{target: "/api/v1/issues/" + w.issue, lists: all},
-		routeRead{target: "/api/v1/issues/" + w.issue + "/asks?state=all", lists: all},
-		routeRead{target: "/api/v1/issues/" + w.issue + "/asks?state=all&thread=1", lists: all},
-		routeRead{target: "/api/v1/asks/open?project=" + project, lists: all},
-		routeRead{target: "/api/v1/inbox", lists: all},
+		routeRead{name: "the issue's own read", target: "/api/v1/issues/" + w.issue, lists: all},
+		routeRead{name: "the issue's asks", target: "/api/v1/issues/" + w.issue + "/asks?state=all", lists: all},
+		routeRead{name: "the issue's asks with their threads", target: "/api/v1/issues/" + w.issue + "/asks?state=all&thread=1", lists: all},
+		routeRead{name: "the project's open asks", target: "/api/v1/asks/open?project=" + project, lists: all},
+		routeRead{name: "the inbox", target: "/api/v1/inbox", lists: all},
 	)
 	for _, read := range reads {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.name, func(t *testing.T) {
 			target := withAsOf(t, read.target, cut)
 			response := dispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
 			if response.Code != http.StatusOK {

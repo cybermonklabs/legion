@@ -20,6 +20,7 @@ export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
 export const focusVisibleRing = "focus-visible:ring-focus";
+export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 export const workspaceDropTarget = {
   border: "border-focus",
   ring: "ring-focus",
@@ -61,7 +62,6 @@ export function inputClasses(recessed: boolean): string {
 const secondaryButtonCompactShape =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2";
 export const secondaryButtonCompact = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
-export const secondaryButtonCompactDanger = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${dangerText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
 export const secondaryButton = `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 

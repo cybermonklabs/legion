@@ -21,6 +21,9 @@ type CensusConfig struct {
 	Classify Classifier
 	Clock    Clock
 	Logf     func(format string, args ...any)
+	// Self is the PID of the census's own process, which it counts as protected; zero is os.Getpid().
+	// A test sets a PID no kernel assigns, so the processes of its fake /proc can carry any PID.
+	Self int
 }
 
 type Census struct {
@@ -61,7 +64,7 @@ func NewCensus(cfg CensusConfig) *Census {
 		classify: cfg.Classify,
 		clock:    cfg.Clock,
 		logf:     cfg.Logf,
-		self:     os.Getpid(),
+		self:     cmp.Or(cfg.Self, os.Getpid()),
 		lines:    make(chan string, censusQueue),
 		highs:    map[string]censusHigh{},
 		roles:    map[string]roleCensus{},

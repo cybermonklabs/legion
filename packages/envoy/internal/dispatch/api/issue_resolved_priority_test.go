@@ -509,7 +509,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 
 	t.Run("the Legion board's card of M0c", func(t *testing.T) {
 		handler, database, seed := seeded(t)
-		nameLegionDaemon(t, handler, "ACME", "http://legion-acme.internal:13370")
+		nameLegionDaemon(t, handler, "ACME", "http://legion-acme.invalid:13370")
 		now := time.Now().UTC()
 		seedLegionObservation(t, database, "ACME", seed.m0c, legion.FieldPhase, `"`+legion.PhaseImplementing+`"`, now.Add(-time.Hour))
 		seedLegionRead(t, database, "ACME", now, "")
@@ -532,7 +532,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	})
 
 	t.Run("the delivery facet counts M0c's pull request under P0", func(t *testing.T) {
-		handler, database, seed := seeded(t)
+		_, database, seed := seeded(t)
 		ctx := t.Context()
 		if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
 			DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
@@ -551,20 +551,20 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 				t.Fatalf("seed the pull request of %s: %v", seed.name(key), err)
 			}
 		}
-		timeline := getDeliveryTimeline(t, handler, "from="+merged.Add(-time.Hour).Format(time.RFC3339)+"&to="+merged.Add(time.Hour).Format(time.RFC3339))
+		timeline := getDeliveryTimeline(t, database, "from="+merged.Add(-time.Hour).Format(time.RFC3339)+"&to="+merged.Add(time.Hour).Format(time.RFC3339))
 		index := slices.IndexFunc(timeline.PRs, func(pr delivery.DeliveryPRView) bool { return pr.ID == "acme/widgets#1" })
 		if index < 0 {
-			t.Fatalf("GET /api/v1/delivery/timeline lists no acme/widgets#1, the pull request of %s: %+v", seed.name(seed.m0c), timeline.PRs)
+			t.Fatalf("the delivery timeline lists no acme/widgets#1, the pull request of %s: %+v", seed.name(seed.m0c), timeline.PRs)
 		}
 		pr := timeline.PRs[index]
 		if pr.Priority == nil || *pr.Priority != "P0" {
-			t.Errorf("GET /api/v1/delivery/timeline's row of acme/widgets#1, the pull request of %s, has priority %s, want P0 from M0", seed.name(seed.m0c), cmp.Or(deref(pr.Priority), "none"))
+			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority %s, want P0 from M0", seed.name(seed.m0c), cmp.Or(deref(pr.Priority), "none"))
 		}
 		if pr.PriorityFrom == nil || *pr.PriorityFrom != seed.m0 {
-			t.Errorf("GET /api/v1/delivery/timeline's row of acme/widgets#1, the pull request of %s, has priority_from %s, want %s", seed.name(seed.m0c), seed.keyName(deref(pr.PriorityFrom)), seed.name(seed.m0))
+			t.Errorf("the delivery timeline's row of acme/widgets#1, the pull request of %s, has priority_from %s, want %s", seed.name(seed.m0c), seed.keyName(deref(pr.PriorityFrom)), seed.name(seed.m0))
 		}
 		if counted := timeline.FacetCounts["priority"]["P0"]; counted != 1 {
-			t.Errorf("GET /api/v1/delivery/timeline's priority facet counts %d pull requests under P0 (%v), want acme/widgets#1, the pull request of %s", counted, timeline.FacetCounts["priority"], seed.name(seed.m0c))
+			t.Errorf("the delivery timeline's priority facet counts %d pull requests under P0 (%v), want acme/widgets#1, the pull request of %s", counted, timeline.FacetCounts["priority"], seed.name(seed.m0c))
 		}
 	})
 }
@@ -668,16 +668,16 @@ func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	})
 }
 
-// TestADetachNeverNeedsP0 (R6): under the shared token, which holds no scope, a detach writes,
-// since taking away the issues above an issue only turns a priority it took from them into none. A
-// PATCH that sets no parent on M0 writes, and M0c keeps 0 from M0; the same on C writes, and C reads
-// none; and POST /api/v1/issues/{key}/status-change on B with done and unlink_children writes, M0 is
-// a root, and M0c keeps 0 from M0. A check by the root's priority, under which M0c goes from 1 to 0,
-// refuses the first and the third.
+// TestADetachNeverNeedsP0 (R6): under a person's own token, which holds the person scope and no p0,
+// a detach writes, since taking away the issues above an issue only turns a priority it took from
+// them into none. A PATCH that sets no parent on M0 writes, and M0c keeps 0 from M0; the same on C
+// writes, and C reads none; and POST /api/v1/issues/{key}/status-change on B with done and
+// unlink_children writes, M0 is a root, and M0c keeps 0 from M0. A check by the root's priority,
+// under which M0c goes from 1 to 0, refuses the first and the third.
 func TestADetachNeverNeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
-	shared := rig.credential(t, legionSharedToken)
+	person := rig.credential(t, "a personal token holding person")
 	detached := func(t *testing.T, seed resolvedSeed, key string, wants ...resolvedWant) {
 		t.Helper()
 		if parent := readResolved(t, rig.handler, key).Parent; parent != nil {
@@ -691,17 +691,17 @@ func TestADetachNeverNeedsP0(t *testing.T) {
 
 	t.Run("a PATCH that sets no parent on M0", func(t *testing.T) {
 		seed := rig.freshSeed(t)
-		requireTaken(t, "the detach of M0", shared.send(t, http.MethodPatch, "/api/v1/issues/"+seed.m0, map[string]any{"parent": nil}), http.StatusOK)
+		requireTaken(t, "the detach of M0", person.send(t, http.MethodPatch, "/api/v1/issues/"+seed.m0, map[string]any{"parent": nil}), http.StatusOK)
 		detached(t, seed, seed.m0, resolvedWant{key: seed.m0c, resolved: new(0), from: seed.m0})
 	})
 	t.Run("a PATCH that sets no parent on C", func(t *testing.T) {
 		seed := rig.freshSeed(t)
-		requireTaken(t, "the detach of C", shared.send(t, http.MethodPatch, "/api/v1/issues/"+seed.c, map[string]any{"parent": nil}), http.StatusOK)
+		requireTaken(t, "the detach of C", person.send(t, http.MethodPatch, "/api/v1/issues/"+seed.c, map[string]any{"parent": nil}), http.StatusOK)
 		detached(t, seed, seed.c, resolvedWant{key: seed.c})
 	})
 	t.Run("a status change of B to done with unlink_children", func(t *testing.T) {
 		seed := rig.freshSeed(t)
-		requireTaken(t, "the status change of B", shared.send(t, http.MethodPost, legionStatusChangePath(seed.b), map[string]any{
+		requireTaken(t, "the status change of B", person.send(t, http.MethodPost, legionStatusChangePath(seed.b), map[string]any{
 			"status": "done", "unlink_children": true,
 		}), http.StatusOK)
 		detached(t, seed, seed.m0, resolvedWant{key: seed.m0c, resolved: new(0), from: seed.m0})

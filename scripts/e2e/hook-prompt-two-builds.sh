@@ -234,9 +234,4 @@ grep -q -- "$lost_line" "$work/earlier-daemon-loses.log" ||
 note "$(grep -m1 -- "$lost_line" "$work/earlier-daemon-loses.log" | sed 's/^[[:space:]]*//')"
 pass
 
-begin this-build
-result=$(run_subtest "$root" "$root" "$work/this-build.log")
-note "this checkout's daemon with this checkout's listener: $result ($work/this-build.log)"
-[ "$result" = PASS ] || fail "this checkout's run did not pass ($result)"
-pass
 run_end

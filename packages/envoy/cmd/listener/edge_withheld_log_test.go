@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,7 @@ const withheldPayloadMark = "WITHHELD-PAYLOAD-MARK"
 
 type withheldFrameCase struct {
 	name   string
+	stored string
 	data   []byte
 	reason string
 }
@@ -33,9 +35,9 @@ func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	roleMarked := []byte(payloadJSON(t, contracts.Envelope{EventID: "agent-46", Source: "agent", Topic: own, DedupeKey: "agent.ses_v.k46",
 		Role: "legion-pub-pub-1-tester", Payload: withheldPayloadMark + " PUB's role message"}))
 	return []withheldFrameCase{
-		{"a Dispatch frame of another project", pubEvent, withheldProjectNotHeld},
-		{"a Dispatch frame the edge cannot place in a project", unplaced, withheldDispatchProjectUnread},
-		{"a frame carrying another project's role mark", roleMarked, withheldProjectNotHeld},
+		{name: "a Dispatch frame of another project", data: pubEvent, reason: withheldProjectNotHeld},
+		{name: "a Dispatch frame the edge cannot place in a project", data: unplaced, reason: withheldDispatchProjectUnread},
+		{name: "a frame carrying another project's role mark", data: roleMarked, reason: withheldProjectNotHeld},
 	}
 }
 
@@ -66,7 +68,8 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 	control := routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", withheldPayloadMark+" PRIV's comment")), own, "")
 
 	t.Run("the session relay", func(t *testing.T) {
-		for _, tc := range withheldFrameCases(t) {
+		for _, tc := range append(withheldFrameCases(t), withheldFrameCase{name: "a copy on another session's form", stored: "notifications.dispatch.agent.PRIV.ses_other", data: control, reason: withheldAnotherSessionForm}) {
+			stored := cmp.Or(tc.stored, own)
 			t.Run(tc.name, func(t *testing.T) {
 				logs, met := &cmdtest.LockedBuffer{}, metrics.New()
 				m := &sessionRelays{delivery: &sessionDelivery{}, logger: logging.NewWithWriter("test", logs),
@@ -77,14 +80,14 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 				if verdict := m.edgeWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}); verdict != framePasses() {
 					t.Fatalf("UNKNOWN: the control frame of the token's project = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 				}
-				msg := bus.SessionMessage{Subject: own, Data: tc.data, SessionAcker: nakAcker{}}
+				msg := bus.SessionMessage{Subject: stored, Data: tc.data, SessionAcker: nakAcker{}}
 				verdict := m.edgeWithholds(payloadSession, msg)
 				if verdict.action != frameDrop || verdict.reason != tc.reason {
 					t.Fatalf("UNKNOWN: edgeWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
 				}
 				m.acknowledgeWithheld(payloadSession, "stream-1", msg, verdict.reason)
 
-				requireWithheldLine(t, logs.String(), "edge listener withheld a frame from a session", own, tc.reason)
+				requireWithheldLine(t, logs.String(), "edge listener withheld a frame from a session", stored, tc.reason)
 				if got := withheldCount(t, met, tc.reason); got != 1 {
 					t.Errorf(`envoy_edge_github_withheld_total{reason=%q} = %d, want 1`, tc.reason, got)
 				}

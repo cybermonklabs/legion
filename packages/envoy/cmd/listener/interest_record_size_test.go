@@ -32,10 +32,10 @@ const (
 	recordTestShortToken = 10
 )
 
-func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
+func recordSizeBus(t *testing.T, maxValue int32, options ...bus.ConnectOption) (*bus.Client, string) {
 	t.Helper()
 	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", recordTestMaxPayload), []string{"-js"}, true)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect to the small-payload server: %v", err)
 	}
@@ -79,7 +79,7 @@ func recordSizeRegistration(t *testing.T, maxValue int32) (*listenerDeps, *clock
 	client, url := recordSizeBus(t, maxValue)
 	fake := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	registry, sessions := openRouteTestRegistries(t, client, []store.OpenOption{store.WithClock(fake.Now)}, session.WithSessionClock(fake.Now))
-	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, logging.NewWithWriter("test", io.Discard))
+	consumers, err := connectSessionDelivery([]string{url}, bus.SessionConsumerInactiveThreshold, nil, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}

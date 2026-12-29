@@ -57,13 +57,6 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 				located: located, git: "/usr/bin/git", base: strings.Repeat("b", 40), head: strings.Repeat("a", 40), store: &sync.Mutex{},
 			}, reviewOrigin{}, paneuser.Lines{})
 		}},
-		{"the outbox removes a workspace", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
-			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			return newPaneActs(pane, nil, "").Remove(ctx, located, &sync.Mutex{}, paneuser.Lines{})
-		}},
 		{"the outbox removes an issue and its task copies", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
 			if err != nil {
@@ -174,7 +167,7 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 	paneusertest.Bound(t, paneuser.OpWorkspace, paneusertest.RowBound)
 	account := boundRowAccount(t)
 	store := newHeldStore()
-	request := paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Workspace: paneuser.WorkspaceAt{Dir: "/state/workspaces/acme/widgets/demo-1"}}
+	request := paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue, Workspace: paneuser.WorkspaceAt{Dir: "/state/workspaces/acme/widgets/demo-1"}}
 
 	stopped := paneusertest.StandIn(t, account, paneusertest.Stops(`{"kind":"lock"}`))
 	first := make(chan error, 1)
@@ -198,8 +191,8 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 		t.Fatalf("the stopped helper's act answered %v, want the end of its bound of %s", err, paneusertest.RowBound)
 	}
 	stopped.Gone(t)
-	if err := testwait.Receive(t, "the second provision's answer", finished); err != nil {
-		t.Fatalf("the second provision of the repository failed: %v", err)
+	if err := testwait.Receive(t, "the second act's answer", finished); err != nil {
+		t.Fatalf("the second act on the store lock failed: %v", err)
 	}
 	if !store.free() {
 		t.Error("the store lock is still held once both acts have answered")
@@ -215,7 +208,7 @@ func TestAWaitForTheStoreLockEndsAtTheActsContext(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), paneusertest.RowBound)
 	defer stop()
 	err := paneusertest.Ended(t, paneuser.OpWorkspace, func() error {
-		_, err := PaneAct(ctx, waiting.Switch, paneuser.OpWorkspace, paneuser.WorkspaceRequest{Act: paneuser.ActRemove}, PaneAnswers{Store: store})
+		_, err := PaneAct(ctx, waiting.Switch, paneuser.OpWorkspace, paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue}, PaneAnswers{Store: store})
 		return err
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {

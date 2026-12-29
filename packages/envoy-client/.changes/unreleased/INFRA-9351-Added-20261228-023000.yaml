@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A session whose token says that the auth service cannot tell its mail path now
+  (`envoy_path_problem: try_again`) trades for another one every 30 seconds until the auth service can.
+  The hub's refusals of such a token drop nothing, and a live connection is not cut for it.
+time: 2026-12-28T02:30:00Z
+custom:
+    Issue: INFRA-9351

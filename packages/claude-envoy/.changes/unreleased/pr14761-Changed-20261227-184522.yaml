@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `dispatch-first` skill says what a terminal `ask` form does: it holds the session's turn
+  until someone answers it at that terminal. It has no timeout unless Oh My Pi's `ask.timeout`
+  is set, and a timeout submits the preselected answers unread. People answer in Dispatch.
+time: 2026-12-27T18:45:22Z
+custom:
+  Issue: pr14761

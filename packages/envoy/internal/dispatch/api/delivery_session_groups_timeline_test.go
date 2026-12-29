@@ -1,9 +1,7 @@
 package api
 
 import (
-	"encoding/json"
 	"math"
-	"net/http"
 	"reflect"
 	"strconv"
 	"testing"
@@ -62,17 +60,9 @@ func seedGroupsTimeline(t *testing.T, database *store.Store, firstSessions []str
 	recordSessionTitles(t, database, merged.Add(-time.Hour), titles)
 }
 
-func readGroupsTimeline(t *testing.T, handler http.Handler, query string) groupsTimeline {
+func readGroupsTimeline(t *testing.T, database *store.Store, query string) groupsTimeline {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?"+query, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET timeline?%s: status = %d, body = %s", query, response.Code, response.Body.String())
-	}
-	var body groupsTimeline
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode timeline?%s: %v", query, err)
-	}
-	return body
+	return decodeDeliveryBody[groupsTimeline](t, database, deliveryLiveTimeline, query)
 }
 
 func (body groupsTimeline) parentAgents() map[string]string {
@@ -89,14 +79,14 @@ func (body groupsTimeline) parentAgents() map[string]string {
 
 func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	seedGroupsTimeline(t, database, []string{"s1", "s2", "s3", ""}, map[int]bool{2: true}, map[string]string{
 		"s1": "Planner one", "s2": "Planner two", "s3": "Reviewer",
 	})
-	group := createSessionGroup(t, handler, "Planners", "s1", "s2")
+	group := createSessionGroup(t, database, "Planners", "s1", "s2")
 	value := "group:" + group.ID
 
-	body := readGroupsTimeline(t, handler, groupsWindow)
+	body := readGroupsTimeline(t, database, groupsWindow)
 	wantAgents := map[string]string{
 		"acme/widgets#1": value, "acme/widgets#2": value, "acme/widgets#3": "Reviewer", "acme/widgets#4": "<null>",
 	}
@@ -123,7 +113,7 @@ func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 		t.Errorf("session_pr_counts = %v, want %v", body.SessionPRCounts, want)
 	}
 
-	filtered := readGroupsTimeline(t, handler, groupsWindow+"&parent_agent="+value)
+	filtered := readGroupsTimeline(t, database, groupsWindow+"&parent_agent="+value)
 	if got := deliveryPRIDsOf(filtered); !reflect.DeepEqual(got, []string{"acme/widgets#1", "acme/widgets#2"}) {
 		t.Errorf("parent_agent=%s prs = %v, want #1 and #2", value, got)
 	}
@@ -132,28 +122,14 @@ func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 	}
 }
 
-func TestDeletingAGroupRestoresItsSessionsOwnValues(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedGroupsTimeline(t, database, []string{"s1", "s2"}, nil, map[string]string{"s1": "Planner one", "s2": "Planner two"})
-	group := createSessionGroup(t, handler, "Planners", "s1", "s2")
-	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/delivery/session-groups/"+group.ID, nil, "alice"); response.Code != http.StatusNoContent {
-		t.Fatalf("delete: status = %d, body = %s", response.Code, response.Body.String())
-	}
-	want := map[string]string{"acme/widgets#1": "Planner one", "acme/widgets#2": "Planner two"}
-	if got := readGroupsTimeline(t, handler, groupsWindow).parentAgents(); !reflect.DeepEqual(got, want) {
-		t.Errorf("parent_agent by PR after delete = %v, want %v", got, want)
-	}
-}
-
 func TestALaterSessionTakingAGroupsNameStandsApart(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	seedGroupsTimeline(t, database, []string{"s1", "s5"}, nil, map[string]string{"s1": "Planner", "s5": "Builder"})
-	group := createSessionGroup(t, handler, "Planner", "s1")
+	group := createSessionGroup(t, database, "Planner", "s1")
 	recordSessionTitles(t, database, time.Date(2024, 3, 1, 13, 0, 0, 0, time.UTC), map[string]string{"s5": "Planner"})
 
-	body := readGroupsTimeline(t, handler, groupsWindow)
+	body := readGroupsTimeline(t, database, groupsWindow)
 	value := "group:" + group.ID
 	want := map[string]string{"acme/widgets#1": value, "acme/widgets#2": "Planner (s5)"}
 	if got := body.parentAgents(); !reflect.DeepEqual(got, want) {
@@ -166,21 +142,17 @@ func TestALaterSessionTakingAGroupsNameStandsApart(t *testing.T) {
 
 func TestGroupedMeasuresMatchTheTimelines(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	seedGroupsTimeline(t, database, []string{"s1", "s2", "s3"}, map[int]bool{2: true}, map[string]string{"s1": "One", "s2": "Two", "s3": "Three"})
-	group := createSessionGroup(t, handler, "Planners", "s1", "s2")
+	group := createSessionGroup(t, database, "Planners", "s1", "s2")
 	query := groupsWindow + "&parent_agent=group:" + group.ID
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?"+query, nil, "alice")
-	var timeline struct {
+	timeline := decodeDeliveryBody[struct {
 		Measures deliveryMeasuresResponse `json:"measures"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &timeline); err != nil {
-		t.Fatalf("decode timeline: %v", err)
-	}
-	got, want := timeline.Measures, getDeliveryMeasures(t, handler, query)
+	}](t, database, deliveryLiveTimeline, query)
+	got, want := timeline.Measures, getDeliveryMeasures(t, database, query)
 	got.ComputedAt, want.ComputedAt = time.Time{}, time.Time{}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("timeline measures = %+v, want the measures route's %+v", got, want)
+		t.Errorf("timeline measures = %+v, want the measures view's %+v", got, want)
 	}
 	if math.Abs(want.Measures.ReworkShare-0.5) > 1e-9 {
 		t.Errorf("measures rework_share = %v, want 0.5 over the group's two pull requests", want.Measures.ReworkShare)

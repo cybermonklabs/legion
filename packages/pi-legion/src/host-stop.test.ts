@@ -36,7 +36,6 @@ function startClaim(kind: Kind, ready: "at-stop" | "now") {
       LEGION_BOOT_TOKEN: fixtureSecret("boot"),
       LEGION_STATE_DIR: SCRATCH,
       LEGION_PROJECT: "legion",
-      LEGION_SLACK_CHANNELS: "",
       LEGION_DAEMON_URL: "http://daemon.test",
       ...(kind === "controller" ? { LEGION_CONTROLLER: "1" } : {}),
       HOST_STOP_PANE_KIND: kind,

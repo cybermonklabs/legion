@@ -1,9 +1,8 @@
 import { type ReactNode, useEffect } from "react";
-
+import { Timestamp } from "../../components/list/age";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "./AgentName";
 import { POST_MARK_WORDS, type PostDeletion } from "./post-marks";
-import { Timestamp } from "./Timestamp";
 
 export function DeletedBody({
   actorName,
