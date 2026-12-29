@@ -620,16 +620,18 @@ function recordedAttempts(issue: string, path: string): Map<string, RecordedAtte
     }
     const retired = launch.retired === true;
     const ended = instant(launch.ended_at);
-    let result = "-";
+    let allowed = ["-"];
     if (report !== null) {
-      if (attempt.decision === "pass") result = "passed";
-      if (attempt.decision === "fail") result = "failed";
+      if (attempt.decision === "pass") allowed = ["passed"];
+      else if (attempt.decision === "fail") allowed = ["failed"];
+      else if (attempt.decision === "waiting") allowed = ["passed", "failed", "-"];
     } else if (retired) {
-      result = "stopped";
+      allowed = ["stopped"];
     }
-    if ((nullable(held.result) ?? "-") !== result) {
+    const result = nullable(held.result) ?? "-";
+    if (!allowed.includes(result)) {
       return refuse(
-        `gives the record ${key} the result ${String(held.result)}, and its report and launch give it ${result}`,
+        `gives the record ${key} the result ${String(held.result)}, and its report, its decision ${String(attempt.decision ?? "-")} and its launch allow ${allowed.join(" or ")}`,
         key
       );
     }
@@ -637,6 +639,13 @@ function recordedAttempts(issue: string, path: string): Map<string, RecordedAtte
     const endedAt = held.ended_at === null ? null : instant(held.ended_at);
     if ((held.started_at !== null && startedAt === null) || (held.ended_at !== null && endedAt === null)) {
       return refuse(`gives the record ${key} a start or an end that is no time`, key);
+    }
+    const begun = attempt.started_at === null || attempt.started_at === undefined ? null : instant(attempt.started_at);
+    if (begun !== startedAt || (attempt.started_at !== null && attempt.started_at !== undefined && begun === null)) {
+      return refuse(
+        `gives the record ${key} the start ${String(held.started_at)}, and its attempt the start ${String(attempt.started_at ?? null)}`,
+        key
+      );
     }
     if (report === null || report.status !== "accepted") {
       if (endedAt !== ended || (result === "stopped" && ended === null)) {
@@ -1290,12 +1299,20 @@ function judgeNativeStop(
       [...codes].sort()
     );
   }
-  const live = observations.filter((seen) => ofOrdinal(seen) && !seen.ended && !seen.retired);
+  const live = observations
+    .filter((seen) => ofOrdinal(seen) && !seen.ended && !seen.retired)
+    .sort((a, b) => (a.asked < b.asked ? -1 : a.asked > b.asked ? 1 : a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   if (live.length < 2) {
     return unknown("too-few-live-reads", `holds ${live.length} live observations of its launch, want two`);
   }
   const first = live[0];
   const last = live[live.length - 1];
+  if (last.asked <= first.at) {
+    return failed(
+      "live-reads-overlap",
+      `its second live observation was asked at ${last.asked}, before its first was answered at ${first.at}`
+    );
+  }
   if (step.startedAt === null || step.endedAt === null || first.at < step.startedAt || last.at > step.endedAt) {
     return failed(
       "out-of-window",
@@ -1303,10 +1320,10 @@ function judgeNativeStop(
     );
   }
   const between = taken.transcript.responses.filter(
-    (response) => response.counts && response.at > first.at && response.at < last.at
+    (response) => response.counts && response.at > first.at && response.at < last.asked
   );
   const observed = receipts.filter(
-    (receipt) => receipt.claim === step.agent && receipt.at > first.at && receipt.at < last.at
+    (receipt) => receipt.claim === step.agent && receipt.at > first.at && receipt.at < last.asked
   );
   if (between.length === 0 || observed.length === 0) {
     return failed(
@@ -1349,12 +1366,22 @@ function judgeNativeStop(
     fault("no-stop", "no stop of its task was answered after its second live observation");
   } else {
     const retired = observations.filter((seen) => ofOrdinal(seen) && seen.retired);
+    const early = retired.find((seen) => seen.asked <= stop.at);
+    const end = step.endedAt;
+    const unended = retired.find((seen) => seen.at < end);
     if (retired.length === 0) {
       fault("not-retired", "its launch was not observed retired after the stop");
-    } else if (!retired.some((seen) => seen.asked > stop.at)) {
+    }
+    if (early !== undefined) {
       fault(
         "retired-read-before-stop",
-        `its launch was observed retired only by a read asked at ${retired[0].asked}, before the stop was answered at ${stop.at}`
+        `its launch was observed retired by a read asked at ${early.asked}, before the stop was answered at ${stop.at}`
+      );
+    }
+    if (unended !== undefined) {
+      fault(
+        "retired-read-before-end",
+        `its launch was observed retired by a read answered at ${unended.at}, before the launch's recorded end at ${end}`
       );
     }
     if (step.endedAt < stop.asked) {
