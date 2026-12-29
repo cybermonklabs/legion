@@ -2877,6 +2877,54 @@ import Side
 def beside : Nat := give + mid
 """, [("Mid", "public meta import Give\n", "")], {"Used": "runs `give`"}, "Used")
 
+case("start-up-behind", "form", "a module starts with another value, and a file has only its code, for what runs while that compiles", """
+== Give
+module
+public initialize gate : IO.Ref Nat ← IO.mkRef 1
+public def other : Nat := 2
+== Mid
+module
+import Give
+public def look : IO Nat := gate.get
+public def mid : Nat := 3
+== Used
+module
+meta import Mid
+public meta import Lean.Elab.Command
+open Lean Elab Command
+run_cmd logInfo m!"the gate stands at {← look}"
+== Beside
+module
+import Mid
+def beside : Nat := mid
+""", [("Give", "IO.mkRef 1", "IO.mkRef 2")], {"Used": "reads what the start-up left"})
+
+case("meta-start-up-behind", "form", "the same with `meta` and an initializer that has a name: the module exports both names, which stay", """
+== Far
+module
+public initialize gate : IO.Ref Nat ← IO.mkRef 1
+== Give
+module
+public meta import Far
+meta def setUp : IO Nat := do gate.modify (· + 1); return 5
+@[init setUp] public meta opaque mark : Nat
+== Mid
+module
+import Give
+public def mid : Nat := 3
+== Used
+module
+meta import Far
+meta import Mid
+public meta import Lean.Elab.Command
+open Lean Elab Command
+run_cmd logInfo m!"the gate stands at {← gate.get}"
+== Beside
+module
+import Mid
+def beside : Nat := mid
+""", [("Give", "(· + 1)", "(· + 2)")], {"Used": "reads what the start-up left"})
+
 case("all-import-chain", "form", "a module drops an import of its own that `import all` of it shows", """
 == Give
 module

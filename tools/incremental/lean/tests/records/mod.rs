@@ -240,6 +240,11 @@ impl Rows {
         self.inits.insert(name.to_owned(), (format!("{name}.make"), digest(of), digest(mix(of, 1)), false));
     }
 
+    /// The arrays that the record lists. Lean lists none without an entry.
+    pub fn listed(&self) -> impl Iterator<Item = (&String, &bool)> {
+        self.arrays.iter().filter(|(extension, _)| self.entries.keys().any(|(of, _)| of == *extension))
+    }
+
     fn sections(&self) -> [Vec<Row>; SECTIONS] {
         let pairs = |rows: &BTreeMap<(String, String), Digest>| {
             let row = |((first, second), digest): (&(String, String), &Digest)| {
@@ -271,7 +276,7 @@ impl Rows {
             in_order(self.constants.iter().map(|(of, constant)| (vec![hash(of)], constant.row(of)))),
             in_order(self.namespaces.iter().map(|of| (vec![hash(of)], vec![name(of), Part::Raw(vec![1])]))),
             in_order(self.entries.iter().map(entry)),
-            in_order(self.arrays.iter().map(array)),
+            in_order(self.listed().map(array)),
             pairs(&self.scopes),
             of_names(&self.module_entries),
             in_order(self.index.iter().map(index)),
@@ -439,7 +444,7 @@ impl Module {
         to.hashes(&declared.heads);
         let rows = || self.views.values();
         to.hashes(&rows().flat_map(|rows| rows.inits.keys()).map(|name| hash(name)).collect());
-        let unsearched = rows().flat_map(|rows| rows.arrays.iter().filter(|(_, is_answered)| !**is_answered));
+        let unsearched = rows().flat_map(|rows| rows.listed().filter(|(_, is_answered)| !**is_answered));
         to.hashes(&unsearched.map(|(extension, _)| hash(extension)).collect());
 
         let views: Vec<(u8, [Vec<Row>; SECTIONS])> =

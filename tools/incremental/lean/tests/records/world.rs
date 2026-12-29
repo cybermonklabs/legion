@@ -1,6 +1,6 @@
 //! Modules at random, what a compile is told of them, and what the engine compares of two such worlds.
 
-use super::{Asked, Constant, Init, Merge, Module, Question, Rows, digest, plain};
+use super::{Asked, Constant, Init, Merge, Module, Question, Rows, digest, plain, with_header};
 use incremental::facts::Facts;
 use incremental::message::{Answer, Group, Question as Named, Seen};
 use incremental::views::{Item, Keys, Pair, ViewNo, Views};
@@ -175,6 +175,15 @@ impl World {
         }
         let imports = (0..=chance.below(3)).map(|_| line(MODULES.len(), chance)).collect();
         Self { modules, imports }
+    }
+
+    /// The compile imports the module `N.A` alone, which has the header or not. No module gives anything.
+    pub fn of_one(is_module: bool) -> Self {
+        let mut modules: BTreeMap<_, _> = MODULES.map(|name| (name, plain(name, |_| {}))).into();
+        if is_module {
+            modules.insert("N.A", with_header("N.A", |_| {}, |_| {}));
+        }
+        Self { modules, imports: vec![("N.A".to_owned(), 2)] }
     }
 
     /// Two worlds in which the one import of the compile imports the same two modules, in one order and in the other.
@@ -489,7 +498,7 @@ fn entry(rows: &Rows, of: &(String, String), field: u8) -> Option<String> {
     if field == field::NONE {
         return entry.map(|(all, _)| said(all));
     }
-    if rows.arrays.get(&of.0) == Some(&false) {
+    if rows.listed().any(|(extension, is_answered)| *extension == of.0 && !is_answered) {
         return Some(said(&UNVOUCHED));
     }
     let (all, found) = entry.filter(|_| rows.arrays.contains_key(&of.0))?;

@@ -9,7 +9,7 @@ use leanplug::contrib::{self, UNVOUCHED, field, flag, kind, view};
 use leanplug::keys::{self, through};
 use leanplug::rule::{self, Uses};
 use records::world::{Between, Chance, LOADED, PRIVATE, PROVIDER, World, between, questions};
-use records::{Asked, Constant, Module, Question, Rows, digest, plain, put, with_header};
+use records::{Asked, Constant, Init, Module, Question, Rows, digest, plain, put, with_header};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A constant that is private to the module `A`.
@@ -480,6 +480,151 @@ fn at_random_what_changes_and_what_comes() {
         tally.add(&then, &now, &all);
     }
     tally.end(&all);
+}
+
+/// The initializers that Lean runs for a file without the header that imports this module: those of all that the module has, then
+/// those of its code whose declaration and initializer are not among these (`Contrib.initsRows`).
+fn initializers(of: &Module) -> Vec<(&String, &Init)> {
+    let mut all: Vec<_> = of.views[&view::PRIVATE].inits.iter().collect();
+    let lacks = |(name, init): &(&String, &Init)| !all.iter().any(|(other, one)| other == name && one.0 == init.0);
+    let more: Vec<_> = of.views[&view::IR].inits.iter().filter(lacks).collect();
+    all.extend(more);
+    all
+}
+
+/// The views of a module can each say something else of one initializer.
+#[test]
+fn initializers_that_each_view_has_in_its_own_way() {
+    let by = |by: &str, of, is_meta| Some((by.to_owned(), of, digest(9), is_meta));
+    let rows = [
+        None,
+        by("make", digest(1), true),
+        by("make", digest(2), true),
+        by("make", digest(1), false),
+        by("other", digest(1), true),
+        by("make", UNVOUCHED, true),
+    ];
+    let module = |at: usize| {
+        let mut module = with_header("A", |_| {}, |_| {});
+        for (view, of) in [view::EXPORTED, view::PRIVATE, view::IR].into_iter().zip([at / 36, at / 6 % 6, at % 6]) {
+            let row = rows[of].clone().map(|init| ("A.x".to_owned(), init));
+            module.views.get_mut(&view).unwrap().inits.extend(row);
+        }
+        let bytes = module.encode();
+        (module, bytes)
+    };
+    let all: Vec<_> = (0..216).map(module).collect();
+    let nothing = record(&[], None);
+    let Uses::Keys(used) = rule::used(&keys::read(&nothing).unwrap()).unwrap() else { panic!("it has keys") };
+    let used = views::Keys::new(used.keys);
+    let mut counts = [0; 3];
+    for (then, bytes) in &all {
+        let runs = initializers(then);
+        let is_vouched = runs.iter().all(|(_, init)| init.1 != UNVOUCHED);
+        let is_met = used.first_of(&rule::unvouched(bytes).unwrap()).is_some();
+        assert!(is_vouched || is_met, "nothing vouches for one of {runs:?}, and nobody says so");
+        counts[2] += usize::from(!is_vouched);
+        for (now, others) in &all {
+            let between = Between { pairs: vec![rule::differs(Some(bytes), Some(others)).ok()], ..Between::default() };
+            let (is_other, is_kept) = (runs != initializers(now), !between.runs(&nothing));
+            assert!(!is_other || !is_kept, "kept, and {runs:?} are {:?} now", initializers(now));
+            counts[0] += usize::from(is_other);
+            counts[1] += usize::from(is_kept);
+        }
+    }
+    println!("{counts:?}: other initializers, kept, and something for which nothing vouches");
+    assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
+}
+
+/// One row of each kind in each view of a module: it comes, goes, is another one, or nothing vouches for it. The other views have
+/// the same row or none. Who asks for it compiles again where what it was told is something else.
+#[test]
+fn each_row_of_each_view() {
+    fn init(rows: &mut Rows, by: &str, digests: [[u64; 2]; 2], is_meta: bool) {
+        rows.inits.insert("y".into(), (by.to_owned(), digests[0], digests[1], is_meta));
+    }
+    type Put = fn(&mut Rows, [u64; 2]);
+    let kinds: [(&str, Put); 17] = [
+        ("constant", |rows, of| {
+            let mut constant = Constant::definition(0);
+            constant.digests = [of; 4];
+            rows.constants.insert("y".into(), constant);
+        }),
+        ("namespace", |rows, _| {
+            rows.namespaces.insert("n".into());
+        }),
+        ("entry", |rows, of| {
+            rows.entries.insert(("e".into(), "x".into()), (of, None));
+        }),
+        ("entry that a search finds", |rows, of| {
+            rows.array("e", true);
+            rows.entries.insert(("e".into(), "x".into()), (digest(5), Some(of)));
+        }),
+        ("entry that a search may find", |rows, of| {
+            rows.array("e", false);
+            rows.entries.insert(("e".into(), "x".into()), (of, None));
+        }),
+        ("scoped entry", |rows, of| {
+            rows.scopes.insert(("e".into(), "n".into()), of);
+        }),
+        ("entries of a module", |rows, of| {
+            rows.module_entries.insert("e".into(), of);
+        }),
+        ("instance", |rows, of| {
+            rows.instances.insert("y".into(), of);
+        }),
+        ("code", |rows, of| {
+            rows.code.insert("y".into(), of);
+        }),
+        ("specialization", |rows, of| {
+            rows.specializations.insert([1, 2], of);
+        }),
+        ("whole extension", |rows, of| {
+            rows.whole.insert("e".into(), of);
+        }),
+        ("tables", |rows, of| rows.tables = Some(of)),
+        ("header", |rows, of| rows.header = Some(of)),
+        ("initializer", |rows, of| init(rows, "make", [of, digest(9)], false)),
+        ("initializer that is meta", |rows, of| init(rows, "make", [of, digest(9)], true)),
+        ("what makes it", |rows, of| init(rows, "make", [digest(9), of], true)),
+        ("another one makes it", |rows, of| init(rows, &format!("make.{}", of[0]), [of, of], true)),
+    ];
+    let all = questions();
+    let mut counts: BTreeMap<(&str, bool), [usize; 2]> = BTreeMap::new();
+    for ((kind, put), is_module) in kinds.into_iter().flat_map(|kind| [(kind, false), (kind, true)]) {
+        let views: &[u8] = if is_module { &[view::PRIVATE, view::IR, view::EXPORTED] } else { &[view::PLAIN] };
+        let with = |of: [Option<[u64; 2]>; 3]| {
+            let mut world = World::of_one(is_module);
+            let module = world.modules.get_mut("N.A").expect("it is there");
+            for (view, of) in views.iter().zip(of) {
+                let rows = module.views.get_mut(view).expect("it is there");
+                // A search looks in the module that declares the name.
+                rows.constants.insert("x".into(), Constant::definition(0));
+                if let Some(of) = of {
+                    put(rows, of);
+                }
+            }
+            world
+        };
+        let (none, some) = (with([None; 3]), with([Some(digest(1)); 3]));
+        let asks: Vec<Question> = all.iter().filter(|one| none.told(one) != some.told(one)).cloned().collect();
+        let [one, two, unvouched] = [digest(1), digest(2), UNVOUCHED].map(Some);
+        let steps = [(None, one), (one, None), (one, two), (one, unvouched), (unvouched, one), (unvouched, unvouched)];
+        let [needed, asked] = counts.entry((kind, is_module)).or_default();
+        *asked = asks.len();
+        for case in 0..views.len() * 4 * steps.len() {
+            let (at, others, (from, to)) = (case / 24, case / 6 % 4, steps[case % 6]);
+            let mut of = [from; 3];
+            of[(at + 1) % 3] = one.filter(|_| others & 1 != 0);
+            of[(at + 2) % 3] = one.filter(|_| others & 2 != 0);
+            let then = with(of);
+            of[at] = to;
+            println!("{kind}, with the header: {is_module}, view {}: {from:?} to {to:?}, others {others}", views[at]);
+            *needed += Tally::default().add(&then, &with(of), &asks);
+        }
+    }
+    println!("{counts:?}");
+    assert!(counts.values().flatten().all(|count| *count > 0), "{counts:?}");
 }
 
 /// What several modules give under one key is put together in the order in which they are loaded. The engine counts two that
