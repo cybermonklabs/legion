@@ -64,9 +64,16 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/going/capability", () =>
     Response.json({
       answer: { configured: false, model: "" },
+      can_answer: false,
       can_change: false,
       model_configured: false,
     } satisfies GoingCapability)
+  ),
+  http.post("/api/v2/going-lines", () =>
+    Response.json(
+      { code: "NOT_FOUND", error: "no route POST /api/v2/going-lines" },
+      { status: 404 }
+    )
   ),
   http.get(
     "/api/v1/asks/:id/rewrites/stream",
