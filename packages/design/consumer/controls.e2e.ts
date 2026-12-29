@@ -660,7 +660,7 @@ test("the Colour roles page draws each role in the value the package expects, li
     const drawn = await page.evaluate(() =>
       Object.fromEntries(
         [...document.querySelectorAll<HTMLElement>("[data-role]")].map((swatch) => [
-          swatch.dataset.role,
+          swatch.getAttribute("data-role"),
           getComputedStyle(swatch).backgroundColor,
         ])
       )
