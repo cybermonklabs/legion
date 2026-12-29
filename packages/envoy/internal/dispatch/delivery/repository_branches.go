@@ -140,7 +140,10 @@ func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *even
 
 const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
 
-func lockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
+// LockRepositoryHeadWrites excludes default-branch corrections until tx ends.
+// Take it before pull request and issue owner locks; pass every repository together
+// so callers that lock several take them in the same order.
+func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
 	return store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock_shared(`+repositoryBranchLockKey+`)
 		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`, repositories)
