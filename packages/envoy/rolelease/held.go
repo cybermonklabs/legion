@@ -15,15 +15,19 @@ const (
 // Presence is what the store of presences says about one process of a session. If Read is false, the store
 // gave no answer, and the other fields count for nothing. Seen is zero if there is no record. Since is when
 // the store was made: every session writes its record again within one live window after it, so until then a
-// missing record is unknown. WriterAway says that the read service, which writes the presences of the native
-// sessions, is away, or not back for one live window: an old or missing record of such a session is unknown
-// then, too. A holder is native if its lease has a context, or if the key of a suspended role alone names it:
-// a key holds no context, and only a native session is suspended.
+// missing record is unknown.
+//
+// An old or missing record is unknown, too, while its writer is away or not back for one live window.
+// ReadServiceAway says so of the read service, which writes the presences of the native sessions. A holder is
+// native if its lease has a context, or if the key of a suspended role alone names it: a key holds no context, and
+// only a native session is suspended. WriterAway says so of the listeners, which write the others', and of this
+// service itself. It counts for every holder, since a native session can go back to a listener without a new claim.
 type Presence struct {
-	Read       bool
-	Seen       time.Time
-	Since      time.Time
-	WriterAway bool
+	Read            bool
+	Seen            time.Time
+	Since           time.Time
+	WriterAway      bool
+	ReadServiceAway bool
 }
 
 // Mark is what the store of suspend marks says about one session. Stands is Unknown if the mark cannot be
@@ -65,7 +69,8 @@ type Held struct {
 	ByKey     bool
 }
 
-// State is how the process of a native session counts at this time, empty if nobody can say.
+// State is how a process counts at this time, empty if nobody can say. It leaves ReadServiceAway to whoever knows
+// the holder.
 func (p Presence) State(now time.Time) native.HolderState {
 	switch age := now.Sub(p.Seen); {
 	case !p.Read, p.Seen.IsZero() && now.Sub(p.Since) <= sessiontiming.LiveWindow, p.WriterAway && age > sessiontiming.LiveWindow:
@@ -86,7 +91,7 @@ func (f Facts) WantsKey() bool {
 
 func (f Facts) seenAs() native.HolderState {
 	p, holder := f.Presence, f.Named()
-	p.WriterAway = p.WriterAway && holder != nil && (holder.Context != "" || f.Lease.None())
+	p.WriterAway = p.WriterAway || p.ReadServiceAway && holder != nil && (holder.Context != "" || f.Lease.None())
 	return p.State(f.Now)
 }
 

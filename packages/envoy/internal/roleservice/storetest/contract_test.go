@@ -26,7 +26,8 @@ func TestStoreContract(t *testing.T) {
 		TestPresence(t, func(*testing.T) PresenceRig {
 			w := world()
 			return PresenceRig{Store: w.Stores().Presence, Seen: w.Seen, Gone: w.Gone, Lose: w.LosePresence,
-				Back: func(ago time.Duration) { w.WriterAway(ago < sessiontiming.LiveWindow) }}
+				ListenersBack:   func(ago time.Duration) { w.WriterAway(ago < sessiontiming.LiveWindow) },
+				ReadServiceBack: func(ago time.Duration) { w.ReadServiceAway(ago < sessiontiming.LiveWindow) }}
 		})
 	})
 	t.Run("marks", func(t *testing.T) {

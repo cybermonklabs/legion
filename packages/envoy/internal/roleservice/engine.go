@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
@@ -41,6 +42,7 @@ type Engine struct {
 	groups  *groups
 	mail    *rolemailbox.Box
 	wake    wakeSecret
+	passed  atomic.Pointer[rolelease.Passes]
 
 	passEvery time.Duration
 }
@@ -95,10 +97,7 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, key
 		if holder.Owner != "" {
 			f.Mark = e.mark(ctx, markOf(*holder))
 		}
-		if f.Presence, err = e.stores.Presence.Read(ctx, holder.Session, holder.Process); err != nil {
-			f.Presence = rolelease.Presence{}
-			e.logger.WarnContext(ctx, "a presence cannot be read", "role", role.Key(), "session", holder.Session, "error", err)
-		}
+		f.Presence = e.presence(ctx, role, *holder)
 	}
 	f.Now = e.now()
 	if key == keyIfWanted && !lease.None() && f.WantsKey() {
@@ -107,6 +106,30 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, key
 		}
 	}
 	return f, nil
+}
+
+// The note of the passes is asked for first, so that an engine that stood still in between does not judge an old
+// presence by a newer note.
+func (e *Engine) presence(ctx context.Context, role rolelease.Role, holder rolelease.Holder) rolelease.Presence {
+	passes := e.passes(ctx)
+	presence, err := e.stores.Presence.Read(ctx, holder.Session, holder.Process)
+	if err != nil {
+		e.logger.WarnContext(ctx, "a presence cannot be read", "role", role.Key(), "session", holder.Session, "error", err)
+		return rolelease.Presence{}
+	}
+	presence.WriterAway = presence.WriterAway || !passes.Unbroken(e.now())
+	return presence
+}
+
+func (e *Engine) passes(ctx context.Context) rolelease.Passes {
+	if passed := e.passed.Load(); passed != nil && passed.Unbroken(e.now()) {
+		return *passed
+	}
+	noted, _, err := e.notedPasses(ctx)
+	if err != nil {
+		e.logger.WarnContext(ctx, "nobody knows whether the minute passes ran, so no session counts as away", "error", err)
+	}
+	return noted
 }
 
 func (e *Engine) public(ctx context.Context) rolelease.Public {

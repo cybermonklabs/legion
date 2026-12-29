@@ -2,6 +2,7 @@ package roleservice
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -67,6 +68,35 @@ func (e *Engine) writeLink(ctx context.Context, link rolelease.Link) (bool, erro
 		return false, err
 	}
 	return e.stores.Links.Write(ctx, link.Key(), value, revision)
+}
+
+func (e *Engine) notedPasses(ctx context.Context) (rolelease.Passes, uint64, error) {
+	record, err := e.stores.Links.Read(ctx, rolelease.PassesKey)
+	if err != nil || !record.Found {
+		return rolelease.Passes{}, record.Revision, err
+	}
+	noted, err := rolelease.DecodePasses(record.Value)
+	return noted, record.Revision, e.decoded(err)
+}
+
+func (e *Engine) notePass(ctx context.Context) error {
+	noted, revision, err := e.notedPasses(ctx)
+	if err != nil {
+		return fmt.Errorf("read the note of the passes: %w", err)
+	}
+	next := noted.Next(e.now())
+	value, err := rolelease.EncodePasses(next)
+	if err != nil {
+		return err
+	}
+	landed, err := e.stores.Links.Write(ctx, rolelease.PassesKey, value, revision)
+	if err != nil {
+		return fmt.Errorf("note the pass: %w", err)
+	}
+	if landed {
+		e.passed.Store(&next)
+	}
+	return nil
 }
 
 func (e *Engine) outcome(ctx context.Context, copyID string) (*rolelease.Outcome, uint64, error) {

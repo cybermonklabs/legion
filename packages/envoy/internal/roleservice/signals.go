@@ -25,6 +25,7 @@ type Signals struct {
 	unreadable              *metrics.FloatGauge
 	oldest, suspended, live *metrics.FloatGauge
 	clock                   *metrics.FloatGauge
+	groupsWhole             *metrics.FloatGauge
 	side, back              *metrics.FixedGauge
 	owners                  []string
 	passedOver, ended       *metrics.FixedCounter
@@ -53,6 +54,8 @@ func NewSignals(registry *metrics.Registry, owners ...string) *Signals {
 			"Age of the oldest unread role message that a live holder may see in the last minute pass, 0 for none"),
 		clock: registry.NewFloatGauge("envoy_role_service_clock_difference_seconds",
 			"How far this replica's clock and the store's were apart in the last minute pass"),
+		groupsWhole: registry.NewFloatGauge("envoy_role_service_group_records_whole",
+			"1 if both stores held the same records of the groups after this replica's last minute pass, else 0"),
 		side: registry.NewFixedGauge("envoy_role_service_group_side",
 			"1 for the side that the record of a group names in the last minute pass, missing for no record",
 			metrics.Label{Name: "group", Values: []string{"small", "rest"}}, metrics.Label{Name: "side", Values: sideNames}),
@@ -67,7 +70,7 @@ func NewSignals(registry *metrics.Registry, owners ...string) *Signals {
 		unplaced: registry.NewFixedCounter("envoy_role_service_unplaced_messages_total",
 			"Role messages that were stored though their projects cannot be read, so that nobody gets them"),
 		unreadableRecords: registry.NewFixedCounter("envoy_role_service_unreadable_records_total",
-			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, and of a lease that is older than one that was seen"),
+			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, of a lease that is older than one that was seen, and of a group's record that nobody may follow or that a store had lost"),
 	}
 }
 

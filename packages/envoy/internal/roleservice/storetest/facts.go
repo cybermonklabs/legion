@@ -28,6 +28,8 @@ type World struct {
 	presence map[roleservice.Process]time.Time
 	since    time.Time
 	away     bool
+	native   bool
+	alone    bool
 	marks    roleservice.AllMarks
 	public   map[string]rolelease.Answer
 	notices  []Notice
@@ -71,7 +73,7 @@ func (w *World) EngineOn(stores roleservice.Stores) *roleservice.Engine {
 
 func (w *World) Stores() roleservice.Stores {
 	return roleservice.Stores{
-		Leases: &w.Leases, Links: &w.Links, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
+		Leases: &w.Leases, Links: links{&w.Links, w}, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
 		Groups: groups{w}, Presence: presences{w}, Marks: marks{w}, Projects: projects{w}, Notices: notices{w},
 	}
 }
@@ -105,11 +107,53 @@ func (w *World) StoreBehind(d time.Duration) {
 	w.behind = d
 }
 
-// WriterAway says that the writer of the presences is away.
+// WriterAway says that the listeners are away, which write the presences of today's sessions.
 func (w *World) WriterAway(away bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.away = away
+}
+
+// ReadServiceAway says that the read service is away, which writes those of the native sessions.
+func (w *World) ReadServiceAway(away bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.native = away
+}
+
+// Alone ends the replica that runs beside the engines of a test: until then a minute pass has just begun, at
+// every time, and the service has run for an hour.
+func (w *World) Alone() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.alone = true
+}
+
+type links struct {
+	*Bucket
+	world *World
+}
+
+func (l links) beside(key string) (rolelease.Passes, bool) {
+	l.world.mu.Lock()
+	defer l.world.mu.Unlock()
+	now := l.world.time()
+	return rolelease.Passes{Since: now.Add(-time.Hour), Last: now}, key == rolelease.PassesKey && !l.world.alone
+}
+
+func (l links) Read(ctx context.Context, key string) (roleservice.Record, error) {
+	if passes, beside := l.beside(key); beside {
+		value, err := rolelease.EncodePasses(passes)
+		return roleservice.Record{Found: true, Value: value, Revision: 1}, err
+	}
+	return l.Bucket.Read(ctx, key)
+}
+
+func (l links) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
+	if _, beside := l.beside(key); beside {
+		return true, nil
+	}
+	return l.Bucket.Write(ctx, key, value, read)
 }
 
 // Seen writes the presence of a process now.
@@ -206,12 +250,14 @@ func (w groups) Read(context.Context) (roleservice.Groups, error) {
 	return answer, nil
 }
 
+func (w groups) Heal(context.Context) error { return nil }
+
 type presences struct{ *World }
 
 func (w presences) Read(_ context.Context, session, process string) (rolelease.Presence, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return rolelease.Presence{Read: true, Seen: w.presence[roleservice.Process{Session: session, ID: process}], Since: w.since, WriterAway: w.away}, nil
+	return rolelease.Presence{Read: true, Seen: w.presence[roleservice.Process{Session: session, ID: process}], Since: w.since, WriterAway: w.away, ReadServiceAway: w.native}, nil
 }
 
 func (w presences) Known(context.Context) (map[roleservice.Process]bool, error) {

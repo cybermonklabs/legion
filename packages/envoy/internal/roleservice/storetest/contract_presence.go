@@ -8,13 +8,13 @@ import (
 	"github.com/sjawhar/envoy/sessiontiming"
 )
 
-// PresenceRig is an empty store of presences with what happens to it. Its writer has been at work for longer than
-// one live window. Back says that it came back this long ago.
+// PresenceRig is an empty store of presences with what happens to it. Both of its writers have been at work for
+// longer than one live window. ListenersBack and ReadServiceBack say that one came back this long ago.
 type PresenceRig struct {
-	Store      roleservice.Presence
-	Seen, Gone func(session, process string)
-	Lose       func()
-	Back       func(ago time.Duration)
+	Store                          roleservice.Presence
+	Seen, Gone                     func(session, process string)
+	Lose                           func()
+	ListenersBack, ReadServiceBack func(ago time.Duration)
 }
 
 // TestPresence runs the cases of the store of presences on a rig of its own for each.
@@ -62,13 +62,17 @@ func TestPresence(t *testing.T, open func(t *testing.T) PresenceRig) {
 				t.Errorf("the store that was lost at %s says %+v (%v)", lost, answer, err)
 			}
 		},
-		"the writer of the presences was away": func(t *testing.T, r PresenceRig) {
+		"a writer of the presences was away": func(t *testing.T, r PresenceRig) {
 			r.Seen(session, process)
-			for ago, away := range map[time.Duration]bool{0: true, sessiontiming.LiveWindow - time.Minute: true, sessiontiming.LiveWindow + time.Minute: false} {
-				r.Back(ago)
-				for _, id := range []string{process, "another"} {
-					if answer, err := r.Store.Read(t.Context(), session, id); err != nil || answer.WriterAway != away {
-						t.Errorf("its writer is back since %s, and process %q is read as %+v (%v)", ago, id, answer, err)
+			for name, back := range map[string]func(ago time.Duration){"listeners": r.ListenersBack, "read service": r.ReadServiceBack} {
+				for _, ago := range []time.Duration{0, sessiontiming.LiveWindow - time.Minute, sessiontiming.LiveWindow + time.Minute} {
+					back(ago)
+					away := ago < sessiontiming.LiveWindow
+					for _, id := range []string{process, "another"} {
+						answer, err := r.Store.Read(t.Context(), session, id)
+						if err != nil || answer.WriterAway != (away && name == "listeners") || answer.ReadServiceAway != (away && name == "read service") {
+							t.Errorf("the %s came back %s ago, and process %q is read as %+v (%v)", name, ago, id, answer, err)
+						}
 					}
 				}
 			}
@@ -96,7 +100,7 @@ func TestPresence(t *testing.T, open func(t *testing.T) PresenceRig) {
 func (r PresenceRig) read(t *testing.T, session, process string, seen bool) time.Time {
 	t.Helper()
 	answer, err := r.Store.Read(t.Context(), session, process)
-	if err != nil || !answer.Read || answer.WriterAway || answer.Seen.IsZero() == seen || answer.Since.IsZero() || answer.Since.After(time.Now()) {
+	if err != nil || !answer.Read || answer.WriterAway || answer.ReadServiceAway || answer.Seen.IsZero() == seen || answer.Since.IsZero() || answer.Since.After(time.Now()) {
 		t.Fatalf("process %q of %s is read as %+v (%v), want seen %t", process, session, answer, err, seen)
 	}
 	return answer.Seen

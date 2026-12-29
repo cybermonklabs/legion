@@ -16,7 +16,7 @@ import (
 //
 // Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
 // the place of which, under rolelease.Link.Key, the keys of suspended roles, under rolelease.SuspendedKey, and
-// the answers to the suspend marks, under native.RolesKey.
+// the answers to the suspend marks, under native.RolesKey, and the note of the passes, under rolelease.PassesKey.
 // Held is a copy of Leases that finds work and fills lists, and nothing is decided from it.
 type Stores struct {
 	Leases    Bucket
@@ -59,10 +59,14 @@ type HeldLeases interface {
 	All(ctx context.Context) (map[string][]byte, error)
 }
 
-// GroupRecords says who serves the roles. A record that is missing says SideMissing. Without the small group's
-// nobody knows which roles are in it, so the rest is SideMissing too.
+// GroupRecords says who serves the roles. A record that is missing says SideMissing, and so does one that nobody
+// may follow. Without the small group's nobody knows which roles are in it, so the rest is SideMissing too.
+//
+// Each record lies in two stores. Heal writes the one that counts into each store that lacks it, and is an error
+// if the two do not hold the same records after it.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
+	Heal(ctx context.Context) error
 }
 
 // Side is who serves a group of roles.

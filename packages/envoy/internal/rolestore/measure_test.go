@@ -105,6 +105,7 @@ func TestMeasureThePass(t *testing.T) {
 	rolestoretest.Provision(t, cluster, admin)
 	rolestoretest.Private(t, admin)
 	rolestoretest.WriterBack(t, admin, time.Hour)
+	rolestoretest.Passed(t, admin, rolelease.Passes{Since: time.Now().Add(-time.Hour), Last: time.Now()})
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupService}, roles.Group{Side: roles.GroupService})
 	logger, contextID := slog.New(slog.DiscardHandler), strings.Repeat("7", 64)
 	engine := func(server string) (*roleservice.Engine, func()) {

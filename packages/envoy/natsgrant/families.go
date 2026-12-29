@@ -83,6 +83,7 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.RoleLeasesBucket+".>", kindRoleStorage, writerRoleStorage, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.RoleSuccessionBucket+".>", kindRoleStorage, writerRoleStorage),
 		family(kvSubjects+bus.RoleGroupsBucket+".>", kindRoleStorage, writerRoleStorage),
+		family(kvSubjects+bus.RoleGroupsCopyBucket+".>", kindRoleStorage, writerRoleStorage),
 		family(kvSubjects+bus.RoleOutcomesBucket+".>", kindRoleStorage, writerRoleStorage),
 	}
 	for _, barrier := range RoleMailBarriers() {

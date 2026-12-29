@@ -17,7 +17,7 @@ const trustSeen = 50 * time.Minute
 var errOlder = errors.New("the leader names an older lease than this process has seen")
 
 // Seen is what one process has read at the leader or written, over all its connections: the newest good lease
-// of each role, and the newest good record of each group (roles.GroupMemory). A server that searches wrongly can
+// of each role, and the latest record of each group (roles.GroupMemory). A server that searches wrongly can
 // name an older record of a key, or none, and says nothing of it. A deletion leaves nothing behind, so a lease
 // that is not there any more has to show by itself that it may be gone (rolelease.Lease.MayBeGone). A lease that
 // this release cannot decode is not remembered.

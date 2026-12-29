@@ -39,7 +39,7 @@ No other grant takes any of them: the edge listener, session, daemon, operator, 
 Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
 The role service's storage identity, `natsgrant.RoleStorage`, writes `kept.expired.>` too.
 It is the one writer of `kept.daemon.>`, writes role mail, `mailbox.role.>`, but for the barrier of each of its four streams, and is one of the writers of `notice.>` and of both project wake lanes.
-Its four buckets are families too: `$KV.envoy_role_leases.>`, of which the held operator writes three keys, `$KV.envoy_role_succession.>`, `$KV.envoy_role_groups.>` and `$KV.envoy_role_outcomes.>`.
+Its five buckets are families too: `$KV.envoy_role_leases.>`, of which the held operator writes three keys, `$KV.envoy_role_succession.>`, `$KV.envoy_role_groups.>`, `$KV.envoy_role_groups_copy.>` and `$KV.envoy_role_outcomes.>`.
 No grant built on the listener grant allows a subject of them, so none takes their deny.
 Nothing writes `context.>`, `mark.*.*`, `deadletter.r.*.*` or `kept.session.>`.
 
@@ -876,9 +876,9 @@ the inbox prefix, so its account can also hold an entry for another CONNECT user
 (`natsgrant.RoleStorage`) lets it write the role service's own buckets and the role mailboxes,
 read the records of other programs that the role service asks for, the suspend marks among them, and
 store its notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
-`envoy_fanout`, which holds the projects of each session. Of `envoy_role_groups` it writes the two groups'
-records alone, to put back a spoiled value. It deletes a key of the leases, the succession or the groups
-with a purge of that key's values, which leaves no marker, so it may purge those three streams and those of
+`envoy_fanout`, which holds the projects of each session. Of `envoy_role_groups` and `envoy_role_groups_copy` it
+writes the two groups' records alone. It deletes a key of the leases, the succession or the groups
+with a purge of that key's values, which leaves no marker, so it may purge those four streams and those of
 the role mail, any key of them, since that right names no key. Its login lasts at most 10 minutes (`natsgrant.MailLoginLife`). Under an account layout its
 user sits in `ROLE`.
 

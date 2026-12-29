@@ -48,31 +48,32 @@ func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 	for name, c := range map[string]struct {
 		small, rest string
 		want        roleservice.Groups
-		fails       bool
 	}{
-		"both are there":                {small: small, rest: rest, want: roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}},
-		"the rest has none":             {small: small, want: roleservice.Groups{Small: service, InSmall: inSmall}},
-		"the rest was deleted":          {small: small, rest: "-", want: roleservice.Groups{Small: service, InSmall: inSmall}},
-		"the small group has none":      {rest: rest},
-		"the small group was deleted":   {small: "-", rest: rest},
-		"the small group is unreadable": {small: `{"v":2}`, rest: rest, fails: true},
-		"the rest is unreadable":        {small: small, rest: small, fails: true},
+		"both are there":                          {small: small, rest: rest, want: roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}},
+		"the rest has none":                       {small: small, want: roleservice.Groups{Small: service, InSmall: inSmall}},
+		"the rest was deleted":                    {small: small, rest: "-", want: roleservice.Groups{Small: service, InSmall: inSmall}},
+		"the small group has none":                {rest: rest},
+		"the small group was deleted":             {small: "-", rest: rest},
+		"the small group's is of a later release": {small: `{"v":2}`, rest: rest},
+		"the rest's is of a later release":        {small: small, rest: small, want: roleservice.Groups{Small: service, InSmall: inSmall}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r.empty(t, groupsStream)
+			r.empty(t, groupsStream, copiesStream)
 			for key, value := range map[string]string{bus.RoleGroupSmall: c.small, bus.RoleGroupRest: c.rest} {
-				switch value {
-				case "":
-				case "-":
-					r.drop(t, bus.RoleGroupsBucket, key)
-				default:
-					r.put(t, bus.RoleGroupsBucket, key, []byte(value))
+				for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+					switch value {
+					case "":
+					case "-":
+						r.drop(t, bucket, key)
+					default:
+						r.put(t, bucket, key, []byte(value))
+					}
 				}
 			}
 			got, err := r.open(t, client).Groups.Read(t.Context())
 			got.StoreTime = time.Time{}
-			if (err != nil) != c.fails || !reflect.DeepEqual(got, c.want) {
-				t.Errorf("the records are read as %+v (%v), want %+v and an error: %t", got, err, c.want, c.fails)
+			if err != nil || !reflect.DeepEqual(got, c.want) {
+				t.Errorf("the records are read as %+v (%v), want %+v", got, err, c.want)
 			}
 		})
 	}
@@ -263,6 +264,9 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 		}
 	}
 	for stream, config := range rolestoretest.Configs() {
+		if stream == groupsStream || stream == copiesStream {
+			continue
+		}
 		t.Run("without "+stream, func(t *testing.T) {
 			rolestoretest.Delete(t, r.conn, stream)
 			refused(t, stream, "")
@@ -272,6 +276,14 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 			rolestoretest.Make(t, r.cluster, r.conn, config)
 		})
 	}
+	t.Run("without both stores of the groups", func(t *testing.T) {
+		rolestoretest.Delete(t, r.conn, groupsStream)
+		rolestoretest.Delete(t, r.conn, copiesStream)
+		refused(t, groupsStream, "")
+		rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[copiesStream])
+		r.open(t, client)
+		rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[groupsStream])
+	})
 	mail := topology.RoleMailStream(2).Name()
 	for name, c := range map[string]struct {
 		stream, why string
@@ -291,20 +303,24 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 		"mail that makes room": {mail, "to make room", func(c *nats.StreamConfig) {
 			c.Discard, c.DiscardNewPerSubject = nats.DiscardOld, false
 		}},
-		"mail with two copies on a subject":   {mail, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
-		"mail that a newer copy replaces":     {mail, "discard_new_per_subject", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }},
-		"mail that can be rolled up":          {mail, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
-		"mail that nobody can end":            {mail, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
-		"mail that stays only for a consumer": {mail, "retention", func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }},
-		"outcomes that never end":             {outcomesStream, "for 0s", func(c *nats.StreamConfig) { c.MaxAge = 0 }},
-		"outcomes that end after a day":       {outcomesStream, "for 24h", func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
-		"leases that keep two values":         {leasesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
-		"leases that nobody can delete":       {leasesStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
-		"links that nobody can delete":        {linksStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
-		"groups that nobody can delete":       {groupsStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
-		"links that can end by themselves":    {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = true }},
-		"groups that a roll-up empties":       {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
-		"outcomes that a roll-up empties":     {outcomesStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"mail with two copies on a subject":    {mail, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"mail that a newer copy replaces":      {mail, "discard_new_per_subject", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }},
+		"mail that can be rolled up":           {mail, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"mail that nobody can end":             {mail, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
+		"mail that stays only for a consumer":  {mail, "retention", func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }},
+		"outcomes that never end":              {outcomesStream, "for 0s", func(c *nats.StreamConfig) { c.MaxAge = 0 }},
+		"outcomes that end after a day":        {outcomesStream, "for 24h", func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
+		"leases that keep two values":          {leasesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"leases that nobody can delete":        {leasesStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
+		"links that nobody can delete":         {linksStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
+		"groups that nobody can delete":        {groupsStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
+		"links that can end by themselves":     {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = true }},
+		"groups that a roll-up empties":        {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"a copy of the groups with two values": {copiesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"groups whose records are not written": {groupsStream, "envoy_group_keys says unwritten", func(c *nats.StreamConfig) {
+			c.Metadata = map[string]string{topology.RoleGroupKeysMetadataKey: topology.RoleGroupKeysUnwritten}
+		}},
+		"outcomes that a roll-up empties": {outcomesStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := rolestoretest.Configs()[c.stream]

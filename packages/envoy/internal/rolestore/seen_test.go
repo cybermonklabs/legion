@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolelease"
@@ -176,27 +175,32 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 	records(roleservice.SideService, time.Time{})
 	names("a move again", first, roleservice.SideService)
 
-	newest := r.last(t, groupsStream)
-	for _, sequence := range []uint64{newest, newest - 1} {
-		if err := r.js.DeleteMsg(groupsStream, sequence); err != nil {
-			t.Fatal(err)
+	newProcess := func() roleservice.Stores { return opens(r.cluster.URL(), rolestore.NewSeen(time.Now)) }
+	forgetNewest := func(stream string) {
+		t.Helper()
+		newest := r.last(t, stream)
+		for _, sequence := range []uint64{newest, newest - 1} {
+			if err := r.js.DeleteMsg(stream, sequence); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	refuses("the leader names the older records")
-	names("a process that has read nothing", opens(r.cluster.URL(), rolestore.NewSeen(time.Now)), roleservice.SideListener)
+	forgetNewest(groupsStream)
+	names("one leader names the older records", first, roleservice.SideService)
+	names("one leader names them to a process that has read nothing", newProcess(), roleservice.SideService)
+	forgetNewest(copiesStream)
+	refuses("both leaders name the older records")
+	names("both name them to a process that has read nothing", newProcess(), roleservice.SideListener)
 	r.spoil(t, groupsStream, bus.RoleGroupSmall, "an error")
-	last := r.last(t, groupsStream)
 	refuses("a spoiled value lies on an older record")
-	if now := r.last(t, groupsStream); now != last {
-		t.Errorf("an older record was put back: the stream went from %d to %d", last, now)
-	}
-	r.empty(t, groupsStream)
-	refuses("the leader names none")
+	r.empty(t, groupsStream, copiesStream)
+	refuses("the leaders name none")
 
-	rolestoretest.Delete(t, r.conn, groupsStream)
-	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[groupsStream])
+	for _, stream := range []string{groupsStream, copiesStream} {
+		r.lose(t, stream)
+	}
 	records(roleservice.SideListener, time.Time{})
-	refuses("the store was made again without a note")
+	refuses("the stores were made again without a note")
 	records(roleservice.SideListener, time.Now().Truncate(time.Millisecond))
-	names("the store was made again and a restore is noted", opens(r.cluster.URL(), seen), roleservice.SideListener)
+	names("the stores were made again and a restore is noted", opens(r.cluster.URL(), seen), roleservice.SideListener)
 }

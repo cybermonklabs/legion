@@ -42,6 +42,7 @@ func earlyFamilySubjects() map[string][]string {
 		"$KV.envoy_role_leases.>":                {"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_leases.accounts.moved"},
 		"$KV.envoy_role_succession.>":            {"$KV.envoy_role_succession.INFRA.r"},
 		"$KV.envoy_role_groups.>":                {"$KV.envoy_role_groups.group.small"},
+		"$KV.envoy_role_groups_copy.>":           {"$KV.envoy_role_groups_copy.group.small"},
 		"$KV.envoy_role_outcomes.>":              {"$KV.envoy_role_outcomes.o"},
 	}
 }
@@ -90,7 +91,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage,
 		Subjects: []string{"notifications.envoy.>", "notifications.legion.*.wake", "private.>",
-			"$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_outcomes.>"}})
+			"$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_groups_copy.>", "$KV.envoy_role_outcomes.>"}})
 	require.NoError(t, err)
 	stored := func(subject string) bool {
 		_, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
@@ -193,7 +194,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 		"RoleStorage": {
 			"notifications.envoy.mailbox.role.1.INFRA.r.c", "notifications.envoy.kept.daemon.a.b", notice,
 			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.INFRA.wake",
-			"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_succession.INFRA.r", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.o",
+			"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_succession.INFRA.r", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups_copy.group.small",
+			"$KV.envoy_role_outcomes.o",
 		},
 	} {
 		for _, subject := range written {

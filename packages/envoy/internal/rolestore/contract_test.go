@@ -42,19 +42,21 @@ func TestStoreContract(t *testing.T) {
 	t.Run("a spoiled value", func(t *testing.T) { spoiledValues(t, r, client) })
 	t.Run("groups", func(t *testing.T) {
 		storetest.TestGroups(t, func(t *testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {
-			return open(t, groupsStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
+			return open(t, groupsStream, copiesStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
 		})
 	})
 	t.Run("presence", func(t *testing.T) {
 		storetest.TestPresence(t, func(t *testing.T) storetest.PresenceRig {
 			stores := open(t, presenceStream)
-			back := func(ago time.Duration) { rolestoretest.WriterBack(t, r.conn, ago) }
-			back(time.Hour)
+			back := func(writers ...string) func(ago time.Duration) {
+				return func(ago time.Duration) { rolestoretest.WriterBack(t, r.conn, ago, writers...) }
+			}
+			back()(time.Hour)
 			return storetest.PresenceRig{
-				Store: stores.Presence, Back: back,
+				Store: stores.Presence, ListenersBack: back(native.ListenersKey), ReadServiceBack: back(native.ReadServiceKey),
 				Seen: func(session, process string) { r.seen(t, session, process) },
 				Gone: func(session, process string) { r.drop(t, native.PresenceBucket, presenceKey(t, session, process)) },
-				Lose: func() { r.lose(t, presenceStream); back(time.Hour) },
+				Lose: func() { r.lose(t, presenceStream); back()(time.Hour) },
 			}
 		})
 	})

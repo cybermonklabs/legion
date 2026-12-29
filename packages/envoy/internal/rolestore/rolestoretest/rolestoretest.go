@@ -31,7 +31,7 @@ const projectsStream = "KV_" + bus.PrivateProjectsBucket
 // Buckets are the buckets that rolestore.Open wants. The stream of each has KV_ before its name.
 func Buckets() []string {
 	return []string{
-		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket, bus.RoleGroupsBucket,
+		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket,
 		native.PresenceBucket, native.MarksBucket, bus.PrivateProjectsBucket,
 	}
 }
@@ -58,7 +58,7 @@ func Configs() map[string]nats.StreamConfig {
 			Subjects: []string{"$KV." + bucket + ".>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, AllowDirect: true,
 		}
 		switch bucket {
-		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket:
+		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket:
 			config.MaxMsgsPerSubject = rolestore.KeptValues
 		case bus.RoleOutcomesBucket:
 			config.MaxAge = rolelease.CopyAge
@@ -103,7 +103,8 @@ func awaitWriters(t testing.TB, cluster *testnats.Cluster, config nats.StreamCon
 }
 
 // Provision makes every store that rolestore.Open wants, and the stream of the notices. The groups have no
-// record, the private projects no list and the presences no writer yet: Serve, Private and WriterBack write them.
+// record, the private projects no list, the presences no writer and the minute passes no note yet: Serve, Private,
+// WriterBack and Passed write them.
 func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	t.Helper()
 	for _, config := range Configs() {
@@ -187,26 +188,54 @@ func jetStream(t testing.TB, conn *nats.Conn) nats.JetStreamContext {
 	return js
 }
 
-// Serve writes the records of both groups.
+// Serve writes the records of both groups into both of their stores, each with the next number.
 func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 	t.Helper()
 	for key, group := range map[string]roles.Group{bus.RoleGroupSmall: small, bus.RoleGroupRest: rest} {
+		for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+			last, err := jetStream(t, conn).GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key)
+			if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+				t.Fatal(err)
+			}
+			if err == nil {
+				if before, err := roles.DecodeGroup(key, last.Data); err == nil {
+					group.Number = max(group.Number, before.Number+1)
+				}
+			}
+		}
 		value, err := roles.EncodeGroup(key, group)
 		if err != nil {
 			t.Fatal(err)
 		}
 		Put(t, conn, bus.RoleGroupsBucket, key, value)
+		Put(t, conn, bus.RoleGroupsCopyBucket, key, value)
 	}
 }
 
-// WriterBack writes that the read service has written the presences for this long without a break.
-func WriterBack(t testing.TB, conn *nats.Conn, ago time.Duration) {
+// WriterBack writes that a writer of the presences has run for this long without a break: native.ReadServiceKey or
+// native.ListenersKey, or both if it names none.
+func WriterBack(t testing.TB, conn *nats.Conn, ago time.Duration, writers ...string) {
 	t.Helper()
 	value, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: time.Now().Add(-ago), Previous: time.Now().Add(-time.Second)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	Put(t, conn, native.PresenceBucket, native.ReadServiceKey, value)
+	if len(writers) == 0 {
+		writers = []string{native.ReadServiceKey, native.ListenersKey}
+	}
+	for _, key := range writers {
+		Put(t, conn, native.PresenceBucket, key, value)
+	}
+}
+
+// Passed notes the minute passes of the role service.
+func Passed(t testing.TB, conn *nats.Conn, passes rolelease.Passes) {
+	t.Helper()
+	value, err := rolelease.EncodePasses(passes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Put(t, conn, bus.RoleSuccessionBucket, rolelease.PassesKey, value)
 }
 
 // Marks is the store of suspend marks as an owner writes it. conn keeps nothing for a new connection

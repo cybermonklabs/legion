@@ -171,7 +171,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	const broken = 2
 	r := start(t)
 	mail := topology.RoleMailStreamOf("ACME", "planner")
-	streams := []string{leasesStream, groupsStream, presenceStream, projectsStream, marksStream, linksStream, outcomesStream, mail.Name()}
+	streams := []string{leasesStream, groupsStream, copiesStream, presenceStream, projectsStream, marksStream, linksStream, outcomesStream, mail.Name()}
 	for _, stream := range streams {
 		small := rolestoretest.Configs()[stream]
 		small.MaxBytes = 100_000

@@ -190,7 +190,7 @@ func TestNothingWaitsIsSaidOnlyOverTheKeysOfTheRoles(t *testing.T) {
 	var mu sync.Mutex
 	var written []string
 	err := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
-		if call.Writes() {
+		if call.Writes() && call.Key != rolelease.PassesKey {
 			mu.Lock()
 			defer mu.Unlock()
 			written = append(written, call.Name+" "+call.Key)

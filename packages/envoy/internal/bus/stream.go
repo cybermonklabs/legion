@@ -123,11 +123,13 @@ const (
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch,
 	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
-	// RoleGroupKeys. Only the role service opens them; the account layout places the first two each in
-	// an account of its own (natslayout).
+	// RoleGroupKeys. RoleGroupsCopyBucket holds both records a second time (internal/roles, GroupStores).
+	// Only the role service opens them; the account layout places the first two each in an account of its
+	// own (natslayout).
 	RoleLeasesBucket     = "envoy_role_leases"
 	RoleSuccessionBucket = "envoy_role_succession"
 	RoleGroupsBucket     = "envoy_role_groups"
+	RoleGroupsCopyBucket = "envoy_role_groups_copy"
 	// RoleOutcomesBucket holds what became of each message to a role, under the id of its copy.
 	RoleOutcomesBucket = "envoy_role_outcomes"
 )
@@ -143,7 +145,7 @@ const (
 	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
 )
 
-// The keys in RoleGroupsBucket of the two records that say who serves a role, the listener or the role
+// The keys in RoleGroupsBucket and in RoleGroupsCopyBucket of the two records that say who serves a role, the listener or the role
 // service (internal/roles, Group). RoleGroupKeys is the subject filter of both. A missing record counts
 // as one that says moving. Without RoleGroupSmall no role at all is served, since only its list says
 // which group a role is in.

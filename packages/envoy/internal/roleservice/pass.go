@@ -37,7 +37,9 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 }
 
-// Pass does the work of one minute for the roles that this service serves. It ends the messages that
+// Pass does the work of one minute for the roles that this service serves. It first brings the two records of
+// each group in line, whoever serves it, and notes that it began: a later part that fails says nothing of the
+// sessions. It ends the messages that
 // are 72 hours old, tells whoever can take the others, keeps the keys of suspended roles in step with
 // the leases, answers the suspend marks, and cleans up if no engine of the process did so within the hour.
 //
@@ -52,12 +54,13 @@ func (e *Engine) Pass(ctx context.Context) error {
 	if err := e.passGroups(ctx); err != nil {
 		return err
 	}
+	noteErr := e.notePass(ctx)
 	mailErr := e.passMail(ctx)
 	marks, marksErr := e.allMarks(ctx)
 	over, overErr := e.answersOver(ctx, marks.Marks)
 	held, heldErr := e.heldLeases(ctx)
 	roles, keysErr, rolesErr := e.passSuspended(ctx, marks.Marks, held)
-	err := errors.Join(mailErr, marksErr, overErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
+	err := errors.Join(noteErr, mailErr, marksErr, overErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
 	if marks.Marks != nil {
 		e.signals.heldBack(marks, held)
 	}
@@ -72,6 +75,11 @@ func (e *Engine) Pass(ctx context.Context) error {
 }
 
 func (e *Engine) passGroups(ctx context.Context) error {
+	e.signals.groupsWhole.Set(1)
+	if err := e.stores.Groups.Heal(ctx); err != nil {
+		e.signals.groupsWhole.Set(0)
+		e.logger.ErrorContext(ctx, "the two stores do not hold the same records of the groups", "error", err)
+	}
 	var before time.Time
 	answer, err := twice(func() (Groups, error) {
 		before = e.now()

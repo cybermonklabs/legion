@@ -140,6 +140,10 @@ func (g aroundGroups) Read(ctx context.Context) (roleservice.Groups, error) {
 	return around(ctx, g.hook, Call{Name: "Groups.Read"}, func() (roleservice.Groups, error) { return g.GroupRecords.Read(ctx) })
 }
 
+func (g aroundGroups) Heal(ctx context.Context) error {
+	return g.hook(ctx, Call{Name: "Groups.Heal"}, func() error { return g.GroupRecords.Heal(ctx) })
+}
+
 type aroundPresence struct {
 	roleservice.Presence
 	hook Hook

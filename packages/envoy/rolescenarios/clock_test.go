@@ -11,8 +11,9 @@ import (
 )
 
 type movingClock struct {
-	mu    sync.Mutex
-	moves []move
+	mu     sync.Mutex
+	moves  []move
+	passed func()
 }
 
 type move struct {
@@ -38,6 +39,12 @@ func (c *movingClock) of(wall time.Time) time.Time {
 }
 
 func (c *movingClock) Pass(d time.Duration) {
+	c.Jump(d)
+	c.passed()
+}
+
+// Jump is a time in which no replica of the service ran.
+func (c *movingClock) Jump(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.moves = append(c.moves, move{time.Now(), d})

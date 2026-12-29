@@ -178,6 +178,7 @@ Go's `DecodeHeartbeatRequest` gives the request's id beside a refusal, since the
 `since` is the time from which the service writes the presences without a break, and `previous` the time at which the server stored the record that this one rests on; a record carries both, or neither where it rests on none.
 `since` counts only if the server stored the record at most 90 seconds after `previous`, and not before it.
 Otherwise there was a break between the two, and the record counts from its own stored time.
+All listeners of a stack share a second key of this form, `ENVOY_LISTENERS_KEY`, since they write the presences of the sessions that they serve.
 
 `decodeDeadLetter` and `encodeDeadLetter` share the session, role and inherited forms with Go's `DeadLetter` codec.
 Every record carries `form`, `identity`, `recipient`, `mailbox_stream_id`, `reason` and `sender_routing`, never the refused payload.
