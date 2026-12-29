@@ -67,7 +67,12 @@ run_check() {
 # make about 260 changes.
 mutate() {
   local path=$1 old=$2 new=$3 nth=${4:-0} text rest count start=-1 i
-  IFS= read -r -d '' text <"$path" || true
+  # read answers 0 only when it stops at a NUL byte. A bash string holds no NUL,
+  # so such a file is refused rather than written back cut short.
+  if IFS= read -r -d '' text <"$path"; then
+    echo "$path: mutate changes no file that holds a NUL byte" >&2
+    return 1
+  fi
   if [ -z "$old" ]; then
     echo "$path: mutate needs a text to replace" >&2
     return 1
