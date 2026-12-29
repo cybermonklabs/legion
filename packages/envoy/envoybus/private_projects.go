@@ -46,8 +46,7 @@ func ConnectPrivateProjects(name string, urls []string, environment func(string)
 }
 
 func connectPrivateProjects(name string, urls []string, environment func(string) (string, bool), options ...bus.ConnectOption) (*PrivateProjects, error) {
-	writer, err := bus.ConnectPrivateProjects(urls, append(options, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())...)
+	writer, err := bus.ConnectPrivateProjects(urls, append(options, connectOptions(name, environment)...)...)
 	if err != nil {
 		return nil, err
 	}

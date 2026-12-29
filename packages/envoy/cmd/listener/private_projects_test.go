@@ -1,12 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -56,6 +59,7 @@ type privateRigOptions struct {
 	nakDelay     time.Duration
 	url          string
 	operatorMade bool
+	logs         io.Writer
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -66,7 +70,7 @@ func newPrivateRig(t *testing.T) *privateRig {
 func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
 	var conn func() *natsgo.Conn
-	private := newPrivateProjects(func() *natsgo.Conn { return conn() }, logging.New("test"))
+	private := newPrivateProjects(func() *natsgo.Conn { return conn() }, logging.NewWithWriter("test", cmp.Or[io.Writer](options.logs, os.Stderr)))
 	if options.now != nil {
 		private.now = options.now
 	}
@@ -493,7 +497,10 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 			rig := newPrivateRigWith(t, row.options)
 			token := rig.namedToken(privIntruder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's registration")
+			const infraAgent, infraStopped = "ses_infra_agent", "ses_infra_stopped"
 			rig.placeElsewhere(t, privOwner, "PRIV")
+			withLegionAgent(t, rig.deps, legionAgentEntry(infraAgent, "INFRA-3", "architect"))
+			registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, infraStopped)
 			row.blind()
 			t.Cleanup(func() { offset.Store(0) })
 			for name, answer := range map[string]*httptest.ResponseRecorder{
@@ -505,15 +512,28 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the list of sessions":                 rig.call(t, http.MethodGet, token, "/v1/sessions", ""),
 				"the list of interests":                rig.call(t, http.MethodGet, token, "/v1/interests/", ""),
 				"a send to PRIV's session":             rig.sendTo(t, token, privOwner),
+				"the agents of an issue of PRIV":       rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=PRIV-7", ""),
+				"the agents of a role of PRIV":         rig.call(t, http.MethodGet, token, "/v1/legion/agents/roles/"+privRole, ""),
 			} {
 				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
 				if answer.Header().Get("Retry-After") != "1" {
 					t.Errorf("%s: Retry-After %q, want 1", name, answer.Header().Get("Retry-After"))
 				}
 			}
+			requireStatus(t, rig.sendTo(t, token, infraAgent), http.StatusOK, "a send to INFRA's own stopped agent")
+			requireStatus(t, rig.sendTo(t, token, infraStopped), http.StatusOK, "a send to INFRA's own stopped session")
+			requireStatus(t, rig.sendTo(t, token, taskSubagentOf(infraStopped)), http.StatusNotFound, "a send to a task subagent of INFRA's own stopped session")
+			requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents/sessions/"+infraAgent, ""), http.StatusOK, "a read of INFRA's own agent")
+			if own := rig.call(t, http.MethodGet, token, "/v1/registry/"+infraAgent, ""); own.Code != http.StatusNotFound || !strings.Contains(own.Body.String(), `"handoff":true`) {
+				t.Errorf("a lookup of INFRA's own stopped agent answers %d %s, want 404 with handoff true", own.Code, own.Body.String())
+			}
+			for query, status := range map[string]int{"": http.StatusNotFound, "?include=stopped": http.StatusOK, "?view=registration": http.StatusNotFound} {
+				requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+infraStopped+query, ""), status, "a lookup of INFRA's own stopped session"+query)
+			}
 			requireStatus(t, rig.claimAs(t, token, privIntruder, "legion-infra-infra-3-architect"), http.StatusOK, "a claim of INFRA's own role")
 			requireStatus(t, rig.claimAs(t, token, privIntruder, "lead-reviewer"), http.StatusOK, "a claim of a role of no project")
 			requireStatus(t, rig.subscribe(t, token, privIntruder, "notifications.dispatch.issue.INFRA.>"), http.StatusOK, "a registration of INFRA's own topic")
+			requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=INFRA-3", ""), http.StatusOK, "the agents of INFRA's own issue")
 			for name, call := range rig.services(t) {
 				for _, path := range []string{"/v1/sessions", "/v1/interests/", "/v1/registry/" + privOwner, "/v1/roles/" + privRole} {
 					if answer := call(http.MethodGet, path, ""); answer.Code == http.StatusServiceUnavailable {
@@ -1366,9 +1386,9 @@ func TestTheHandOffHoldOfAStoppedLegionAgent(t *testing.T) {
 		agent  legionagents.Entry
 		want   error
 	}{
-		{"an agent of PRIV, PRIV private", []string{"INFRA"}, private, privAgent, errHiddenAgent},
-		{"an agent of PRIV by its role token, PRIV private", []string{"INFRA"}, private, byRole, errHiddenAgent},
-		{"an agent of no project, PRIV private", []string{"INFRA"}, private, nameless, errHiddenAgent},
+		{"an agent of PRIV, PRIV private", []string{"INFRA"}, private, privAgent, errHidden},
+		{"an agent of PRIV by its role token, PRIV private", []string{"INFRA"}, private, byRole, errHidden},
+		{"an agent of no project, PRIV private", []string{"INFRA"}, private, nameless, errHidden},
 		{"an agent of no project, a token naming PRIV", []string{"INFRA", "PRIV"}, private, nameless, nil},
 		{"an agent of no project, no project private", []string{"INFRA"}, public, nameless, nil},
 		{"an agent of PRIV, a token naming PRIV", []string{"INFRA", "PRIV"}, private, privAgent, nil},
