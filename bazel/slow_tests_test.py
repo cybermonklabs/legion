@@ -702,6 +702,24 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("//pkg:new_test (medium, 910 s) is above //pkg:old_test (medium, 310 s)", problems[0])
 
+    def test_a_moved_target_row_covers_the_shards_of_its_target(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test"), rule("//pkg:old_test_shard_2"), rule("//pkg:old_test_shard_3")]
+        head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), rule("//pkg:new_test_shard_3")]
+        self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
+
+    def test_a_moved_target_row_covers_no_shard_beyond_what_the_change_removes(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        kept, old, second = rule("//pkg:kept_test"), rule("//pkg:old_test"), rule("//pkg:old_test_shard_2")
+        head = [kept, rule("//pkg:new_test"), rule("//pkg:new_test_shard_2")]
+        for name, base, last in (("one shard more", [kept, old, second], rule("//pkg:new_test_shard_3")),
+                                 ("a shard above its target", [kept, old, second, rule("//pkg:old_test_shard_3")],
+                                  rule("//pkg:new_test_shard_3", "medium", "long"))):
+            with self.subTest(name=name):
+                problems = self.check([*head, last], base, {ROWS_FILE: rows})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("//pkg:new_test_shard_3: a new test above 60 s", problems[0])
+
     def test_a_test_timeout_raise_under_bazels_own_value_is_refused(self):
         problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
                               {".bazelrc": "test:ci --test_timeout=45,310,910,4300\n"},

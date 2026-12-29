@@ -80,8 +80,9 @@ func (s *server) resumedStatusChange(ctx context.Context) (*statusChangeRecovery
 	}
 	var recovery json.RawMessage
 	err = pool.QueryRow(ctx, `
-		select `+recoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2 and attempt = $3
-	`, claim.login, claim.key, claim.attempt).Scan(&recovery)
+		select `+recoveryPointRead+` from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
+	`, claim.login, claim.key, claim.attempt, claim.createdAt).Scan(&recovery)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errRequestKeyTakenOver
 	}
@@ -109,8 +110,8 @@ func markStatusChangeFinished(ctx context.Context, tx pgx.Tx, issue model.Issue)
 	}
 	tag, err := tx.Exec(ctx, `
 		update request_keys set recovery = recovery || jsonb_build_object('`+pointFinished+`', true, '`+pointIssue+`', $4::jsonb)
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, encoded)
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null
+	`, claim.login, claim.key, claim.attempt, encoded, claim.createdAt)
 	if err != nil {
 		return fmt.Errorf("mark a status change finished: %w", err)
 	}
@@ -144,7 +145,7 @@ func queueStatusChangeStep(
 				'`+pointEvents+`', coalesce(recovery -> '`+pointEvents+`', '[]') || to_jsonb(named.ids),
 				'`+pointWithdrawn+`', coalesce(recovery -> '`+pointWithdrawn+`', '[]') || coalesce(to_jsonb($8::text[]), '[]'))
 			from named
-			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $10 and status is null
 			returning named.ids
 		), step as (
 			insert into request_key_steps (login, idempotency_key, entry, moved)
@@ -153,7 +154,7 @@ func queueStatusChangeStep(
 			order by e.ord
 		)
 		select ids from head
-	`, claim.login, claim.key, claim.attempt, holdsNamed, step.named, namedLastSeq, encoded, withdrawn, encodedMove,
+	`, claim.login, claim.key, claim.attempt, holdsNamed, step.named, namedLastSeq, encoded, withdrawn, encodedMove, claim.createdAt,
 	).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(events)
 		if errors.Is(err, pgx.ErrNoRows) {

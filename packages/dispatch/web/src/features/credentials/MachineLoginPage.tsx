@@ -1,10 +1,11 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
-import { RefusableButton } from "../../components/RefusableButton";
+import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, inputClasses, textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -214,14 +215,17 @@ export function MachineLoginPage(): ReactNode {
             value={code}
           />
         </div>
-        <RefusableButton
-          busy={lookup.isPending ? "Looking up…" : undefined}
-          className="min-h-11"
-          refusal={!lookup.isPending && emptyCode ? "Enter the code shown on the machine." : null}
+        <Button
+          onClick={armHeldClick}
+          pending={lookup.isPending}
+          refused={
+            !lookup.isPending && emptyCode ? "Enter the code shown on the machine." : undefined
+          }
           type="submit"
+          variant="primary"
         >
-          Look up
-        </RefusableButton>
+          {lookup.isPending ? "Looking up…" : "Look up"}
+        </Button>
       </form>
       {}
       {lookup.isError ? (

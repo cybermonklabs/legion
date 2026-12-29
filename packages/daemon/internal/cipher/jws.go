@@ -51,7 +51,7 @@ func thumbprint(pub *ecdsa.PublicKey) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sum), nil
 }
 
-func signRequestObject(key *ecdsa.PrivateKey, audience, host string, now time.Time) (string, error) {
+func signRequestObject(key *ecdsa.PrivateKey, audience, service string, now time.Time) (string, error) {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{
 		EmbedJWK:     true,
 		ExtraHeaders: map[jose.HeaderKey]any{jose.HeaderType: requestTyp},
@@ -71,7 +71,7 @@ func signRequestObject(key *ecdsa.PrivateKey, audience, host string, now time.Ti
 		IssuedAt: iat,
 		Expires:  iat + requestLifetimeSeconds,
 		AuthorizationDetails: []authorizationDetail{
-			{Type: "launcher_credential", Identifier: host, Service: launcherService},
+			{Type: "launcher_credential", Identifier: service, Service: service},
 		},
 	})
 	if err != nil {

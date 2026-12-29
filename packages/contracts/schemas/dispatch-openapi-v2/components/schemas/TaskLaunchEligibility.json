@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "eligible": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "eligible"
+  ],
+  "type": "object"
+}
