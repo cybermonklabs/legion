@@ -9,13 +9,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // workerEnvoyBearer stands for the listener bearer that workers hold. The test hands it to the
@@ -23,22 +23,20 @@ import (
 // so a fallback to it would show on the wire.
 const workerEnvoyBearer = "worker-envoy-bearer-7f3a"
 
+// noticeTap stands in for the listener: it records each request (listenerRequestLog) and answers the
+// boot's role lookup, a publish, or, once notActive is set, the next publish with 401
+// BROKER_TOKEN_NOT_ACTIVE.
 type noticeTap struct {
 	*httptest.Server
+	listenerRequestLog
 	notActive atomic.Bool
-
-	mu       sync.Mutex
-	requests []listenerRequest
 }
 
 func newNoticeTap(t *testing.T) *noticeTap {
 	t.Helper()
 	tap := &noticeTap{}
-	tap.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		tap.mu.Lock()
-		tap.requests = append(tap.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
-		tap.mu.Unlock()
+	tap.Server = loopbackServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tap.note(r)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet:
@@ -51,14 +49,7 @@ func newNoticeTap(t *testing.T) *noticeTap {
 			_, _ = io.WriteString(w, `{"holder":"ses-architect"}`)
 		}
 	}))
-	t.Cleanup(tap.Close)
 	return tap
-}
-
-func (tap *noticeTap) received() []listenerRequest {
-	tap.mu.Lock()
-	defer tap.mu.Unlock()
-	return append([]listenerRequest(nil), tap.requests...)
 }
 
 func publishesIn(requests []listenerRequest) []listenerRequest {
@@ -85,9 +76,9 @@ func listenHeld(t *testing.T) heldListener {
 	t.Helper()
 	var lost []string
 	for range 32 {
-		probe, err := net.Listen("tcp", "127.0.0.1:0")
+		probe, err := testport.ListenLoopback()
 		if err != nil {
-			t.Fatalf("choose a loopback port for the broker: %v", err)
+			t.Fatalf("choose a loopback address for the broker: %v", err)
 		}
 		address := probe.Addr().String()
 		_ = probe.Close()
@@ -133,11 +124,11 @@ func (l heldListener) refuse(t *testing.T) {
 
 // TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails sends both of the daemon's
 // publishes, Publish and PublishKept, through the listener credential its boot settled, after its
-// broker credential fails in each way it can: the listener says the token is no longer active, the
-// token expires and the broker refuses the next trade, the broker's answer cannot be read, the
-// pod's identity token is gone, or the broker cannot be reached. Each failure must give an error
-// and leave the listener without a publish; no request may carry the worker bearer the boot was
-// handed, or no credential at all.
+// broker credential fails in each of these five ways: the listener says the token is no longer
+// active, the token expires and the broker refuses the next trade, the broker's answer cannot be
+// read, the pod's identity token is gone, or the broker cannot be reached. Each failure must give an
+// error and leave the listener without a publish; no request may carry the worker bearer the boot
+// was handed, or no credential at all.
 func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T) {
 	t.Parallel()
 	minted := func(lifetime int) func(n int64) (int, map[string]any) {
@@ -186,14 +177,12 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 				}
 				return boot(n)
 			})
-			says := tc.says
 			if tc.unreachable {
 				// The broker closes each connection after its answer, so the daemon's client holds no
 				// connection to it open: each trade after the refuse below must dial. A held connection
 				// would still reach the broker, which refuses the trade (after is refused), and the
 				// error would then say invalid_grant, not the refused dial.
 				broker.server.Config.SetKeepAlivesEnabled(false)
-				says = "dial tcp " + held.Addr().String() + ": connect: connection refused"
 			}
 			listener := newNoticeTap(t)
 			pod := podIdentity(t, broker.url)
@@ -239,10 +228,19 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 				}
 			} else {
 				for what, err := range map[string]error{"Publish": publishErr, "PublishKept": keptErr} {
-					if err == nil {
+					switch {
+					case err == nil:
 						t.Errorf("%s succeeded after the broker credential failed, want an error", what)
-					} else if says != "" && !strings.Contains(err.Error(), says) {
-						t.Errorf("%s = %v, want it to say %q", what, err, says)
+					case tc.says != "" && !strings.Contains(err.Error(), tc.says):
+						t.Errorf("%s = %v, want it to say %q", what, err, tc.says)
+					case tc.unreachable:
+						// The refused dial is the cause the error carries: connection refused, from a dial
+						// to the broker's own address, which the error names.
+						var dial *net.OpError
+						if !errors.Is(err, syscall.ECONNREFUSED) || !errors.As(err, &dial) || dial.Op != "dial" || dial.Addr == nil ||
+							dial.Addr.String() != held.Addr().String() || !strings.Contains(err.Error(), held.Addr().String()) {
+							t.Errorf("%s = %v (dial %+v), want a dial to the broker's address %s refused (ECONNREFUSED), named in the error", what, err, dial, held.Addr())
+						}
 					}
 				}
 				if len(sent) != 0 {

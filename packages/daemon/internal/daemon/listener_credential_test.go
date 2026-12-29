@@ -35,20 +35,36 @@ type listenerRequest struct {
 	header       http.Header
 }
 
-type credentialListener struct {
-	*httptest.Server
+// listenerRequestLog keeps the method, path and headers of each request a stand-in listener received.
+type listenerRequestLog struct {
 	mu       sync.Mutex
 	requests []listenerRequest
+}
+
+// note reads r's body to its end and records r.
+func (l *listenerRequestLog) note(r *http.Request) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
+}
+
+func (l *listenerRequestLog) received() []listenerRequest {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.requests)
+}
+
+type credentialListener struct {
+	*httptest.Server
+	listenerRequestLog
 }
 
 func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		l.mu.Lock()
-		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
-		l.mu.Unlock()
+		l.note(r)
 		written := strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
@@ -63,12 +79,6 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	}))
 	t.Cleanup(l.Close)
 	return l
-}
-
-func (l *credentialListener) received() []listenerRequest {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.requests)
 }
 
 func listenerBrokerConfig(envoyURL string) config.Config {
