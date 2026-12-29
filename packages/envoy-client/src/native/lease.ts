@@ -322,7 +322,7 @@ export function again(
   if (dueWish(lease) !== undefined) return call ?? { verb: "read" };
   const blind = open.mode === "hard" && open.seen === undefined;
   if (mayClaim(lease)) return blind ? { verb: "read" } : open;
-  return lease.unansweredClaims > 0 ? { verb: "read" } : call;
+  return lease.unansweredClaims > 0 && !lease.isClosing ? READ : call;
 }
 
 export function claimAnswered(
@@ -460,7 +460,7 @@ export function kept(lease: Lease, now: number): LeaseChange | undefined {
     ...(isOwn ? withWish(lease, host.state) : lease),
     epoch,
     over: lease.standing === "lost" ? lease.over : undefined,
-    standing: lease.standing === "lost" ? "lost" : "kept",
+    standing: lease.standing === "lost" ? "lost" : lease.isClosing ? "held" : "kept",
     leaving: undefined,
     stray: undefined,
     claim: renewal(lease, now),

@@ -107,7 +107,13 @@
     },
     {
       "name": "A1: the rights refuse a role that the host has handed back",
-      "events": ["want", "request arrives", "answer lost", "rights go", "hand back"]
+      "events": [
+        "want",
+        "request arrives",
+        "answer lost",
+        "rights go",
+        "hand back"
+      ]
     },
     {
       "name": "A1: the heartbeat's read brings the refusal",
@@ -194,11 +200,21 @@
     },
     {
       "name": "K8: and one after a release of a role that was never held",
-      "events": ["want after another session", "request lost", "release", "want"]
+      "events": [
+        "want after another session",
+        "request lost",
+        "release",
+        "want"
+      ]
     },
     {
       "name": "rule 11: the looks end for a role that was handed back",
-      "events": ["want", "request arrives", "answer arrives", "hand back"]
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "hand back"
+      ]
     },
     {
       "name": "K8: a hold that is found after a refusal ends the naming",
@@ -296,7 +312,14 @@
     },
     {
       "name": "rule 8: the host hears who has the role, also where it has asked again",
-      "events": ["want", "request arrives", "answer arrives", "other takes", "page", "want"]
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "other takes",
+        "page",
+        "want"
+      ]
     },
     {
       "name": "rule 8: a late grant does not bring back an epoch that has ended",
@@ -377,7 +400,12 @@
     },
     {
       "name": "K8: a hold ends the naming for good, also where the host names the session before again",
-      "events": ["want", "request arrives", "answer arrives", "want after another session"]
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "want after another session"
+      ]
     },
     {
       "name": "C5: an older read brings back an epoch that has ended, once the host has given the role up",
@@ -395,7 +423,14 @@
     },
     {
       "name": "rule 8: the wish of a claim that gives way to the read is asked again",
-      "events": ["want", "request arrives", "answer arrives", "other takes", "want", "page"]
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "other takes",
+        "want",
+        "page"
+      ]
     },
     {
       "name": "E3, fifth run: a release, a wish and a release before the first one has gone out",
@@ -411,7 +446,14 @@
     },
     {
       "name": "E3: a claim by force without an epoch before the release has gone out",
-      "events": ["want", "request arrives", "answer arrives", "connection", "release", "take blind"]
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "connection",
+        "release",
+        "take blind"
+      ]
     },
     {
       "name": "E3: a release while the claim that follows no_lease is open",
@@ -428,11 +470,25 @@
     },
     {
       "name": "A1: a wish before the release of a refused epoch has gone out",
-      "events": ["want", "request arrives", "answer arrives", "rights go", "page", "want"]
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "rights go",
+        "page",
+        "want"
+      ]
     },
     {
       "name": "the rights come back before the release of a refused epoch has gone out",
-      "events": ["want", "request arrives", "answer arrives", "rights go", "page", "rights come"]
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "rights go",
+        "page",
+        "rights come"
+      ]
     },
     {
       "name": "E3: a release while the claim after no_lease has won, and its answer is lost",
@@ -510,6 +566,46 @@
         "receipt of an ended epoch",
         "want",
         "answer arrives"
+      ]
+    },
+    {
+      "name": "E1: rights that come back during an ending keep the role as one that is held",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "rights go",
+        "page",
+        "the program ends",
+        "rights come"
+      ]
+    },
+    {
+      "name": "rule 8: new rights claim no role that has passed on while the read is told to wait",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "other takes",
+        "page",
+        "told to wait",
+        "rights go",
+        "rights come",
+        "other releases"
+      ]
+    },
+    {
+      "name": "E1: a claim that is slower than the read of the end still counts",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "page",
+        "the program ends",
+        "request arrives",
+        "answer arrives",
+        "old request arrives"
       ]
     }
   ]

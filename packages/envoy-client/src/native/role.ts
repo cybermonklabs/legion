@@ -67,7 +67,7 @@ import {
   take,
   want,
 } from "./lease";
-import { ask, isDue, pause, REPEAT_FIRST_MS, recall, startAgain, type Wait } from "./wait";
+import { ask, hurried, isDue, pause, REPEAT_FIRST_MS, recall, startAgain, type Wait } from "./wait";
 
 export const END_MS = 10_000;
 
@@ -306,6 +306,7 @@ class Step {
       case "end":
         this.#set({ until: event.until ?? NO_END, lease: closing(lease) });
         this.#stopReading();
+        this.#hurry();
         break;
       case "time":
         this.#isTime = true;
@@ -316,6 +317,15 @@ class Step {
   #stopReading(): void {
     const { mail, readWait } = this.#role;
     this.#set({ mail: cut(mail), readWait: readWait && recall(readWait, this.#now) });
+  }
+
+  #hurry(): void {
+    const { lease, leaseWait, endWaits } = this.#role;
+    const now = this.#now;
+    this.#set({
+      leaseWait: leaseWait && lease.open?.verb !== "claim" ? hurried(leaseWait, now) : leaseWait,
+      endWaits: new Map([...endWaits].map(([copy, wait]) => [copy, hurried(wait, now)])),
+    });
   }
 
   #recallAll(): void {

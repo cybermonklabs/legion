@@ -157,6 +157,7 @@ What stands behind it, the connection with its rights, is not written here yet.
   Once the program ends, no claim goes out any more.
   Where something is owed, or the host has let the role go, and the library is not sure who has it, a `read` goes at once, whatever call is open.
   It can overtake a claim that is out, so until that claim is 5 seconds old `no_lease` is not the last word, and the library asks again each second.
+  A `read`, a release or a receipt that has had no answer more than once goes again at once too, since its next try could come after the end.
 
 - Nothing goes out under an epoch that is known as lost, neither a receipt nor a release.
   While a claim without an answer can have won a new one, a role on its way out asks `read` and nothing else.

@@ -1243,6 +1243,43 @@ describe("the end of the program", () => {
     expect(rig.wait(MINUTE).since()).toEqual([]);
   });
 
+  test("E1: a read, a receipt and a release that had no answer for long go again at once", () => {
+    const asking = new Rig().holds(1).word("m1", "handled");
+    asking
+      .answer("receipt", { result: "superseded" })
+      .wait(20 * SECOND)
+      .since();
+    expect(asking.on({ kind: "end" }).since()).toEqual(["read"]);
+    const owing = new Rig()
+      .holds(1)
+      .word("m1", "handled")
+      .wait(20 * SECOND);
+    owing.since();
+    expect(owing.on({ kind: "end" }).since()).toEqual(["receipt 7 m1"]);
+    const leaving = new Rig()
+      .holds()
+      .on({ kind: "let-go", mode: "release" })
+      .wait(20 * SECOND);
+    leaving.since();
+    expect(leaving.on({ kind: "end" }).since()).toEqual(["release 7"]);
+    const young = new Rig().holds(1).word("m1", "handled");
+    young.since();
+    expect(young.on({ kind: "end" }).since()).toEqual([]);
+  });
+
+  for (const kind of ["end", "let-go"] as const) {
+    test(`a receipt goes under an epoch that is kept after a refusal, also when a ${kind} comes`, () => {
+      const rig = new Rig().holds(1).on({ kind: "push", epoch: 7n }).word("m1", "handled");
+      rig.answer("catchup", { result: "not_allowed" });
+      rig.answer("release", { result: "unavailable", retry_after_ms: 30 * SECOND });
+      rig.on({ kind: "rights" });
+      expect(rig.role.lease.standing).toBe("kept");
+      rig.since();
+      rig.on(kind === "end" ? { kind } : { kind, mode: "release" });
+      expect(rig.wait(5 * SECOND).since()).toContain("receipt 7 m1");
+    });
+  }
+
   test("E1: a claim that has not gone out goes out no more", () => {
     const rig = owingALostRole().on({ kind: "down" }).on({ kind: "take" }).on({ kind: "end" });
     expect(rig.on({ kind: "up" }).wait(MINUTE).since()).toEqual([]);

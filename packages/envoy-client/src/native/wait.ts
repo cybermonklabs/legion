@@ -30,6 +30,10 @@ export function recall(wait: Wait, now: number): Wait {
   return call === undefined ? wait : { ...rest, tries: 0, until: now };
 }
 
+export function hurried(wait: Wait, now: number): Wait {
+  return wait.tries > 1 ? recall(wait, now) : wait;
+}
+
 export function startAgain(wait: Wait, now: number): Wait {
   return { ...wait, since: now };
 }
