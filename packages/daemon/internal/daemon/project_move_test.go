@@ -366,11 +366,22 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		}()
 		reads := m.rig.tasks.foldsOf(m.turn.key, rd.turnAttempt)
 		moveEventually(t, "the claim whose turn the release cut in a turn on that turn's task again", func() bool {
+			if _, err := m.rig.pool.Exec(t.Context(), `update pending_task_deliveries
+				set task_launch = jsonb_set(task_launch, '{launch}', to_jsonb((task_launch->>'launch')::bigint + 1000))
+				where claim_token = $1 and task_launch is not null and (task_launch->>'launch')::bigint < 1000`, string(turnToken)); err != nil {
+				t.Fatalf("probe: name another launch in the delivery of %s: %v", turnToken, err)
+			}
 			holds = fmt.Sprintf("%s, prompted %d times since the release, %d workflow reads of that attempt when the wait began and %d now",
 				m.taskLaunchRows(t, turnToken), len(r.agents.prompts(m.turn.key, string(m.turn.role)))-turn.prompts,
 				reads, m.rig.tasks.foldsOf(m.turn.key, rd.turnAttempt))
 			return m.holdsTaskAttempt(t, turnToken, rd.turnAttempt) && m.inTurnOnItsTask(t, turnToken)
 		})
+		if _, err := m.rig.pool.Exec(t.Context(), `update pending_task_deliveries
+			set task_launch = jsonb_set(task_launch, '{launch}', to_jsonb((task_launch->>'launch')::bigint - 1000))
+			where claim_token = $1 and (task_launch->>'launch')::bigint >= 1000`, string(turnToken)); err != nil {
+			t.Fatalf("probe: restore the delivery of %s: %v", turnToken, err)
+		}
+		t.Logf("probe: the wait passed while the confirmed delivery of %s named another launch than its open one", turnToken)
 	}
 	if asks := m.askCounts(); !maps.Equal(asks, rd.asksAfter) {
 		t.Errorf("the release asks after the restart are %v, want the %v the release sent: no claim is sent the ask again", asks, rd.asksAfter)
