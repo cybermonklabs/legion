@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "websearch",
+    srcs = [
+        "ceramic.go",
+        "keywords.go",
+        "model.go",
+        "parallel.go",
+        "websearch.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/websearch",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/agentloop"],
+)
+
+go_test(
+    name = "websearch_test",
+    size = "small",
+    srcs = [
+        "ceramic_test.go",
+        "fake_kind_test.go",
+        "keywords_test.go",
+        "model_test.go",
+        "parallel_test.go",
+        "websearch_test.go",
+    ],
+    embed = [":websearch"],
+    deps = ["//packages/envoy/agentloop"],
+)
