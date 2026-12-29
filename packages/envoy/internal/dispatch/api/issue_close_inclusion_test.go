@@ -142,16 +142,26 @@ func TestAVerifiedCloseAcceptsAnEarlierCommitOfTheMergedPullRequest(t *testing.T
 
 func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	t.Parallel()
-	rig := newInclusionCloseRigWithCompare(t, func(_, _ string) (int, string) {
-		return http.StatusOK, "behind"
-	})
-	attempt := rig.setupReport(t, closeRepo, "main~1", nearHeadCommit, mergeCommit, inclusionPull)
-	response := rig.requestClose(t)
-	if got := rig.compares.Load(); got != 0 {
-		t.Errorf("compared a stored revision that is not a commit: %d GitHub calls", got)
+	for _, test := range []struct{ name, reported, finalHead string }{
+		{"invalid reported head", "main~1", nearHeadCommit},
+		{"missing final head", headCommit, ""},
+		{"invalid final head", headCommit, "not-a-commit"},
+		{"all-zero final head", headCommit, strings.Repeat("0", 40)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newInclusionCloseRigWithCompare(t, func(_, _ string) (int, string) {
+				return http.StatusOK, "behind"
+			})
+			attempt := rig.setupReport(t, closeRepo, test.reported, test.finalHead, mergeCommit, inclusionPull)
+			response := rig.requestClose(t)
+			if got := rig.compares.Load(); got != 0 {
+				t.Errorf("compared an unusable commit pair %q and %q: %d GitHub calls", test.reported, test.finalHead, got)
+			}
+			wantCloseRefused(t, response, apicode.CloseDeliveryMissing, inclusionTask)
+			rig.requireDelivered(t, attempt, false)
+		})
 	}
-	wantCloseRefused(t, response, apicode.CloseDeliveryMissing, inclusionTask)
-	rig.requireDelivered(t, attempt, false)
 }
 
 func TestAVerifiedCloseWaitsForTheReportedCommitsInclusion(t *testing.T) {
