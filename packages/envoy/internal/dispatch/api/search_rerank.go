@@ -53,7 +53,7 @@ func (p *searchPage) excerptRerankInputs(ctx context.Context, query string) erro
 			p.inputs[i].Text = passages[0]
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func skipSearchRerank(ctx context.Context) {

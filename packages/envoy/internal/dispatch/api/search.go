@@ -333,7 +333,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
   left join lateral (
     select case r.kind
       when 'issue' then search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
-                        search_document_text(search_without_plan_bindings(coalesce(issue_embedding_spec(r.id), '')))
+                        search_document_text(search_without_plan_bindings(coalesce(issue_embedding_spec(r.id), '') || ''))
       when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
                            search_document_text(search_without_plan_bindings(coalesce(txt.text, '')))
       else search_text(txt.text)
