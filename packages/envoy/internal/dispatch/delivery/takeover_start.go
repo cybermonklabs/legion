@@ -104,9 +104,6 @@ func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
 		return startPlan{start: next}
 	}
 	floor := bus.AckFloor(consumerPosition(deployed))
-	if streamCreatedAfter(deployed, ends) {
-		return startPlan{start: firstMessage(ends), pastEnd: floor + 1}
-	}
 	plan := withinStream(floor+1, ends)
 	delivered := deployed.Delivered.Stream
 	plan.keep = plan.pastEnd == 0 && delivered > floor+intakeMaxAckPending && delivered <= ends.last

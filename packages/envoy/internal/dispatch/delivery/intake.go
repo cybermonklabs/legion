@@ -613,11 +613,7 @@ func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, 
 			"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", cause, "park_error", err)
 		return true
 	}
-	if !saved {
-		in.tuning.log.Info("dispatch delivery: a GitHub authority delivery was parked before; acknowledging it again",
-			"subject", msg.Subject, "kind", fields.Kind, "delivery_guid", envelope.SourceEventID, "deliveries", delivered, "error", cause)
-		return false
-	}
+	_ = saved
 	in.tuning.log.Error("dispatch delivery: a GitHub authority delivery was parked past the cap",
 		"subject", msg.Subject, "kind", fields.Kind, "delivery_guid", envelope.SourceEventID, "deliveries", delivered, "error", cause)
 	in.tuning.metrics.parkedEnvelope(fields.Kind)
