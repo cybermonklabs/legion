@@ -615,9 +615,6 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 }
 
 func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
-	if err := lockTreeDecisions(ctx, tx, root); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
 		values ($1, $2, $3, $4, $5)
 		on conflict (issue) do update set step = excluded.step, artifact = excluded.artifact,
@@ -642,9 +639,6 @@ func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string,
 
 // DropReadmittedApprovalOf drops the approval kept for root where it is of one of steps.
 func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error {
-	if err := lockTreeDecisions(ctx, tx, root); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1 and coalesce(nullif(step, ''), $2) = any($3::text[])",
 		root, string(DesignStepSpec), steps); err != nil {
 		return fmt.Errorf("drop the approval kept for %s of the steps %v: %w", root, steps, err)
@@ -653,9 +647,6 @@ func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root
 }
 
 func (s *Postgres) DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error {
-	if err := lockTreeDecisions(ctx, tx, root); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1", root); err != nil {
 		return fmt.Errorf("drop the approval kept for %s: %w", root, err)
 	}
