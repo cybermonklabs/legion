@@ -537,7 +537,7 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
     expect(answer.in_reply_to).toBe(message.id);
     await expect(card).toContainText("Answered by planner");
     await expect(threadReply(page, card, "Loud and clear.")).toBeVisible();
-    await expect(card.getByRole("button", { name: "Use BTW instead" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: /instead$|^Send again/ })).toHaveCount(0);
     const stored = await getMessage(issue.key, message.id);
     expect(stored.message.deliveries).toMatchObject([
       { attempt: 1, error: null, reply_id: answer.id, state: "sent" },
