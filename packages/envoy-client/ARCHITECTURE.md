@@ -301,7 +301,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so the library and its stand-in cannot share a mistake about the wire.
-It also judges its callers, by the calls and by what the test tells it of the host (`callers.ts`), and never by the state of the library.
+It says what the service answers and refuses, and never whether a caller did right: a judge reads each call, its arrivals and its answers in `asked`, and what is stored in `moment()`.
 Its state is plain data without a function, so a search can copy it at any moment and go on in two ways.
 
 ## Decisions

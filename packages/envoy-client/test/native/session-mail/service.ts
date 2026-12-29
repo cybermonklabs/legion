@@ -1,46 +1,33 @@
 import {
   type CanonicalScope,
   isNativeSessionId,
-  type SessionMailGap,
   type SessionMailPageGap,
-  sessionServiceReplyPrefix,
-  sessionServiceSubject,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { Callers } from "./callers";
-import { Calls } from "./calls";
 import { Fanout } from "./fanout";
-import { Heard } from "./heard";
 import { Ledger, RETAIN_MS } from "./ledger";
 import type { StoredMessage } from "./mailbox";
+import { stateText } from "./state-text";
+import { Transport } from "./transport";
 import type {
-  Call,
   Clock,
   Delivery,
+  Entry,
   Fault,
   Frame,
-  HostState,
   LiveFault,
   MailboxStore,
   Moment,
-  Pending,
   ServiceState,
   TopicRule,
   Verb,
 } from "./types";
-import { requestIdOf } from "./wire";
-
-const bytes = new TextEncoder();
-const VERBS: readonly Verb[] = ["list", "mail", "receipt", "refuse", "heartbeat"];
 
 export class SessionService {
   readonly #state: ServiceState;
   readonly #ledger: Ledger;
-  readonly #calls: Calls;
-  readonly #callers: Callers;
-  readonly #listeners = new Map<string, (frame: Delivery) => void>();
+  readonly #transport: Transport;
   readonly #fanout: Fanout;
-  readonly #heard: Heard;
 
   constructor(
     readonly clock: Clock,
@@ -54,11 +41,8 @@ export class SessionService {
             mailboxes: { id: "mailbox-1", last: 0n, entries: new Map() },
             settings: { isAway: false, canWritePresence: true, canNoteGaps: true, pageSize: 100 },
             connections: {},
-            programs: new Map(),
             presences: new Map(),
-            hosts: new Map(),
             asked: [],
-            broken: [],
             output: [],
             pending: [],
             faults: {},
@@ -74,11 +58,8 @@ export class SessionService {
           }
         : structuredClone(state);
     this.#ledger = new Ledger(this.#state, clock);
-    this.#callers = new Callers(this.#ledger);
-    this.#calls = new Calls(this.#ledger);
-    for (const pending of this.#state.pending) this.#arm(pending);
+    this.#transport = new Transport(this.#ledger);
     this.#fanout = new Fanout(this.#ledger);
-    this.#heard = new Heard(this.#ledger, this.#callers);
   }
 
   get settings() {
@@ -86,9 +67,6 @@ export class SessionService {
   }
   get asked() {
     return this.#state.asked;
-  }
-  get broken() {
-    return this.#state.broken;
   }
   get notices() {
     return this.#state.notices;
@@ -105,16 +83,9 @@ export class SessionService {
       ...structuredClone(caller),
       context,
       up: true,
-      firstPage: false,
-      openAtSignIn: [],
-      reading: 0n,
-      owed: 0n,
-      overtaken: [],
-      pageRest: false,
-      outstanding: {},
       liveAt: 0,
     };
-    if (hear !== undefined) this.#listeners.set(name, hear);
+    if (hear !== undefined) this.#transport.listeners.set(name, hear);
     return name;
   }
 
@@ -122,51 +93,11 @@ export class SessionService {
     const connection = this.#state.connections[name];
     if (connection === undefined) throw new Error("unknown connection");
     connection.up = false;
-    this.#listeners.delete(name);
+    this.#transport.listeners.delete(name);
   }
 
   send(connection: string, request: Frame): void {
-    const caller = this.#state.connections[connection];
-    if (caller === undefined) throw new Error("unknown connection");
-    if (!caller.up) return;
-    const verb = VERBS.find(
-      (verb) => request.subject === sessionServiceSubject(verb, caller.session, caller.context)
-    );
-    if (verb === undefined) {
-      this.#callers.break("subject", { connection, verb: "mail" });
-      return;
-    }
-    if (request.reply !== undefined) this.#callers.break("reply_address", { connection, verb });
-    const call: Call = {
-      at: this.clock.now(),
-      connection,
-      verb,
-      request: structuredClone(request),
-      arrivals: [],
-      answers: [],
-    };
-    this.#callers.asked(call);
-    const index = this.#state.asked.push(call) - 1;
-    const fault = this.#state.faults[verb]?.shift() ?? {};
-    if (fault.request === "lost") return;
-    const delay =
-      typeof fault.request === "object" && "lateBy" in fault.request ? fault.request.lateBy : 0;
-    this.#queue({
-      kind: "request",
-      call: index,
-      fault,
-      at: this.clock.now() + delay,
-      order: this.#state.order++,
-    });
-    if (typeof fault.request === "object" && "twiceBy" in fault.request) {
-      this.#queue({
-        kind: "request",
-        call: index,
-        fault,
-        at: this.clock.now() + fault.request.twiceBy,
-        order: this.#state.order++,
-      });
-    }
+    this.#transport.send(connection, request);
   }
 
   plan(verb: Verb, ...faults: readonly Fault[]): void {
@@ -255,8 +186,7 @@ export class SessionService {
   store(session: string, message: StoredMessage) {
     const entry = this.#fanout.store(session, message);
     if (entry === undefined) return undefined;
-    for (const frame of this.#fanout.frames(session, entry))
-      this.#queue({ kind: "delivery", at: frame.at, frame, order: this.#state.order++ });
+    this.#sendLive(session, entry);
     return entry.seq;
   }
 
@@ -265,14 +195,11 @@ export class SessionService {
     if (message === undefined) throw new Error("no message in the log");
     const entry = this.#fanout.copy(session, message);
     if (entry === undefined) throw new Error("no list to copy by");
-    for (const frame of this.#fanout.frames(session, entry))
-      this.#queue({ kind: "delivery", at: frame.at, frame, order: this.#state.order++ });
+    this.#sendLive(session, entry);
   }
 
   storeGap(session: string, options: { readonly last_lost_log_seq?: bigint } = {}): void {
-    const entry = this.#fanout.gap(session, options.last_lost_log_seq);
-    for (const frame of this.#fanout.frames(session, entry))
-      this.#queue({ kind: "delivery", at: frame.at, frame, order: this.#state.order++ });
+    this.#sendLive(session, this.#fanout.gap(session, options.last_lost_log_seq));
   }
 
   loseCopy(session: string, seq: bigint): void {
@@ -311,27 +238,6 @@ export class SessionService {
       }
     }
     return at ?? this.clock.now() - RETAIN_MS;
-  }
-
-  hostHas(session: string, id: string): void {
-    const host = this.#host(session);
-    if (!host.open.includes(id)) host.open.push(id);
-  }
-
-  hostPutOff(session: string, id: string): void {
-    const host = this.#host(session);
-    host.open = host.open.filter((open) => open !== id);
-  }
-
-  hostHandled(session: string, id: string): void {
-    const host = this.#host(session);
-    host.open = host.open.filter((open) => open !== id);
-    if (!host.handled.includes(id)) host.handled.push(id);
-  }
-
-  hostSaved(session: string, gap: SessionMailGap): void {
-    const host = this.#host(session);
-    host.gaps.push(structuredClone(gap));
   }
 
   list(session: string) {
@@ -374,139 +280,16 @@ export class SessionService {
   }
 
   text(): string {
-    const {
-      asked: _,
-      broken: _b,
-      notices: _n,
-      output: _o,
-      order: _i,
-      pending,
-      ...rest
-    } = this.#state;
-    const comparable = {
-      now: this.clock.now(),
-      ...rest,
-      pending: pending.map((item) =>
-        item.kind === "request"
-          ? {
-              connection: this.#state.asked[item.call]?.connection,
-              kind: item.kind,
-              at: item.at,
-              request: this.#state.asked[item.call]?.request,
-              refusal: this.#state.asked[item.call]?.refusal,
-              fault: item.fault,
-            }
-          : {
-              kind: item.kind,
-              at: item.at,
-              frame: item.frame,
-              call:
-                item.call === undefined
-                  ? undefined
-                  : {
-                      index: item.call,
-                      connection: this.#state.asked[item.call]?.connection,
-                      request: this.#state.asked[item.call]?.request,
-                      refusal: this.#state.asked[item.call]?.refusal,
-                    },
-            }
-      ),
-    };
-    const canonical = (value: unknown): unknown => {
-      if (typeof value === "bigint") return { bigint: value.toString() };
-      if (value instanceof Uint8Array) return Array.from(value);
-      if (value instanceof Map)
-        return [...value]
-          .map(([key, item]) => [key, canonical(item)])
-          .sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : String(a[0]) > String(b[0]) ? 1 : 0));
-      if (Array.isArray(value)) return value.map(canonical);
-      if (value !== null && typeof value === "object")
-        return Object.fromEntries(
-          Object.entries(value)
-            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-            .map(([key, item]) => [key, canonical(item)])
-        );
-      return value;
-    };
-    return JSON.stringify(canonical(comparable));
+    return stateText(this.#state, this.clock.now());
   }
 
-  #host(session: string): HostState {
-    let host = this.#state.hosts.get(session);
-    if (host === undefined) {
-      host = { open: [], handled: [], gaps: [] };
-      this.#state.hosts.set(session, host);
-    }
-    return host;
-  }
-
-  #queue(item: Pending): void {
-    this.#state.pending.push(item);
-    this.#arm(item);
-  }
-
-  #arm(item: Pending): void {
-    this.clock.setTimer(Math.max(0, item.at - this.clock.now()), () => {
-      const index = this.#state.pending.findIndex(({ order }) => order === item.order);
-      if (index === -1) return;
-      this.#state.pending.splice(index, 1);
-      if (item.kind === "request") this.#arrive(item.call, item.fault);
-      else {
-        const connection = this.#state.connections[item.frame.connection];
-        if (!connection?.up) return;
-        const call = item.call === undefined ? undefined : this.#state.asked[item.call];
-        call?.answers.push(item.frame);
-        this.#heard.hear(item.frame, call);
-        const listener = this.#listeners.get(item.frame.connection);
-        if (listener === undefined) this.#state.output.push(item.frame);
-        else listener(item.frame);
-      }
-    });
-  }
-
-  #arrive(index: number, fault: Fault): void {
-    const call = this.#state.asked[index];
-    if (call === undefined) throw new Error("unknown call");
-    if (this.settings.isAway) return;
-    call.arrivals.push(this.clock.now());
-    const request_id = requestIdOf(call.request.body);
-    if (request_id === undefined) return;
-    const answerFault = typeof fault.answer === "object" ? fault.answer : undefined;
-    let body: string;
-    if (answerFault !== undefined && "tryAgain" in answerFault)
-      body = this.#calls.refusal(call.verb, request_id, {
-        code: "unavailable",
-        retry_after_ms: answerFault.tryAgain,
+  #sendLive(session: string, entry: Entry): void {
+    for (const frame of this.#fanout.frames(session, entry))
+      this.#transport.queue({
+        kind: "delivery",
+        at: frame.at,
+        frame,
+        order: this.#state.order++,
       });
-    else if (fault.answer === "bad_request")
-      body = this.#calls.refusal(call.verb, request_id, { code: "bad_request" });
-    else if (answerFault !== undefined && "unknownCode" in answerFault)
-      body = JSON.stringify({ request_id, refusal: { code: answerFault.unknownCode } });
-    else {
-      body = this.#calls.serve(
-        call,
-        request_id,
-        answerFault !== undefined && "mailUnknown" in answerFault
-          ? answerFault.mailUnknown
-          : undefined
-      );
-      if (answerFault !== undefined && "raw" in answerFault)
-        body = answerFault.raw.replaceAll("$request_id", request_id);
-    }
-    if (fault.answer === "lost") return;
-    const caller = this.#state.connections[call.connection];
-    if (caller === undefined) throw new Error("unknown connection");
-    const at =
-      this.clock.now() +
-      (answerFault !== undefined && "lateBy" in answerFault ? answerFault.lateBy : 0);
-    const frame: Delivery = {
-      kind: "answer",
-      connection: call.connection,
-      at,
-      subject: `${sessionServiceReplyPrefix(caller.session, caller.context)}.${request_id}`,
-      headers: [],
-      body: bytes.encode(body),
-    };
-    this.#queue({ kind: "delivery", at, frame, call: index, order: this.#state.order++ });
   }
 }
