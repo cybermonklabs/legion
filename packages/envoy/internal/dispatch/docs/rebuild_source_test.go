@@ -124,6 +124,7 @@ func TestStoredTextIsTheTreeAndTheMarksOfTheStoredUpdates(t *testing.T) {
 		{"a mark and no text", [][]byte{record}, maxUpdateItems, "", errNoStoredText, nil},
 		{"a tree outside the schema", [][]byte{outsideSchemaUpdate(t)}, maxUpdateItems, "", ErrDocOutsideSchema, nil},
 		{"newer content", [][]byte{first, newerElementUpdate(t)}, maxUpdateItems, "", nil, ErrDocNewerContent},
+		{"newer content in a tree outside the schema", [][]byte{outsideSchemaUpdate(t), newerElementUpdate(t)}, maxUpdateItems, "", nil, ErrDocNewerContent},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
