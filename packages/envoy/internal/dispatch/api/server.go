@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -170,6 +170,13 @@ type Deps struct {
 	Routes            []Route
 	Reads             func(name string) Read
 	BoundHandlers     map[HandlerKey]http.HandlerFunc
+	// JoinOpenAPI is the served /api/v2 document with the modules' operations in it, given the one
+	// of the server's own rows; nil serves the rows' alone.
+	JoinOpenAPI func(rendered []byte) ([]byte, error)
+	// registries are the route registries the server and the composition read; the zero value reads
+	// the package's own. Only a test of this package sets it, to serve a changed declaration
+	// (withRouteRegistry).
+	registries routeRegistries
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -1168,6 +1175,11 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		Mux:                       s.mux,
+		Chain:                     s.operationChain,
+		Request: func(r *http.Request, _ routing.OperationFacts) *routing.Request {
+			return s.requestValue(r)
+		},
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -1244,6 +1256,15 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// Mux is the mux that the operations of modules register on, in a process with the api role:
+	// a going run reaches an operation registered there as it reaches a row of the table.
+	Mux RouteMux
+	// Chain is the layers of a composed operation, as each row of the table has them, around the
+	// handler that Huma's policy layer gives (routing.Layer.Chain). facts is the operation at the
+	// version served, and the composition the server registered with holds it.
+	Chain func(facts routing.OperationFacts, hooks routing.Hooks) func(http.Handler) http.Handler
+	// Request is what the handler of an operation reads of r (routing.Layer.Request).
+	Request func(r *http.Request, facts routing.OperationFacts) *routing.Request
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
@@ -1449,10 +1470,6 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // dials on a goroutine of its own, since a process has to be listening before another process
 // calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
-	return registerWith(mux, lifetime, deps, packageRegistries())
-}
-
-func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries routeRegistries) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
@@ -1468,7 +1485,6 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		},
-		serverRouteState: serverRouteState{routeRegistries: registries},
 	}
 	s.goingRunEvents = deps.GoingRunEvents
 	if s.goingRunEvents == nil {
@@ -1535,6 +1551,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
 	routes := s.routes()
+	s.operations = operationsByName(routes)
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.deploysRefusal = deploysOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
@@ -1563,9 +1580,13 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
-	composed := composedRoutes(s.deps.Routes, routes)
+	table := slices.DeleteFunc(slices.Clone(routes), func(route apiRoute) bool { return route.ref.namesOperation() })
+	rows, leftOut := composedRows(s.deps.Routes, table)
+	if len(leftOut) > 0 {
+		panic("api.Register: the composition leaves out a route of the route table: " + strings.Join(leftOut, "; "))
+	}
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		going, err := buildGoingCatalogue(composed, version)
+		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
 			// A catalogue entry naming a row this table does not hold at its version or does not
 			// class as a write, a placeholder no argument of the tool fills, or a relation named in
@@ -1578,29 +1599,49 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 			s.going = going
 		}
 	}
-	s.routeIndex = routeIndexEntries(servedAt(apiV1, composed))
-	v2Routes := servedAt(apiV2, routes)
-	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, composed))
-	s.openAPI.routes = v2Routes
+	s.routeIndex = routeIndexEntries(servedAt(apiV1, routes))
+	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, routes))
+	s.openAPI.routes, s.openAPI.join = servedAt(apiV2, table), s.deps.JoinOpenAPI
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
-	s.referenceReads = referenceReadsMux(s, routes)
-	agentReads := http.NewServeMux()
-	s.agentReads = agentReads
-	// Only command-write routes are mounted here, never the document socket or
-	// any other HTTP handler that would resolve the caller again.
-	goingWrites := http.NewServeMux()
-	s.goingWrites = goingWrites
+	s.referenceReads = referenceReadsMux(s, table)
+	served := servedMux{RouteMux: mux, agentReads: http.NewServeMux(), goingWrites: http.NewServeMux()}
+	s.mux, s.agentReads, s.goingWrites = served, served.agentReads, served.goingWrites
+	for _, route := range rows {
+		served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
+	}
 	for _, route := range routes {
-		handler := s.routeHandler(route)
-		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
-		if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
-			agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
-		}
-		if goingWriteRoute(route.Method, route.Pattern) {
-			goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
+		if route.ref.namesOperation() && route.Handler != nil {
+			route.Handler = s.withRequestValue(route.Handler)
+			served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 		}
 	}
+}
+
+// servedMux is the mux the server registers its routes on, the operations of its modules among
+// them. One registration puts a route that a going run calls on the inner router that takes the
+// run's calls too, since the going catalogue offers the run that route either way.
+//
+// The inner routers hold no other handler: a run's call carries the caller its grant decided, and
+// the document socket, for one, would resolve the caller again.
+type servedMux struct {
+	RouteMux
+	agentReads, goingWrites *http.ServeMux
+}
+
+func (mux servedMux) Handle(pattern string, handler http.Handler) {
+	mux.RouteMux.Handle(pattern, handler)
+	method, path, _ := strings.Cut(pattern, " ")
+	if method == http.MethodGet && goingAgentReadRoute(path) {
+		mux.agentReads.Handle(pattern, handler)
+	}
+	if goingWriteRoute(method, path) {
+		mux.goingWrites.Handle(pattern, handler)
+	}
+}
+
+func (mux servedMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	mux.Handle(pattern, http.HandlerFunc(handler))
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
@@ -1616,7 +1657,7 @@ func (s *server) startRefusals(routes []apiRoute) []string {
 			refused = append(refused, words+strings.Join(faults, "; "))
 		}
 	}
-	registries := s.registries()
+	registries := s.deps.routeRegistries()
 	refuse("api.Register: a module's default policy sets what only a route's own declaration states: ",
 		slices.Concat(defaultRefusals(registries.api.module, registries.api.defaults),
 			defaultRefusals(registries.v1Legacy.module, registries.v1Legacy.defaults)))
@@ -2746,9 +2787,8 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 // so a service-account token's issuer outage (serviceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
 // reads as the sign-in issuer's.
 func (s *server) writeAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
-		code, message := identity.Refusal(err)
-		writeError(w, r, code, message)
+	if problem, mapped := authenticationProblem(requestContext(r), err); mapped {
+		writeProblem(w, problem)
 		return
 	}
 	s.writeHandlerError(w, r, err)
@@ -3120,19 +3160,44 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, err := admittedPerson(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
+	}
+	return actor, true
+}
+
+// admittedPerson is the person that the admitted caller of r acts as, with its credential, or the
+// refusal of a caller that acts for none.
+func admittedPerson(r *http.Request) (model.Actor, error) {
+	actor, _, ok := admittedCallerOf(r)
+	if !ok {
+		return model.Actor{}, errNoAdmittedCaller
 	}
 	if !actor.Credential.Holds(model.ScopePerson) {
-		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
+		return model.Actor{}, missingScopeError(model.ScopePerson, fmt.Sprintf(
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
-		return model.Actor{}, false
 	}
-	return actingPersonOf(w, r, actor)
+	person, refusal := personActing(r, actor)
+	if refusal != nil {
+		return model.Actor{}, refusal
+	}
+	return person, nil
 }
 
 func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
+	person, refusal := personActing(r, actor)
+	if refusal != nil {
+		writeError(w, r, refusal.code, refusal.message)
+		return model.Actor{}, false
+	}
+	return person, true
+}
+
+// personActing is the person actor's credential acts for on r, with that credential, or the
+// refusal of a session parameter that names another session than the credential's own.
+func personActing(r *http.Request, actor model.Actor) (model.Actor, *apiError) {
 	session := actor.Credential.Session
 	if actor.Credential.TokenID != "" || session != "" {
 		sent := requestSessionSent(r)
@@ -3140,9 +3205,8 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
-				writeError(w, r, apicode.ActorSessionMismatch,
+				return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
-				return model.Actor{}, false
 			}
 			session = named
 		}
@@ -3152,7 +3216,7 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 		personWithCredential.Act = actor.Act
 	}
 	personWithCredential.Credential = actor.Credential
-	return personWithCredential, true
+	return personWithCredential, nil
 }
 
 // personActor is the actor of the person caller's credential acts for, as actingPerson answers
@@ -3495,24 +3559,13 @@ func invalidJSONBody(err error) error {
 	return errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 }
 
-// WriteJSON writes body as the JSON response with the given status.
+// WriteJSON writes body as the JSON response with the given status (routing.WriteJSON).
 func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(interface{ writeJSON(int, any) }); ok {
-		writer.writeJSON(status, body)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
-		slog.Warn("dispatch: write json failed", "error", err)
-	}
+	routing.WriteJSON(w, status, body)
 }
 
 // errorBody is the body of every refusal writeError answers, on every route.
-type errorBody struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-}
+type errorBody = routing.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code as the version the
 // mount put on the request names it (requestAPIVersion), with its v1 name and status on a
@@ -3538,8 +3591,8 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 // no request, and the mount builds it with the route's version (drainingWriter.begin). status is
 // the call's status for a code that takes one, and 0 for every other.
 func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode.Code, status int, message string) {
-	name, answered := renderCode(version, code, status)
-	WriteJSON(w, answered, errorBody{Code: name, Error: message})
+	problem := versionedProblem(version, code, status, message, nil)
+	WriteJSON(w, problem.GetStatus(), problem.Body())
 }
 
 // refusalPair is the name and status the request's version answers code with, for a refusal
@@ -3550,49 +3603,14 @@ func refusalPair(r *http.Request, code apicode.Code) (string, int) {
 	return renderCode(requestAPIVersion(r), code, 0)
 }
 
-// codePair is the name and status code answers with under version, and whether that version
-// answers it at all. A code whose status is the call's answers with status 0 here.
+// codePair is routing.CodePair at a mount's version.
 func codePair(version apiVersion, code apicode.Code) (string, int, bool) {
-	if version == apiV2 {
-		return code.Name(), code.Status(), code.InV2()
-	}
-	return code.V1Name(), code.V1Status(), code.InV1()
+	return routing.CodePair(int(version), code)
 }
 
-// renderCode is the name and status code answers with under version. callStatus is the status
-// of a code that takes its status from the call, and 0 for any other. A code the version does
-// not answer, or one given a status it does not take (or not given the one it does), renders as
-// INTERNAL 500, and the site that wrote it - the first caller outside the writers - is logged,
-// since only the server's own code can be at fault.
+// renderCode is routing.RenderCode at a mount's version.
 func renderCode(version apiVersion, code apicode.Code, callStatus int) (string, int) {
-	name, status, answers := codePair(version, code)
-	if code.StatusFromCall() {
-		status = callStatus
-	}
-	if !answers || code.StatusFromCall() != (callStatus != 0) {
-		slog.Error("dispatch: a refusal was written with a code its API version does not answer",
-			"code", code.String(), "version", int(version), "call_status", callStatus, "site", refusalSite())
-		name, status, _ = codePair(version, apicode.InternalError)
-	}
-	return name, status
-}
-
-// refusalSite is the file and line of the first caller outside the error writers, for
-// renderCode's log line.
-func refusalSite() string {
-	pcs := make([]uintptr, 16)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		frame, more := frames.Next()
-		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
-		case "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError":
-		default:
-			return frame.File + ":" + strconv.Itoa(frame.Line)
-		}
-		if !more {
-			return "unknown"
-		}
-	}
+	return routing.RenderCode(int(version), code, callStatus)
 }
 
 func encodeJSON(value any) ([]byte, error) {

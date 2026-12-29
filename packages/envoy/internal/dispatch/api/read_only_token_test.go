@@ -399,7 +399,7 @@ func registerRefusalOf(t *testing.T, registries routeRegistries) (refusal string
 			}
 		}
 	}()
-	registerWith(http.NewServeMux(), t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")}, registries)
+	register(http.NewServeMux(), t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token"), registries: registries})
 	return ""
 }
 

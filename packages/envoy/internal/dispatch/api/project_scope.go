@@ -76,6 +76,19 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
+// projectResolverFor is how the project check of route reads the project its path addresses: a
+// module operation's Project hook, or the read of the row the path names.
+func (s *server) projectResolverFor(route apiRoute) (projectResolver, bool) {
+	if hook := route.hooks.Project; hook != nil {
+		return hookResolver(hook), true
+	}
+	return s.resolverOf(route.ProjectOf)
+}
+
+func hookResolver(hook func(context.Context, *http.Request) (string, bool, error)) projectResolver {
+	return func(ctx context.Context, _ queryer, r *http.Request) (string, bool, error) { return hook(ctx, r) }
+}
+
 func projectPathOf(stated projectPath, pattern string) projectPath {
 	if stated != projectPathNone {
 		return stated
@@ -273,7 +286,7 @@ func unaddressed(err error) bool {
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
-		resolve, addressed := s.resolverOf(route.ProjectOf)
+		resolve, addressed := s.projectResolverFor(route)
 		second := s.secondProjectResolverFor(route)
 		namesDocumentByID := readsDocumentByID(route, documentRowOf(route))
 		if !addressed {
@@ -438,7 +451,7 @@ func (s *server) undecidableWrites(routes []apiRoute) []string {
 		switch route.Scope {
 		case scopeSession, scopeDeployment, scopeProjectInBody, scopeNoWrite:
 		case scopeProject:
-			if _, addressed := s.resolverOf(route.ProjectOf); !addressed {
+			if _, addressed := s.projectResolverFor(route); !addressed {
 				undecidable = append(undecidable, name+": classed as a project's write, but its address names no object whose project can be resolved")
 			}
 		default:
