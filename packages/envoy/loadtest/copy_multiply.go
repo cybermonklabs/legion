@@ -438,6 +438,11 @@ func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, defer
 	return order, deferred
 }
 
+// copyFunctionsSQL writes a replica's columns from its source's. evbound writes an order boundary
+// (EventBoundaryCols): what stood before it in the source stands before it in the replica, and what
+// stood after it, after it. It takes the source's newest event at or below the boundary from events,
+// where every replica's id is above each number drawn before the maps, so that a map that lacks the
+// event's replica is an error rather than an earlier boundary.
 const copyFunctionsSQL = `
 create function loadtest_copy.key(text, integer) returns text language sql stable as $f$
 	select coalesce((select m.new_key from loadtest_copy.issue_map m where m.old_key = $1 and m.r = $2), $1)
@@ -455,6 +460,25 @@ create function loadtest_copy.uids(uuid[], integer) returns uuid[] language sql 
 $f$;
 create function loadtest_copy.ev(bigint, integer) returns bigint language sql stable as $f$
 	select coalesce((select m.new_id from loadtest_copy.event_map m where m.old_id = $1 and m.r = $2), $1)
+$f$;
+create function loadtest_copy.evbound(bound bigint, rr integer) returns bigint language plpgsql stable as $f$
+declare
+	source bigint;
+	image bigint;
+begin
+	if bound is null or bound = 0 then
+		return bound;
+	end if;
+	select e.id into source from public.events e where e.id <= bound order by e.id desc limit 1;
+	if source is null then
+		return 0;
+	end if;
+	select m.new_id into image from loadtest_copy.event_map m where m.old_id = source and m.r = rr;
+	if image is null then
+		raise exception 'the event map holds no event % for replica %, which is the newest at or below the boundary %', source, rr, bound;
+	end if;
+	return image;
+end
 $f$;
 create function loadtest_copy.vec(vector, integer) returns vector language sql immutable as $f$
 	select case when $1 is null then null else (
@@ -1288,6 +1312,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	}
 	textual := c.UDT == "text" || c.UDT == "varchar"
 	switch {
+	case in(rule.EventBoundaryCols) && c.UDT == "int8":
+		return fmt.Sprintf("loadtest_copy.evbound(%s, $1)", col), true
 	case in(rule.EventIDCols) && c.UDT == "int8":
 		return fmt.Sprintf("loadtest_copy.ev(%s, $1)", col), true
 	case in(rule.KeyCols) || c.Name == rule.IssueKeyCol:
