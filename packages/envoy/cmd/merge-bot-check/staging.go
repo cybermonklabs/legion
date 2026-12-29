@@ -107,6 +107,36 @@ func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
 	return "", false
 }
 
+// reportOnlyFailure reports whether the configured report job is the only job of the run that did
+// not pass. GitHub takes a run's conclusion from every job, so such a run concluded failure while
+// the group's own tests passed, and the bot lands the staging on them
+// (mergebot.StagingConfig.failedOnlyInReport). The verdict job's own conclusion is read beside
+// this, so a report job that stands beside a failed verdict job gives no exception here.
+func reportOnlyFailure(jobs []job, actions mergebot.StagingConfig) bool {
+	if actions.ReportJob == "" {
+		return false
+	}
+	report := false
+	for _, j := range jobs {
+		passed := j.Status == "completed"
+		if passed {
+			switch cievidence.Conclusion(j.Conclusion).Class() {
+			case cievidence.ClassPass, cievidence.ClassNoResult:
+			default:
+				passed = false
+			}
+		}
+		switch {
+		case passed:
+		case j.Name == actions.ReportJob && j.Status == "completed":
+			report = true
+		default:
+			return false
+		}
+	}
+	return report
+}
+
 // extraStagingJobs names the jobs of a one-job staging run that are neither the single job nor the
 // one configured report job. A staging run lists no such job. GitHub lists the report job even
 // where its condition skips it, and a run lists it at most once.
@@ -274,7 +304,7 @@ func checkStaging(r *stagingRecord, o options) result {
 	}
 	if r.Run.Status != "completed" || r.Run.Conclusion == "" {
 		out.unread("run %d is not completed with a conclusion", r.Run.ID)
-	} else if cievidence.Conclusion(r.Run.Conclusion).Class() != cievidence.ClassPass {
+	} else if cievidence.Conclusion(r.Run.Conclusion).Class() != cievidence.ClassPass && !reportOnlyFailure(r.Jobs, *actions) {
 		out.fail("run %d completed with %s, not success", r.Run.ID, r.Run.Conclusion)
 	}
 	if r.Run.Event != stagingEvent {

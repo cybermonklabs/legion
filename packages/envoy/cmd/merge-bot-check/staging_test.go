@@ -96,8 +96,15 @@ func TestStagingReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 	}{
 		{name: "beside a passed job", jobs: []job{single, beside("success")}, run: "success"},
 		{name: "beside a skipped job", jobs: []job{beside("skipped"), single}, run: "success"},
-		{name: "beside a failed job", jobs: []job{single, beside("failure")}, run: "failure",
-			failures: []string{"run 101 completed with failure, not success"}},
+		// The report job publishes the run's results and tests nothing of the group, so a run that
+		// failed in it alone lands the staging, as the bot judges it.
+		{name: "beside a failed report job", jobs: []job{single, beside("failure")}, run: "failure"},
+		{name: "beside a failed report job and a failed other job", run: "failure",
+			jobs:     []job{single, beside("failure"), {ID: single.ID + 2, Name: "lint", Status: "completed", Conclusion: "failure"}},
+			failures: []string{"run 101 completed with failure, not success", "run 101 lists the jobs [lint] beside ci; a staging run lists ci, and may list report, and no other job"}},
+		{name: "the single job itself failed beside a passed report job", run: "failure",
+			jobs:     []job{{ID: 4, Name: "ci", Status: "completed", Conclusion: "failure"}, beside("success")},
+			failures: []string{"run 101 completed with failure, not success", "required job ci (4) completed with failure, not success"}},
 		{name: "only the single job configured, beside a passed job", jobs: []job{single, beside("success")}, run: "success", onlySingle: true},
 		{name: "only the single job configured, and it is missing", jobs: []job{beside("success")}, run: "success", onlySingle: true,
 			failures: []string{"run 101 does not list the configured job ci exactly once"}},

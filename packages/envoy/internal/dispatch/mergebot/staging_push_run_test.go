@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 type stagingPush struct {
@@ -209,14 +210,14 @@ func TestStagingPushRunAThirdFailedJobKeepsTheStagingRed(t *testing.T) {
 	}
 }
 
-// The failed report job takes nothing away from the members' own readiness. A member the window
-// holds still ends the staging not_ready, before any verdict reads the run.
-func TestStagingPushRunReportFailureStillHoldsAHeldMember(t *testing.T) {
+// The failed report job takes nothing away from the members' own checks. A member whose own
+// checks were not read holds the staging as it does under any other run, so the group does not
+// land and does not split.
+func TestStagingPushRunReportFailureStillHoldsAMemberWithoutItsChecks(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	r.b.StagingConfig.ReportJob = "report"
-	r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Reason: mergebot.LeftOutHeld}}
-	r.recordGroup(t)
+	r.readiness.Snapshot.PullRequests[0].Unread = []string{mergewindow.UnreadChecks}
 	d.ended = map[int64]string{100: "failure"}
 	r.g.jobs[100] = []mergebot.RunJob{
 		{Name: contracts.CIOKJob, HeadSHA: "sha", Status: "completed", Conclusion: "success"},

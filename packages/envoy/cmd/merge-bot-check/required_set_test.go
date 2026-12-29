@@ -461,6 +461,8 @@ jobs:
 		{"a later push of each staging excluded", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/**/2']", 1), 1, noStaging},
 		{"an exclusion whose last character is optional", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bott?/**']", 1), 1, noStaging},
 		{"an exclusion this check cannot read", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/[a-f]*/**']", 1), 1, noStaging},
+		{"an exclusion of one shape of staging id", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/*-*-*-9*/*']", 1), 1, noStaging},
+		{"an exclusion of another branch with a character class", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!release/[ab]/**']", 1), 0, ""},
 		{"pushes to every automation branch", strings.Replace(workflow, "automation/merge-bot/**", "automation/**", 1), 1, noStaging},
 		{"pushes to one level of staging branches", strings.Replace(workflow, "automation/merge-bot/**", "automation/merge-bot/*", 1), 1, noStaging},
 		{"tag pushes", strings.Replace(workflow, push, push+"    tags: ['*']\n", 1), 1, notBranches},
