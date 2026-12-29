@@ -2,7 +2,6 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { pluginSkills } from "../../../scripts/plugin-skills"
 import { shippedSkills } from "../scripts/build"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -89,7 +88,14 @@ function copies(names: readonly string[]): Record<string, null> {
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "claude-envoy-packed-skills-"))
   skillNames = (await readdir(join(packageRoot, "skills"))).sort()
-  frontedNames = pluginSkills(join(repoRoot, "skills"), "claude-envoy")
+  frontedNames = [
+    "asking-well",
+    "dispatch-decision-support",
+    "dispatch-first",
+    "dispatch-writing-specs",
+    "spec-statement-review",
+    "using-dispatch",
+  ]
   packageCopy = await copyPackage("packed")
   const repositorySkills = join(scratch, "packed", "repository", "skills")
   await rm(repositorySkills)
@@ -270,8 +276,14 @@ test("the build refuses a link or a staged copy of a skill whose front matter na
     const linked = join(scratch, `build-links-${plugin}`, "skills")
     await mkdir(linked, { recursive: true })
     for (const skill of skillNames) await symlink(join(repoSkills, skill), join(linked, skill))
-    const fronted = pluginSkills(repoSkills, plugin)
-    expect(fronted).toContain("dispatch-first")
+    const fronted = [
+      "asking-well",
+      "dispatch-decision-support",
+      "dispatch-first",
+      "dispatch-writing-specs",
+      "spec-statement-review",
+      "using-dispatch",
+    ]
     expect(shippedSkills(plugin, linked, repoSkills).map(([name]) => name)).toEqual(
       [...skillNames, ...fronted].sort(),
     )

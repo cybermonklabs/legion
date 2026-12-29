@@ -36,16 +36,20 @@ type Keep struct {
 }
 
 const (
-	KeptSinceHeader       = "Envoy-Keep-Since"
-	KeptReceiptsHeader    = "Envoy-Keep-Receipts"
-	KeptKeyedHeader       = "Envoy-Keep-Keyed"
-	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
-	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
-	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
+	KeptSinceHeader          = "Envoy-Keep-Since"
+	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
+	KeptKeyedHeader          = "Envoy-Keep-Keyed"
+	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
+	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
+	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
+	KeptReceiptProjectHeader = "Envoy-Receipt-Project"
 )
 
 type KeptReceipt struct {
 	ID, Key, Role string
+	// Project is the authenticated recipient of a take receipt for an anonymous daemon outbox frame.
+	// Older stored receipts have no project header and still name their sender in the frame.
+	Project string
 }
 
 func KeepFor(keepFor time.Duration, key string) Keep {
@@ -69,7 +73,7 @@ func KeepOf(subject string, header nats.Header) Keep {
 		keep.Since = time.UnixMilli(millis)
 	}
 	if receipt := (KeptReceipt{ID: header.Get(KeptReceiptIDHeader), Key: header.Get(KeptReceiptKeyHeader),
-		Role: header.Get(KeptReceiptRoleHeader)}); receipt.ID != "" && receipt.Key != "" && receipt.Role != "" {
+		Role: header.Get(KeptReceiptRoleHeader), Project: header.Get(KeptReceiptProjectHeader)}); receipt.ID != "" && receipt.Key != "" && receipt.Role != "" {
 		keep.Receipt = receipt
 	}
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
@@ -113,6 +117,9 @@ func (k Keep) header() nats.Header {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
 			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
 			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
+			if k.Receipt.Project != "" {
+				header.Set(KeptReceiptProjectHeader, k.Receipt.Project)
+			}
 		}
 		if k.Origin != "" {
 			header.Set(native.HeaderOriginSubject, k.Origin)
@@ -235,6 +242,7 @@ func KeptCopyAttempt(msgID, dedupeKey, role string) int {
 	if !ok {
 		return 1
 	}
+	digits, _, _ = strings.Cut(digits, ":")
 	attempt, err := strconv.Atoi(digits)
 	if err != nil || attempt < 2 {
 		return 1

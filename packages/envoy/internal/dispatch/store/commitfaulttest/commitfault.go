@@ -9,6 +9,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Mode string
@@ -36,6 +39,11 @@ func (f *Fault) Arm(mode Mode, marker string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mode, f.marker, f.armed = mode, marker, true
+}
+
+func (f *Fault) Configure(config *pgxpool.Config) {
+	config.ConnConfig.DialFunc = f.Wrap(config.ConnConfig.DialFunc)
+	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
 }
 
 func (f *Fault) take(marked bool) Mode {

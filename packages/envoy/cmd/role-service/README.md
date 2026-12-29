@@ -33,7 +33,11 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
 - **A Legion daemon** needs a row in `ENVOY_ROLE_TRUSTED_SCOPES`.
   It is named by its project's token (`listenerwire.LegionProjectToken`), such as `infra` for the project `INFRA`, and a row with another name is refused.
   Its scope is `named` and names that one project, because the listener refuses any other from a daemon, and a row with another scope is refused.
-  The auth service gives no daemon the right to send yet, so NATS refuses its publish: the daemon's NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
+  The auth service gives the right to send only to a daemon whose entry is `daemon/-/-`, for each project of its account.
+  NATS refuses the publish of any other daemon: its NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
+  The same entry lets a daemon ask who holds a role, but this release of the service answers no such question.
+  A daemon's message is never kept: where nobody holds the role live, the answer is `refused` and nothing is stored.
+  It also gets no receipt when the holder has taken the message, unlike a message that the daemon sends by the listener's own route.
 
 - **An operator** needs a row too, but no entry of the auth service lets an operator publish a send.
 
@@ -64,7 +68,7 @@ A hub with no auth callout gets no role service: there each client could speak f
 | --- | --- | --- |
 | The role service | `role-service/-/*=<account>` | It takes sends, hands them over and answers them. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
-| A Legion daemon | The entry that it has already, `daemon/-/*=<account>` or `daemon/-/-=<account>`. Leave it as it is: `daemon/-/-` lets the daemon read the events of private projects only where they are its own, and `daemon/-/*` does not hold it to them. | Nothing: the auth service gives no daemon the right to send yet. |
+| A Legion daemon | `daemon/-/-=<account>`. With `daemon/-/*` it cannot send. `daemon/-/-` also lets the daemon read the events of private projects only where they are its own. | It may send as `daemon`, `<project token>`, for each project of its account, once it has its row in `ENVOY_ROLE_TRUSTED_SCOPES` too. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs. |
 
 A Dispatch and a session need no setting of the role service: the entry gives the one its right, and its own token the other.
@@ -160,6 +164,7 @@ So the second is answered as a repeat of the first, and not with `key_taken`.
 `expires_at` does not count, because a sender may compute it anew for each try.
 The role does not count either: the same message under one id to two roles that one session holds reaches that session once.
 A Legion daemon's key is an exception: a session that sends the daemon's words under it gets `key_taken`.
+The daemon itself is known by its words under that key, on this way and on the listener's own route, where the stored copy names the daemon's own session or none.
 A message of Dispatch is known by its source event, and not by these fields.
 
 The service waits `native.RolePassWait` for that answer, so a caller waits longer.
@@ -170,6 +175,8 @@ A message of Dispatch does not overtake an older one that is kept for the role w
 A stack whose Legion daemon says that it answers for its stopped agents is an exception, and no daemon says so today.
 There the daemon takes a comment or a message for a stopped agent at once, so the agent can have it before an older event.
 Everywhere else it is kept behind the older one, and the listener reports a wake for the role.
+A session's message to a project's controller has such a time: the listener keeps it for 3 hours where that session is proven and named as its source.
+So a later message of Dispatch can reach a controller that comes back before it.
 Where an older message still waits when the role's holder is back, the listener hands that one over first.
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.

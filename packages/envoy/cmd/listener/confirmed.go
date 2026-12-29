@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -269,6 +270,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		return
 	}
 	if keeps {
+		s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
 		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
 			s.keepFailed(refusal)
 			return
@@ -546,13 +548,17 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 	return true
 }
 
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, vouched *vouchedSend) {
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
 	if vouched == nil {
-		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+		named := item.SourceSession
+		if record.handedOver() && strings.HasPrefix(sender.tokenSession, ciphertoken.LegionDaemonSessionPrefix) {
+			named = sender.tokenSession
+		}
+		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, named)
 	}
 	if err := d.client.TooLargeToPublish(send.item); err != nil {
 		send.refused(err)
@@ -620,7 +626,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			keep.OriginDropped = originDropped
 			if past.msgID == "" && send.keep {
-				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
+				key := sendersKey(item.DedupeKey)
+				keep.Receipt = owedReceipt(role, msgID, key, send.item, retention)
+				if receiptProject != "" {
+					keep.Receipt = bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role, Project: receiptProject}
+				}
 			}
 			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {
 				send.refused(err)
