@@ -58,6 +58,8 @@ A test that must run alone carries `exclusive-if-local` and `cpu:16`.
 On a developer's machine or in a CI leg, Bazel runs it alone, as it ran an `exclusive` test.
 Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends an `exclusive-if-local` one to the executor with the platform's properties alone: `cpu:16` is a tag, not an execution property, so no pool reads it.
 So `cpu:<N>` reserves N CPUs of the machine that runs Bazel, in a CI leg or on a developer's machine, and on an executor the test's own parallelism, such as its `-test.parallel`, is its only bound.
+Tests that may run beside other tests but not beside each other each carry `resources:<name>:1`, and `.bazelrc` declares `--local_resources=<name>=1`, so Bazel runs one of them at a time on the machine that runs Bazel; the `cmd/dispatch` memory parts take `dispatch_memory_part`.
+Like `cpu:<N>`, the tag is no execution property, so an executor does not hold the group to one test at a time.
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
 The full-suite runner must allow this for the tests tagged `requires-docker`, `requires-userns` or `requires-ptrace`: `bazel/sh/defs.bzl` adds `no-remote-exec` to each, so they use the runner's test Docker, unprivileged user namespaces or `ptrace` rather than a remote worker.

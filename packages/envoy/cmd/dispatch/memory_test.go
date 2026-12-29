@@ -10,7 +10,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -438,6 +442,7 @@ type shapePart struct {
 
 func shapesOfThisPart(t *testing.T, prefix string, shapes []string, parts []shapePart) map[string]bool {
 	t.Helper()
+	requireMemoryPartSelection(t)
 	self := runtime.FuncForPC(reflect.ValueOf(shapesOfThisPart).Pointer()).Name()
 	pkg, named := strings.CutSuffix(self, ".shapesOfThisPart")
 	if !named || len(shapes) == 0 || len(parts) == 0 {
@@ -484,6 +489,184 @@ func shapesOfThisPart(t *testing.T, prefix string, shapes []string, parts []shap
 	return mine
 }
 
+func TestEachMemoryPartRunsInExactlyOneTarget(t *testing.T) {
+	t.Parallel()
+	requireMemoryPartSelection(t)
+}
+
+func memoryPartTests() []func(*testing.T) {
+	var tests []func(*testing.T)
+	for _, parts := range [][]shapePart{writeLimitParts(), slices.Collect(maps.Values(fullMarginParts())), storedMemoryParts(), coldEditParts()} {
+		for _, part := range parts {
+			tests = append(tests, part.test)
+		}
+	}
+	return tests
+}
+
+const memorySelectorsEnv = "DISPATCH_MEMORY_SELECTORS"
+
+type memorySelector struct {
+	Run  *string `json:"run"`
+	Skip *string `json:"skip"`
+}
+
+func requireMemoryPartSelection(t *testing.T) {
+	t.Helper()
+	binary := dispatchCopy(t)
+	declared := declaredMemoryTests(t, binary)
+	self := runtime.FuncForPC(reflect.ValueOf(requireMemoryPartSelection).Pointer()).Name()
+	pkg, named := strings.CutSuffix(self, ".requireMemoryPartSelection")
+	if !named {
+		t.Fatalf("read this helper's own name as %q, want a name ending in .requireMemoryPartSelection", self)
+	}
+	var parts, problems []string
+	for _, test := range memoryPartTests() {
+		name := strings.TrimPrefix(runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name(), pkg+".")
+		parts = append(parts, name)
+		if !declared[name] {
+			problems = append(problems, fmt.Sprintf("a part runs %s, which is no test that %s -test.list names, so go test never runs it", name, binary))
+		}
+	}
+	selectors := memorySelectors(t)
+	rules := slices.Sorted(maps.Keys(selectors))
+	selected := make(map[string]func(string) bool, len(rules))
+	for _, rule := range rules {
+		selects, err := selectionOf(selectors[rule])
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", rule, err))
+			continue
+		}
+		selected[rule] = selects
+		if run := selectors[rule].Run; run != nil && !slices.ContainsFunc(slices.Collect(maps.Keys(declared)), selects) {
+			problems = append(problems, fmt.Sprintf("%s runs -test.run %q, which selects no test that %s -test.list names, so it passes with no test run", rule, *run, binary))
+		}
+	}
+	for _, part := range parts {
+		var by []string
+		for _, rule := range rules {
+			if selects := selected[rule]; selects != nil && selects(part) {
+				by = append(by, rule)
+			}
+		}
+		if selectors != nil && len(by) != 1 {
+			problems = append(problems, fmt.Sprintf("%s is selected by %d targets %q, want exactly one, so that it runs once", part, len(by), by))
+		}
+	}
+	if len(problems) > 0 {
+		t.Fatalf("the memory parts and the Bazel targets that run them disagree:\n%s", strings.Join(problems, "\n"))
+	}
+	if selectors == nil {
+		t.Logf("each of %d memory parts is a test that %s declares; no target's selection was read", len(parts), binary)
+		return
+	}
+	t.Logf("each of %d memory parts is a test that %s declares, selected by one of the %d targets that run it", len(parts), binary, len(rules))
+}
+
+var memoryTestList struct {
+	once     sync.Once
+	declared map[string]bool
+	err      error
+}
+
+var listedTestName = regexp.MustCompile(`^(Test|Fuzz|Example)[\p{L}\p{N}_]*$`)
+
+var shardSuffix = regexp.MustCompile(`_shard_[0-9]+$`)
+
+func declaredMemoryTests(t *testing.T, binary string) map[string]bool {
+	t.Helper()
+	memoryTestList.once.Do(func() {
+		unset := []string{"GO_TEST_WRAP", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "XML_OUTPUT_FILE", "LEGION_GO_CASE_RECORD"}
+		command := exec.Command(binary, "-test.list", "^(Test|Fuzz|Example)")
+		command.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return slices.Contains(unset, name)
+		}), "GO_TEST_WRAP=0")
+		listed, err := command.Output()
+		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				err = fmt.Errorf("%w: %s", err, exit.Stderr)
+			}
+			memoryTestList.err = fmt.Errorf("list the tests %s declares: %w", binary, err)
+			return
+		}
+		declared := make(map[string]bool)
+		for line := range strings.Lines(string(listed)) {
+			name := strings.TrimSuffix(line, "\n")
+			if !listedTestName.MatchString(name) {
+				memoryTestList.err = fmt.Errorf("%s -test.list printed %q, want one test name a line", binary, line)
+				return
+			}
+			declared[name] = true
+		}
+		if len(declared) == 0 {
+			memoryTestList.err = fmt.Errorf("%s -test.list named no test", binary)
+			return
+		}
+		memoryTestList.declared = declared
+	})
+	if memoryTestList.err != nil {
+		t.Fatal(memoryTestList.err)
+	}
+	return memoryTestList.declared
+}
+
+func memorySelectors(t *testing.T) map[string]memorySelector {
+	t.Helper()
+	target := os.Getenv("TEST_TARGET")
+	path, given := os.LookupEnv(memorySelectorsEnv)
+	if !given {
+		if target != "" {
+			t.Fatalf("Bazel runs %s with no %s, the runfile that holds each target's -test.run and -test.skip", target, memorySelectorsEnv)
+		}
+		t.Logf("%s is unset, so this run outside Bazel checks no target's selection of the memory parts", memorySelectorsEnv)
+		return nil
+	}
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" || !filepath.IsLocal(filepath.FromSlash(path)) {
+		t.Fatalf("%s=%q must name a runfile under TEST_SRCDIR (%q)", memorySelectorsEnv, path, root)
+	}
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+	if err != nil {
+		t.Fatalf("read the targets' selections that %s names: %v", memorySelectorsEnv, err)
+	}
+	var selectors map[string]memorySelector
+	if err := json.Unmarshal(data, &selectors); err != nil {
+		t.Fatalf("decode the targets' selections that %s names: %v", memorySelectorsEnv, err)
+	}
+	if _, rule, _ := strings.Cut(target, ":"); target != "" {
+		_, named := selectors[rule]
+		if _, base := selectors[shardSuffix.ReplaceAllString(rule, "")]; !named && !base {
+			t.Fatalf("%s names %d targets' selections, none of them %s's or its shard 0's, which runs this test", memorySelectorsEnv, len(selectors), target)
+		}
+	}
+	return selectors
+}
+
+func selectionOf(selector memorySelector) (func(string) bool, error) {
+	compile := func(flag string, pattern *string) (*regexp.Regexp, error) {
+		if pattern == nil || flag == "-test.skip" && *pattern == "" {
+			return nil, nil
+		}
+		if strings.Contains(*pattern, "/") {
+			return nil, fmt.Errorf("%s %q names subtests, and this check reads patterns of top-level tests alone", flag, *pattern)
+		}
+		return regexp.Compile(*pattern)
+	}
+	run, err := compile("-test.run", selector.Run)
+	if err != nil {
+		return nil, err
+	}
+	skip, err := compile("-test.skip", selector.Skip)
+	if err != nil {
+		return nil, err
+	}
+	return func(test string) bool {
+		return (run == nil || run.MatchString(test)) && (skip == nil || !skip.MatchString(test))
+	}, nil
+}
+
 func writeLimitParts() []shapePart {
 	return []shapePart{
 		{TestAWriteCannotGrowADocumentPastWhatOneUploadMayHoldByHeadings, []string{"a thousand headings"}},
@@ -500,16 +683,16 @@ func requireWriteLimits(t *testing.T) {
 	prose := func(bytes int) string { return strings.Repeat("word ", bytes/5) }
 	shapes := []struct {
 		name, spec, after, chunk string
-		inserts                  int
+		inserts, chunksAnInsert  int
 		byBytes                  bool
 	}{
-		{"900 KB of prose", spec, "end", prose(900_000), 32, true},
-		{"900 KB of a code block's text", spec, "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n", 32, true},
-		{"42 KB of )_", spec, "end", strings.Repeat(")_", 21_000), 5, false},
-		{"a thousand headings", spec, "end", strings.Repeat("# a\n", 1_000), 18, false},
-		{"two thousand hard breaks", spec, "end", strings.Repeat("a  \n", 2_000) + "a\n", 11, false},
-		{"three thousand list items", spec, "end", strings.Repeat("- a\n", 3_000), 6, false},
-		{"a thousand table rows", spec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, false},
+		{"900 KB of prose", spec, "end", prose(900_000), 32, 1, true},
+		{"900 KB of a code block's text", spec, "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n", 32, 1, true},
+		{"42 KB of )_", spec, "end", strings.Repeat(")_", 21_000), 5, 1, false},
+		{"a thousand headings", spec, "end", strings.Repeat("# a\n", 1_000), 6, 4, false},
+		{"two thousand hard breaks", spec, "end", strings.Repeat("a  \n", 2_000) + "a\n", 11, 1, false},
+		{"three thousand list items", spec, "end", strings.Repeat("- a\n", 3_000), 6, 1, false},
+		{"a thousand table rows", spec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, 1, false},
 	}
 	names := make([]string, 0, len(shapes))
 	for _, shape := range shapes {
@@ -524,16 +707,23 @@ func requireWriteLimits(t *testing.T) {
 			t.Parallel()
 			memory := newMemoryHarness(t)
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
+			chunk := strings.Repeat(shape.chunk, shape.chunksAnInsert)
+			growth := map[string]any{"op": "insert", "after": shape.after, "markdown": chunk}
 			server := memory.startWriter(t)
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
-			refused := false
+			refused, taken := false, 0
+			var refusal []byte
 			server.unindexed(t, func() {
 				for index := range shape.inserts {
-					answer := server.edit(t, issue.PrimaryArtifactID, insert)
+					answer := server.edit(t, issue.PrimaryArtifactID, growth)
 					t.Logf("insert %d: %d: %.200s", index+1, answer.status, answer.body)
 					switch {
 					case answer.status == http.StatusOK && !refused:
+						taken++
 					case refusedWithAdvice(answer):
+						if !refused {
+							refusal = answer.body
+						}
 						refused = true
 					default:
 						t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
@@ -545,6 +735,7 @@ func requireWriteLimits(t *testing.T) {
 			}
 			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
 			text := server.text(t, issue.PrimaryArtifactID)
+			t.Logf("%s: %d inserts of %d bytes left a %d-byte document; the first refused insert answered %s", shape.name, taken, len(chunk), len(text), refusal)
 			if shape.byBytes {
 				if fill := documentCap - len(text) - 64; fill > 0 {
 					if answer := server.edit(t, issue.PrimaryArtifactID, map[string]any{"op": "insert", "after": "end", "markdown": prose(fill)}); answer.status != http.StatusOK {

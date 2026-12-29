@@ -1,4 +1,3 @@
-["TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound"]	300
 ["TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound"]	300
 ["TestASpecOfFrontMatterAndTheMostHeadingsIsStored"]	300
 ["TestAnAsksTextIsWeighedBeforeItIsRendered"]	300
