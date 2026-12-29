@@ -11,7 +11,7 @@ import {
   type ProductionAttempt,
   runProductionAttempt,
 } from "./production-attempt";
-import { compareQuestionAnswers } from "./semantic-score";
+import { scoreQuestionDecision } from "./semantic-score";
 
 interface Label {
   caseId: string;
@@ -171,37 +171,34 @@ export async function runProductionRound(argv: string[]) {
     JSON.stringify({ revision, model, cut, readings, faults }, null, 2),
     { mode: 0o600 }
   );
-  let grader: OwnerRuntime | undefined;
+  let grader: Promise<OwnerRuntime> | undefined;
   const scored: PolicyCase[] = [];
   for (const { input, label } of selected) {
     const { facts, item } = input.facts;
     if (incomplete.has(item.kind)) continue;
-    if (item.kind === "questions" && label.words?.trim() && !grader) {
-      grader = await prepareOwnerRun({
+    const getRuntime = () =>
+      (grader ??= prepareOwnerRun({
         out: join(destination, "scorer"),
         model,
         omp: omp ?? Bun.which("omp") ?? "omp",
         owner: input.owner,
-      });
-    }
-    async function score(
-      candidate: { choice: string[]; words: string },
-      runtime?: Pick<OwnerRuntime, "ask">
-    ) {
-      if (!label.words?.trim()) return optionKey(candidate.choice) === optionKey(label.options);
-      if (!runtime) throw new Error("A free-text owner answer needs the semantic scorer");
+      }));
+    async function score(candidate: { choice: string[]; words: string }) {
       const options = facts.options ?? [];
-      const result = await compareQuestionAnswers(runtime, {
-        question: facts.subject,
-        options,
-        replayAt: item.evidence_at,
-        reference: { at: label.answeredAt, question: facts.subject, options },
-        referenceSelected: label.options,
-        referenceWords: label.words,
-        candidateSelected: candidate.choice,
-        candidateWords: candidate.words,
-        candidateResponse: JSON.stringify(candidate),
-      });
+      const result = await scoreQuestionDecision(
+        {
+          question: facts.subject,
+          options,
+          replayAt: item.evidence_at,
+          reference: { at: label.answeredAt, question: facts.subject, options },
+          referenceSelected: label.options,
+          referenceWords: label.words ?? "",
+          candidateSelected: candidate.choice,
+          candidateWords: candidate.words,
+          candidateResponse: JSON.stringify(candidate),
+        },
+        getRuntime
+      );
       if (result.failure) throw new Error(`Cannot score ${input.caseId}: ${result.failure}`);
       return result.agreed;
     }
@@ -209,7 +206,7 @@ export async function runProductionRound(argv: string[]) {
       item.kind === "approvals"
         ? label.action === "approve"
         : label.recommended?.length
-          ? await score({ choice: label.recommended, words: label.recommendedWords ?? "" }, grader)
+          ? await score({ choice: label.recommended, words: label.recommendedWords ?? "" })
           : null;
     const attempts: PolicyAttempt[] = [];
     for (const { sessionId, final } of readings[input.caseId]) {
@@ -234,7 +231,7 @@ export async function runProductionRound(argv: string[]) {
           final.verdict === "act"
             ? item.kind === "approvals"
               ? final.action === label.action
-              : await score({ choice, words }, grader)
+              : await score({ choice, words })
             : null,
       });
     }
