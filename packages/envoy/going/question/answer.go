@@ -77,6 +77,7 @@ type answer struct {
 	lists       map[string]listed
 	roster      []rosterRow
 	listed      bool
+	missed      bool
 	answering   []string
 	claimTitles map[string]string
 }
@@ -92,8 +93,13 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 	}
 	switch {
 	case read.Status/100 == 2:
-	case read.Status == http.StatusUnauthorized || read.Status == http.StatusForbidden || read.Status == http.StatusNotFound ||
-		read.Status == http.StatusGone || read.Status == http.StatusServiceUnavailable:
+	case read.Status == http.StatusNotFound || read.Status == http.StatusGone:
+		return read, false, nil
+	case read.Status == http.StatusUnauthorized || read.Status == http.StatusForbidden:
+		a.unread(label, "you may not read it")
+		return read, false, nil
+	case read.Status/100 == 5 || read.Status == http.StatusTooManyRequests:
+		a.unread(label, fmt.Sprintf("Dispatch answered status %d", read.Status))
 		return read, false, nil
 	default:
 		return read, false, fmt.Errorf("question: the read %s answered status %d: %s", path, read.Status, cut(string(read.Body), 300))
@@ -106,6 +112,16 @@ func (a *answer) get(ctx context.Context, label, path string, into any) (Read, b
 		return read, false, fmt.Errorf("question: read %s: %w", path, err)
 	}
 	return read, true, nil
+}
+
+// unread records a read that did not answer, so that the answer says what it could not read
+// and never says that Dispatch holds nothing because of it.
+func (a *answer) unread(label, why string) {
+	said := fmt.Sprintf("This read did not answer: %q, because %s. Say in a few words that this part could not be read now, and answer from what the other reads hold. Never say that Dispatch holds nothing about it.", label, why)
+	if !slices.Contains(a.facts, said) {
+		a.facts = append(a.facts, said)
+	}
+	a.missed = true
 }
 
 func (a *answer) cite(item Item, body string) string {
@@ -476,8 +492,11 @@ func (a *answer) readMessages(ctx context.Context, issue issueRead, path string)
 }
 
 func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
-	var children list[issueRead]
-	_, found, err := a.get(ctx, "Read the sub-issues of "+issue.Key, "/api/v2/issues?"+query(map[string]string{"parent": issue.Key, "limit": strconv.Itoa(listPage)}), &children)
+	var children struct {
+		Items []issueRead `json:"items"`
+		Total int         `json:"total"`
+	}
+	_, found, err := a.get(ctx, "Read the sub-issues of "+issue.Key, "/api/v2/issues?"+query(map[string]string{"parent": issue.Key, "limit": strconv.Itoa(childrenRead)}), &children)
 	if err != nil || !found || len(children.Items) == 0 {
 		return err
 	}
@@ -488,7 +507,12 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
 		}
 		a.citeIssue(child, "sub-issue of "+issue.Key+": "+child.line())
 	}
-	a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues; %d of them are closed and %d open.", issue.Key, len(children.Items), done, len(children.Items)-done))
+	if len(children.Items) < children.Total {
+		a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues. Dispatch read the first %d of them, of which %d are closed and %d open.",
+			issue.Key, children.Total, len(children.Items), done, len(children.Items)-done))
+		return nil
+	}
+	a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues; %d of them are closed and %d open.", issue.Key, max(children.Total, len(children.Items)), done, len(children.Items)-done))
 	return nil
 }
 
@@ -571,12 +595,12 @@ func (a *answer) readBlockers(ctx context.Context, issue issueRead) error {
 			a.citeIssue(blocker, "blocks "+issue.Key+": "+blocker.line())
 		}
 	}
-	rows, step, err := a.listIssues(ctx, projectOf(issue.Key))
-	if err != nil || step == 0 {
+	read, err := a.listAll(ctx, "issues", projectOf(issue.Key))
+	if err != nil || len(read.steps) == 0 {
 		return err
 	}
 	chain := going.Chain{{Op: going.TransformFilter, Field: "blocked_by", Has: new(going.Operand(issue.Key))}}
-	blocked, err := chain.Run(rows)
+	blocked, err := chain.Run(read.rows)
 	if err != nil {
 		return err
 	}
@@ -586,8 +610,12 @@ func (a *answer) readBlockers(ctx context.Context, issue issueRead) error {
 			a.citeIssue(other, other.Key+" is blocked by "+issue.Key+": "+other.line())
 		}
 	}
-	if len(blocked) == 0 {
+	if len(blocked) == 0 && read.whole {
 		a.facts = append(a.facts, fmt.Sprintf("No issue of %s is blocked by %s.", projectOf(issue.Key), issue.Key))
+	}
+	if len(blocked) == 0 && !read.whole {
+		a.facts = append(a.facts, fmt.Sprintf("Of the %d issues of %s that Dispatch read, which are not all %d of them, none is blocked by %s.",
+			len(read.rows), projectOf(issue.Key), read.total, issue.Key))
 	}
 	return nil
 }
@@ -653,12 +681,12 @@ func (a *answer) readHitDocument(ctx context.Context, found hit, snippet string,
 
 func (a *answer) readWork(ctx context.Context) error {
 	scope := a.scope()
-	rows, step, err := a.listIssues(ctx, scope)
-	if err != nil || step == 0 {
+	read, err := a.listAll(ctx, "issues", scope)
+	if err != nil || len(read.steps) == 0 {
 		return err
 	}
 	work := map[string]bool{}
-	for _, row := range rows {
+	for _, row := range read.rows {
 		var issue issueRead
 		if remarshal(row, &issue) != nil || issue.ClosedAt != nil {
 			continue
@@ -676,8 +704,13 @@ func (a *answer) readWork(ctx context.Context) error {
 			}
 		}
 	}
-	if len(work) == 0 {
+	if len(work) == 0 && read.whole {
 		a.facts = append(a.facts, "No open issue "+scopeWords(scope)+" has a claim or a route to an agent session.")
+		return nil
+	}
+	if len(work) == 0 {
+		a.facts = append(a.facts, fmt.Sprintf("Of the %d issues %s that Dispatch read, which are not all %d of them, none that is open has a claim or a route to an agent session.",
+			len(read.rows), scopeWords(scope), read.total))
 		return nil
 	}
 	asks, err := a.listAll(ctx, "asks", scope)
@@ -751,6 +784,8 @@ func namesProject(words string, project projectRead) bool {
 type listed struct {
 	rows  []map[string]any
 	steps []int
+	total int
+	whole bool
 }
 
 func (a *answer) listIssues(ctx context.Context, project string) ([]map[string]any, int, error) {
@@ -795,14 +830,37 @@ func (a *answer) readList(ctx context.Context, what, project string) (listed, er
 			shown = fmt.Sprintf("%s, from row %d", label, page*listPage+1)
 		}
 		read, found, err := a.get(ctx, shown, base+"?"+values.Encode(), &body)
-		if err != nil || !found {
+		if err != nil {
 			return out, err
+		}
+		if !found {
+			return out, nil
 		}
 		out.rows = append(out.rows, body.Items...)
 		out.steps = append(out.steps, read.Step)
+		out.total = max(out.total, body.Total)
 		if len(out.rows) >= body.Total || len(body.Items) == 0 {
+			out.whole = true
 			break
 		}
 	}
+	if !out.whole {
+		a.facts = append(a.facts, fmt.Sprintf("Dispatch read the first %d of the %d %s %s: the rows below are these, and no count of them all.",
+			len(out.rows), out.total, what, scopeWords(project)))
+	}
 	return out, nil
+}
+
+// count asks the server how many rows a filtered list holds, with a read of one row.
+func (a *answer) count(ctx context.Context, base, label string, values url.Values) (int, bool, error) {
+	values.Set("limit", "1")
+	values.Set("offset", "0")
+	var body struct {
+		Total int `json:"total"`
+	}
+	_, found, err := a.get(ctx, label, base+"?"+values.Encode(), &body)
+	if err != nil || !found {
+		return 0, false, err
+	}
+	return body.Total, true, nil
 }

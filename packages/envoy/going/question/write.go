@@ -287,6 +287,9 @@ func (a *answer) check(text string) string {
 	if len(a.answering) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
 		return "it says Dispatch holds no answer, but the items " + refsWords(a.answering) + " answer the question."
 	}
+	if a.missed && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
+		return "it says Dispatch holds no answer, but a read did not answer, so what Dispatch holds is not known: say which part could not be read."
+	}
 	if len(a.cites) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) && !strings.Contains(text, "](dispatch://") {
 		return "it says Dispatch holds no answer and links none of the closest items."
 	}

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,8 @@ const (
 	pickAgent    = "agent"
 	priorityAsk  = "priority:"
 	listedMax    = 50
+	childrenRead = 250
+	everSince    = "1970-01-01T00:00:00Z"
 	countColumn  = "issues"
 	asksColumn   = "asks"
 	monthsBack   = 12
@@ -182,6 +186,9 @@ type listing struct {
 	scope        string
 	parent       string
 	described    []string
+	query        url.Values
+	countable    bool
+	source       listed
 }
 
 func (a *answer) list(ctx context.Context, targets []string) error {
@@ -216,27 +223,35 @@ func (a *answer) list(ctx context.Context, targets []string) error {
 		return fmt.Errorf("question: the decision model answered no %s", missed)
 	}
 	l := a.shapeListing(decisions(found), asks, scope, parent)
-	l.steps, l.rows = source.steps, source.rows
+	l.steps, l.rows, l.source = source.steps, source.rows, source
 	return a.show(ctx, l)
 }
 
 func (a *answer) listChildren(ctx context.Context, parent string) (listed, error) {
 	var out listed
-	read, found, err := a.get(ctx, "Read the sub-issues of "+parent, "/api/v2/issues?"+query(map[string]string{"parent": parent, "limit": "250"}), nil)
+	read, found, err := a.get(ctx, "Read the sub-issues of "+parent, "/api/v2/issues?"+query(map[string]string{"parent": parent, "limit": strconv.Itoa(childrenRead)}), nil)
 	if err != nil || !found {
 		return out, err
 	}
 	var body struct {
 		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
 	}
 	if err := decode(read.Body, &body); err != nil {
 		return out, err
 	}
-	return listed{rows: body.Items, steps: []int{read.Step}}, nil
+	return listed{rows: body.Items, steps: []int{read.Step}, total: body.Total, whole: len(body.Items) >= body.Total}, nil
 }
 
 func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) listing {
-	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), items: found.yes(pickItems), asks: asks, scope: scope, parent: parent}
+	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), items: found.yes(pickItems), asks: asks, scope: scope, parent: parent,
+		query: url.Values{}, countable: true}
+	if scope != "" {
+		l.query.Set("project", scope)
+	}
+	if parent != "" {
+		l.query.Set("parent", parent)
+	}
 	if a.look.chart {
 		l.shape = shapeChart
 	}
@@ -250,21 +265,26 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 	noun := "issues"
 	if asks {
 		noun = "asks"
-		switch found.pick(pickStatus) {
+		switch state := found.pick(pickStatus); state {
 		case "open":
 			filter(going.Transform{Op: going.TransformFilter, Field: "state", Is: new(going.Operand("open"))}, "open")
+			l.query.Set("state", "open")
 		case "answered":
-			filter(going.Transform{Op: going.TransformFilter, Field: "state", IsNot: new(going.Operand("open"))}, "answered")
+			filter(going.Transform{Op: going.TransformFilter, Field: "state", Is: new(going.Operand("answered"))}, "answered")
+			l.query.Set("state", "answered")
 		}
 	} else {
 		switch status := found.pick(pickStatus); status {
 		case "any", "":
 		case "open":
 			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(false)}, "open")
+			l.query.Set("open", "true")
 		case "done":
 			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(true)}, "closed")
+			l.query.Set("closed_from", everSince)
 		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "status", Is: new(going.Operand(status))}, statusWords(status))
+			l.query.Set("status", status)
 		}
 		var priorities []going.Operand
 		var named []string
@@ -276,27 +296,35 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		}
 		if len(priorities) > 0 && len(priorities) < 4 {
 			filter(going.Transform{Op: going.TransformFilter, Field: "priority", In: priorities}, strings.Join(named, " and "))
+			for _, priority := range priorities {
+				l.query.Add("priority", string(priority))
+			}
 		}
 		if label := found.pick(pickLabel); label != "" && label != "any" {
 			filter(going.Transform{Op: going.TransformFilter, Field: "labels", Has: new(going.Operand(label))}, "")
+			l.query.Set("label", label)
 			noun = label + " issues"
 		}
 		switch person := found.pick(pickAssignee); person {
 		case "", "any":
 		case "nobody":
 			filter(going.Transform{Op: going.TransformFilter, Field: "assignee", Present: new(false)}, "")
+			l.countable = false
 			noun += " with no assignee"
 		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "assignee", Is: new(going.Operand(person))}, "")
+			l.countable = false
 			noun += " assigned to " + person
 		}
 		if by, session, held := strings.Cut(found.pick(pickAgent), ":"); held {
 			switch by {
 			case "route":
 				filter(going.Transform{Op: going.TransformFilter, Field: "route", Is: new(going.Operand(sessionRoute + session))}, "")
+				l.countable = false
 				noun += " routed to " + a.sessionTitle(session)
 			case "claim":
 				filter(going.Transform{Op: going.TransformFilter, Field: "claim.actor.id", Is: new(going.Operand(session))}, "")
+				l.countable = false
 				noun += " claimed by " + a.sessionTitle(session)
 			}
 		}
@@ -316,6 +344,10 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		if timeField == "closed_at" {
 			verb = "closed"
 			words = slices.DeleteFunc(words, func(said string) bool { return said == "closed" })
+			l.query.Set("closed_from", s.since.Format(time.RFC3339))
+			l.query.Set("closed_to", s.before.Format(time.RFC3339))
+		} else {
+			l.countable = false
 		}
 		noun += " " + verb + " " + cmp.Or(s.title, withoutYear(s.words))
 	}
@@ -415,7 +447,9 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	if l.asks {
 		noun = "asks"
 	}
-	a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", l.described[0], len(matched)))
+	if err := a.countFact(ctx, l, len(matched)); err != nil {
+		return err
+	}
 	a.citeRows(matched, l.asks)
 	switch {
 	case grouped:
@@ -434,6 +468,33 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: append(slices.Clone(l.chain),
 			going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), Columns: []string{"key", "title", "status", "assignee", "priority"}})
 	}
+	return nil
+}
+
+// countFact says how many items the answer is about. It gives a number only when the server
+// counted it: the list read was whole, or a count read of the same filters answers it.
+func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
+	if l.source.whole {
+		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", l.described[0], matched))
+		return nil
+	}
+	if l.countable {
+		base, label := "/api/v2/issues", "Count the "+l.described[0]
+		if l.asks {
+			base = "/api/v2/asks"
+		}
+		total, counted, err := a.count(ctx, base, label, l.query)
+		if err != nil {
+			return err
+		}
+		if counted {
+			a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count. The items and any block below are the %d rows Dispatch read, not all of them.",
+				l.described[0], total, matched))
+			return nil
+		}
+	}
+	a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which is not all of them, and it could not count them all. Say that the answer is of these %d, and give no number for all of them.",
+		matched, l.described[0], matched))
 	return nil
 }
 
