@@ -121,7 +121,7 @@ const allProjects =
 const otherProjects =
   /\b(?:in|across|from|among|including)\s+(?:the\s+)?other\s+(?:projects|trees|teams)\b/g;
 // A project name in lower case counts after a preposition or before a word such as "team"
-// ("in linux", "the infra team"); elsewhere a common word that is also a project name is prose.
+// ("in firefly", "the starling team"); elsewhere a common word that is also a project name is prose.
 const projectContext = [
   /\b(?:in|for|from|across|within|of|does|do|at|on|under|below|beneath|about)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)\b(?!-\d)/gi,
   /\b([A-Za-z][A-Za-z0-9]*)['’]s\b/gi,
@@ -133,7 +133,7 @@ const projectPhrases = [
   /\b(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)(?:'s)?\s+project(?:'s)?\b/gi,
   /\bproject\s+([A-Za-z][A-Za-z0-9-]*)\b/gi,
 ];
-// A project key written as a whole word, in any case ("infra", "lab-related"); an issue key is not.
+// A project key written as a whole word, in any case ("starling", "lab-related"); an issue key is not.
 const projectToken = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])(?!-\d)/g;
 const rolling =
   /\b(?:last|past|trailing|recent)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(secs?|seconds?|m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
@@ -204,7 +204,7 @@ const monthOnly = new RegExp(
   `\\b(in|during|since|for|throughout)\\s+${monthWord}\\b(?:\\s+(\\d{4}))?`,
   "i"
 );
-// A project name followed by "issues" counts in any case ("Linux issues"); this fails toward a
+// A project name followed by "issues" counts in any case ("Firefly issues"); this fails toward a
 // refusal when a word is also a project name.
 const projectWork = /\b([A-Za-z][A-Za-z0-9-]*)\s+(?:issues?|tickets?|work|tasks?)\b/g;
 

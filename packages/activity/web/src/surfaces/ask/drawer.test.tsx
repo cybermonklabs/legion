@@ -292,7 +292,7 @@ test.each([
 // Fails if a question that ends without an answer leaves the composer empty.
 test("a question that fails before an answer goes back to the composer", async () => {
   const message =
-    "The selected scope (DEMO-3 + DEMO-11) holds no LINUX issues. Change the scope or edit the question.";
+    "The selected scope (DEMO-3 + DEMO-11) holds no FIXTURE issues. Change the scope or edit the question.";
   replaceFetch(({ path }) =>
     path === "/api/ask"
       ? json({ id: firstJob, status: "planning", elapsedMs: 0 })
@@ -304,9 +304,9 @@ test("a question that fails before an answer goes back to the composer", async (
         })
   );
   const page = renderDrawer({ selection });
-  ask("How many LINUX issues are in scope?");
+  ask("How many FIXTURE issues are in scope?");
   expect((await page.findByRole("alert")).textContent).toBe(message);
-  page.getByDisplayValue("How many LINUX issues are in scope?");
+  page.getByDisplayValue("How many FIXTURE issues are in scope?");
 });
 
 // Fails if a cancelled question leaves the composer empty.

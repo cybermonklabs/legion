@@ -39,7 +39,7 @@ const removeFixtureRecoveryFailure = (
 ) => model.db.run("DELETE FROM uncounted_work WHERE (host, session_id) = (?, ?)", [...member]);
 
 const selection = {
-  scope: { kind: "experiments" as const, ids: ["linux-exp-a"] },
+  scope: { kind: "experiments" as const, ids: ["forest-exp-a"] },
   window: { from: iso(day.from), to: iso(day.to) },
 };
 const gapRows = (model: Model) => {
@@ -562,7 +562,7 @@ describe("an experiment read of the read model", () => {
     proofMerged(model, 1, day.from + 3 * hour);
     model.db.run(
       `INSERT INTO experiment_grades (repo, ci_run, commit_sha, pushed_at, graded_at, functions, registered)
-       VALUES ('acme/linux-exp-a', 'run-1', 'c1', ?1, ?1, 80, 1), ('acme/linux-exp-a', 'run-2', 'c2', ?2, ?2, 90, 1)`,
+       VALUES ('acme/forest-exp-a', 'run-1', 'c1', ?1, ?1, 80, 1), ('acme/forest-exp-a', 'run-2', 'c2', ?2, ?2, 90, 1)`,
       [day.from - hour, day.from + 4 * hour]
     );
     const alone = read(model);
@@ -572,7 +572,7 @@ describe("an experiment read of the read model", () => {
       repositories: alone.graded.repositories,
       reason: typeof alone.graded.reason,
     }).toEqual({ proofs: 1, functionsAdded: null, repositories: [], reason: "string" });
-    const mixed = read(model, day, ["linux-exp-a", "pine-two"]);
+    const mixed = read(model, day, ["forest-exp-a", "pine-two"]);
     expect({
       merges: mixed.delivered.merges,
       proofs: mixed.delivered.proofs,
@@ -755,7 +755,7 @@ describe("hosts whose calls were not read", () => {
 
   test("with two unread hosts each role names only its own host", () => {
     using model = experimentModel();
-    model.db.run(`UPDATE experiment_memberships SET role = 'builder', experiment_id = 'linux-exp-a'
+    model.db.run(`UPDATE experiment_memberships SET role = 'builder', experiment_id = 'forest-exp-a'
       WHERE session_id = 'elsewhere'`);
     model.db.run(
       "UPDATE experiment_memberships SET role = 'reviewer' WHERE session_id = 'unmeasured'"
@@ -1253,7 +1253,7 @@ describe("work certified for only part of a session's time in the window", () =>
       ('box-2', 'uncounted', 'waiting'), ('box-3', 'elsewhere', 'unmeasured')`);
     model.db.run("DELETE FROM session_work_coverage WHERE session_id = 'uncounted'");
     model.db.run(
-      "UPDATE experiment_memberships SET experiment_id = 'linux-exp-a' WHERE host = 'box-3'"
+      "UPDATE experiment_memberships SET experiment_id = 'forest-exp-a' WHERE host = 'box-3'"
     );
     model.db.run("INSERT INTO coverage VALUES ('transcripts', 'box-3', ?1, 'complete', NULL, ?1)", [
       day.to,
@@ -1376,7 +1376,7 @@ describe("work certified for only part of a session's time in the window", () =>
       const id = `covered-${index}`;
       model.db.run(
         `INSERT INTO experiment_memberships
-        VALUES ('linux-exp-a', 'box-2', ?, NULL, 'prover', ?, NULL, '["experiment_path"]')`,
+        VALUES ('forest-exp-a', 'box-2', ?, NULL, 'prover', ?, NULL, '["experiment_path"]')`,
         [id, day.from]
       );
       model.db.run("INSERT INTO session_spans VALUES ('box-2', ?, ?, ?)", [id, day.from, day.to]);

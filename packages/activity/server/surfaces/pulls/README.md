@@ -50,12 +50,12 @@ The store keeps only the newest row of each workflow attempt and job, so before 
 That time starts at the creation of attempt 1, the run start of a later attempt, or the creation, else the start, of a job.
 An attempt's run link names the pull requests its kept row lists.
 When the row lists none and the attempt's event is `pull_request`, the link names the one pull request of the repository whose opened, synchronize or reopened delivery recorded the attempt's commit as its head at or before the run's creation, by GitHub's update time (`runs` in `source.ts`).
-Tested on the attempts whose kept row lists one pull request, over the 192 hours to 2026-12-25 09:00Z, this head rule names the listed pull request for 134,759 of the 134,777 it links (99.99 %).
-In the other 18, GitHub created the run for the pull request the rule names, which closed before a successor opened on the same branch.
+Tested on attempts whose kept row lists one pull request, this head rule names that pull request for almost every attempt.
+A kept row can name a successor that opened on the same branch after the run was created for an earlier pull request.
+The head rule uses the head recorded at the run's creation, so a successor that opened later is outside that lookup.
 With two or more such pull requests, or none, the attempt and its jobs count for no pull request, so a count can be lower than the real number.
-Over the same 192 hours, 7,434 of the store's 143,135 `pull_request` attempts kept a row that lists no pull request.
-The head rule links 7,337 of them, and 97 stay unlinked: 34 with two or more pull requests at the commit, 63 with none.
-An attempt of another event whose kept row lists none counts for none, as 2,071 of 68,885 `pull_request_target` attempts did.
+Only a small share of `pull_request` attempts keep a row that lists no pull request and stay unlinked.
+An attempt of another event whose kept row lists no pull request counts for none.
 
 ## Counts
 
@@ -116,8 +116,6 @@ The latest queue action is the one with the latest `updated_at`, then the latest
 The merge time is the census merge time at the generation's own cutoff.
 At an earlier cutoff, or with no census merge time, it is the `merged_at` that the merged GitHub pull state receipts at the cutoff record.
 The update time of a merged receipt is not the merge time: an edit after the merge sends `merged=true` with the edit's `updated_at`.
-Read that way, INFRA's merges for 2026-12-16 21:00:24Z to 2026-12-23 21:00:24Z counted 5,121.
-Read from `merged_at`, they count 5,082: the census's 5,079, and 3 pull requests merged in the window whose census record has no merge time.
 Each holds continuation binds its generation, scope, window bounds, cutoff, `since` and list.
 
 ## Refresh
@@ -156,7 +154,7 @@ A refresh reads the checks deliveries that can list a changed job from that job'
 GitHub lists a check run only after it creates the job, and the 60 minutes cover the clocks of GitHub and of the delivery's issuer.
 Each receipt query first selects the raw repository names whose lowercase form it needs.
 So the primary key, which starts with the raw name, still applies, and a name stored in mixed case still matches.
-The read of recorded heads filters by the lowercase name instead: a first select of names reads the deliveries a second time, which doubled the memory of the attempts query (594-729 MB against 268-356 MB per partition of four).
+The read of recorded heads filters by the lowercase name because selecting raw names first makes the attempts query read the same deliveries twice, increasing its memory use.
 The workflow tables store the repository in lowercase.
 A failed store read keeps the store reader's own error, so the surface's reason says why in plain words.
 The writer's log prints that error with the Pulls read that failed (`read`) and the start of the store's own text (`storeText`).

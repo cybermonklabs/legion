@@ -597,27 +597,33 @@ test("a project's missing stage marks show only in a selection that can hold its
   // The store's answer to a read past its per-query memory limit.
   const refused = () => new StoreResponseError(500, 241);
   try {
-    // INFRA's and DEMO's stage marks reads fail; OPS's works.
+    // STARLING's and DEMO's stage marks reads fail; WILLOW's works.
     await model.refresh(
       {
         async *issues() {
-          yield { key: "INFRA-1", project: "INFRA", title: null, status: null, ancestors: [] };
           yield {
-            key: "INFRA-2",
-            project: "INFRA",
+            key: "STARLING-3",
+            project: "STARLING",
             title: null,
             status: null,
-            ancestors: ["INFRA-1"],
+            ancestors: [],
+          };
+          yield {
+            key: "STARLING-4",
+            project: "STARLING",
+            title: null,
+            status: null,
+            ancestors: ["STARLING-3"],
           };
           yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
-          yield { key: "OPS-1", project: "OPS", title: null, status: null, ancestors: [] };
+          yield { key: "WILLOW-1", project: "WILLOW", title: null, status: null, ancestors: [] };
         },
         async *memberships() {},
         async *activity() {},
         async *intervals() {},
         async *markers() {},
         async *stageMarkers(_cut, project) {
-          if (project !== "OPS") throw refused();
+          if (project !== "WILLOW") throw refused();
           yield* [];
         },
         async coverage() {
@@ -639,13 +645,13 @@ test("a project's missing stage marks show only in a selection that can hold its
       );
     const cause = readFailureCause(refused());
     const demo = stageMarksMissingDetail("DEMO", 100, cause);
-    const infra = stageMarksMissingDetail("INFRA", 100, cause);
-    expect(notes({ kind: "project", project: "INFRA" })).toEqual([infra]);
-    expect(notes({ kind: "roots", roots: ["INFRA-2"] })).toEqual([infra]);
-    expect(notes({ kind: "roots", roots: ["INFRA-1", "OPS-1"] })).toEqual([infra]);
-    expect(notes({ kind: "all" })).toEqual([demo, infra]);
-    expect(notes({ kind: "project", project: "OPS" })).toEqual([]);
-    expect(notes({ kind: "roots", roots: ["OPS-1"] })).toEqual([]);
+    const starling = stageMarksMissingDetail("STARLING", 100, cause);
+    expect(notes({ kind: "project", project: "STARLING" })).toEqual([starling]);
+    expect(notes({ kind: "roots", roots: ["STARLING-4"] })).toEqual([starling]);
+    expect(notes({ kind: "roots", roots: ["STARLING-3", "WILLOW-1"] })).toEqual([starling]);
+    expect(notes({ kind: "all" })).toEqual([demo, starling]);
+    expect(notes({ kind: "project", project: "WILLOW" })).toEqual([]);
+    expect(notes({ kind: "roots", roots: ["WILLOW-1"] })).toEqual([]);
     expect(notes(experimentScope)).toEqual([]);
   } finally {
     errors.mockRestore();

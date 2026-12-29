@@ -55,7 +55,7 @@ async function item(model: Model, bounds: { from: string; to: string }): Promise
   const runner = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
     routeRunner(routes({ model } as unknown as SurfaceDependencies))
   );
-  const params = new URLSearchParams({ experiment: "linux-exp-a", ...bounds });
+  const params = new URLSearchParams({ experiment: "forest-exp-a", ...bounds });
   const reply = await runner.run(
     new Request(`http://activity.test/api/experiment?${params}`),
     "tester",

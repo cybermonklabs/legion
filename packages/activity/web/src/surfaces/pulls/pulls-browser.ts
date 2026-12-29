@@ -43,11 +43,11 @@ const screenshot = (filename: string) =>
 
 const repo = "demo/pull-receipts";
 const pull = (number: number) => `${repo}#${number}`;
-const day = { from: "2026-12-23T00:00:00.000Z", to: "2026-12-23T21:03:41.187Z" };
-const control = { from: "2026-12-23T16:10:14.000Z", to: "2026-12-23T16:10:17.000Z" };
+const day = { from: "2026-12-23T00:00:00.000Z", to: "2026-12-23T21:03:51.187Z" };
+const control = { from: "2026-12-23T16:10:34.000Z", to: "2026-12-23T16:10:37.000Z" };
 const window = (bounds: { from: string; to: string }) => `from=${bounds.from}&to=${bounds.to}`;
-const beforeReview = "2026-12-23T16:10:19.826Z";
-const atReview = "2026-12-23T16:10:19.827Z";
+const beforeReview = "2026-12-23T16:10:39.826Z";
+const atReview = "2026-12-23T16:10:39.827Z";
 const table = 'table[aria-label="Pull requests"]';
 const inspector = "#pulls-inspector";
 const address = (name: string) => evaluate(`new URLSearchParams(location.search).get("${name}")`);

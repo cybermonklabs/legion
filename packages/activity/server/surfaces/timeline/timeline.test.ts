@@ -2448,7 +2448,7 @@ test("a session is incomplete only when its own work in the window may be missin
   }
 });
 
-test("a host with no record in the last 12 hours leaves measured-through, and its line says since when", async () => {
+test("a host past the idle threshold leaves measured-through, and its line says since when", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   const hour = 60 * minute;
@@ -2505,7 +2505,7 @@ test("a host with no record in the last 12 hours leaves measured-through, and it
       new Date(t + 23.8 * hour).toISOString(),
       idleHostDetail(t + 2 * hour),
     ]);
-    // A window that ends within 12 hours of the idle host's record keeps it, as before.
+    // A window that ends within the idle margin keeps the host's cutoff.
     expect(await summary("2025-01-01T10:00:00.000Z")).toEqual([
       new Date(t + 3 * hour).toISOString(),
       null,

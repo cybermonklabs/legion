@@ -111,12 +111,14 @@ bun packages/activity/server/sources/sql-controls.ts
 The SQL controls replace the input relations with synthetic rows.
 They execute the emitted queries without creating tables or returning production records.
 
-Run the production links control with the same read-only login:
+Run the link control from the repository root with the same read-only login.
+Supply a UTC cutoff, a project whose linked issues all have snapshots, and a different project with linked issues missing snapshots.
 
 ```sh
-bun packages/activity/server/sources/sql-links-control.ts
+bun packages/activity/server/sources/sql-links-control.ts 2026-01-01T00:00:00Z STARLING WILLOW
 ```
 
-It compares exact issue, host, and session keys for Linux, Verified Linux, and all projects.
-The event window ends at a fixed time.
+Replace the fictional cutoff and project keys with values for your store.
+The control compares exact issue, host, and session keys for each project and for all projects.
+The 24-hour event window ends at the supplied cutoff.
 The membership reference reads the live index at query time.

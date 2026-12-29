@@ -120,7 +120,7 @@ try {
   ).replace(/\s+/g, " ");
   assert.match(
     issueHoursSummary,
-    /^The issue's own agents: 10 h in 6 sessions\. Their subagents: 2,?160 h in 1,?432 sessions\. 0\.5 h are in sessions that also belong to another issue\.$/
+    /^The issue's own agents: 10 h in 6 sessions\. Their subagents: 3,?575 h in 1,?587 sessions\. 0\.5 h are in sessions that also belong to another issue\.$/
   );
   await click("Expand Architect for TEST-1");
   await text("Review browser evidence");
@@ -152,7 +152,7 @@ try {
   assert.deepEqual(
     await effortLines(),
     [
-      ["2,170 h", "12.3 h unknown", "1.2K/2.7K incomplete"],
+      ["3,585 h", "15.7 h unknown", "1.4K/2.9K incomplete"],
       ["1.5 h", "1/2 incomplete"],
       ["1.5 h", "1/1 incomplete"],
       ["1.5 h", "1/1 incomplete"],
@@ -166,7 +166,7 @@ try {
       return [cell.querySelector('.row-effort-hours').title, unknown.title,
         unknown.querySelector('.sr-only').textContent];
     })()`),
-    ["2,169.8 h", "12.3 h with unknown classification", "12.3 h with unknown classification"],
+    ["3,584.6 h", "15.7 h with unknown classification", "15.7 h with unknown classification"],
     "The title and the screen-reader text keep each effort line's full value"
   );
   // At a desktop width where the summary wraps, no line starts with a separator: each fact that
@@ -241,7 +241,7 @@ try {
   // Each effort cell shows its whole value in its narrow phone column instead of cutting it.
   assert.deepEqual(
     await effortLines(),
-    [["2,170 h", "12.3 h", "1.2K/2.7K"]],
+    [["3,585 h", "15.7 h", "1.4K/2.9K"]],
     "Active effort shows whole values at 390 px"
   );
   await click("Expand TEST-1");
@@ -250,7 +250,7 @@ try {
   assert.deepEqual(
     await effortLines(),
     [
-      ["2,170 h", "12.3 h", "1.2K/2.7K"],
+      ["3,585 h", "15.7 h", "1.4K/2.9K"],
       ["1.5 h", "1/2"],
       ["1.5 h", "1/1"],
     ],
