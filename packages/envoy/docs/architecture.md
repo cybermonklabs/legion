@@ -1417,6 +1417,19 @@ on any attempt, settles the session consumer's filter against the bucket's row a
 answer was lost, whatever a later call answered. A registration whose budget ends first is refused
 as before, `503 consumer_error`.
 
+A server that does not lead a consumer mostly leaves a `CONSUMER.INFO` unanswered, so one sent while
+the consumer has no leader can stay so for good. Each read of a consumer (`bus.Client.consumerInfo`)
+therefore asks again 2 s and 3 s after its first request, leaves the earlier requests open, and takes
+the first answer to any of them, inside its caller's budget. The second repeat comes before the 3.5 s
+that a registration may wait for the session's lock, which the read holds. On a stream that stands
+still each request holds one of the server's API workers, so at most two repeats are open at one time
+in the process, whichever connection and session they are for. A repeat that is due while two are open
+waits at most 250 ms for one of them to end and is else not sent: a healthy server ends one in about a
+millisecond, and in a stall the server still holds the request of a read that has given up. An error
+answer, no responders and a lost connection end the read at once. A read that asked again logs
+`consumer read asked again, since no server had answered it` at INFO, with `consumer`, `requests`,
+`waited_ms` and `answered`.
+
 In the fixed naming mode a registration does not wait for as long as the hub takes over the create
 of a missing consumer (`sendCreate`). Its start and gap are fixed under the session's lock
 (`bus.SessionConsumers.Prepare`), the create is sent on its own 5 s bound, and the registration
@@ -2552,7 +2565,10 @@ this assumes it has no per-subject limit, which would remove older messages mid-
 passed-over notice writes no row, so nothing is kept again and no comment is written.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
-logged), so a repeated notice reopens the event's delivery to that role once. It then keeps the
+logged), so a repeated notice reopens the event's delivery to that role once. A notice writes no row
+either where an earlier expiry of the event under the same dedupe key is settled `forwarded` or
+`skipped`: the role is owed the event no more, and the notice is of a keep that the stream stored while
+its answer to the outbox was lost. It then keeps the
 event again under the next attempt (`bus.KeptAttemptMsgID`), or forwards it to the session that
 holds the role by then (`keepExpiredCopiesAgain`); nothing else of the event is sent again. It
 builds that copy from the event's own row, as the first copy was built, under the dedupe key and
