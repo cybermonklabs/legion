@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The command bar's agent searches the web through the search service the operator names in `DISPATCH_WEB_SEARCH_KIND`: `parallel`, `ceramic`, or `model`, the command bar's own model group running the Messages API's search tool. `DISPATCH_WEB_SEARCH_ENDPOINT` and `DISPATCH_WEB_SEARCH_KEY_FILE` name the service's address and key. A search answers each page's title, address and text. With no kind set, or with a model endpoint that refuses the search tool, the server says it has no web search and the run keeps working. A new search service is one file and one registration line.
+time: 2026-12-29T23:08:55Z
+custom:
+  Issue: INFRA-1588

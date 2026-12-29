@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The command bar's agent reads GitHub through one tool: one GET of any GitHub API path under /repos/{owner}/{repo}, with the query it names beside the path, of a repository that Dispatch maps to a project the person can read. The list of the pull request, commit, compare and contents paths it was held to is gone; a path outside a repository, one that leaves it, or one carrying its own query is refused before anything is read.
+time: 2026-12-29T23:08:55Z
+custom:
+  Issue: INFRA-1588

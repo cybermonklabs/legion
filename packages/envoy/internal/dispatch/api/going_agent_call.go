@@ -74,6 +74,8 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		answer, refusal = a.githubRead(ctx, request, caller)
 	case agentwire.KindWeb:
 		answer, refusal = a.webRead(ctx, request)
+	case agentwire.KindWebSearch:
+		answer, refusal = a.webSearch(ctx, request)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:

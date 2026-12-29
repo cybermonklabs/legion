@@ -242,6 +242,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid(privacyStoresSetting, err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
+	boot.WebSearch = readWebSearch(env, problems)
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
 	if agentSecretsURL != "" {

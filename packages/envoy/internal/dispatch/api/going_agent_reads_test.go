@@ -2,11 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -210,28 +216,97 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 	})
 }
 
-// TestAGitHubReadOpensOnlyARepositoryDispatchMapsToAProject holds the GitHub read to R12: only a
-// repository that Dispatch maps to a project the person can read, and only the paths the bar
-// answers from.
-func TestAGitHubReadOpensOnlyARepositoryDispatchMapsToAProject(t *testing.T) {
+// TestAGitHubReadIsOneGetUnderARepositoryDispatchMapsToAProject holds the one GitHub tool to
+// R12: one GET under /repos/{owner}/{repo}, of a repository that is the default repository of a
+// project the run's person can read, with the query the read carries beside its path. A path
+// outside a repository, a path that leaves one and a path carrying its own query are refused
+// before anything is read.
+func TestAGitHubReadIsOneGetUnderARepositoryDispatchMapsToAProject(t *testing.T) {
 	t.Parallel()
-	rig := newGoingReadsRig(t)
-	run, token := rig.working(t, "alice", "read the pull request of acme/unmapped")
-	_, err := rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: 1,
-		Kind: agentwire.KindGitHub, Repository: "acme/unmapped", Path: "pulls/1"})
-	requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	var asked struct {
+		sync.Mutex
+		reads []string
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","issues":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		read := r.Method + " " + r.URL.EscapedPath()
+		if r.URL.RawQuery != "" {
+			read += "?" + r.URL.RawQuery
+		}
+		asked.Lock()
+		asked.reads = append(asked.reads, read)
+		asked.Unlock()
+		fmt.Fprintf(w, `{"read":%q}`, r.URL.EscapedPath())
+	})
+	rig := newGoingReadsRigOn(t, testServerOptions{
+		app:           &auth.AppConfig{ClientID: "Iv1.reads", PEM: fixtureAppPEM(t)},
+		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
+	})
+	reads := func() []string {
+		asked.Lock()
+		defer asked.Unlock()
+		return slices.Clone(asked.reads)
+	}
+	made := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "WIDGET", "name": "Widgets"}, "alice")
+	if made.Code != http.StatusCreated {
+		t.Fatalf("create the project of the mapped repository: %d %s", made.Code, made.Body)
+	}
+	seedExec(t, rig.db, "the project names the repository",
+		`update projects set default_repo = $1 where key = 'WIDGET'`, refs.ExternalRepo("acme", "widgets"))
+	made = dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "SEALED", "name": "Sealed"}, "bob")
+	if made.Code != http.StatusCreated {
+		t.Fatalf("create the project bob alone can read: %d %s", made.Code, made.Body)
+	}
+	seedExec(t, rig.db, "bob's project alone names the sealed repository",
+		`update projects set default_repo = $1, visibility = 'private' where key = 'SEALED'`,
+		refs.ExternalRepo("acme", "sealed"))
 
-	for _, path := range []string{"settings", "collaborators", "../other/pulls/1", "hooks", "/pulls/1"} {
-		if _, refusal := goingRepositoryPath(path); refusal == nil {
-			t.Errorf("a GitHub read of %q was allowed, want it refused before anything is read", path)
+	run, token := rig.working(t, "alice", "read the comments of acme/widgets issue 7")
+	call := 0
+	read := func(t *testing.T, path, query string) (agentwire.CallAnswer, error) {
+		t.Helper()
+		call++
+		return rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: call,
+			Kind: agentwire.KindGitHub, Path: path, Query: query})
+	}
+
+	answer, err := read(t, "/repos/acme/widgets/issues/7/comments", "per_page=2")
+	if err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("a read under the mapped repository = %+v, %v; want 200", answer, err)
+	}
+	if got := reads(); len(got) != 1 || got[0] != "GET /repos/acme/widgets/issues/7/comments?per_page=2" {
+		t.Fatalf("the App was asked %v, want one GET of the path with its query", got)
+	}
+
+	if _, err := read(t, "/repos/acme/unmapped/pulls/1", ""); true {
+		requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	}
+	if _, err := read(t, "/repos/acme/sealed/pulls/1", ""); true {
+		requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	}
+	for _, path := range []string{"/user", "/orgs/acme/repos", "/repositories/1", "repos/acme/widgets/pulls/1",
+		"/repos/acme/widgets/../sealed/pulls/1", "/repos/acme", "https://api.github.com/repos/acme/widgets/pulls/1"} {
+		if _, err := read(t, path, ""); err == nil {
+			t.Errorf("a GitHub read of %q was answered, want it refused before anything is read", path)
 		}
 	}
-	for _, path := range []string{"pulls/12", "pulls/12/reviews", "pulls/12/files", "pulls/12/commits",
-		"commits/abc123", "commits/abc123/check-runs", "commits/abc123/status", "commits/abc123/statuses",
-		"compare/main...feature", "contents", "contents/README.md"} {
-		if _, refusal := goingRepositoryPath(path); refusal != nil {
-			t.Errorf("a GitHub read of %q was refused (%v), want one of the reads the bar answers from", path, refusal)
-		}
+	if _, err := read(t, "/repos/acme/widgets/pulls?state=open", ""); err == nil {
+		t.Error("a path carrying its own query was answered, want the query beside the path")
+	}
+	if _, err := read(t, "/repos/acme/widgets/pulls", "%zz"); err == nil {
+		t.Error("a query that is no query was answered, want it refused")
+	}
+	if got := reads(); len(got) != 1 {
+		t.Errorf("the App was asked %v, want the one read of the mapped repository alone", got)
 	}
 }
 

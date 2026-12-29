@@ -32,13 +32,18 @@ const (
 	// KindReadType describes an installed kind of record, not its records. CallRequest.Arguments
 	// names one type as {"type":"…"}; a type the server does not hold answers the names it holds.
 	KindReadType = "read_type"
-	KindGitHub   = "github"
-	KindWeb      = "web"
-	KindPlan     = "plan"
-	KindReview   = "review"
-	KindBlock    = "block"
-	KindLine     = "line"
-	KindDecision = "decision"
+	// KindGitHub is one GET of the GitHub API: CallRequest.Path is the whole API path, under
+	// /repos/{owner}/{repo} of a repository a project names, and CallRequest.Query its query.
+	KindGitHub = "github"
+	KindWeb    = "web"
+	// KindWebSearch searches the web for CallRequest.Query, through the provider the server is
+	// configured with; a server configured with none says it has no web search.
+	KindWebSearch = "web_search"
+	KindPlan      = "plan"
+	KindReview    = "review"
+	KindBlock     = "block"
+	KindLine      = "line"
+	KindDecision  = "decision"
 )
 
 const (
@@ -214,6 +219,8 @@ const (
 	CodeGitHubUnavailable  = "GITHUB_UNAVAILABLE"
 	CodeAddressRefused     = "WEB_ADDRESS_REFUSED"
 	CodeWebFailed          = "WEB_READ_FAILED"
+	CodeSearchUnavailable  = "WEB_SEARCH_UNAVAILABLE"
+	CodeSearchFailed       = "WEB_SEARCH_FAILED"
 	CodeInternal           = "INTERNAL"
 )
 
@@ -379,8 +386,8 @@ type CallRequest struct {
 	Row        *PlanRow         `json:"row,omitempty"`
 	Proposal   *PlanProposal    `json:"proposal,omitempty"`
 	Asked      []int            `json:"asked,omitempty"`
-	Repository string           `json:"repository,omitempty"`
 	Path       string           `json:"path,omitempty"`
+	Query      string           `json:"query,omitempty"`
 	URL        string           `json:"url,omitempty"`
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`

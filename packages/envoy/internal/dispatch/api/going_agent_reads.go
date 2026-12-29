@@ -1,16 +1,17 @@
 package api
 
-// going_agent_reads.go is the agent's two reads outside Dispatch, which the server makes for it,
-// since the agent holds no secret and reads nothing but its socket: a GitHub read, of one of the
-// reads the bar answers from (goingGitHubReadable) in a repository that is the default repository
-// of a project the run's person can read, through the server's GitHub App; and a web read, of any
-// address that resolves to a public address, checked on every connection the read makes - after
-// the DNS answer and on each redirect - through its dialer's Control hook, so a name that
-// resolves to a public address once and a private one the next time cannot pass. A read stops at
-// agentwire.CallBodyLimit or goingWebReadTime and says it was cut.
+// going_agent_reads.go is the agent's reads outside Dispatch, which the server makes for it,
+// since the agent holds no secret and reads nothing but its socket: a GitHub read, one GET under
+// /repos/{owner}/{repo} of a repository that is the default repository of a project the run's
+// person can read, through the server's GitHub App; and a web read, of any address that resolves
+// to a public address, checked on every connection the read makes - after the DNS answer and on
+// each redirect - through its dialer's Control hook, so a name that resolves to a public address
+// once and a private one the next time cannot pass. A read stops at agentwire.CallBodyLimit or
+// goingWebReadTime and says it was cut.
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/websearch"
 )
 
 const (
@@ -40,30 +42,18 @@ const (
 // goingRepositoryPart is an owner or a repository name as GitHub spells one.
 var goingRepositoryPart = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
-// goingGitHubReadable is every path under a repository a GitHub read reads, the reads the bar
-// answers from: a pull request, its reviews, its files and its commits; a commit, by its sha or
-// another ref of one segment, its check runs, its combined status and its statuses; a compare of
-// two refs; and contents, the repository's root or a path under it. The App can read far more of
-// a repository than that - its hooks, its collaborators, its settings - and a GitHub read reads
-// none of it.
-var goingGitHubReadable = regexp.MustCompile(`^(?:pulls/[0-9]+(?:/(?:reviews|files|commits))?` +
-	`|commits/[A-Za-z0-9_.-]+(?:/(?:check-runs|status|statuses))?` +
-	`|compare/[^/].*\.\.\..*[^/]` +
-	`|contents(?:/.*)?)$`)
+// goingGitHubAPI is the start of every path a GitHub read reads.
+const goingGitHubAPI = "/repos/"
 
-// githubRead reads a repository through the server's GitHub App: the path must be one the bar
-// answers from (goingGitHubReadable), and the repository the default repository of a project
-// (projects.default_repo), and one such project one the run's person can read, as the route table
-// answers the person's own read of the project's architecture sources, a small read any
-// credential of the project may make, which the project scope check judges. Dispatch finds no
-// project from a repository in any other way. The read is GET of the path under the repository's
-// API path, with an installation token of the App, its body cut at agentwire.CallBodyLimit.
+// githubRead reads GitHub through the server's GitHub App: one GET of the path the read names,
+// which must be under /repos/{owner}/{repo} of a repository that is the default repository of a
+// project (projects.default_repo), and one such project one the run's person can read, as the
+// route table answers the person's own read of the project's architecture sources, a small read
+// any credential of the project may make, which the project scope check judges. Dispatch finds no
+// project from a repository in any other way. The read carries the query it names beside its
+// path, with an installation token of the App, its body cut at agentwire.CallBodyLimit.
 func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
-	owner, name, split := strings.Cut(request.Repository, "/")
-	if !split || !goingRepositoryPart.MatchString(owner) || !goingRepositoryPart.MatchString(name) || owner == ".." || name == ".." {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "%q is no repository as owner/name", request.Repository)
-	}
-	path, refusal := goingRepositoryPath(request.Path)
+	owner, name, target, refusal := goingGitHubPath(request.Path, request.Query)
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
@@ -95,7 +85,7 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 	if err != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeGitHubUnavailable, "an installation token for %s: %v", repo, err)
 	}
-	body, status, header, err := a.s.deps.GitHub.ReadWithin(ctx, token, "/repos/"+owner+"/"+name+path, agentwire.CallBodyLimit)
+	body, status, header, err := a.s.deps.GitHub.ReadWithin(ctx, token, target, agentwire.CallBodyLimit)
 	var tooLarge *githubapp.ResponseTooLargeError
 	switch {
 	case errors.As(err, &tooLarge):
@@ -106,25 +96,69 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 	return agentwire.CallAnswer{Status: status, Body: body, ContentType: header.Get("Content-Type")}, nil
 }
 
-// goingRepositoryPath is a GitHub read's path under its repository, with its query, as the API
-// path it appends ("/pulls/12"): relative, with no segment that leaves the repository, and one of
-// the reads goingGitHubReadable names, any other refused before anything is read.
-func goingRepositoryPath(path string) (string, *agentwire.Error) {
-	parsed, err := url.Parse(path)
-	if err != nil || parsed.Scheme != "" || parsed.Host != "" || strings.HasPrefix(path, "/") {
-		return "", goingAgentRefusal(agentwire.CodeBadRequest, "%q is no path under a repository", path)
+// webSearch searches the web for a run, through the provider the operator configured. A server
+// configured with none, and one whose provider says its service serves no search, says it has no
+// web search; the run keeps working without one.
+func (a *AgentListener) webSearch(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+	query := strings.TrimSpace(request.Query)
+	if query == "" {
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a web search names what to search for")
 	}
-	for _, segment := range strings.Split(parsed.Path, "/") {
+	if a.s.deps.WebSearch == nil {
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeSearchUnavailable, "this server has no web search")
+	}
+	found, err := a.s.deps.WebSearch.Search(ctx, query)
+	switch {
+	case errors.Is(err, websearch.ErrUnavailable):
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeSearchUnavailable, "this server has no web search")
+	case err != nil:
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeSearchFailed, "the search did not answer")
+	}
+	body, err := json.Marshal(struct {
+		Results []websearch.Result `json:"results"`
+	}{Results: found})
+	if err != nil {
+		return agentwire.CallAnswer{}, goingAgentFailed(agentwire.CallCall, err)
+	}
+	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
+}
+
+// goingGitHubPath is a GitHub read's target: the whole API path it reads, which must be a path
+// under /repos/{owner}/{repo} with no segment that leaves the repository and no query or fragment
+// of its own, and the query the read carries beside it, which the read appends. The owner and the
+// name it names are the repository the project check and the installation token are read for.
+func goingGitHubPath(path, query string) (string, string, string, *agentwire.Error) {
+	path, query = strings.TrimSpace(path), strings.TrimSpace(query)
+	parsed, err := url.Parse(path)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" {
+		return "", "", "", goingAgentRefusal(agentwire.CodeBadRequest, "%q is no path of the GitHub API", path)
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return "", "", "", goingAgentRefusal(agentwire.CodeBadRequest,
+			"a GitHub read names its query beside its path, and %q carries one of its own", path)
+	}
+	segments := strings.Split(strings.TrimPrefix(parsed.Path, "/"), "/")
+	if !strings.HasPrefix(parsed.Path, goingGitHubAPI) || len(segments) < 3 ||
+		!goingRepositoryPart.MatchString(segments[1]) || !goingRepositoryPart.MatchString(segments[2]) {
+		return "", "", "", goingAgentRefusal(agentwire.CodeCallRefused,
+			"a GitHub read reads one repository, under /repos/{owner}/{repo}, and %q is no such path", path)
+	}
+	for _, segment := range segments {
 		if segment == ".." || segment == "." {
-			return "", goingAgentRefusal(agentwire.CodeBadRequest, "%q leaves its repository", path)
+			return "", "", "", goingAgentRefusal(agentwire.CodeBadRequest, "%q leaves its repository", path)
 		}
 	}
-	if !goingGitHubReadable.MatchString(parsed.Path) {
-		return "", goingAgentRefusal(agentwire.CodeCallRefused, "a GitHub read reads a pull request (pulls/N), its reviews, files or commits "+
-			"(pulls/N/reviews, pulls/N/files, pulls/N/commits), a commit (commits/SHA), its checks or statuses (commits/SHA/check-runs, "+
-			"commits/SHA/status, commits/SHA/statuses), a compare (compare/BASE...HEAD) or contents (contents/PATH), and %q is none of them", parsed.Path)
+	target := parsed.EscapedPath()
+	if query != "" {
+		values, err := url.ParseQuery(strings.TrimPrefix(query, "?"))
+		if err != nil {
+			return "", "", "", goingAgentRefusal(agentwire.CodeBadRequest, "%q is no query of a GitHub read", query)
+		}
+		if encoded := values.Encode(); encoded != "" {
+			target += "?" + encoded
+		}
 	}
-	return "/" + parsed.String(), nil
+	return segments[1], segments[2], target, nil
 }
 
 // webRead reads a web address for a run through the listener's goingWebReader, which admits a
