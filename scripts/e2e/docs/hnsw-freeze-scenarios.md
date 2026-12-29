@@ -52,9 +52,13 @@ The cases check:
 - g: one process queues its vacuum while a second process skips the normal duty lease; only one vacuum is active and one run completes.
 
 Each case also checks a completed startup inventory, including below-threshold tables, against the population its first pass could read: every HNSW heap present before the process started, and nothing the catalog lacks at the check.
+Every run line a case judges must also carry `lock_timeout`, the value the freeze's own session read back between setting its lock timeout and running its VACUUM, and that value must be the wait the case gave its servers: production's 30 seconds (`freezetest.productionLockWait`) where the case set none, or its own wait where it did.
+Any other value fails the case on `lock_timeout`.
+So every case whose servers run with no `DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` refuses a server whose wiring would give a deployment's freeze any wait but 30 seconds, through `cmd/dispatch`'s startup, its boot settings and `hnswfreeze.LockTimeout` alike, without waiting that wait out.
 The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
 The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
-There case d's server waits 5 seconds for its lock (`freezetest.Harness.LockWait`, which sets `DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT`), and `hnswfreeze.TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt` keeps the 30 seconds a deployment and this driver wait.
+There case d's server waits 5 seconds for its lock (`freezetest.Harness.LockWait`, which sets `DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT`); the process test refuses a wait of zero or less for it, which would leave its server production's 30 seconds to wait out.
+Every other process case, case c in case d's own target among them, starts its server with no such setting and so refuses, through the run line's `lock_timeout`, a server that would give a deployment any wait but 30 seconds; `hnswfreeze.TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt` holds the same 30 seconds for the worker on its own.
 In CI, the inventory regression and process cases a, b, e and g, with case a run a second time with a `CHECKPOINT` just before its server starts, run one at a time (`-test.parallel=1`) through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, on its `postgres` service; cases c and d run the same way through `//packages/envoy/cmd/dispatch:dispatch_autovacuum_test`, on its `postgres_autovacuum` service.
 Both are parts of `dispatch_test`, each medium with a moderate timeout and a 120-second deadline.
 `dispatch_test` itself leaves them out.

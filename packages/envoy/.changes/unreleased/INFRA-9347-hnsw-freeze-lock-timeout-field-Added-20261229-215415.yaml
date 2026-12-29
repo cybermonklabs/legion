@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Each `dispatch: HNSW freeze` run line now carries `lock_timeout`: what the pass's own session read back as its `lock_timeout` between setting it and running the VACUUM, in the server's own rendering (`30s` in a deployment).
+  It is empty only where the pass failed before it set that timeout. The freeze's scenario cases read it, so a case judges the wait a deployment's wiring gives the freeze without waiting that wait out.
+time: 2026-12-29T21:54:15Z
+custom:
+  Issue: INFRA-9347

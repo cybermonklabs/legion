@@ -168,7 +168,40 @@ func (h Harness) run(ctx context.Context, p Process, name, outcome string, after
 		}
 		return false, nil
 	})
-	return result, err
+	if err != nil {
+		return result, err
+	}
+	return result, h.lockWaitOf(result)
+}
+
+// expectedLockWait is the wait the freeze's VACUUM gets in the servers these cases start: the
+// case's own wait where it set one, else what a deployment waits.
+func (h Harness) expectedLockWait() time.Duration {
+	if h.LockWait > 0 {
+		return h.LockWait
+	}
+	return productionLockWait
+}
+
+// lockWaitOf refuses a freeze pass whose own session read a lock_timeout other than the wait this
+// harness gave its server. The field is the server's rendering of the lock_timeout the freeze set
+// immediately before its VACUUM, so a case reads the wait a deployment's whole wiring gives the
+// pass (cmd/dispatch's startup call site, its boot config and hnswfreeze.LockTimeout) without
+// waiting that wait out. Every case that starts its servers with no
+// DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT therefore refuses a wiring that sends anything other
+// than productionLockWait, whatever the case is named for.
+func (h Harness) lockWaitOf(line string) error {
+	want := h.expectedLockWait()
+	raw := field(line, "lock_timeout")
+	if raw == "" {
+		return failed("lock_timeout", "the freeze logged no lock_timeout, so nothing here reads the wait its server was given: %s", line)
+	}
+	read, parse := time.ParseDuration(raw)
+	if parse != nil || read != want {
+		return failed("lock_timeout", "the freeze's session read lock_timeout %q (%v) between its set_config and its VACUUM, want %s: %s",
+			raw, parse, want, line)
+	}
+	return nil
 }
 
 func (h Harness) inventory(ctx context.Context, p Process) error {
@@ -634,14 +667,11 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}); err != nil {
 		return err
 	}
-	wait := productionLockWait
-	if h.LockWait > 0 {
-		if h.LockWait > testLockWaitCap {
-			return failed("lock_timeout", "the case sets a lock wait of %s, above %s: a case judges the freeze behind a lock, it does not wait out production's %s timer",
-				h.LockWait, testLockWaitCap, productionLockWait)
-		}
-		wait = h.LockWait
+	if h.LockWait > testLockWaitCap {
+		return failed("lock_timeout", "the case sets a lock wait of %s, above %s: a case judges the freeze behind a lock, it does not wait out production's %s timer",
+			h.LockWait, testLockWaitCap, productionLockWait)
 	}
+	wait := h.expectedLockWait()
 	bounded, cancel := context.WithTimeout(ctx, wait+5*time.Second)
 	line, runErr := h.run(bounded, p, "freeze_proof.first", "lock_not_taken", 0)
 	cancel()

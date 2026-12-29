@@ -36,7 +36,15 @@ func freezeScenarioWith(t *testing.T, which string, checkpointBeforePass bool) {
 	}
 	var lockWait time.Duration
 	if which == "d" {
+		// A zero wait is not a shorter one: it leaves the server production's 30 s and moves case
+		// d's expectation to 30 s with it, so the case would pass while waiting out the whole timer
+		// this cut removed. freezetest refuses a wait above its 7 s cap; this refuses one at or
+		// below zero.
 		lockWait = freezeLockWaitInTest
+		if lockWait <= 0 {
+			t.Fatalf("case d sets a lock wait of %s: a case judges the freeze behind a lock on a positive wait of its own; a wait of zero or less leaves its server production's 30s timer to wait out",
+				lockWait)
+		}
 	}
 	h := freezetest.Harness{DB: database, Threshold: 10000, CheckpointBeforePass: checkpointBeforePass, LockWait: lockWait,
 		Start: func(label string, env map[string]string) (freezetest.Process, error) {

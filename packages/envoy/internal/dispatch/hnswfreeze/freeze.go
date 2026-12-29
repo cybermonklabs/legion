@@ -168,7 +168,8 @@ func (w *Worker) Pass(ctx context.Context) {
 		target, report = database+"."+t.Schema+"."+t.Name, ""
 		started := time.Now()
 		result, err := vacuum(ctx, conn, t, w.lockTimeout())
-		fields := []any{"table", t.Table, "age_before", t.Age, "duration", time.Since(started), "verbose", report}
+		fields := []any{"table", t.Table, "age_before", t.Age, "duration", time.Since(started),
+			"lock_timeout", result.lockTimeout, "verbose", report}
 		if err != nil {
 			ordinary = false
 			outcome := "error"
@@ -205,6 +206,11 @@ func (w *Worker) Pass(ctx context.Context) {
 type frozen struct {
 	xid string
 	age int64
+	// lockTimeout is what the freeze's own session read back as its lock_timeout between the
+	// set_config and the VACUUM, in the server's own rendering ("30s" for a deployment). It is
+	// logged, so a test of a running Dispatch reads the wait that deployment's wiring gave this
+	// pass without waiting it out. A failure before the set_config leaves it empty.
+	lockTimeout string
 }
 
 func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (result frozen, err error) {
@@ -218,6 +224,9 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (r
 		return
 	}
 	if _, err = conn.Exec(ctx, "select set_config('lock_timeout', $1, false), "+pgmigrate.ClearTimeoutsSQL, lockTimeoutSetting(wait)); err != nil {
+		return
+	}
+	if err = conn.QueryRow(ctx, `select current_setting('lock_timeout')`).Scan(&result.lockTimeout); err != nil {
 		return
 	}
 	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())
