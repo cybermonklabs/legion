@@ -819,7 +819,9 @@ test("an upload refused before its key was read, after a lost answer, says it ma
   const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
     (_owner, _input, bounds) => {
       bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
-      return Promise.reject(uploadArtifact.mock.calls.length > 1 ? forbidden : unreachable);
+      const made = uploadArtifact.mock.calls.length;
+      if (made > 2) return Promise.reject(new ApiError(409, CHANGED_UNDER_IT));
+      return Promise.reject(made > 1 ? forbidden : unreachable);
     }
   );
 
@@ -886,7 +888,6 @@ test("a draft's upload refused before its key was read, after a lost answer, say
 
   try {
     const chart = new File(["bytes"], "chart.png", { type: "image/png" });
-    // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [chart] } });
     await untilAttempted(uploadArtifact, 1);
     await tick(1_000);
