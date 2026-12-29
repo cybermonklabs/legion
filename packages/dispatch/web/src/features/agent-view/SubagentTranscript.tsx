@@ -33,7 +33,7 @@ function emptyWords(read: SubagentRead, ended: boolean): string {
   if (read !== "read") return READ_WORDS[read];
   return ended
     ? "No transcript is recorded."
-    : "No transcript is recorded yet. Its turns show here as it writes them.";
+    : "No transcript is recorded yet. Its turns show here once it has some.";
 }
 
 function noPlace(): void {}
