@@ -541,7 +541,8 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 	if err != nil {
 		return nil, err
 	}
-	if err := c.storedReads.take(ctx, c.ownClock()); err != nil {
+	held, err := c.storedReads.take(ctx, c.ownClock())
+	if err != nil {
 		return nil, fmt.Errorf("bus: read %s by number: %w", Stream, err)
 	}
 	type answer struct {
@@ -555,7 +556,7 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 		defer cancel()
 		reply, err := c.requestConfirmed(sent, storedMessageAPI, body)
 		if sentUnanswered(sent, err) {
-			c.storedReads.hold()
+			c.storedReads.hold(held)
 			err = fmt.Errorf("%w: %w", ErrStoredReadUnanswered, err)
 		}
 		answers <- answer{reply: reply, err: err}
@@ -601,16 +602,16 @@ func (g *storedReadGate) open() (places, turn, held chan struct{}) {
 
 // take waits for a place, first come first served, and then for the step after the read before it. The step is
 // measured from that read's own start, so a caller that wakes late does not bring the next one forward.
-func (g *storedReadGate) take(ctx context.Context, clk clock.Clock) error {
+func (g *storedReadGate) take(ctx context.Context, clk clock.Clock) (<-chan struct{}, error) {
 	places, turn, held := g.open()
 	if err := waitFor(ctx, places, held); err != nil {
-		return err
+		return nil, err
 	}
 	if err := g.takeTurn(ctx, clk, turn, held); err != nil {
 		<-places
-		return err
+		return nil, err
 	}
-	return nil
+	return held, nil
 }
 
 func waitFor(ctx context.Context, place chan<- struct{}, held <-chan struct{}) error {
@@ -664,11 +665,10 @@ func (g *storedReadGate) leave() {
 	<-places
 }
 
-func (g *storedReadGate) hold() {
-	g.open()
+func (g *storedReadGate) hold(held <-chan struct{}) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.holds {
+	if g.held == held && !g.holds {
 		g.holds = true
 		close(g.held)
 	}
