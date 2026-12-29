@@ -4,7 +4,12 @@ import type { LeftOut, SessionNews, SessionWord, TopicChange } from "../native/h
 import { taskSubagentOwner } from "../task-subagent-address";
 import { isOwnSubject } from "./follows";
 import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
-import { missingSince, type NativeSessionPayload, type Notice } from "./records-native";
+import {
+  missingSince,
+  type NativeSession,
+  type NativeSessionPayload,
+  type Notice,
+} from "./records-native";
 import { followChange, savedFollows } from "./saved-follows";
 import {
   addedBackWords,
@@ -26,6 +31,13 @@ export const oldPathNotice = (session: string): string => `old-path:${session}`;
 
 export const missingMailNotice = (recordLostAt: number): string =>
   `mail-may-be-missing:${recordLostAt}`;
+
+const mayBeginEarlier = (
+  { connectedAt, connectedAtUnsure, recordLostAt }: NativeSession,
+  since: number | undefined
+): boolean =>
+  since !== undefined &&
+  (since === recordLostAt || (connectedAtUnsure === true && since === connectedAt));
 
 export function topicOrder(sessionId: string, topics: Iterable<string>): readonly string[] {
   const all = [...new Set(topics)].sort();
@@ -83,7 +95,7 @@ function wordNotice(
   hasProjectRecord: boolean,
   newId: () => string
 ): Notice {
-  const text = sessionWords(word, native.recordLostAt);
+  const text = sessionWords(word, mayBeginEarlier(native, word.since));
   switch (word.kind) {
     case "project-lost":
       return { id: `project-lost:${word.project}:${word.since}`, text };

@@ -32,7 +32,7 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
   Before any such time it is the one at which the host noticed that its record was lost, or else that at which the session first opened its mail: each can be too early, and never too late.
   The host saves that first time before it opens the mail, and does not open it while the save fails: a program that stopped before its first list would otherwise leave a later time to its next start.
   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
-  If Envoy names a last handled message that the record does not know, the record was lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
+  If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
   The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
@@ -163,6 +163,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So `missingSince` never goes past `listConfirmedAt`.
   It takes off five minutes, since a message that the log stored just before can still have waited for its copy when the list was lost.
   The entry of a replaced session holds the facts and not the time that `missingSince` makes of them, so a later build can correct that rule for sessions that have ended already.
+  Without a saved list it leaves out the time in `connectedAt`: the host saves that time before it opens the mail, so alone it does not show that the session ever reached Envoy.
+  `connectedAtUnsure` says that the session can have read mail before `connectedAt`, as after a lost record: nothing later can show that it had not, so no later record takes the mark off.
+  Until the session has handled its own mail, `missingSince` says "or earlier" by that mark, and for a replaced session by the one in its entry.
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
 
 - On the native path the host marks a waiting follow with `wasFollowed` if an answer had already taken an earlier follow of its topic.
@@ -172,7 +175,21 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The `save` that names the topic in `takenOn` takes the mark off every follow of it that waits, in the record that holds the agent's line: all of them mean the same loss, and a mark that stayed would tell it again after a restart.
 
 - A line on missing mail that begins at `recordLostAt` says "or earlier", since the host only noticed the loss then.
-  The host compares that time with the `since` of the library's notice and with nothing else: a list that Envoy confirms later moves the start of a new loss, and not that of one that is already open.
+  So does one that begins at the first opening of the mail, except in a new session: Envoy names the last handled message only later, and until then the record can turn out to be incomplete.
+  The write that saves that first time also saves that it is unsure (`connectedAtUnsure`), and nothing takes the mark away: a message handled later, a confirmed list or a restart says nothing about the time before, and a loss from then can still be open.
+  No line waits for Envoy's word, so a session that lost nothing can read "or earlier" too.
+  The host compares these times with the `since` of the library's notice and with nothing else: a list that Envoy confirms later moves the start of a new loss, and not that of one that is already open.
+
+- A record without a handled message of the session's own mailbox looks the same after a loss as after the conversation was put back to before the first such message.
+  So where the record is there, one line names both, and a line that names the loss alone stands only where the record's file or its mark is gone.
+  The write that saves the line also saves the message that Envoy named, in `repeats`: a later start at which Envoy names it again finds nothing new.
+  The line's id holds that message too, so a conversation that is put back once more is told once more.
+  A missing file is told before Envoy names a message, so the first message that it names afterwards is saved without a line: both are one finding.
+  Commands count as old up to the first opening and not up to the finding, since one from between the two may not have run yet.
+  If it did run, the record no longer has its request, so the host asks Dispatch under a new one, and shows the message as a card where Dispatch refuses that.
+
+- `change` hands the changes to the library inside its own turn, before the next write begins.
+  A `save` that names a topic in `takenOn` takes `wasFollowed` off each follow in the record, and the library does the same with those that it has: one that reached it only after the answer would keep the mark and tell the loss again.
 
 - A follow that was ended, as a host ends the topics of a role that it no longer holds, stays registered with its saved end: a post stored before the end still shows, and a later one is answered `done` without showing.
   A controller's private lane is the exception: only the holder of its role may read it, so the next registration leaves it out, and a post that the session had not received by then neither shows there nor counts as handled there.
@@ -420,7 +437,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 
 - No subagent may send before `firstList` resolves.
 
-- The plugin hands what `change` returns to the library.
+- The function that the plugin gives to `change` calls the library's `change` before it returns: a wait in it would let the next `save` overtake the changes.
 
 - The plugin calls `releaseRole` right before the library's `release`, and `claimRole` right before its `want` or `take`.
   The library's notices do not name a claim, and the answer to a release can end a silence after the role was claimed again.

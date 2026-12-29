@@ -99,6 +99,7 @@ export function roleCopy(
 }
 
 interface Sending {
+  readonly resource?: "message" | "comment";
   readonly post?: string;
   readonly mode?: "btw" | "steer";
   readonly attempt?: number;
@@ -111,6 +112,7 @@ export function personsMessage(
   body: string,
   item: Item = {},
   {
+    resource = "message",
     post = POST,
     mode = "steer",
     attempt = 1,
@@ -119,6 +121,25 @@ export function personsMessage(
   }: Sending = {}
 ): MessageItem {
   const topic = `notifications.agent.${to}`;
+  const target = `session:${to}`;
+  const [addressed, named] =
+    resource === "message"
+      ? [{ target, in_reply_to: null }, {}]
+      : [
+          {
+            artifact_id: null,
+            artifact_name: "",
+            direct_session_id: to,
+            reply_to: null,
+            answers: null,
+            ask_id: null,
+            deleted_at: null,
+            deleted_by: null,
+            mentions: [{ target, delivery: mode, session_id: to }],
+            reply_block: null,
+          },
+          { comment_id: post, target },
+        ];
   const payload = {
     event: {
       id: 0,
@@ -126,7 +147,7 @@ export function personsMessage(
       artifact_id: null,
       project: "",
       seq: 0,
-      type: "message.created",
+      type: `${resource}.created`,
       actor,
       notify: false,
       created_at: "2026-12-27T12:00:00Z",
@@ -135,21 +156,20 @@ export function personsMessage(
         issue_key: null,
         author: actor,
         body,
-        target: `session:${to}`,
-        in_reply_to: null,
+        ...addressed,
         created_at: "2026-12-27T12:00:00Z",
         edited_at: null,
         deliveries: [],
       },
     },
-    delivery: { attempt, mode },
+    delivery: { attempt, mode, ...named },
   };
   const envelope = {
     event_id: `event-${id}`,
     source: "dispatch",
     source_event_id: `event-${id}`,
     topic,
-    dedupe_key: `dispatch:message:${post}:1`,
+    dedupe_key: `dispatch:${resource}:${post}:1`,
     issued_at: T0,
     payload_summary: body,
     payload: JSON.stringify(payload),

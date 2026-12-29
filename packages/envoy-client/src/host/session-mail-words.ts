@@ -14,6 +14,8 @@ import type { MissingSince } from "./records-native";
 
 export const RECORD_LOST =
   "This session's record of the messages that it handled was lost. A message can come again, and then says so. Commands from before do not run.";
+export const LOST_OR_PUT_BACK =
+  "This session's record of the messages that it handled was lost, or this conversation was put back, or a copy of it took messages. Messages that this session has had may be missing here, and you may have acted on them already. A message can come again, and then says so. Commands from before do not run.";
 export const PUT_BACK =
   "Messages that this session has had are missing in this conversation. It was put back, or a copy of it took them. You may have acted on them already.";
 export const FOLLOWS_GONE =
@@ -215,7 +217,7 @@ export function replacedWords(
 const stretchWords = (start: string, end: string, orEarlier: boolean): string =>
   `from ${start}${orEarlier ? " or earlier" : ""} to ${end}`;
 
-export function sessionWords(word: SessionWord, recordLostAt: number | undefined): string {
+export function sessionWords(word: SessionWord, orEarlier: boolean): string {
   switch (word.kind) {
     case "project-lost":
       return `This session can no longer see project ${word.project}. Messages of it that were waiting do not show.`;
@@ -223,14 +225,14 @@ export function sessionWords(word: SessionWord, recordLostAt: number | undefined
       const { project, since, until } = word;
       const start = at(Math.min(since, until));
       const end = at(Math.max(since, until));
-      return `This session can see project ${project} again. Messages of it ${stretchWords(start, end, since === recordLostAt)} may be missing, and any that this session had not read at ${start}.`;
+      return `This session can see project ${project} again. Messages of it ${stretchWords(start, end, orEarlier)} may be missing, and any that this session had not read at ${start}.`;
     }
     case "mail-may-be-missing": {
       const { since, until } = word;
       if (since === undefined || until === undefined)
         return "Messages of the last three days may be missing, if this session could not see a project for a time.";
       const start = at(since);
-      return `For a time, this session could not see everything that it may see. Messages ${stretchWords(start, at(until), since === recordLostAt)} may be missing, and any that this session had not read at ${start}.`;
+      return `For a time, this session could not see everything that it may see. Messages ${stretchWords(start, at(until), orEarlier)} may be missing, and any that this session had not read at ${start}.`;
     }
     default:
       return asItCame(word);

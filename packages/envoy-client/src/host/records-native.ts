@@ -16,6 +16,7 @@ export type NativeList = {
 export type SessionPath = "native" | "relay";
 export type MissingMailFacts = {
   readonly connectedAt?: number | "not-known" | undefined;
+  readonly connectedAtUnsure?: true | undefined;
   readonly lastHandledStoredAt?: number | undefined;
   readonly oldestOpenStoredAt?: number | undefined;
   readonly listConfirmedAt?: number | undefined;
@@ -48,6 +49,7 @@ export type NativeSessionPayload = {
   readonly wholeList?: "asked" | "over" | undefined;
   readonly pathChangeSaved?: string | undefined;
   readonly connectedAt?: number | undefined;
+  readonly connectedAtUnsure?: true | undefined;
   readonly recordLostAt?: number | undefined;
   readonly repeats?: readonly string[] | undefined;
   readonly replaces?: readonly ReplacedSession[] | undefined;
@@ -102,6 +104,7 @@ export const NativeSessionPayloadSchema = z
     wholeList: z.enum(["asked", "over"]).optional(),
     pathChangeSaved: text.optional(),
     connectedAt: time.optional(),
+    connectedAtUnsure: z.literal(true).optional(),
     recordLostAt: time.optional(),
     repeats: z.array(text).optional(),
     replaces: z
@@ -111,6 +114,7 @@ export const NativeSessionPayloadSchema = z
             session: text,
             path: z.enum(["native", "relay"]),
             connectedAt: z.union([time, z.literal("not-known")]).optional(),
+            connectedAtUnsure: z.literal(true).optional(),
             lastHandledStoredAt: time.optional(),
             oldestOpenStoredAt: time.optional(),
             listConfirmedAt: time.optional(),
@@ -165,7 +169,10 @@ export function createNativeProjection(): NativeProjection {
     if (news.list !== undefined) native.list = news.list;
     if (news.wholeList !== undefined) native.wholeListAsked = news.wholeList === "asked";
     if (news.pathChangeSaved !== undefined) native.pathChangeSaved = news.pathChangeSaved;
-    native.connectedAt ??= news.connectedAt;
+    if (native.connectedAt === undefined && news.connectedAt !== undefined) {
+      native.connectedAt = news.connectedAt;
+      native.connectedAtUnsure = news.connectedAtUnsure;
+    }
     if (news.recordLostAt !== undefined) {
       native.recordLostAt = news.recordLostAt;
       native.connectedAt = "not-known";
@@ -238,12 +245,16 @@ const LOSS_MARGIN_MS = 5 * 60_000;
 
 export function missingSince({
   connectedAt,
+  connectedAtUnsure,
   lastHandledStoredAt,
   oldestOpenStoredAt,
   listConfirmedAt,
   nothingMissingAt,
 }: MissingMailFacts & { readonly nothingMissingAt?: number | undefined }): MissingSince {
-  const orEarlier = connectedAt === "not-known" || listConfirmedAt === undefined;
+  const orEarlier =
+    connectedAt === "not-known" ||
+    listConfirmedAt === undefined ||
+    (lastHandledStoredAt === undefined && connectedAtUnsure === true);
   if (lastHandledStoredAt === undefined && typeof connectedAt === "number")
     return { since: Math.min(connectedAt, oldestOpenStoredAt ?? connectedAt), orEarlier };
   const known = lastHandledStoredAt ?? oldestOpenStoredAt ?? nothingMissingAt;
@@ -259,11 +270,13 @@ export function replacedChain(
   { binding, native }: RecordView,
   path: SessionPath
 ): readonly ReplacedSession[] {
+  const { connectedAt, list } = native;
   return [
     {
       session: binding.sessionId,
       path,
-      connectedAt: native.connectedAt,
+      connectedAt: list === undefined && connectedAt !== "not-known" ? undefined : connectedAt,
+      connectedAtUnsure: native.connectedAtUnsure,
       lastHandledStoredAt: native.lastHandledStoredAt,
       oldestOpenStoredAt: native.oldestOpenStoredAt,
       listConfirmedAt: native.listConfirmedAt,

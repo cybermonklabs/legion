@@ -235,7 +235,17 @@ test("the newest path change that was saved is the one that counts", () => {
   expect(pathChangeSaved).toBe("move-2");
 });
 
+test("a first opening is unsure only by the record that saves its time", () => {
+  const opened = news("opened", { connectedAt: T0 });
+  const unsure = { connectedAt: T0 + HOUR, connectedAtUnsure: true } as const;
+  expect(nativeOf(news("unsure", unsure), opened).connectedAtUnsure).toBe(true);
+  expect(nativeOf(opened, news("later", unsure)).connectedAtUnsure).toBeUndefined();
+  const alone = news("alone", { connectedAtUnsure: true });
+  expect(nativeOf(alone, opened).connectedAtUnsure).toBeUndefined();
+});
+
 describe("the sessions that this one replaced", () => {
+  const list = { topics: ["deploys"], at: AT };
   const handled = (
     id: string,
     times: {
@@ -264,7 +274,7 @@ describe("the sessions that this one replaced", () => {
             { session: "oldest", path: "relay" },
           ],
         }),
-        news("connected", { connectedAt: T0 - HOUR }),
+        news("connected", { connectedAt: T0 - HOUR, list }),
         news("connected-again", { connectedAt: T0 }),
         handled("newer", { logStoredAt: T0 + 2 * HOUR }),
         handled("older", { logStoredAt: T0 + HOUR, listConfirmedAt: T0 + HOUR }),
@@ -331,6 +341,21 @@ describe("the sessions that this one replaced", () => {
       { since: T0 - 2 * HOUR, orEarlier: false },
     ],
     [
+      "the first opening or earlier where that one is unsure",
+      { ...connected, connectedAtUnsure: true },
+      { since: T0 - HOUR, orEarlier: true },
+    ],
+    [
+      "an open message or earlier where the first opening is unsure",
+      { ...connected, connectedAtUnsure: true, oldestOpenStoredAt: T0 - 2 * HOUR },
+      { since: T0 - 2 * HOUR, orEarlier: true },
+    ],
+    [
+      "a handled message, also where the first opening is unsure",
+      { ...connected, connectedAtUnsure: true, lastHandledStoredAt: T0 },
+      { since: T0 - 5 * MINUTE, orEarlier: false },
+    ],
+    [
       "a time or earlier without a confirmed list",
       { connectedAt: T0 - HOUR, lastHandledStoredAt: T0 },
       { since: T0 - 5 * MINUTE, orEarlier: true },
@@ -358,11 +383,11 @@ describe("the sessions that this one replaced", () => {
       );
     };
     const held = { answer: "held", by: "elsewhere", since: T0 } as const;
-    const a = session("a", { connectedAt: T0 });
+    const a = session("a", { connectedAt: T0, list });
     const b = session(
       "b",
       { replaces: replacedChain(a, "native") },
-      { connectedAt: T0 + HOUR },
+      { connectedAt: T0 + HOUR, list },
       { replaced: [{ session: "a", ...held }] }
     );
     const { replaced } = session("c", { replaces: replacedChain(b, "native") }).native;
@@ -409,6 +434,38 @@ describe("the sessions that this one replaced", () => {
       "native"
     );
     expect(chain.map(missingSince)).toEqual(["not-known", undefined, "not-known"]);
+  });
+
+  const opened = news("opened", { connectedAt: T0 });
+  type Opening = [string, readonly HostRecord[], MissingMailFacts["connectedAt"], MissingSince];
+  const openings: readonly Opening[] = [
+    ["no connection without a saved list", [opened], undefined, undefined],
+    [
+      "its first opening with a saved list",
+      [opened, news("list", { list })],
+      T0,
+      { since: T0, orEarlier: true },
+    ],
+    [
+      "a connection that is not known after a lost record",
+      [opened, news("loss", { recordLostAt: T0 + 1 })],
+      "not-known",
+      "not-known",
+    ],
+    [
+      "the message that it handled, also without a saved list",
+      [opened, handled("own", { logStoredAt: T0 + HOUR })],
+      undefined,
+      { since: T0 + HOUR - 5 * MINUTE, orEarlier: true },
+    ],
+  ];
+  test.each(openings)("a session that opened its mail leaves %s", (_name, steps, first, since) => {
+    const chain = replacedChain(found(projectRecords(BINDING, steps)), "native");
+    expect(chain).toHaveLength(1);
+    for (const entry of chain) {
+      expect(entry.connectedAt).toBe(first);
+      expect(missingSince(entry)).toEqual(since);
+    }
   });
 
   test("the newest answer counts, also when the switch is written again", () => {

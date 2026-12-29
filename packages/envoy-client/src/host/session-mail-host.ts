@@ -64,6 +64,7 @@ import {
   missingSince,
   type NativeSessionPayload,
   type Notice,
+  newsOf,
 } from "./records-native";
 import { savedFollows } from "./saved-follows";
 import {
@@ -82,6 +83,7 @@ import {
   GIVEN_AGAIN,
   gapWords,
   HANDLED_ELSEWHERE,
+  LOST_OR_PUT_BACK,
   type Loss,
   lossWords,
   movingWords,
@@ -196,7 +198,10 @@ export interface OpenSessionMail {
   readonly host: SessionMailHost;
   readonly options: SessionMailOptions;
   readonly firstList: Promise<void>;
-  change(wanted: readonly Pick<TopicChange, "topic" | "kind">[]): Promise<readonly TopicChange[]>;
+  change(
+    wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+    handOn: (changes: readonly TopicChange[]) => void
+  ): Promise<void>;
   tellPath(notice: {
     readonly kind: "unknown" | "unavailable" | "silent" | "recovered";
     readonly text: string;
@@ -1243,19 +1248,24 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return [{ delivery: person, end: isTaken ? "not-run" : "not-known" }];
   };
 
-  const lossNews = (at: number): NativeSessionPayload => ({
-    recordLostAt: at,
-    notices: [{ id: `record-lost:${at}`, text: RECORD_LOST }],
-  });
+  const lossNotice = (at: number): string => `record-lost:${at}`;
+  const wasToldUnnamed = ({ native, records }: RecordView): boolean =>
+    native.noticeIds.has(lossNotice(firstAt)) &&
+    !records.some(({ record }) => {
+      const saved = record === undefined ? undefined : newsOf(record);
+      return saved?.recordLostAt !== undefined && saved.repeats !== undefined;
+    });
   const lastHandled = async (messageId: string): Promise<void> => {
-    if ((await view()).native.messageIds.has(messageId)) return;
+    const current = await view();
+    if (current.native.messageIds.has(messageId)) return;
     const repeats = [messageId];
     if (hasHandledOwnMail)
-      await owe({ repeats, notices: [{ id: `put-back:${messageId}`, text: PUT_BACK }] });
-    else {
-      lostAt = firstAt;
-      await owe({ repeats, ...lossNews(firstAt) });
-    }
+      return owe({ repeats, notices: [{ id: `put-back:${messageId}`, text: PUT_BACK }] });
+    lostAt = firstAt;
+    const loss: NativeSessionPayload = { recordLostAt: firstAt, repeats };
+    if (wasToldUnnamed(current)) return append({ kind: "native-session", payload: loss });
+    const text = setup.record === "kept" ? LOST_OR_PUT_BACK : RECORD_LOST;
+    await owe({ ...loss, notices: [{ id: `${lossNotice(firstAt)}:${messageId}`, text }] });
   };
 
   const silent = new Set<SilentSide>();
@@ -1420,15 +1430,18 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const hasHandledOwnMail = before.completions.some(({ logStoredAt }) => logStoredAt !== undefined);
   if (setup.record === "gone-beside-native-lines" && lostAt === undefined) {
     lostAt = openedAt;
-    await append({ kind: "native-session", payload: lossNews(openedAt) });
+    const notices = [{ id: lossNotice(openedAt), text: RECORD_LOST }];
+    await append({ kind: "native-session", payload: { recordLostAt: openedAt, notices } });
   }
   const transferred = (setup.handledBefore ?? []).filter((id) => !before.native.messageIds.has(id));
   if (transferred.length > 0)
     await append({ kind: "native-session", payload: { repeats: transferred } });
   if (setup.startsFirst && savedFollows(before).state === undefined)
     await append({ kind: "follow-change", payload: { operation: "replace", topics: [] } });
-  if (lostAt === undefined && before.native.connectedAt === undefined)
-    await append({ kind: "native-session", payload: { connectedAt: openedAt } });
+  if (lostAt === undefined && before.native.connectedAt === undefined) {
+    const unsure = setup.startsFirst ? {} : { connectedAtUnsure: true as const };
+    await append({ kind: "native-session", payload: { connectedAt: openedAt, ...unsure } });
+  }
   const { native, owed } = await view();
   const { connectedAt, list, pathChangeSaved, recordLostAt } = native;
   const firstAt = recordLostAt ?? (typeof connectedAt === "number" ? connectedAt : openedAt);
@@ -1466,12 +1479,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     host,
     options,
     firstList: firstList.promise,
-    change: (wanted) =>
+    change: (wanted, handOn) =>
       inOrder(async () => {
-        if (wanted.length === 0) return [];
+        if (wanted.length === 0) return;
         const { step, changes } = stepOfWishes(await view(), wanted, newId);
         await keep(step);
-        return changes;
+        handOn(changes);
       }),
     tellPath(notice) {
       switch (notice.kind) {
