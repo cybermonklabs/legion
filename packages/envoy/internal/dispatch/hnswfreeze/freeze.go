@@ -1,6 +1,7 @@
 package hnswfreeze
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,14 +28,27 @@ const (
 	WorkNamespace     int32 = 0x46525A45
 	ApplicationName         = "dispatch-hnsw-freeze"
 	connectionTimeout       = 5 * time.Second
+	// LockTimeout is the lock_timeout of the freeze's VACUUM: how long it waits behind another
+	// session's lock on a heap, such as a wraparound autovacuum's, before it logs lock_not_taken
+	// and leaves the heap to a later pass.
+	LockTimeout = 30 * time.Second
 )
 
 type Worker struct {
-	Pool        *store.Pool
-	Threshold   int64
-	Every       time.Duration
+	Pool      *store.Pool
+	Threshold int64
+	Every     time.Duration
+	// LockWait, when positive, is the VACUUM's lock_timeout in place of LockTimeout, in whole
+	// milliseconds. Production leaves it zero; only a test process sets it, shorter than
+	// LockTimeout (DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT).
+	LockWait    time.Duration
 	Logger      *slog.Logger
 	inventoried bool
+}
+
+// lockTimeout is the VACUUM's lock_timeout: LockWait when a test set it, else LockTimeout.
+func (w *Worker) lockTimeout() time.Duration {
+	return cmp.Or(w.LockWait, LockTimeout)
 }
 
 func (w *Worker) log() *slog.Logger {
@@ -152,7 +166,7 @@ func (w *Worker) Pass(ctx context.Context) {
 		}
 		target, report = database+"."+t.Schema+"."+t.Name, ""
 		started := time.Now()
-		result, err := vacuum(ctx, conn, t)
+		result, err := vacuum(ctx, conn, t, w.lockTimeout())
 		fields := []any{"table", t.Table, "age_before", t.Age, "duration", time.Since(started), "verbose", report}
 		if err != nil {
 			ordinary = false
@@ -192,7 +206,7 @@ type frozen struct {
 	age int64
 }
 
-func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err error) {
+func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (result frozen, err error) {
 	if err = ctx.Err(); err != nil {
 		return
 	}
@@ -202,9 +216,9 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 		current_setting('transaction_timeout', true)`).Scan(&lock, &statement, &transaction); err != nil {
 		return
 	}
-	if _, err = conn.Exec(ctx, `select set_config('lock_timeout', '30s', false), set_config('statement_timeout', '0', false),
+	if _, err = conn.Exec(ctx, `select set_config('lock_timeout', $1, false), set_config('statement_timeout', '0', false),
 		case when current_setting('transaction_timeout', true) is null then null
-		     else set_config('transaction_timeout', '0', false) end`); err != nil {
+		     else set_config('transaction_timeout', '0', false) end`, lockTimeoutSetting(wait)); err != nil {
 		return
 	}
 	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())
@@ -232,6 +246,11 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 	}
 	err = conn.QueryRow(ctx, `select relfrozenxid::text, age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`, t.OID).Scan(&result.xid, &result.age)
 	return
+}
+
+// lockTimeoutSetting is wait as a lock_timeout value, in whole milliseconds.
+func lockTimeoutSetting(wait time.Duration) string {
+	return strconv.FormatInt(wait.Milliseconds(), 10) + "ms"
 }
 
 var (

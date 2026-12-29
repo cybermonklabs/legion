@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,6 +52,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", &boot.SuggestionOutcomePeriod},
 		{"DISPATCH_TEST_HNSW_FREEZE_INTERVAL", &boot.HNSWFreezeInterval},
+		{"DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT", &boot.HNSWFreezeLockTimeout},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
 		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
@@ -71,6 +73,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL"))))
+	}
+	if lock := boot.HNSWFreezeLockTimeout; lock > hnswfreeze.LockTimeout || (lock > 0 && lock%time.Millisecond != 0) {
+		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT=%q (expected whole milliseconds, at most %s: the freeze sends its lock timeout to Postgres in whole milliseconds, and the setting may only shorten production's wait)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT")), hnswfreeze.LockTimeout))
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")); raw != "" {
 		if !boot.TestHooksEnabled {

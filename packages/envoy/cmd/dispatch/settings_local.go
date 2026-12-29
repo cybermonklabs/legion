@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -160,6 +161,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Absolute transaction-ID age above which a test process freezes an HNSW heap. A positive int64, only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
 		{Name: "DISPATCH_TEST_HNSW_FREEZE_INTERVAL", Default: "`1h`", Required: "no",
 			Description: "Fixed cadence of a test process's HNSW freeze pass, with its first tick at startup. A positive Go duration at most `1h`, only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
+		{Name: "DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT", Default: "`" + hnswfreeze.LockTimeout.String() + "`", Required: "no",
+			Description: "The lock timeout of a test process's HNSW freeze VACUUM: how long it waits behind another session's lock on a heap before it logs `lock_not_taken`, in place of the 30 seconds a deployment waits. A positive Go duration in whole milliseconds, at most `30s`, only with `DISPATCH_TEST_HOOKS=1`, never in a deployment."},
 		{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 			Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",

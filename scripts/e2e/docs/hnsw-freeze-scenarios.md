@@ -42,7 +42,8 @@ The cases check:
 
 - c: PostgreSQL cancels a slowed ordinary autovacuum when the freeze requests its lock; the worker exits without an autovacuum completion and the freeze completes.
 
-- d: a slowed wraparound autovacuum, forced with the table's `autovacuum_freeze_max_age=100000`, remains alive after the real 30-second lock timeout; a later pass succeeds after it finishes and the table is aged again.
+- d: a slowed wraparound autovacuum, forced with the table's `autovacuum_freeze_max_age=100000`, remains alive after the freeze's lock timeout passes; a later pass succeeds after it finishes and the table is aged again.
+  This driver leaves its servers production's real 30-second lock timeout, and the case judges the `lock_not_taken` wait against the timeout its servers run with.
 
 - e: a repeatable-read snapshot bounds the removable cutoff and actual frozen xid; another completed pass under that snapshot may omit the new-xid line.
 
@@ -53,6 +54,7 @@ The cases check:
 Each case also checks a completed startup inventory, including below-threshold tables, against the population its first pass could read: every HNSW heap present before the process started, and nothing the catalog lacks at the check.
 The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
 The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
+There case d's server waits 5 seconds for its lock (`freezetest.Harness.LockWait`, which sets `DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT`), and `hnswfreeze.TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt` keeps the 30 seconds a deployment and this driver wait.
 In CI, the inventory regression and process cases a, b, e and g, with case a run a second time with a `CHECKPOINT` just before its server starts, run one at a time (`-test.parallel=1`) through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, on its `postgres` service; cases c and d run the same way through `//packages/envoy/cmd/dispatch:dispatch_autovacuum_test`, on its `postgres_autovacuum` service.
 Both are parts of `dispatch_test`, each medium with a moderate timeout and a 120-second deadline.
 `dispatch_test` itself leaves them out.

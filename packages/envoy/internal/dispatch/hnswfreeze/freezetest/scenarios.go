@@ -1,6 +1,7 @@
 package freezetest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,10 @@ type Harness struct {
 	// before its server starts: the window in which a timed or WAL-triggered checkpoint, or another
 	// session's CHECKPOINT on a shared server, can run. Only a test sets it.
 	CheckpointBeforePass bool
+	// LockWait, when positive, is the freeze's lock timeout in the servers the cases start
+	// (DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT), and case d judges its lock_not_taken wait against
+	// it; zero leaves the servers production's hnswfreeze.LockTimeout. Only a test sets it.
+	LockWait time.Duration
 }
 
 type Failure struct{ Predicate, Detail string }
@@ -99,6 +104,9 @@ func (h Harness) start(ctx context.Context, label string, threshold int64, every
 	env := map[string]string{"DISPATCH_TEST_HNSW_FREEZE_INTERVAL": every.String()}
 	if threshold > 0 {
 		env["DISPATCH_TEST_HNSW_FREEZE_THRESHOLD"] = strconv.FormatInt(threshold, 10)
+	}
+	if h.LockWait > 0 {
+		env["DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT"] = h.LockWait.String()
 	}
 	atStart, err := h.hnswHeaps(ctx)
 	if err != nil {
@@ -616,15 +624,16 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}); err != nil {
 		return err
 	}
-	bounded, cancel := context.WithTimeout(ctx, 35*time.Second)
+	wait := cmp.Or(h.LockWait, hnswfreeze.LockTimeout)
+	bounded, cancel := context.WithTimeout(ctx, wait+5*time.Second)
 	line, runErr := h.run(bounded, p, "freeze_proof.first", "lock_not_taken", 0)
 	cancel()
 	if runErr != nil {
 		return failed("lock_timeout", "%v; logs: %s", runErr, p.Logs())
 	}
 	duration, parse := time.ParseDuration(field(line, "duration"))
-	if parse != nil || duration < 30*time.Second || duration > 32*time.Second {
-		return failed("lock_timeout", "duration %q outside real 30s wait plus scheduling/roundtrip allowance: %s", field(line, "duration"), line)
+	if parse != nil || duration < wait || duration > wait+2*time.Second {
+		return failed("lock_timeout", "duration %q outside the real %s wait plus scheduling/roundtrip allowance: %s", field(line, "duration"), wait, line)
 	}
 	var alive bool
 	if err = h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where pid=$1)`, pid).Scan(&alive); err != nil {
