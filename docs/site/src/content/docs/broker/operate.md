@@ -989,9 +989,12 @@ WARN, naming the machine, the session, the machine that registered it first (`ho
 person it belongs to (`holder_person`). Persons compare without regard to ASCII case. A name
 registered by a broker before migration 0073 is bound to a machine and no person: it belongs to the
 person that machine's entry names now, and the first registration it lets through records that
-person on it. Where no exchange entry lists that machine now or its entry names no person now, no
-other machine registers the name, and the `409` names that machine, unless the name's live session
-binding refuses the registration first (below). A machine is also refused that `409`, and writes
+person on it. Where two brokers whose settings name different persons for that machine each let a
+registration through before either records a person, the first to record its person keeps the
+name, and the other is refused that `409` and writes nothing. Where no exchange entry lists that
+machine now or its entry names no person now, no other machine registers the name, and the `409`
+names that machine, unless the name's live session binding refuses the registration first (below).
+A machine is also refused that `409`, and writes
 nothing, when the
 name's live session binding (the table `oauth_session_bindings`) is held by an identity acting for
 another person: one whose exchange entry names that person, a pod's account among them, or that
@@ -1011,10 +1014,12 @@ logged `broker: a pane's session registration was not written: the registration 
 generation` at WARN, so a write an old launch sent that lands after the new launch's leaves the new
 key in place; on a name registered before migration 0073 that records no person yet, it still
 records the machine's person. Every other write sets the registration whole, its key, its generation
-and an expiry 24 hours on, never earlier than the one it had, and clears a release; a lapsed or
-released registration carries nothing over. An applied write is logged `broker: registered a pane to
-trade under a session name` at INFO, naming the machine, the session, the thumbprint and generation
-sent and stored, and the thumbprint it replaced where it put another key on a live registration.
+and an expiry 24 hours on, never earlier than the one it had, and clears a release. A release moves
+no expiry, so a write after a release keeps the released registration's expiry where it is the later
+one; nothing else of a lapsed or released registration stays. An applied write is logged `broker:
+registered a pane to trade under a session name` at INFO, naming the machine, the session, the
+thumbprint and generation sent and stored, and the thumbprint it replaced where it put another key
+on a live registration.
 
 The pane trades with `subject_token_type` `urn:envoy:params:oauth:token-type:pane-session`, the
 registration's `machine` as its `subject_token`, its `session` and a DPoP proof of the registered

@@ -91,13 +91,17 @@ type PaneSessionRegistration struct {
 // a person, a row with no person, belongs to the person its machine's entry names now
 // (registrant.PersonOf), and the first write it lets through records registrant.Person on it; when
 // no exchange entry lists that machine now or its entry names no person now, only that machine
-// writes it. Each machine's own row of the name keeps the generation rule: a write of a lower
-// generation than a live, unreleased row's leaves that row as it stands and is answered it, though
-// it still records registrant.Person on a name that records none, so a write an old incarnation of
-// a role sent that commits after the new incarnation's leaves the new key in place. Every other
-// write sets the row whole: its key, its generation and an expiry PodSessionRetention from now,
-// never earlier than the row's, and clears its release. A row that lapsed or was released carries
-// nothing over.
+// writes it. A write that read the name with no person, and whose record finds a person another
+// write recorded since, as a broker whose settings map the name's machine to another person can,
+// is judged by that person instead: it is refused for another person, and writes nothing. Each
+// machine's own row of the name keeps the generation rule: a write of a lower generation than a
+// live, unreleased row's leaves that row as it stands and is answered it, though it still records
+// registrant.Person on a name that records none, so a write an old incarnation of a role sent that
+// commits after the new incarnation's leaves the new key in place. Every other write sets the row
+// whole: its key, its generation and an expiry PodSessionRetention from now, or the row's own
+// expiry where that is later, and clears its release. A release moves no expiry, so a write over a
+// released row keeps that row's expiry where it is the later one; nothing else of a lapsed or
+// released row stays.
 //
 // It is one read-committed transaction of its own, for the reasons RegisterPodSession gives:
 // the binding's read must see the binding a write it waited on committed. So a ctx already
@@ -130,9 +134,10 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 
 // writePaneSession is RegisterPaneSession's write, in the transaction ctx carries: it binds the
 // name to registrant's machine and person when nothing is bound to it yet, refuses a name that
-// belongs to another person, and records registrant's person on a name bound with none; then it
-// locks the machine's row of the name and inserts it, applies the generation rule to a live,
-// unreleased row, or sets a lapsed or released row whole.
+// belongs to another person, and records registrant's person on a name bound with none, or refuses
+// the name where another write recorded another person on it first; then it locks the machine's
+// row of the name and inserts it, applies the generation rule to a live, unreleased row, or sets a
+// lapsed or released row whole.
 func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant, session, jkt string, generation int64) (PaneSessionRegistration, error) {
 	machine := registrant.Machine
 	if _, err := s.db(ctx).Exec(ctx, `insert into pane_session_registrars (session_name, machine, person) values ($1, $2, $3) on conflict (session_name) do nothing`,
@@ -155,8 +160,19 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 		return PaneSessionRegistration{}, &PaneSessionHeldError{Session: session, Holder: holder, Person: owner}
 	}
 	if person == "" {
-		if _, err := s.db(ctx).Exec(ctx, `update pane_session_registrars set person = $2 where session_name = $1 and person is null`, session, registrant.Person); err != nil {
+		recorded, err := s.db(ctx).Exec(ctx, `update pane_session_registrars set person = $2 where session_name = $1 and person is null`, session, registrant.Person)
+		if err != nil {
 			return PaneSessionRegistration{}, fmt.Errorf("record the person the session name belongs to: %w", err)
+		}
+		if recorded.RowsAffected() == 0 {
+			// Another write recorded a person on the name after this one read it, and this update
+			// waited for it to commit; a statement of its own reads that person.
+			if err := s.db(ctx).QueryRow(ctx, `select coalesce(person, '') from pane_session_registrars where session_name = $1`, session).Scan(&person); err != nil {
+				return PaneSessionRegistration{}, fmt.Errorf("read the person the session name belongs to: %w", err)
+			}
+			if fold.Login(person) != fold.Login(registrant.Person) {
+				return PaneSessionRegistration{}, &PaneSessionHeldError{Session: session, Holder: holder, Person: person}
+			}
 		}
 	}
 	var row PaneSessionRegistration
