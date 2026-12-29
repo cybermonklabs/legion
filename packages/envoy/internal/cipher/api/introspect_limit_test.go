@@ -28,6 +28,7 @@ func bucketIsolationRows() []bucketIsolationRow {
 	return []bucketIsolationRow{
 		{method: "POST", pattern: "/v1/oauth/introspect", body: "token=unknown", contentType: "application/x-www-form-urlencoded", introspection: true},
 		{method: "POST", pattern: "/v1/oauth/introspect/batch", body: `{"tokens":["unknown"]}`, introspection: true},
+		{method: "POST", pattern: tokenFactsPath, body: `{"sessions":["unknown"]}`, introspection: true},
 		{method: "POST", pattern: "/v1/oauth/revoke", body: "token=unknown", contentType: "application/x-www-form-urlencoded"},
 		{method: "GET", pattern: "/v1/pending", query: "?approver=" + testApprover},
 		{method: "POST", pattern: "/v1/credential-requests/{record}/approve", body: `{"approver":"` + testApprover + `"}`},
@@ -144,6 +145,12 @@ func TestEveryAccountAndPageRouteHasABucketIsolationRow(t *testing.T) {
 		t.Run(row.method+" "+row.pattern, func(t *testing.T) {
 			got := row.call(t, ts, client, address)
 			if row.introspection {
+				if row.pattern == tokenFactsPath {
+					if got.status != http.StatusOK || decode[oauthwire.TokenFacts](t, got.body).Sessions[0].History != oauthwire.TokenHistoryUnknown {
+						t.Fatalf("the read of token facts after the account drain = %d %s, want 200 and an unknown session", got.status, got.body)
+					}
+					return
+				}
 				active := decode[map[string]any](t, got.body)["active"]
 				if row.pattern == "/v1/oauth/introspect/batch" && got.status == http.StatusOK {
 					results := decode[oauthwire.IntrospectionBatch](t, got.body).Results

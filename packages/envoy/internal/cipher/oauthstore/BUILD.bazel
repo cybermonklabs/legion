@@ -15,6 +15,7 @@ go_library(
         "result_grants.go",
         "session_bindings.go",
         "store.go",
+        "token_facts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauthstore",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -58,6 +59,8 @@ go_test(
         "session_signin_take_test.go",
         "store_test.go",
         "token_claims_test.go",
+        "token_facts_changed_test.go",
+        "token_facts_read_test.go",
         "token_facts_test.go",
     ],
     data = [

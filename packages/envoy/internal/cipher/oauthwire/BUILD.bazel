@@ -9,6 +9,7 @@ go_library(
         "delegation.go",
         "oauthwire.go",
         "principal.go",
+        "token_facts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauthwire",
     visibility = ["//packages/envoy:__subpackages__"],
