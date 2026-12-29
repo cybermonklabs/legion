@@ -124,7 +124,7 @@ func (s *server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	recorded, err := bearerSessionActor(r, actor, nil)
+	recorded, err := s.bearerSessionActor(r, actor, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

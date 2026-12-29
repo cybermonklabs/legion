@@ -636,7 +636,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1045,12 +1045,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Error != nil {
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		updated, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4
+			set state = 'failed', error = $4, error_author = $5
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
