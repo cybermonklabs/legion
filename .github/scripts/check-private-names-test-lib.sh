@@ -478,8 +478,7 @@ write_pr_text() {
   GIT_AUTHOR_EMAIL=${5:-dev@example.com} GIT_COMMITTER_EMAIL=${6:-dev@example.com} pr_git_commit "$3"
   pr_push
 }
-# The script's git runs under no configuration of this machine (a URL rewrite, a signing
-# setting), as on a runner.
+# Run the scanner against the local origin and stand-in GitHub API.
 run_pr_text() {
   if [ $# -gt 0 ]; then write_pr_text "$@"; fi
   : > "$work/calls"
@@ -539,10 +538,11 @@ receipt() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$1"; }
 # live timestamp. The default event is the one written by write_pr_event.
 receipt_is() {
   if [ "$(receipts "$1")" = 1 ] &&
-    jq -e --arg at "$2" --slurpfile event "${3:-$work/event.json}" '
-      (.mode | type == "string") and (.rules | type == "array") and
-      (del(.mode, .rules) == ($event[0].pull_request |
-        {pull_request: .number, head_sha: .head.sha, updated_at: $at}))
+    jq -se --arg at "$2" --slurpfile event "${3:-$work/event.json}" '
+      length == 1 and (.[0] | type == "object" and
+        (.mode | type == "string") and (.rules | type == "array") and
+        (del(.mode, .rules) == ($event[0].pull_request |
+          {pull_request: .number, head_sha: .head.sha, updated_at: $at})))
     ' <<< "$(receipt "$1")" > /dev/null 2>&1; then
     echo true
   else

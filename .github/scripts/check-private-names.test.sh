@@ -47,6 +47,21 @@ root=$(fixture clean)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
+echo "case: an empty repository listing is incomplete"
+empty="$work/empty-repository"
+git init -q "$empty"
+mkdir "$empty/named"
+git -C "$empty" ls-files -z --cached --others --exclude-standard > "$work/empty-listing"
+check "the empty repository's Git listing has no entries" "$(test ! -s "$work/empty-listing" && echo true || echo false)"
+status=0
+out=$(PRIVATE_NAME_SCAN_ROOT="$empty" "$check_script" 2>&1) || status=$?
+check "zero repository paths give an unknown verdict" \
+  "$(is "$status:$(contains "$out" 'UNKNOWN:.*repository'):$(contains "$out" '^check-private-names: no file or path names')" 2:true:false)"
+status=0
+out=$(cd "$empty" && PRIVATE_NAME_SCAN_ROOT="$empty" "$check_script" named 2>&1) || status=$?
+check "an explicitly named empty directory still passes" \
+  "$(is "$status:$(contains "$out" '0 files under named')" 0:true)"
+
 echo "case: every spelling of the deployment repository and its project key is refused"
 mentions=(
   "the $repo repository"

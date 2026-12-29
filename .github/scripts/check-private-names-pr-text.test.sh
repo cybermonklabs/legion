@@ -102,9 +102,16 @@ check "prints one receipt for the event and the live updated_at" \
 check "the receipt holds no text of the title or the body" \
   "$(is "$(contains "$(receipt "$out")" 'edited order'):$(contains "$(receipt "$out")" 'Line one')" false:false)"
 edited_receipt=$(receipt "$out")
+check "one marker cannot contain another value before the receipt" \
+  "$(is "$(receipt_is "PR_TEXT_RECEIPT {} $edited_receipt" 2026-12-18T10:11:12Z)" false)"
+check "one marker cannot contain another value after the receipt" \
+  "$(is "$(receipt_is "PR_TEXT_RECEIPT $edited_receipt {}" 2026-12-18T10:11:12Z)" false)"
+bad_mode=$(jq -c '.mode = false' <<< "$edited_receipt")
+check "a receipt with a non-string mode is rejected" \
+  "$(is "$(receipt_is "PR_TEXT_RECEIPT $bad_mode" 2026-12-18T10:11:12Z)" false)"
 PRIVATE_NAME_PUBLIC_ONLY=yes run_pr_text
 check "a job's PRIVATE_NAME_PUBLIC_ONLY=yes leaves the scan result and receipt intact" \
-  "$(is "$status:$(receipt "$out")" "0:$edited_receipt")"
+  "$(is "$status:$(receipts "$out"):$(receipt "$out")" "0:1:$edited_receipt")"
 run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a run whose title fails prints its receipt too" \
   "$(is "$status:$(receipt_is "$out" 2026-12-18T09:30:00Z)" 1:true)"

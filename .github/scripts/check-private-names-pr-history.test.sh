@@ -73,9 +73,6 @@ check "says UNKNOWN, naming both counts" \
   "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} whole (git lists 1001 commits and 1 of its records parse)")"
 check "prints no receipt for a short read" "$(is "$(receipts "$out")" 0)"
 failing_git "$work/git-log-fails" log -z
-# The trace checks below read each record by the time and source line it starts with, which a
-# GIT_TRACE_BARE in the harness's environment would drop.
-unset GIT_TRACE_BARE
 : > "$work/git-trace"
 PATH="$work/git-log-fails:$PATH" GIT_TRACE="$work/git-trace" run_pr_text
 check "a git log that fails exits 2" "$(is "$status" 2)"
@@ -460,6 +457,158 @@ check "a default-target replacement ref produces no receipt" "$(is "$(receipts "
 check "a graft and a packed-only replacement ref each hid the planted commit for the default target" \
   "$(is "$(< "$work/override-effect")" $'graft 2 1\nreplace 2 1')"
 check "default-target scanner Git calls disable replacement objects" "$(is "$(sort -u "$work/replace-env")" 1)"
+
+echo "case: inherited Git settings cannot change the history the scanner reads"
+clean_pr
+pr_start
+shared_tip=$(pr_git rev-parse main)
+pr_git_commit "fix: refer to $planted"
+marked_tip=$(pr_git rev-parse HEAD)
+pr_git branch -f prototype "$shared_tip"
+pr_git checkout -q main
+pr_git_commit "fix: update the index"
+main_tip=$(pr_git rev-parse HEAD)
+pr_git checkout -q pr
+pr_push
+printf '%s %s\n' "$main_tip" "$marked_tip" > "$work/external-graft"
+printf '%s\n' "$marked_tip" > "$work/external-shallow"
+pr_git clone -q --bare "$pr_remote" "$work/redirect.git"
+pr_git -C "$work/redirect.git" update-ref refs/heads/main "$marked_tip"
+pr_git -C "$work/redirect.git" config --file "$work/redirect.conf" \
+  "url.file://$work/redirect.git.insteadOf" "file://$pr_remote"
+pr_git clone -q --bare "$pr_remote" "$work/foreign.git"
+outside_object=$(printf 'outside the clone\n' | pr_git -C "$work/foreign.git" hash-object -w --stdin)
+printf '%s\n' "$outside_object" > "$work/outside-object"
+mkdir -p "$work/ambient-template/info" "$work/check-history"
+cp "$work/external-graft" "$work/ambient-template/info/grafts"
+
+{
+  printf '#!/usr/bin/env bash\nREAL_GIT=%q\n' "$(command -v git)"
+  cat <<'GIT'
+set -euo pipefail
+dir=$PR_TEXT_TEST_DIR
+input=$(< "$dir/history-input")
+name=${input%%=*}
+sentinel=$(< "$dir/history-sentinel")
+if [[ ${!name-} == "${input#*=}" || -v $sentinel || ${GIT_TRACE:-} != "$dir/history-trace" ]]; then
+  echo inherited
+else
+  echo isolated
+fi >> "$dir/history-settings"
+
+clone=
+case "${HISTORY_ALTERNATE_STAGE:-}:$1" in
+  clone:clone) clone=${@: -1} ;;
+  pull:-C)
+    if [[ $3 == fetch && ${@: -1} == +refs/pull/7/head:refs/pull/7/head ]]; then clone=$2; fi ;;
+  default:-C)
+    if [[ $3 == fetch && ${@: -1} == refs/heads/main:refs/remotes/origin/main ]]; then clone=$2; fi ;;
+esac
+if [ -n "$clone" ]; then
+  "$REAL_GIT" "$@"
+  case "$HISTORY_ALTERNATE" in
+    alternates)
+      object=$(< "$dir/outside-object")
+      if GIT_NO_LAZY_FETCH=1 "$REAL_GIT" -C "$clone" cat-file -e "$object" 2> /dev/null; then exit 97; fi
+      printf '%s\n' "$dir/foreign.git/objects" > "$clone/objects/info/alternates"
+      GIT_NO_LAZY_FETCH=1 "$REAL_GIT" -C "$clone" cat-file -e "$object"
+      ;;
+    http-alternates)
+      printf 'file://%s\n' "$dir/foreign.git/objects" > "$clone/objects/info/http-alternates"
+      [ -s "$clone/objects/info/http-alternates" ]
+      ;;
+    dangling)
+      path="$clone/objects/info/alternates"
+      ln -s "$dir/missing-alternate" "$path"
+      [ -L "$path" ] && [ ! -e "$path" ]
+      ;;
+  esac
+  printf '%s:%s\n' "$HISTORY_ALTERNATE_STAGE" "$HISTORY_ALTERNATE" >> "$dir/history-alternate-effect"
+elif [[ $1 == -C && $3 == log && $4 == -z ]]; then
+  "$REAL_GIT" "$@" > "$dir/history-records"
+  cat "$dir/history-records"
+elif [[ $1 == -C && $3 == rev-list && $4 == --count ]]; then
+  "$REAL_GIT" "$@" > "$dir/history-count"
+  cat "$dir/history-count"
+else
+  exec "$REAL_GIT" "$@"
+fi
+GIT
+} > "$work/check-history/git"
+chmod +x "$work/check-history/git"
+sentinel="GIT_SENTINEL_${RANDOM}_${RANDOM}"
+printf '%s\n' "$sentinel" > "$work/history-sentinel"
+
+run_inherited_git() {
+  printf '%s\n' "${1:-GIT_GRAFT_FILE=absent}" > "$work/history-input"
+  : > "$work/history-settings"
+  : > "$work/history-records"
+  : > "$work/history-count"
+  : > "$work/history-alternate-effect"
+  : > "$work/history-trace"
+  : > "$work/calls"
+  status=0
+  out=$(env GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo \
+    GITHUB_SERVER_URL="file://$work/remote" PR_TEXT_TEST_DIR="$work" \
+    PATH="$work/check-history:$work/bin:$PATH" GIT_TRACE="$work/history-trace" \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$sentinel=planted" "$@" "$pr_text_script" 2>&1) || status=$?
+}
+
+marked_history() {
+  local ids
+  ids=$(jq -Rrs 'split("\u0000")[:-1][] | split("\n")[0]' "$work/history-records")
+  check "$1 retains the exact marked history and completed verdict" \
+    "$(is "$ids:$(< "$work/history-count"):$status:$(receipt "$out"):$(contains "$out" '::commits:1:.*PRIVATE_NAME_TERMS')" \
+      "$marked_tip:1:1:$marked_receipt:true")"
+  check "$1 clears inherited settings and retains the trace" "$(is "$(sort -u "$work/history-settings")" isolated)"
+}
+
+run_inherited_git
+marked_receipt=$(receipt "$out")
+check "the unmodified graph produces one exact finding receipt" \
+  "$(is "$status:$(receipt_is "$out" 2026-12-18T09:30:00Z)" 1:true)"
+for target in main prototype; do
+  pr_push "$target"
+  check "the ordinary range for $target holds the event head alone" \
+    "$(is "$(pr_git rev-list "$target..$marked_tip" ^main --)" "$marked_tip")"
+  check "the external graft hides the event head for $target when allowed" \
+    "$(is "$(GIT_GRAFT_FILE="$work/external-graft" pr_git -c advice.graftFileDeprecated=false \
+      rev-list --count "$target..$marked_tip" ^main --)" 0)"
+  run_inherited_git "GIT_GRAFT_FILE=$work/external-graft"
+  marked_history "the external graft for $target"
+done
+
+pr_push
+for input in \
+  "GIT_DIR=$work/foreign.git" \
+  "GIT_OBJECT_DIRECTORY=$work/foreign.git/objects" \
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES=$work/foreign.git/objects" \
+  "GIT_REPLACE_REF_BASE=refs/fixture-replacements/" \
+  "GIT_COMMON_DIR=$work/foreign.git" \
+  "GIT_SHALLOW_FILE=$work/external-shallow" \
+  "GIT_TEMPLATE_DIR=$work/ambient-template" \
+  "GIT_CONFIG_PARAMETERS='url.file://$work/redirect.git.insteadOf'='file://$pr_remote'" \
+  "GIT_CONFIG_GLOBAL=$work/redirect.conf"; do
+  run_inherited_git "$input"
+  marked_history "${input%%=*}"
+done
+run_inherited_git GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=url.file://$work/redirect.git.insteadOf" \
+  "GIT_CONFIG_VALUE_0=file://$pr_remote"
+marked_history "the counted Git options"
+run_inherited_git "GIT_CONFIG_SYSTEM=$work/redirect.conf" GIT_CONFIG_NOSYSTEM=0
+marked_history "the inherited Git system file"
+
+echo "case: alternate stores in the scanner's clone refuse the history"
+for placement in clone:alternates clone:http-alternates pull:alternates pull:http-alternates pull:dangling default:alternates; do
+  stage=${placement%:*}
+  alternate=${placement#*:}
+  if [ "$stage" = default ]; then pr_push prototype; else pr_push; fi
+  run_inherited_git "HISTORY_ALTERNATE_STAGE=$stage" "HISTORY_ALTERNATE=$alternate"
+  path=${alternate/dangling/alternates}
+  check "the real clone holds the $placement fixture" "$(is "$(< "$work/history-alternate-effect")" "$placement")"
+  check "$placement gives an unknown verdict and no receipt" \
+    "$(is "$status:$(contains "$out" "^::error::UNKNOWN: .*objects/info/$path,"):$(receipts "$out")" 2:true:0)"
+done
 
 echo "case: both roots are already in the default branch"
 clean_pr

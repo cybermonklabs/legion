@@ -15,7 +15,6 @@
 # Run with GITHUB_EVENT_PATH, GITHUB_REPOSITORY, GH_TOKEN and PRIVATE_NAME_TERMS.
 # The edit cases are in check-private-names-terms.test.sh.
 set -euo pipefail
-export GIT_NO_REPLACE_OBJECTS=1
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
@@ -39,11 +38,22 @@ commits_unknown() {
   exit 2
 }
 
+git_env=(env)
+for name in "${!GIT_@}"; do
+  case "$name" in
+    GIT_TRACE | GIT_TRACE_PACKET) ;;
+    *) git_env+=(-u "$name") ;;
+  esac
+done
+git_env+=(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0)
+history_git=("${git_env[@]}" git)
+history_git_read=("${git_env[@]}" GIT_NO_LAZY_FETCH=1 git)
+
 read_branch() {
   local branch
   branch=$(jq -er "$1"' | strings | select((contains("\u0000") or endswith("\n")) | not)' \
     "$2" 2> /dev/null) &&
-    git check-ref-format "refs/heads/$branch" &&
+    "${history_git[@]}" check-ref-format "refs/heads/$branch" &&
     printf '%s\n' "$branch"
 }
 if ! default_branch=$(read_branch '.repository.default_branch' "$event"); then
@@ -250,21 +260,32 @@ commits_json="$work/commits.json"
 # removal can fail and replace the run's exit code. A shallow clone can produce matching
 # counts from an incomplete history. Before reading messages, reject local history overrides and
 # roots of the head or target that the default branch does not contain.
+reject_alternates() {
+  local path
+  for path in objects/info/alternates objects/info/http-alternates; do
+    if [ -e "$clone/$path" ] || [ -L "$clone/$path" ]; then
+      commits_unknown "the Git clone contains $path"
+    fi
+  done
+}
+
 if [ "$base_ref" = "$default_branch" ]; then
   echo "check-pr-text: git reads commits outside $default_branch"
 else
   echo "check-pr-text: git reads commits outside the target branch and $default_branch"
 fi
 clone="$work/clone.git"
-if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
+if ! "${history_git[@]}" clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" --template= \
   -c maintenance.auto=false \
   "${GITHUB_SERVER_URL:-https://github.com}/$repository" "$clone" 2> "$work/git-error"; then
   git_unknown "$base_ref's history"
 fi
-git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
+reject_alternates
+"${history_git[@]}" -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
   "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
-if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" cat-file -e "$head^{commit}" 2> /dev/null &&
-  ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin "$head" 2> "$work/git-error"; then
+reject_alternates
+if ! "${history_git_read[@]}" -C "$clone" cat-file -e "$head^{commit}" 2> /dev/null &&
+  ! "${history_git[@]}" -C "$clone" fetch -q --filter=tree:0 --no-tags origin "$head" 2> "$work/git-error"; then
   git_unknown "#$number's head $head"
 fi
 target_ref="refs/heads/$base_ref"
@@ -272,45 +293,46 @@ default_ref=$target_ref
 range=("$target_ref..$head")
 if [ "$base_ref" != "$default_branch" ]; then
   default_ref="refs/remotes/origin/$default_branch"
-  if ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
+  if ! "${history_git[@]}" -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
     "refs/heads/$default_branch:$default_ref" 2> "$work/git-error"; then
     git_unknown "$default_branch's history"
   fi
   range+=("^$default_ref")
 fi
+reject_alternates
 if [ -e "$clone/info/grafts" ] || [ -L "$clone/info/grafts" ]; then
   commits_unknown "the Git clone contains info/grafts"
 fi
-if ! replacement=$(git -C "$clone" for-each-ref --count=1 --format='%(refname)' refs/replace/ \
+if ! replacement=$("${history_git[@]}" -C "$clone" for-each-ref --count=1 --format='%(refname)' refs/replace/ \
   2> "$work/git-error"); then
   git_unknown "the clone's replacement refs"
 fi
 if [ -n "$replacement" ]; then
   commits_unknown "the Git clone contains refs/replace entries"
 fi
-if ! shallow=$(git -C "$clone" rev-parse --is-shallow-repository 2> "$work/git-error") ||
+if ! shallow=$("${history_git[@]}" -C "$clone" rev-parse --is-shallow-repository 2> "$work/git-error") ||
   [ "$shallow" != false ]; then
   commits_unknown "the Git history is shallow or its depth could not be verified"
 fi
-if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" merge-base "$head" "$target_ref" \
+if ! "${history_git_read[@]}" -C "$clone" merge-base "$head" "$target_ref" \
   > /dev/null 2> "$work/git-error"; then
   commits_unknown "Git could not find a merge base for the event head and the target branch"
 fi
 if [ "$default_ref" != "$target_ref" ] &&
-  ! GIT_NO_LAZY_FETCH=1 git -C "$clone" merge-base "$default_ref" "$target_ref" \
+  ! "${history_git_read[@]}" -C "$clone" merge-base "$default_ref" "$target_ref" \
     > /dev/null 2> "$work/git-error"; then
   commits_unknown "Git could not find a merge base for the default branch and the target branch"
 fi
-if ! extra_roots=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --max-parents=0 \
+if ! extra_roots=$("${history_git_read[@]}" -C "$clone" rev-list --max-parents=0 \
   "$head" "$target_ref" "^$default_ref" -- 2> "$work/git-error"); then
   git_unknown "the roots of the commit history"
 fi
 if [ -n "$extra_roots" ]; then
   commits_unknown "the Git history includes roots outside the default branch"
 fi
-if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" log -z --reverse --date-order --no-show-signature \
+if ! "${history_git_read[@]}" -C "$clone" log -z --reverse --date-order --no-show-signature \
   --no-mailmap --format='%H%n%B' "${range[@]}" -- > "$work/git-commits" 2> "$work/git-error" ||
-  ! listed_commits=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --count "${range[@]}" -- 2> "$work/git-error"); then
+  ! listed_commits=$("${history_git_read[@]}" -C "$clone" rev-list --count "${range[@]}" -- 2> "$work/git-error"); then
   git_unknown "the commits from $base_ref to $head"
 fi
 # Each record: the sha, then the message, which git ends with a newline that GitHub's message
