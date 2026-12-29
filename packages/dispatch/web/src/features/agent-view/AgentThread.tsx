@@ -110,6 +110,7 @@ import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./Refer
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { ToolPart } from "./tool-parts";
+import { ToolRunsProvider, useMessageRuns } from "./tool-run-store";
 import { ToolRunParts } from "./tool-runs";
 import { BOX_LIMIT_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { type LineHold, useLiveFollow } from "./use-live-follow";
@@ -397,6 +398,7 @@ function AssistantMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).dispatch === true
   );
   const model = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).model);
+  const { folded } = useMessageRuns();
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
@@ -418,6 +420,9 @@ function AssistantMessage(): ReactNode {
         <CorrectedParts deleted={deleted} />
       </div>
     );
+  }
+  if (folded) {
+    return <div data-message-id={turn} data-testid="agent-message-assistant" />;
   }
   return (
     <div
@@ -976,7 +981,9 @@ export function AgentTranscript({
               </p>
             </ThreadPrimitive.Empty>
             <ReasoningThread.Provider value={reasoningThread}>
-              <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+              <ToolRunsProvider breaks={gapControls}>
+                <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+              </ToolRunsProvider>
             </ReasoningThread.Provider>
           </div>
           <div
