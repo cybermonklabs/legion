@@ -78,7 +78,6 @@ type rosterFetch struct {
 type rosterStorage struct {
 	stored     chan struct{}
 	roster     routeRoster
-	failed     bool
 	begun      time.Time
 	superseded *rosterStorage
 }
@@ -118,6 +117,7 @@ func (s *server) readRouteRosterState(ctx context.Context) (routeRoster, error) 
 
 func (s *server) finishRouteRoster(ctx context.Context, stored storedRosterRead, roster routeRoster, left time.Duration, now, seen time.Time) (routeRoster, error) {
 	cache := &s.rosters
+	asked := now
 	var rechecked time.Time
 	for {
 		if left > 0 {
@@ -140,12 +140,13 @@ func (s *server) finishRouteRoster(ctx context.Context, stored storedRosterRead,
 			fetch = s.startRouteRosterFetch(now, time.Time{})
 			storage = fetch.rosterStorage
 		}
+		ordinary := fetch != nil && fetch.ahead.IsZero()
 		cache.mu.Unlock()
 		if storage != nil {
 			if err := cache.await(ctx, storage.stored); err != nil {
 				return routeRoster{reason: model.RouteReasonUnreachable, err: err}, nil
 			}
-			if storage.failed || fetch != nil && fetch.ahead.IsZero() {
+			if ordinary || cache.expires(storage.roster).After(asked) {
 				return storage.roster, nil
 			}
 		}
@@ -162,6 +163,8 @@ func (s *server) currentRouteRoster(ctx context.Context, read *queuedRouteRoster
 	if read.known.After(since) {
 		since = read.known
 	}
+	var fallback routeRoster
+	ordinary := false
 	for {
 		cache.mu.Lock()
 		now := read.now.Add(s.clock().Now().Sub(read.asked))
@@ -175,6 +178,10 @@ func (s *server) currentRouteRoster(ctx context.Context, read *queuedRouteRoster
 			cache.mu.Unlock()
 			return best
 		}
+		if ordinary {
+			cache.mu.Unlock()
+			return fallback
+		}
 		fetch := cache.fetch
 		if fetch == nil {
 			fetch = s.startRouteRosterFetch(read.now, time.Time{})
@@ -184,7 +191,7 @@ func (s *server) currentRouteRoster(ctx context.Context, read *queuedRouteRoster
 			return routeRoster{reason: model.RouteReasonUnreachable, err: err}
 		}
 		if fetch.ahead.IsZero() {
-			return fetch.answer
+			fallback, ordinary = fetch.answer, true
 		}
 	}
 }
@@ -435,7 +442,10 @@ func (s *server) fetchRouteRoster(ctx context.Context, fetch *rosterFetch, sent 
 		answer.sent = sent
 	}
 	storage := fetch.rosterStorage
-	storage.roster, storage.begun = answer, begun
+	storage.begun = begun
+	if newer || fetch.ahead.IsZero() || answer.answered {
+		storage.roster = answer
+	}
 	fetch.answer = answer
 
 	cache.mu.Lock()
@@ -482,7 +492,7 @@ func (s *server) storeFetchedRosters(ctx context.Context, storage *rosterStorage
 		cache.storing, cache.pending = next, nil
 		cache.mu.Unlock()
 		for done := storage; done != nil; done = done.superseded {
-			done.roster, done.failed = roster, !held
+			done.roster = roster
 			close(done.stored)
 		}
 		storage = next

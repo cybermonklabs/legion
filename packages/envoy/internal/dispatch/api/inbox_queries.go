@@ -321,8 +321,7 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 			return
 		}
 		if !loaded {
-			read, err := s.sendRouteRoster(ctx).finish(ctx, s, false)
-			roster = routeRosterOrUnknown(ctx, read, err)
+			roster = s.routeRosterOrUnknown(ctx)
 			loaded = true
 		}
 		reach.IssueRouteReach = roster.reach(reach.Route)
