@@ -1314,6 +1314,28 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
+  test("dispatch_comment takes turn with an under that names an ask, and no mentions under a message", () => {
+    const comment = schemaFor("dispatch_comment");
+    const id = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+    const body = { body: "Placed.", issue: "DSP-1" };
+    expect(
+      comment.safeParse({ ...body, under: `dispatch://DSP-1/ask/${id}`, turn: "agent" }).success
+    ).toBe(true);
+    for (const under of ["dispatch://DSP-1", `dispatch://DSP-1/comment/${id}`]) {
+      expect(comment.safeParse({ ...body, under, turn: "agent" }).error?.message, under).toContain(
+        "turn requires reply_to_ask or an under that names an ask"
+      );
+    }
+    const mentions = ["session:abc"];
+    expect(
+      comment.safeParse({ ...body, under: `dispatch://DSP-1/message/${id}`, mentions }).error
+        ?.message
+    ).toContain("a reply to a message takes no mentions");
+    expect(
+      comment.safeParse({ ...body, under: `dispatch://DSP-1/comment/${id}`, mentions }).success
+    ).toBe(true);
+  });
+
   test("rejects a document edit op carrying an unknown key rather than stripping it", () => {
     const schema = schemaFor("dispatch_doc_edit");
     const target = { issue: "DSP-1", artifact: "spec" };
