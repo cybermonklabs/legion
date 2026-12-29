@@ -355,13 +355,13 @@ func (s *pathStand) refusedUnread(t *testing.T, before float64) bool {
 	return testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool { return s.unreadPaths(t) > before })
 }
 
-func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
+func (p pathSession) letIn(t *testing.T, signIn func() (*nats.Conn, error)) *nats.Conn {
 	t.Helper()
 	var conn *nats.Conn
 	testwait.WithinPolling(t, time.Minute, pathAskEvery, p.name+" to be admitted at the hub", func() bool {
 		unread, began := p.unreadPaths(t), time.Now()
 		var err error
-		if conn, err = p.signIn(token); err == nil {
+		if conn, err = signIn(); err == nil {
 			return true
 		}
 		took := time.Since(began)
@@ -375,6 +375,12 @@ func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 		return false
 	})
 	t.Cleanup(conn.Close)
+	return conn
+}
+
+func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
+	t.Helper()
+	conn := p.letIn(t, func() (*nats.Conn, error) { return p.signIn(token) })
 	if got, err := pathOf(conn, p.name); err != nil || got != want {
 		t.Fatalf("%s has the rights of the path %q (%v), want %q", p.name, got, err, want)
 	}
@@ -483,12 +489,8 @@ func (p pathSession) client(t *testing.T, broker *brokerProcess) *cipherclient.C
 func (p pathSession) program(t *testing.T, client *cipherclient.Client, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	option, keeper := natscred.Session(client)
-	conn, err := nats.Connect(p.hub, append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1),
-		nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), option)...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(conn.Close)
+	options = append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), option)
+	conn := p.letIn(t, func() (*nats.Conn, error) { return nats.Connect(p.hub, options...) })
 	go keeper.Keep(t.Context(), conn)
 	return conn
 }
