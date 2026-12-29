@@ -12,7 +12,7 @@ use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
 use incremental::hidden::Key;
-use incremental::message::{Do, Given, Handed, Kept, Observer, Question, Ran, Why};
+use incremental::message::{Claim, Do, Given, Handed, Kept, Observer, Question, Ran, Use, Why};
 use incremental::plugin::{Event, Plugin, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
@@ -124,6 +124,8 @@ struct Inside {
     command: Vec<OsString>,
     process: Option<(Box<dyn Started>, Option<Pipes>)>,
     clock: Times,
+    /// Whether the host says which units no other run in this project works on.
+    claims: bool,
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -284,6 +286,42 @@ impl Plugin for Inside {
         }
     }
 
+    fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        if !self.claims {
+            return Ok(vec![Claim::Mine; units.len()]);
+        }
+        let _span = Span::new(Class::Plugin);
+        let said: Vec<Claim> = Python::attach(|py| {
+            let asked = (units.to_vec(), pythonize(py, &what)?);
+            PyResult::Ok(depythonize(
+                &self.host.bind(py).call_method1("claim", asked)?,
+            )?)
+        })
+        .map_err(python)?;
+        if said.len() != units.len() {
+            return Err(python(format!(
+                "it said {} times whether it has {} units",
+                said.len(),
+                units.len()
+            )));
+        }
+        Ok(said)
+    }
+
+    fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        if !self.claims {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("let_go", (units.to_vec(),))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
     fn restart(&mut self) -> Result<()> {
         // Trial: the units of a host cannot be ended from here yet.
         Err(python("it cannot start anew"))
@@ -352,8 +390,22 @@ fn whole(
         .accepting(asked.accepted.clone())
         .starting(Some(asked.given.clone()), asked.command.clone())
         .hiding(asked.key.clone(), asked.plain.clone());
-    let _lock = world.lock()?;
-    for (path, was) in store.put_back(world.root())? {
+    // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
+    let claims = Python::attach(|py| host.bind(py).hasattr("claim")).map_err(python)?;
+    let begins = store.begins_alone()?;
+    // Only who is alone here can tell what a killed engine left from what a living one is at.
+    let left = match world.lock() {
+        Ok(_alone) => store.put_back(world.root())?,
+        Err(_) if claims || !asked.does_run => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let _lock = match (claims, asked.does_run) {
+        (true, true) => Some(world.lock_shared()?),
+        (false, true) => Some(world.lock()?),
+        (_, false) => None,
+    };
+    drop(begins);
+    for (path, was) in left {
         aside::tell(&format!(
             "{} was changed by a check that was killed, and since; it was {}",
             path.display(),
@@ -390,6 +442,7 @@ fn whole(
         command: asked.command,
         process: None,
         clock,
+        claims,
     };
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;

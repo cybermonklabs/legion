@@ -529,8 +529,17 @@ impl World {
 
     /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
     pub fn lock(&self) -> Result<File> {
+        self.lock_with(File::try_lock)
+    }
+
+    /// The same, but lets those in that take the lock in this way too: each asks for its units ([`crate::plugin::Plugin::claim`]).
+    pub fn lock_shared(&self) -> Result<File> {
+        self.lock_with(File::try_lock_shared)
+    }
+
+    fn lock_with(&self, lock: impl Fn(&File) -> std::result::Result<(), TryLockError>) -> Result<File> {
         let root = File::open(self.root()).on(self.root().display())?;
-        match root.try_lock() {
+        match lock(&root) {
             Ok(()) => Ok(root),
             Err(TryLockError::WouldBlock) => {
                 Err(Error::new(format!("another engine works in {}", self.root().display())))
