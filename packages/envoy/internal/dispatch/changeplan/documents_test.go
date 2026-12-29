@@ -242,6 +242,27 @@ func TestANewDocumentGoesOnAnotherProjectThePersonNames(t *testing.T) {
 	}
 }
 
+func TestASuggestionAndAMessageToTheArchitectGoInOnePlan(t *testing.T) {
+	t.Parallel()
+	architect := Agent{ID: "session-architect-01", Title: "Architect of DEMO-16", Role: "architect", Issues: []string{"DEMO-16"}}
+	source := exportPapers()
+	source.agents = map[string][]Agent{"DEMO-16": {architect}}
+	source.yes = map[string]bool{"op:document": true, "op:send": true, "pick:send:session-architect-01": true}
+	maps.Copy(source.choices, map[string]string{"do:1": "change", "val:send:session-architect-01:delivery": "aside"})
+	source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]}]}`
+	source.bodies = `{"items":[{"id":"send:session-architect-01","body":"I suggested in the spec that exports keep 30 days."}]}`
+	request := Request{Words: "in the spec, say exports keep 30 days, and tell the architect", Issue: "DEMO-16", Project: "DEMO"}
+	got := calls(t, source, request)
+	if len(got) != 2 || !strings.HasPrefix(got[0], "dispatch_suggest ") || !strings.Contains(got[0], `"after":"Exports keep 30 days."`) ||
+		got[1] != `dispatch_send_to_agent {"body":"I suggested in the spec that exports keep 30 days.","delivery":"aside","issue":"DEMO-16","session":"session-architect-01"}` {
+		t.Fatalf("want the suggestion and then the message to the architect in one plan, got %q", got)
+	}
+	source.blocks = map[string][]DocumentBlock{}
+	if got := calls(t, source, request); !slices.Equal(got, []string{"spec has no words yet. Should I write it as a new document?"}) {
+		t.Errorf("with no suggestion to make, got %q; want the bar to ask, not to tell the architect of a suggestion it did not make", got)
+	}
+}
+
 func TestANewDocumentGoesOnNoClosedIssue(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()

@@ -240,10 +240,10 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	if err := p.values(asked); err != nil {
 		return nil, err
 	}
-	if err := p.words(asked); err != nil {
+	if err := p.documents(asked); err != nil {
 		return nil, err
 	}
-	if err := p.documents(asked); err != nil {
+	if err := p.words(asked); err != nil {
 		return nil, err
 	}
 	switch count := len(p.changes); {
