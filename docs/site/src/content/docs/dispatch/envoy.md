@@ -968,8 +968,9 @@ those headers can take (264 bytes beside the subject the message is stored on), 
 and the answer names the message's size, its delivery's size and the limit. A message past the
 limit itself is answered `413` naming its size with its headers and the limit, whoever holds the
 role it names and with or without a keep, and a GitHub or Slack delivery past either bound is
-refused `422`. A message stored another way can still be in that band, such as a message Dispatch's
-outbox sends, a role message kept for the role's next holder, or one stored under a larger limit.
+refused `422`. A message stored another way can still be in that band, such as an event Dispatch's
+outbox sends on an issue's topic, a role message kept for the role's next holder, or one stored
+under a larger limit.
 The session gets a notice in its place: a message from Envoy (`source` `envoy`) on the message's
 own topic, under the same headers and reply subject, whose summary begins
 `a message too large to deliver:` and whose payload names the message's stream sequence, its size,
@@ -997,6 +998,10 @@ stream holds; a notice the socket cannot check that way is answered `nak`, so it
 A session registers no port of its own, and the listener opens no connection to a session: a
 registration naming a port above 0 is refused `400` naming the `port` field, and the answer's
 `port` is always 0.
+
+A message that Dispatch sends to one session or to a role, such as a comment that mentions it, a direct message or an event of an issue routed to it, never needs that notice.
+Dispatch leaves 8 KiB of the NATS payload limit free in each of them.
+One that does not fit that way arrives with its text left out: it keeps its ids, its project and its author, its payload carries `payload_omitted: true`, and the session's Envoy plugin names the route that reads the whole text.
 
 The listener deletes the consumer when the session deregisters. Otherwise it deletes it once the
 session's registration record, quiet long enough to read `gone` (`ENVOY_SESSION_GONE_HORIZON`, an

@@ -2,18 +2,24 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -387,7 +393,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					recordedAttempt{state: "failed", session: holder, failure: "it names another sender than Dispatch (`sender_mismatch`)"}, ""},
 				{"refused with no_source_session", held, []rolesend.Answer{refused("no_source_session")},
 					recordedAttempt{state: "failed", session: holder, failure: "no session took it, and Envoy keeps nothing that names no sender (`no_source_session`)"}, ""},
-				{"refused with too_large", held, []rolesend.Answer{refused("too_large")},
+				{"refused with too_large twice", held, []rolesend.Answer{refused("too_large"), refused("too_large")},
 					recordedAttempt{state: "failed", session: holder, failure: "it is too large for Envoy (`too_large`)"}, ""},
 				{"refused with key_taken", held, []rolesend.Answer{refused("key_taken")},
 					recordedAttempt{state: "failed", session: holder, failure: "Envoy already holds another message under its id (`key_taken`)"}, ""},
@@ -595,4 +601,132 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 			})
 		}
 	})
+}
+
+type rolePostSenderFunc func(context.Context, rolesend.Request) rolesend.Answer
+
+func (send rolePostSenderFunc) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
+	return send(ctx, request)
+}
+
+func TestAPostTooLargeForTheRoleServiceGoesAsItsSmallCopy(t *testing.T) {
+	t.Parallel()
+	const limit = 512
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, row := range []struct {
+			name   string
+			bytes  int
+			refuse bool
+			sends  int
+			state  string
+			notes  int
+		}{
+			{"just fits", limit, false, 1, model.DeliveryStateSent, 0},
+			{"one byte more", limit + 1, false, 2, model.DeliveryStateSent, 0},
+			{"the small copy is refused too", limit + 1, true, 2, model.DeliveryStateFailed, 1},
+		} {
+			t.Run(kind+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleSendRig(t)
+				rig.reads.set(holds("s-role-holder", "steer"))
+				post := rig.seed(t, kind)
+				logged := &logtest.Recorder{}
+				rig.server.deps.Logger = slog.New(logged)
+				table := "comments"
+				if kind == listenerwire.DispatchPostMessage {
+					table = "messages"
+				}
+				if _, err := rig.database.Pool.Exec(t.Context(), `update `+table+` set body = $2 where id = $1`,
+					post.ID, strings.Repeat("a", row.bytes)); err != nil {
+					t.Fatalf("write the post's body: %v", err)
+				}
+				var requests []rolesend.Request
+				var firstTried []time.Time
+				rig.server.deps.RoleSender = rolePostSenderFunc(func(_ context.Context, request rolesend.Request) rolesend.Answer {
+					requests = append(requests, request)
+					intent := intentOfPost(t, rig.database, post.ID)
+					if intent.FirstTriedAt == nil {
+						t.Fatal("the sender was called before the first try was stored")
+					}
+					firstTried = append(firstTried, *intent.FirstTriedAt)
+					var frame struct {
+						Event struct {
+							Payload struct {
+								Body    string `json:"body"`
+								Omitted bool   `json:"payload_omitted"`
+							} `json:"payload"`
+						} `json:"event"`
+					}
+					if err := json.Unmarshal([]byte(request.Envelope.Payload), &frame); err != nil {
+						t.Fatalf("read the sent frame: %v", err)
+					}
+					if len(requests) == 1 && (frame.Event.Payload.Body != strings.Repeat("a", row.bytes) || frame.Event.Payload.Omitted) {
+						t.Errorf("the first request lost the whole body: %s", request.Envelope.Payload)
+					}
+					if len(frame.Event.Payload.Body) > limit || row.refuse {
+						return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
+					}
+					return rolesend.Answer{Outcome: rolesend.Delivered, EventID: request.Envelope.EventID, Holder: "s-role-holder"}
+				})
+				requireRelayed(t, rig.server, post.ID)
+				if len(requests) != row.sends {
+					t.Fatalf("the sender got %d requests, want %d", len(requests), row.sends)
+				}
+				whole := requests[0]
+				if whole.PublicationID == "" || whole.Envelope.DedupeKey != whole.PublicationID || whole.Envelope.EventID == "" {
+					t.Fatalf("the whole copy has no stable identity: %+v", whole)
+				}
+				if row.sends == 2 {
+					small := requests[1]
+					if small.PublicationID != whole.PublicationID || small.Envelope.EventID != whole.Envelope.EventID ||
+						small.Envelope.DedupeKey != whole.Envelope.DedupeKey {
+						t.Errorf("the small copy changed the key or id: whole %+v, small %+v", whole, small)
+					}
+					want := whole.Envelope
+					want.Payload = small.Envelope.Payload
+					if !reflect.DeepEqual(small.Envelope, want) {
+						t.Errorf("the small copy changed fields other than its frame: %+v", small.Envelope)
+					}
+					var frame map[string]json.RawMessage
+					if err := json.Unmarshal([]byte(small.Envelope.Payload), &frame); err != nil {
+						t.Fatalf("read the small frame: %v", err)
+					}
+					var event struct {
+						Payload map[string]json.RawMessage `json:"payload"`
+					}
+					if err := json.Unmarshal(frame["event"], &event); err != nil {
+						t.Fatalf("read the small event: %v", err)
+					}
+					if string(event.Payload["payload_omitted"]) != "true" || string(event.Payload["body"]) != `""` {
+						t.Errorf("the small copy retains its body or lacks payload_omitted: %s", small.Envelope.Payload)
+					}
+				}
+				for _, at := range firstTried {
+					if !at.Equal(firstTried[0]) {
+						t.Errorf("the second send changed the first try from %s to %s", firstTried[0], at)
+					}
+				}
+				if intent := intentOfPost(t, rig.database, post.ID); intent.FirstTriedAt == nil ||
+					!intent.FirstTriedAt.Equal(firstTried[0]) {
+					t.Errorf("the sends changed the intent's first try: %+v", intent)
+				}
+				if attempt := attemptOfPost(t, rig.database, post, 1); attempt.state != row.state {
+					t.Errorf("the attempt is %+v, want %s", attempt, row.state)
+				}
+				if notes := undeliveredComments(t, rig.database); len(notes) != row.notes {
+					t.Errorf("the post has %d undelivered comments, want %d: %q", len(notes), row.notes, notes)
+				}
+				warnings := 0
+				for _, line := range logged.Records() {
+					if line.Level == slog.LevelWarn {
+						warnings++
+					}
+				}
+				wantWarnings := row.sends - 1
+				if warnings != wantWarnings {
+					t.Errorf("the relay logged %d warnings, want %d for its small copy", warnings, wantWarnings)
+				}
+			})
+		}
+	}
 }

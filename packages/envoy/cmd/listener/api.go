@@ -510,11 +510,19 @@ const sendSessionReadTimeout = 1 * time.Second
 const senderStampReadTimeout = 1 * time.Second
 
 func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
-	check := d.client.TooLargeToPublish
+	msgID := bus.StoredMsgID(item)
 	if byKey {
-		check = d.client.TooLargeToPublishByKey
+		msgID = bus.KeyedMsgID(item, item.Topic)
 	}
-	err := check(item)
+	var err error
+	switch {
+	case item.Source == "dispatch" || item.Role != "":
+		err = d.client.SessionCopyTooLarge(item, msgID)
+	case byKey:
+		err = d.client.TooLargeToPublishByKey(item)
+	default:
+		err = d.client.TooLargeToPublish(item)
+	}
 	if err == nil {
 		return false
 	}
@@ -639,22 +647,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if item.Role == "" {
-			if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
-				return
-			}
-		} else {
-			msgID := ""
-			if request.ConnectedOnly {
-				msgID = bus.StoredMsgID(item)
-				if body.IdempotencyKey != "" {
-					msgID = bus.KeyedMsgID(item, item.Topic)
-				}
-			}
-			if err := d.client.TooLargeToStore(item, msgID); err != nil {
-				record.refuseBusUnavailable(w, err)
-				return
-			}
+		if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
+			return
 		}
 		chargeItem := item
 		if aliasSource {

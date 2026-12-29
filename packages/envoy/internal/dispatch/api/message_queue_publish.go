@@ -45,6 +45,12 @@ func (s *server) queueForUnknownSession(
 		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
+	if errors.Is(err, bus.ErrTooLarge) {
+		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
+			"topic", envelope.Topic, "event_id", envelope.EventID, "error", err)
+		envelope.Payload = model.StandInFrame(envelope.Payload)
+		duplicate, err = s.publishQueuedMessage(ctx, envelope)
+	}
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
 			return sendOutcome{}, err
@@ -66,7 +72,7 @@ const queuedPublishExitWarning = "dispatch: stopped waiting for message publish 
 
 func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
 	exit := s.natsExit.ctx
-	publish := s.deps.AgentPublisher.PublishReportingDuplicateWithin
+	publish := s.deps.AgentPublisher.PublishSessionCopy
 	if exit.Err() != nil {
 		return false, errQueuedPublishNotStartedAtExit
 	}
@@ -76,7 +82,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
 			return false, errQueuedPublishNotStartedAtExit
 		}
-		return publish(publishing, envelope)
+		return publish(publishing, envelope.Topic, envelope, bus.StoredMsgID(envelope))
 	})
 	cancel()
 	if answered {
@@ -98,33 +104,47 @@ func queuedEnvelope(input dispatchenvoy.SendInput) contracts.Envelope {
 }
 
 type AgentPublishRecorder struct {
-	mu        sync.Mutex
-	envelopes []contracts.Envelope
+	mu     sync.Mutex
+	copies []recordedCopy
+}
+
+type recordedCopy struct {
+	subject, msgID string
+	envelope       contracts.Envelope
 }
 
 func NewAgentPublishRecorder() *AgentPublishRecorder {
 	return &AgentPublishRecorder{}
 }
 
-func (r *AgentPublishRecorder) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+func (r *AgentPublishRecorder) PublishSessionCopy(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, stored := range r.envelopes {
-		if stored.Topic == envelope.Topic && stored.DedupeKey == envelope.DedupeKey {
+	for _, stored := range r.copies {
+		if stored.msgID == msgID {
 			return true, nil
 		}
 	}
-	r.envelopes = append(r.envelopes, envelope)
+	r.copies = append(r.copies, recordedCopy{subject: subject, msgID: msgID, envelope: envelope})
 	return false, nil
 }
 
 func (r *AgentPublishRecorder) Published() []contracts.Envelope {
+	stored := r.stored()
+	envelopes := make([]contracts.Envelope, len(stored))
+	for index, stored := range stored {
+		envelopes[index] = stored.envelope
+	}
+	return envelopes
+}
+
+func (r *AgentPublishRecorder) stored() []recordedCopy {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.envelopes)
+	return slices.Clone(r.copies)
 }
 
 type queuedMessages struct {
@@ -148,11 +168,12 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 			"this process queues targeted messages on the bus, not in a test hook's recorder")
 		return
 	}
-	stored := recorder.Published()
+	stored := recorder.stored()
 	queued := make([]queuedMessage, len(stored))
-	for index, envelope := range stored {
+	for index, stored := range stored {
+		envelope := stored.envelope
 		queued[index] = queuedMessage{
-			Subject:        envelope.Topic,
+			Subject:        stored.subject,
 			DedupeKey:      envelope.DedupeKey,
 			EventID:        envelope.EventID,
 			Source:         envelope.Source,
