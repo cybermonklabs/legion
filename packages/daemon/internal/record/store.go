@@ -717,6 +717,30 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 	return trees, nil
 }
 
+// ReleaseNoticeClaims releases what outbox row source of issue, or a copy of it, claims of named. A
+// claim of any other row stands. It locks what is named before it reads the copies: a copy that takes
+// the claims over at that moment has either committed, and is read, or finds none left to take.
+func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
+	refs, _ := keptMarks(named)
+	if _, err := tx.Exec(ctx, `select 1 from parked_decisions where ref = any($1::text[]) order by issue, ref for update`, refs); err != nil {
+		return fmt.Errorf("lock the decisions that the notice of outbox row %d names: %w", source, err)
+	}
+	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, issue); err != nil {
+		return fmt.Errorf("lock the approval that the notice of outbox row %d names: %w", source, err)
+	}
+	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
+		if _, err := tx.Exec(ctx, `update `+table+` set claimed_by = null where claimed_by in (select id from outbox
+			where kind = $1 and issue = $2 and coalesce((payload->>'resend_of')::bigint, id) = $3)`,
+			string(OutboxKindNotice), issue, source); err != nil {
+			return fmt.Errorf("release the claims of the notice of outbox row %d and its copies: %w", source, err)
+		}
+	}
+	return nil
+}
+
 func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string,
 	marks []DecisionMark) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {

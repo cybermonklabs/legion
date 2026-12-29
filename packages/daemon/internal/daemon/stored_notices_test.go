@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -459,6 +460,25 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 			later.settled()
 			c.owesNothing()
 		})
+		t.Run("a catch-up, "+reason+" once the answer to its send was lost and a later one told what it named", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.losesTheAnswer()
+			later := c.next()
+			later.told()
+			later.settled()
+			c.ends(reason)
+			c.unsent()
+			c.owesNothing()
+		})
+		t.Run("a catch-up, "+reason+" once the answer to its send was lost and nobody was told since", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.losesTheAnswer()
+			c.ends(reason)
+			c.unsent()
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
 		t.Run("a catch-up, "+reason+" once its root went on to its next change", func(t *testing.T) {
 			t.Parallel()
 			c := newPublishedCatchUp(t)
@@ -579,7 +599,7 @@ func queuePublishedCatchUp(t *testing.T) *publishedCatchUp {
 
 func (c *publishedCatchUp) queued() {
 	c.t.Helper()
-	rows := catchUpRows(c.t, c.pool, "INFRA-12")
+	rows := slices.DeleteFunc(catchUpRows(c.t, c.pool, "INFRA-12"), func(row record.OutboxRow) bool { return row.ID == c.row.ID })
 	if len(rows) != 1 {
 		c.t.Fatalf("the engine queued %d catch-ups, want one", len(rows))
 	}
@@ -654,6 +674,32 @@ func (c *publishedCatchUp) sent() {
 	if _, sent := c.key(); !sent {
 		c.t.Fatalf("the role service got %v, want the catch-up of row %d", c.service.Keys(), c.row.ID)
 	}
+}
+
+func (c *publishedCatchUp) losesTheAnswer() {
+	c.t.Helper()
+	unheard := serviceStored
+	unheard.Unheard = true
+	c.service.Answers(unheard)
+	var undecided *notify.UndecidedError
+	if err := c.runner.notice(c.t.Context(), c.row, c.notice); !errors.As(err, &undecided) {
+		c.t.Fatalf("the catch-up whose answer cannot be read ended with %v, want it to wait for a decision", err)
+	}
+	if _, sent := c.key(); !sent {
+		c.t.Fatalf("the role service got %v, want the catch-up of row %d", c.service.Keys(), c.row.ID)
+	}
+}
+
+func (c *publishedCatchUp) unsent() {
+	c.t.Helper()
+	before := c.service.Keys()
+	if err := c.runner.notice(c.t.Context(), c.row, c.notice); err != nil {
+		c.t.Fatalf("run the catch-up that ended unread again: %v", err)
+	}
+	if keys := c.service.Keys(); !slices.Equal(keys, before) {
+		c.t.Errorf("the role service got %v, want no send after %v: Envoy said that nobody read the catch-up", keys, before)
+	}
+	c.finished()
 }
 
 func (c *publishedCatchUp) toldAndSentAgain() {

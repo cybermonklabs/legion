@@ -255,6 +255,16 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 	})
 }
 
+func (r *outbox) endedUnread(ctx context.Context, row record.OutboxRow, notice record.Notice) (bool, error) {
+	if notice.CatchUp.Kept == nil {
+		return false, nil
+	}
+	_, key := notice.Published(row.ID)
+	return store.ReadOnly(ctx, r.pool, "read whether a catch-up ended unread", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return r.records.Processed(ctx, tx, record.KeptUnreadSource, key)
+	})
+}
+
 func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason string) error {
 	source, _, _, ok := record.ParseOutboxKey(reported.key)
 	if !ok {
@@ -266,7 +276,14 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 		if err != nil {
 			return err
 		}
-		return r.returnUnread(ctx, tx, reported.issue, key, reported.notice, first, reason != listenerwire.ReasonRecipientRefused)
+		if err := r.records.ReleaseNoticeClaims(ctx, tx, reported.issue, source, *reported.notice.CatchUp.Kept); err != nil {
+			return err
+		}
+		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
+		if err != nil {
+			return err
+		}
+		return r.returnUnread(ctx, tx, reported.issue, key, reported.notice, first && told, reason != listenerwire.ReasonRecipientRefused)
 	})
 }
 

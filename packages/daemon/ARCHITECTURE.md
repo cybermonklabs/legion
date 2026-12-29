@@ -406,7 +406,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
   The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
-  The first one owes the decisions of a catch-up again and leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told them since.
+  The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.
+  The first one owes the decisions of a catch-up again only where that catch-up had told them (`record.KeptToldSource`), as only then the daemon forgot them for it.
+  A catch-up whose answer was lost has told nothing: what it named is still owed, or another message told it.
+  At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
   An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
