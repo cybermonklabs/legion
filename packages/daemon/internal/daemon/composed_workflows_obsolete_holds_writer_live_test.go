@@ -372,7 +372,15 @@ func captureObsoleteHoldsTextless(t *testing.T, form string, p liveProof, board 
 	w.limits = supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
 	c.State, c.Failure, c.FailureCause = supervise.StateFailed, "the launch budget ran out", supervise.CauseLaunchRefused
 	c.FailedAt, c.Budgets.LaunchFailures = now, 3
-	if _, err := p.st.PutClaim(ctx, c); err != nil {
+	switch putClaim := any(p.st.PutClaim).(type) {
+	case func(context.Context, supervise.Claim) error:
+		err = putClaim(ctx, c)
+	case func(context.Context, supervise.Claim) (bool, error):
+		_, err = putClaim(ctx, c)
+	default:
+		t.Fatalf("obsolete-holds writer cannot call PutClaim with signature %T", putClaim)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := w.applyTerminal(ctx, c, supervise.StateFailed); err != nil {

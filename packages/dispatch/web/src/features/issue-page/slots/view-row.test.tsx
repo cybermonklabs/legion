@@ -118,7 +118,7 @@ function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <ProvidersSlot issue={issue} route={route}>
-            <ViewRowSlot issue={issue} route={route} />
+            <ViewRowSlot contentsPaned issue={issue} route={route} />
           </ProvidersSlot>
         </KeymapProvider>
       </QueryClientProvider>
@@ -148,7 +148,7 @@ function AddressedViewRow(): ReactNode {
   if (route === undefined || issue === undefined) return null;
   return (
     <ProvidersSlot issue={issue} route={route}>
-      <ViewRowSlot issue={issue} route={route} />
+      <ViewRowSlot contentsPaned issue={issue} route={route} />
     </ProvidersSlot>
   );
 }
