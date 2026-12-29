@@ -425,7 +425,7 @@ type moveStarts struct {
 // the one restart of its step. Any other claim has exactly one start, counting the held or waiting one.
 func (s moveStarts) judge(release string) (wrong []string, relaunched bool) {
 	if s.held == nil && s.waited == nil && s.starting {
-		if len(s.launches) > 1 || len(s.after) > 1 ||
+		if len(s.launches)+len(s.after) > 1 ||
 			len(s.after) == 1 && (s.after[0].request.Task != s.resume || !s.after[0].request.ResumeTask) {
 			wrong = append(wrong, fmt.Sprintf("%s, whose launch the %s release cut short, was given the starts %+v and the task launches %+v from the release to the boot's, want at most the one restart of its step on its phase's resume task %q, or the one launch of its task: the boot relaunches it",
 				s.key, release, s.after, s.launches, s.resume))
