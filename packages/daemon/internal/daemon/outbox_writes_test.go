@@ -4,9 +4,21 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+func observerPool(t *testing.T, gated *store.Pool) *store.Pool {
+	t.Helper()
+	raw, err := pgxpool.NewWithConfig(context.Background(), gated.Config())
+	if err != nil {
+		t.Fatalf("open an ungated pool on the gated pool's database: %v", err)
+	}
+	t.Cleanup(raw.Close)
+	return store.NewPool(raw)
+}
 
 func recordOutboxWrites(t *testing.T, pool *store.Pool) {
 	t.Helper()

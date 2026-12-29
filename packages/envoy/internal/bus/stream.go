@@ -371,18 +371,17 @@ func PrivateLegionWakeSubjects() string {
 	return "private.*." + contracts.LegionWakeSubject("*")
 }
 
-// LegionReportSubject is where the listener stores its reports to a Legion daemon of project about
-// the daemon's own role messages, notifications.legion.<project>.reports: the receipt that a
-// holder's session took one, and the dead letter of a kept copy of one no session took. Only a
-// message whose keep asks for receipts is reported there (Keep.Receipts, which the publish route
-// sets for a daemon's publish under its own session, legion-daemon:<project>); every other
-// sender's dead letter stays on its agent subject. It is a leaf under notifications.legion.>,
-// which the stream already carries. A shared listener's grant publishes every project's report
-// subject, an edge listener's only the report subjects of the projects it serves (natsgrant.Edge),
-// and no session's grant any (natsgrant.Session), so a report there was stored by a listener user:
-// a shared listener's, an edge's of a project it serves, or a host user its sessions share, which
-// reaches every wake subject today too. The listener's publish route refuses it to every caller
-// (IsLegionReportSubject).
+// LegionReportSubject is where the listener stores a Legion project's role message reports,
+// notifications.legion.<project>.reports. For a role message sent under the daemon's own session
+// with Keep.Receipts, the listener stores take receipts and dead letters there. For a kept anonymous
+// message with a reserved outbox key and a proved daemon of the role's project, the first live
+// forward owes one take receipt there. An onward anonymous takeover owes none. Other dead letters
+// addressed to a sender stay on its agent subject. The report subject is a leaf under
+// notifications.legion.>, which the stream already carries. A shared listener's grant publishes
+// every project's report subject. An edge listener's grant publishes the report subjects of the
+// projects it serves (natsgrant.Edge). No session's grant publishes any (natsgrant.Session).
+// A host user its sessions share can also publish reports, as it can publish wakes. The listener's
+// publish route refuses report subjects to every caller (IsLegionReportSubject).
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"
 }
