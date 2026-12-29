@@ -2772,9 +2772,12 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The places whose location these notes name.
+    /// The places whose location these notes name: by the path of a question, or by the value that a question has.
     fn named_by(&self, notes: &[NoteNo]) -> BTreeSet<String> {
-        self.world.places().named_by(notes.iter().map(|note| self.store.facts.question(*note)))
+        let questions: Vec<&Question> = notes.iter().map(|note| self.store.facts.question(*note)).collect();
+        let mut named = self.world.places().named_by(questions.iter().copied());
+        named.extend(self.world.in_values(questions));
+        named
     }
 
     /// These as notes, each once and without the files that were used only in part, and those among them that the engine

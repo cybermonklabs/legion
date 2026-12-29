@@ -1089,9 +1089,6 @@ impl World {
             Ok((path, ..)) if path.is_empty() => Some(path),
             Ok((path, ends, is_whole)) => {
                 ends_in_slash.set(ends);
-                if is_whole {
-                    self.whole(tid, &path);
-                }
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
                     self.state().spans.look(tid, &path);
                     return None;
@@ -1105,7 +1102,11 @@ impl World {
                     self.gap(tid, "name", format!("{}: a path that is not UTF-8", answer::text(&path)));
                     return None;
                 }
-                self.own_view(tid, &path)
+                let path = self.own_view(tid, &path)?;
+                if is_whole {
+                    self.whole(tid, &path);
+                }
+                Some(path)
             }
             Err(error) => {
                 self.unread(call, error);
