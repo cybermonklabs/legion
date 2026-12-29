@@ -4,6 +4,7 @@ package textcheck
 //ci:reads packages/envoy/internal/intake/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks receiver packages
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -47,9 +48,17 @@ var environmentReaders = map[string][]string{
 }
 
 func environmentReads(roots ...string) (reads, supportImporters []string, err error) {
+	return environmentReadsFrom(".", roots...)
+}
+
+func environmentReadsFrom(checkerDir string, roots ...string) (reads, supportImporters []string, err error) {
+	checkerDir, err = filepath.Abs(checkerDir)
+	if err != nil {
+		return nil, nil, err
+	}
 	readers := slices.Sorted(maps.Keys(environmentReaders))
 	supports := slices.Sorted(maps.Keys(testSupport))
-	_, err = goFiles(roots, false, func(at string, file *ast.File, fileSet *token.FileSet) {
+	_, walkErr := goFiles(roots, false, func(at string, file *ast.File, fileSet *token.FileSet) {
 		for _, importPath := range supports {
 			if strings.Contains(filepath.ToSlash(at), testSupport[importPath]) {
 				return
@@ -57,7 +66,20 @@ func environmentReads(roots ...string) (reads, supportImporters []string, err er
 		}
 		for _, importPath := range supports {
 			if len(importNames(file, importPath)) > 0 {
-				supportImporters = append(supportImporters, at)
+				absolute, pathErr := filepath.Abs(at)
+				if pathErr != nil {
+					err = errors.Join(err, pathErr)
+					return
+				}
+				relative, pathErr := filepath.Rel(checkerDir, absolute)
+				if pathErr != nil {
+					err = errors.Join(err, pathErr)
+					return
+				}
+				repoDir := path.Join("packages/envoy/internal/textcheck", filepath.ToSlash(filepath.Dir(relative)))
+				if !isTestSupport(repoDir) {
+					supportImporters = append(supportImporters, at)
+				}
 				break
 			}
 		}
@@ -86,10 +108,23 @@ func environmentReads(roots ...string) (reads, supportImporters []string, err er
 			return true
 		})
 	})
-	if err != nil {
+	if err = errors.Join(err, walkErr); err != nil {
 		return nil, nil, err
 	}
 	return reads, supportImporters, nil
+}
+
+func isTestSupport(dir string) bool {
+	for dir = path.Clean(dir); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if strings.HasSuffix(path.Base(dir), "test") {
+			return true
+		}
+		switch dir {
+		case "packages/envoy/internal/dispatch/testlimits", "packages/envoy/internal/dispatch/benchtime", "packages/envoy/internal/tests3":
+			return true
+		}
+	}
+	return false
 }
 
 func goFiles(roots []string, shallow bool, each func(at string, file *ast.File, fileSet *token.FileSet)) (read int, err error) {
