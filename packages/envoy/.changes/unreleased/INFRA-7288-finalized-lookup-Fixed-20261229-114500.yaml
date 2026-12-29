@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch records the default branch of a repository with thousands of finished pull requests. The lookup of a pull request's earlier `pull_request.finalized` event has an index of its own, so it no longer reads every event of the issue. A repository whose write fails waits ten minutes, and the repository that has waited longest goes first, so failing repositories no longer keep the others out. A default branch that changes the verdict of more than about 9,000 pull requests at once is still not recorded, because those corrections do not fit into the 15 seconds of its write.
+time: 2026-12-29T11:45:00Z
+custom:
+  Issue: INFRA-7288
