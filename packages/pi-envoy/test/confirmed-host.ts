@@ -486,6 +486,7 @@ export async function bootRecordedHost(
     });
 
   return {
+    sessionManager,
     dispatch,
     registrations,
     typed,
@@ -560,7 +561,7 @@ export async function bootRecordedHost(
       });
       await settle();
     },
-    loseQueued: (tag: string): void => {
+    loseQueued: (tag: string | undefined): void => {
       const index = queued.findIndex((input) => input.tag === tag);
       if (index === -1) throw new Error(`the host queued nothing under ${tag}`);
       queued.splice(index, 1);
@@ -586,6 +587,11 @@ export async function bootRecordedHost(
     follow: async (topic: string): Promise<void> => {
       const tool = fixture.tools.find(({ name }) => name === "envoy_subscribe");
       if (tool === undefined) throw new Error("envoy_subscribe was not registered");
+      await tool.execute("", { topics: [topic] }, undefined, undefined, context);
+    },
+    unfollow: async (topic: string): Promise<void> => {
+      const tool = fixture.tools.find(({ name }) => name === "envoy_unsubscribe");
+      if (tool === undefined) throw new Error("envoy_unsubscribe was not registered");
       await tool.execute("", { topics: [topic] }, undefined, undefined, context);
     },
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
