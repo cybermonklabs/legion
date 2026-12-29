@@ -105,3 +105,29 @@ tool_harness_test(
         "node",
     ],
 )
+
+tool_harness_test(
+    name = "bun_timeouts_moves_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.bun_timeouts_moves_test",
+    ],
+    data = [
+        "bun-timeout-ast.cjs",
+        "bun_timeouts.py",
+        "bun_timeouts_moves_test.py",
+        "graph.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
+        "//bazel/bun:typescript",
+    ],
+    env = {
+        "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)",
+    },
+    tools = [
+        "git",
+        "node",
+    ],
+)

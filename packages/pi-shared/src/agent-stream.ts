@@ -34,6 +34,7 @@ import {
   formatAgentStreamPiCardText,
   isAgentStreamHistoryCursor,
   isTypableCommandName,
+  type TranscriptSources,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
 import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
@@ -150,17 +151,23 @@ interface RingEntry extends OrderedHistoryEntry {
 export interface AgentStreamPublisherDeps {
   readonly publish: (subject: string, payload: string) => void;
   readonly now: () => number;
+  readonly transcriptSources: () => TranscriptSources;
   readonly journalOrder?: boolean;
   readonly failed?: (error: unknown) => void;
 }
 
 const ORDER_UNSLICED_MESSAGES = 1_024;
 
+interface ImageRead {
+  readonly data: string | undefined;
+  readonly transcriptSources?: TranscriptSources;
+}
+
 interface AttachedHistory {
   readonly framesSubject: string;
   readonly sessionID: string;
   readonly readPage: (boundary: HistoryBoundary) => Promise<AgentStreamHistoryPage | undefined>;
-  readonly readImage: (place: ImagePlace) => Promise<string | undefined>;
+  readonly readImage: (place: ImagePlace) => Promise<ImageRead | undefined>;
   readonly hasEarlier: () => boolean;
   readonly secret: Uint8Array;
   unwatchedThrough: number;
@@ -217,6 +224,10 @@ type AgentStreamContextSlot =
 
 const encoder = new TextEncoder();
 
+type AgentStreamStateFrame = Exclude<
+  AgentStreamFrame,
+  { kind: "conversation-cleared" | "message" | "tool-result" }
+>;
 type ConversationCleared = Extract<AgentStreamFrame, { kind: "conversation-cleared" }>;
 
 const EMPTY_COMMANDS: readonly AgentStreamCommand[] = [];
@@ -902,23 +913,31 @@ export class AgentStreamPublisher {
   }
 
   publishState(subject: string): void {
+    this.#announce(subject, true);
+  }
+
+  publishSources(subject: string): void {
+    this.#announce(subject, false);
+  }
+
+  #announce(subject: string, work: boolean): void {
     if (!this.watched) return;
     if (this.#conversation !== undefined) {
-      this.#deps.publish(subject, JSON.stringify(this.#conversation));
+      this.#publishState(subject, this.#conversation);
     }
     if (this.#turn !== undefined) {
-      this.#deps.publish(subject, JSON.stringify(this.#turn));
+      this.#publishState(subject, this.#turn);
     }
     if (this.#settings !== undefined) {
-      this.#deps.publish(subject, JSON.stringify(this.#settingsFrame(this.#settings)));
+      this.#publishState(subject, this.#settingsFrame(this.#settings));
     }
     if (this.#context !== undefined) {
-      this.#deps.publish(subject, JSON.stringify(this.#contextFrame(this.#context)));
+      this.#publishState(subject, this.#contextFrame(this.#context));
     }
     if (this.#commands !== undefined) {
-      this.#deps.publish(subject, JSON.stringify(this.#commandsFrame(this.#commands)));
+      this.#publishState(subject, this.#commandsFrame(this.#commands));
     }
-    this.publishWork(subject);
+    if (work) this.publishWork(subject);
     const history = this.#attachedHistory(subject);
     if (history === undefined) return;
     const seq = history.unwatchedThrough;
@@ -928,14 +947,24 @@ export class AgentStreamPublisher {
       seq,
       v: AGENT_STREAM_PROTOCOL,
     };
-    this.#deps.publish(subject, JSON.stringify(notice));
+    this.#publishState(subject, notice);
     history.announcedUnwatchedThrough = seq;
+  }
+
+  #publishState(
+    subject: string,
+    frame: AgentStreamStateFrame | AgentStreamReplayNeededFrame
+  ): void {
+    this.#deps.publish(
+      subject,
+      JSON.stringify({ ...frame, transcriptSources: this.#deps.transcriptSources() })
+    );
   }
 
   publishWork(subject: string): void {
     if (!this.watched) return;
     for (const frame of [this.#plan, this.#subagents]) {
-      if (frame !== undefined) this.#deps.publish(subject, JSON.stringify(frame));
+      if (frame !== undefined) this.#publishState(subject, frame);
     }
   }
 
@@ -958,14 +987,18 @@ export class AgentStreamPublisher {
         if (transcript === undefined || this.#attachedHistory() !== history || !this.watched) {
           return undefined;
         }
-        return this.#transcriptPage(history, boundary, transcript);
+        const page = await this.#transcriptPage(history, boundary, transcript);
+        if (page === undefined || transcript.transcriptSources === undefined) return page;
+        return { ...page, transcriptSources: transcript.transcriptSources() };
       },
       readImage: async (place) => {
         const transcript = await source.read();
         if (transcript === undefined || this.#attachedHistory() !== history || !this.watched) {
           return undefined;
         }
-        return this.#transcriptImage(history, place, transcript);
+        const data = await this.#transcriptImage(history, place, transcript);
+        if (data === undefined || transcript.transcriptSources === undefined) return { data };
+        return { data, transcriptSources: transcript.transcriptSources() };
       },
       secret,
       sessionID,
@@ -997,7 +1030,7 @@ export class AgentStreamPublisher {
       v: AGENT_STREAM_PROTOCOL,
       ...(changed && { changed: true as const }),
     };
-    if (changed && this.watched) this.#deps.publish(subject, JSON.stringify(this.#conversation));
+    if (changed && this.watched) this.#publishState(subject, this.#conversation);
   }
 
   resetConversation(): void {
@@ -1100,7 +1133,7 @@ export class AgentStreamPublisher {
     this.#turnJson = json;
     this.#seq += 1;
     this.#turn = { ...state, kind: "turn", seq: this.#seq, v: AGENT_STREAM_PROTOCOL };
-    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#turn));
+    if (this.watched) this.#publishState(subject, this.#turn);
     this.#fitCommands(subject);
   }
 
@@ -1155,7 +1188,7 @@ export class AgentStreamPublisher {
     this.#settingsJson = json;
     this.#seq += 1;
     this.#settingsSeq = this.#seq;
-    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#settingsFrame(kept)));
+    if (this.watched) this.#publishState(subject, this.#settingsFrame(kept));
     this.#fitCommands(subject);
   }
 
@@ -1179,7 +1212,7 @@ export class AgentStreamPublisher {
     this.#seq += 1;
     this.#contextSeq = this.#seq;
     if (this.watched) {
-      this.#deps.publish(subject, JSON.stringify(this.#contextFrame(this.#context)));
+      this.#publishState(subject, this.#contextFrame(this.#context));
     }
     this.#fitCommands(subject);
   }
@@ -1198,7 +1231,7 @@ export class AgentStreamPublisher {
       seq: this.#seq,
       v: AGENT_STREAM_PROTOCOL,
     };
-    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#plan));
+    if (this.watched) this.#publishState(subject, this.#plan);
   }
 
   setSubagents(subject: string, subagents: readonly AgentStreamSubagent[]): void {
@@ -1215,7 +1248,7 @@ export class AgentStreamPublisher {
       subagents: kept,
       v: AGENT_STREAM_PROTOCOL,
     };
-    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#subagents));
+    if (this.watched) this.#publishState(subject, this.#subagents);
   }
 
   #fitCommands(subject: string): void {
@@ -1255,13 +1288,13 @@ export class AgentStreamPublisher {
     this.#commands = kept;
     this.#seq += 1;
     this.#commandsSeq = this.#seq;
-    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#commandsFrame(kept)));
+    if (this.watched) this.#publishState(subject, this.#commandsFrame(kept));
   }
 
   #commandsFrame(
     commands: readonly AgentStreamCommand[],
     seq = this.#commandsSeq
-  ): AgentStreamFrame {
+  ): AgentStreamStateFrame {
     return { commands, kind: "commands", seq, v: AGENT_STREAM_PROTOCOL };
   }
 
@@ -1269,7 +1302,7 @@ export class AgentStreamPublisher {
     return { ...settings, kind: "settings", seq: this.#settingsSeq, v: AGENT_STREAM_PROTOCOL };
   }
 
-  #contextFrame(context: AgentStreamContextSlot): AgentStreamFrame {
+  #contextFrame(context: AgentStreamContextSlot): AgentStreamStateFrame {
     return { ...context, seq: this.#contextSeq, v: AGENT_STREAM_PROTOCOL };
   }
 
@@ -1745,9 +1778,12 @@ export class AgentStreamPublisher {
   }
 
   replay(sessionID: string): AgentStreamReplay {
-    if (!this.watched) return { frames: [], session_id: sessionID, v: AGENT_STREAM_PROTOCOL };
+    const transcriptSources = this.#deps.transcriptSources();
+    if (!this.watched) {
+      return { frames: [], session_id: sessionID, transcriptSources, v: AGENT_STREAM_PROTOCOL };
+    }
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
-    return this.#replay(sessionID, history);
+    return { ...this.#replay(sessionID, history), transcriptSources };
   }
 
   #replay(
@@ -1827,16 +1863,28 @@ export class AgentStreamPublisher {
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
     if (history === undefined) return undefined;
     if (before === AGENT_STREAM_HISTORY_PROBE) {
-      return { kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL, frames: [] };
+      return {
+        kind: "history",
+        session_id: sessionID,
+        v: AGENT_STREAM_PROTOCOL,
+        frames: [],
+        transcriptSources: this.#deps.transcriptSources(),
+      };
     }
-    if (isImageCursor(before)) return this.#imagePiece(history, before);
+    if (isImageCursor(before)) {
+      const piece = await this.#imagePiece(history, before);
+      return piece && { transcriptSources: this.#deps.transcriptSources(), ...piece };
+    }
     const boundary = readHistoryCursor(history.secret, before);
     if (boundary === undefined) return undefined;
 
     const page = this.#needsTranscript(history)
       ? await history.readPage(boundary)
       : await this.#ringPage(history, boundary);
-    return this.#attachedHistory() === history && this.watched ? page : undefined;
+    if (page === undefined || this.#attachedHistory() !== history || !this.watched) {
+      return undefined;
+    }
+    return { transcriptSources: this.#deps.transcriptSources(), ...page };
   }
 
   #ringPage(
@@ -1958,16 +2006,18 @@ export class AgentStreamPublisher {
     const place = readImageCursor(history.secret, before);
     if (place === undefined) return undefined;
     const held = this.#heldByTie(place.tie);
-    const data =
+    const read: ImageRead | undefined =
       held === undefined
         ? await history.readImage(place)
-        : imageData(held.message.host.content, place);
-    if (data === undefined || this.#attachedHistory() !== history || !this.watched) {
+        : { data: imageData(held.message.host.content, place) };
+    if (read?.data === undefined || this.#attachedHistory() !== history || !this.watched) {
       return undefined;
     }
-    return imagePiece(history.sessionID, data, place, (offset) =>
+    const piece = imagePiece(history.sessionID, read.data, place, (offset) =>
       imageCursor(history.secret, { ...place, offset } satisfies ImagePlace)
     );
+    if (piece === undefined || read.transcriptSources === undefined) return piece;
+    return { ...piece, transcriptSources: read.transcriptSources };
   }
 
   async #transcriptImage<M, Body>(

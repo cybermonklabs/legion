@@ -27,6 +27,7 @@ function harness() {
   const stream = new AgentStreamPublisher({
     now: () => clock,
     publish: (_subject, payload) => published.push(JSON.parse(payload) as AgentStreamFrame),
+    transcriptSources: () => ({ kind: "none" }),
   });
   return {
     advance: (ms: number) => {
