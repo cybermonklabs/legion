@@ -36,6 +36,8 @@ import {
   runFirstSendCommand,
   runResendCommand,
   runStartTaskCommand,
+  startTask,
+  type StartTaskResult,
 } from "../dispatch-launcher-cli";
 import {
   newIdempotencyKey,
@@ -1280,6 +1282,252 @@ describe("start-task reads task text after may-start", () => {
 
     expect(code).toBe(1);
     expect(stderr.join("").length).toBeGreaterThan(0);
+  });
+});
+
+describe("startTask typed public API", () => {
+  function mayStartSocket(
+    dir: string,
+    fields?: Partial<{
+      issue: string;
+      task: string;
+      attempt: string;
+      launch: number;
+      binding_id: string;
+    }>,
+  ) {
+    return mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: fields?.issue ?? "INFRA-200",
+          task: fields?.task ?? "dispatch-identity",
+          attempt: fields?.attempt ?? "attempt-abc",
+          launch: fields?.launch ?? 1,
+          binding_id: fields?.binding_id ?? "bind-xyz",
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+  }
+
+  test("saved: returns text, readAt and checked launch identity", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ text: "do the work", read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 },
+      );
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("saved");
+    if (result.state !== "saved") throw new Error("narrowing");
+    expect(result.text).toBe("do the work");
+    expect(result.readAt).toBe("2026-12-29T10:00:00Z");
+    expect(result.issue).toBe("INFRA-200");
+    expect(result.task).toBe("dispatch-identity");
+    expect(result.attempt).toBe("attempt-abc");
+    expect(result.launch).toBe(1);
+    expect(result.bindingId).toBe("bind-xyz");
+  });
+
+  test("saved vs legacy collision: text equal to old-way notice is saved, not legacy", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const oldWayMessage = "The daemon sends this task as a message.\n";
+
+    const fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ text: oldWayMessage, read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 },
+      );
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("saved");
+    if (result.state !== "saved") throw new Error("narrowing");
+    expect(result.text).toBe(oldWayMessage);
+    expect(result.readAt).toBe("2026-12-29T10:00:00Z");
+  });
+
+  test("legacy: 404 TASK_TEXT_NOT_FOUND returns legacy with identity", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir, {
+      issue: "PROJ-42",
+      task: "build",
+      attempt: "run-7",
+      launch: 3,
+      binding_id: "bind-99",
+    });
+
+    const fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ code: "TASK_TEXT_NOT_FOUND", error: "no saved text" }),
+        { status: 404 },
+      );
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("legacy");
+    if (result.state !== "legacy") throw new Error("narrowing");
+    expect(result.issue).toBe("PROJ-42");
+    expect(result.task).toBe("build");
+    expect(result.attempt).toBe("run-7");
+    expect(result.launch).toBe(3);
+    expect(result.bindingId).toBe("bind-99");
+  });
+
+  test("wait: returns reason", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return { id: "", state: "wait", reason: "project paused" };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const result = await startTask({ [LAUNCHER_SOCKET_VARIABLE]: socketPath });
+
+    expect(result.state).toBe("wait");
+    if (result.state !== "wait") throw new Error("narrowing");
+    expect(result.reason).toBe("project paused");
+  });
+
+  test("none: no task waiting", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") return { id: "", state: "none" };
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    const result = await startTask({ [LAUNCHER_SOCKET_VARIABLE]: socketPath });
+
+    expect(result.state).toBe("none");
+  });
+
+  test("refused: no socket", async () => {
+    const result = await startTask({});
+
+    expect(result.state).toBe("refused");
+    if (result.state !== "refused") throw new Error("narrowing");
+    expect(result.reason).toContain("not in a managed session");
+  });
+
+  test("refused: 403 returns redacted reason", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+    const secretToken = "xdp_live_start_task_api";
+
+    const fetchImpl = async () =>
+      new Response(
+        JSON.stringify({
+          code: "RUN_REPORT_FORBIDDEN",
+          error: `token ${secretToken} is invalid`,
+        }),
+        { status: 403 },
+      );
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("refused");
+    if (result.state !== "refused") throw new Error("narrowing");
+    expect(result.reason).toContain("login refused");
+    expect(result.reason).toContain("[REDACTED]");
+    expect(result.reason).not.toContain(secretToken);
+  });
+
+  test("refused: 409 returns redacted reason", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ code: "RUN_REPORT_CONFLICT", error: "launch is stale" }),
+        { status: 409 },
+      );
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("refused");
+    if (result.state !== "refused") throw new Error("narrowing");
+    expect(result.reason).toContain("no work to do now");
+  });
+
+  test("refused: missing DISPATCH_URL", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const result = await startTask({
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_TOKEN: "tok",
+    });
+
+    expect(result.state).toBe("refused");
+    if (result.state !== "refused") throw new Error("narrowing");
+    expect(result.reason).toContain("DISPATCH_URL");
+  });
+
+  test("refused: generic 404 is not legacy", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const fetchImpl = async () =>
+      new Response(
+        JSON.stringify({ code: "NOT_FOUND", error: "gone" }),
+        { status: 404 },
+      );
+
+    const result = await startTask(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl },
+    );
+
+    expect(result.state).toBe("refused");
+    if (result.state !== "refused") throw new Error("narrowing");
+    expect(result.reason).toContain("gone");
   });
 });
 

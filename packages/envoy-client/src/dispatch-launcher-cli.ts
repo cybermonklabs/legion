@@ -46,7 +46,7 @@ const TASK_TEXT_BASE_DELAY_MS = 500;
 const TASK_TEXT_REQUEST_TIMEOUT_MS = 30_000;
 
 type TaskReadResult =
-  | { readonly ok: true; readonly text: string }
+  | { readonly ok: true; readonly text: string; readonly readAt: string }
   | { readonly ok: true; readonly oldWay: true }
   | { readonly ok: false; readonly reason: string };
 
@@ -163,7 +163,7 @@ async function authenticatedTaskRead(
       if (typeof obj.read_at !== "string" || Number.isNaN(Date.parse(obj.read_at))) {
         return refused("task-text: 200 response has invalid read_at");
       }
-      return { ok: true, text: obj.text };
+      return { ok: true, text: obj.text, readAt: obj.read_at as string };
     }
 
     const v2 = parseV2Error(responseBody);
@@ -190,6 +190,96 @@ async function authenticatedTaskRead(
   }
 
   return refused("task-text: retries exhausted");
+}
+
+interface StartTaskIdentity {
+  readonly issue: string;
+  readonly task: string;
+  readonly attempt: string;
+  readonly launch: number;
+  readonly bindingId: string;
+}
+
+export type StartTaskResult =
+  | ({
+      readonly state: "saved";
+      readonly text: string;
+      readonly readAt: string;
+    } & StartTaskIdentity)
+  | ({ readonly state: "legacy" } & StartTaskIdentity)
+  | { readonly state: "wait"; readonly reason: string }
+  | { readonly state: "none" }
+  | { readonly state: "refused"; readonly reason: string };
+
+export interface StartTaskOptions {
+  readonly fetchImpl?: (
+    ...args: Parameters<typeof fetch>
+  ) => ReturnType<typeof fetch>;
+}
+
+export async function startTask(
+  env: Readonly<Record<string, string | undefined>>,
+  options?: StartTaskOptions
+): Promise<StartTaskResult> {
+  const socket = connectSocket(env);
+  if (socket === undefined) {
+    return {
+      state: "refused",
+      reason: `not in a managed session (${LAUNCHER_SOCKET_VARIABLE} is not set)`,
+    };
+  }
+
+  try {
+    const answer = await queryStartTask(socket);
+    switch (answer.state) {
+      case "may-start": {
+        const identity: StartTaskIdentity = {
+          issue: answer.issue,
+          task: answer.task,
+          attempt: answer.attempt,
+          launch: answer.launch,
+          bindingId: answer.binding_id,
+        };
+        const io: LauncherCliIo = {
+          stdout() {},
+          stderr() {},
+          fetchImpl: options?.fetchImpl,
+        };
+        const read = await authenticatedTaskRead(
+          answer.issue,
+          answer.task,
+          answer.attempt,
+          answer.launch,
+          answer.binding_id,
+          env,
+          io
+        );
+        if (!read.ok) {
+          return { state: "refused", reason: read.reason };
+        }
+        if ("oldWay" in read) {
+          return { state: "legacy", ...identity };
+        }
+        return {
+          state: "saved",
+          text: read.text,
+          readAt: read.readAt,
+          ...identity,
+        };
+      }
+      case "wait":
+        return { state: "wait", reason: answer.reason };
+      case "none":
+        return { state: "none" };
+    }
+  } catch (error) {
+    return {
+      state: "refused",
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    socket.destroy();
+  }
 }
 
 export const FIRST_SEND_COMMAND = "first-send";
@@ -320,50 +410,23 @@ export async function runStartTaskCommand(
   env: Readonly<Record<string, string | undefined>>,
   io: LauncherCliIo
 ): Promise<number> {
-  const socket = connectSocket(env);
-  if (socket === undefined) {
-    io.stderr(
-      `dispatch start-task: not in a managed session (${LAUNCHER_SOCKET_VARIABLE} is not set)\n`
-    );
-    return REFUSED;
-  }
-
-  try {
-    const result = await queryStartTask(socket);
-    switch (result.state) {
-      case "may-start": {
-        const read = await authenticatedTaskRead(
-          result.issue,
-          result.task,
-          result.attempt,
-          result.launch,
-          result.binding_id,
-          env,
-          io
-        );
-        if (!read.ok) {
-          io.stderr(`dispatch start-task: ${read.reason}\n`);
-          return REFUSED;
-        }
-        if ("oldWay" in read) {
-          io.stdout(TASK_TEXT_OLD_WAY_MESSAGE);
-        } else {
-          io.stdout(read.text);
-        }
-        return OK;
-      }
-      case "wait":
-        io.stderr(`dispatch start-task: wait: ${result.reason}\n`);
-        return REFUSED;
-      case "none":
-        io.stderr("dispatch start-task: no task is waiting\n");
-        return REFUSED;
-    }
-  } catch (error) {
-    io.stderr(`dispatch start-task: ${error instanceof Error ? error.message : String(error)}\n`);
-    return REFUSED;
-  } finally {
-    socket.destroy();
+  const result = await startTask(env, { fetchImpl: io.fetchImpl });
+  switch (result.state) {
+    case "saved":
+      io.stdout(result.text);
+      return OK;
+    case "legacy":
+      io.stdout(TASK_TEXT_OLD_WAY_MESSAGE);
+      return OK;
+    case "wait":
+      io.stderr(`dispatch start-task: wait: ${result.reason}\n`);
+      return REFUSED;
+    case "none":
+      io.stderr("dispatch start-task: no task is waiting\n");
+      return REFUSED;
+    case "refused":
+      io.stderr(`dispatch start-task: ${result.reason}\n`);
+      return REFUSED;
   }
 }
 
