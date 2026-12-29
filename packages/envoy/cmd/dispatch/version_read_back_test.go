@@ -119,7 +119,7 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 		case !carried:
 			return fmt.Sprintf("it carries no header %s, where the manifest's answer carries %q", name, baseHeader[name]), nil
 		case !slices.Equal(values, baseHeader[name]):
-			if builds == acrossBuilds && name == "Vary" && addsCheckApplicabilityVary(route, baseHeader[name], values) {
+			if builds == acrossBuilds && name == "Vary" && addsCheckApplicabilityVary(read.route, baseHeader[name], values) {
 				continue
 			}
 			return fmt.Sprintf("its header %s is %q, where the manifest holds %q", name, values, baseHeader[name]), nil
