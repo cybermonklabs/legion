@@ -30,9 +30,10 @@ type DeliveryIntent struct {
 	// older build left whose event the relay found none of. EventOwner and EventSeq are that
 	// event's ordering key: the owner key events.Broker locks, and the event's seq in that owner
 	// (0 for an ownerless message's event, which its id orders).
-	EventID    *int64
-	EventOwner string
-	EventSeq   int64
+	EventID        *int64
+	EventOwner     string
+	EventSeq       int64
+	EventCreatedAt *time.Time
 	// Addressee is who the intent is for: a session id, or a role's token for a role: target.
 	Addressee string
 	// Reason is why the post goes to the addressee (IntentReasonMention, IntentReasonDirect,
@@ -56,11 +57,12 @@ type DeliveryIntent struct {
 	// ClaimedAt is the claim on the attempt row that the relay keeps while it holds the intent:
 	// the same value the attempt row's claimed_at carries.
 	ClaimedAt *time.Time
-	// FirstTriedAt is when the relay first tried the intent, written by the try that finds it
-	// null and never again, and nil while no try has run. The listener take-over window is
-	// counted from it (dispatch://INFRA-7343, plan v9's outcome table: "counted from the intent's
-	// first try"), which an intent held behind an earlier event of its owner reaches long after
-	// its creation.
+	// FirstTriedAt is when the relay first tried the intent: the try that finds it null writes it
+	// right before its listener send, and no try writes it again. A try includes looking up the
+	// session, so one that the look-up's answer ends has a first try and no send. It is nil while
+	// no try has come so far, so an intent that ends without one keeps none. The listener
+	// take-over window is counted from it, which an intent held behind an earlier event of its
+	// owner reaches long after its creation.
 	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string
@@ -137,11 +139,15 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // tries again. When Settled and Retry are both false, the intent is waiting on another sender
 // (for example, an attempt another sender claimed after a lapse) and left pending without
 // counting a failure.
+//
+// AwaitsRoleService says of a retry that the role service did not take the message: a wait, and no
+// failure of the event that carries the intent.
 type IntentOutcome struct {
-	Settled bool
-	State   string
-	Retry   bool
-	Error   string
+	Settled           bool
+	State             string
+	Retry             bool
+	Error             string
+	AwaitsRoleService bool
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the
@@ -163,11 +169,19 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // point after a send (dispatch://INFRA-7343, plan v9 Decision 2's kill points): the relay calls
 // it once the listener has answered its send and before any write that records the answer, and
 // never for a relay that settles with no send - a deleted post, a mention an edit removed, an
-// attempt another sender finished. Nil does nothing, as in production.
+// attempt another sender finished. Nil does nothing, as in production. Deadline is when the hold
+// ends, nil for a relay that a test runs with no outbox: a send that waited before it left reads it,
+// and the relay answers ErrFencePassed where it had passed.
 type Fence struct {
-	Hold       func(ctx context.Context, tx pgx.Tx) error
-	OnAnswered func()
+	Hold        func(ctx context.Context, tx pgx.Tx) error
+	OnAnswered  func()
+	OnDelivered func(destination string)
+	Deadline    func() time.Time
 }
+
+// ErrFencePassed is what a relay answers whose fence's Deadline passed before its send left. It sent
+// nothing, and the intent stays as it was.
+var ErrFencePassed = errors.New("delivery intent relay: the hold's deadline passed before the send left")
 
 // Lock runs f.Hold in tx, nil where f holds nothing.
 func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
@@ -184,20 +198,27 @@ func (f Fence) Answered() {
 	}
 }
 
+// Delivered calls f.OnDelivered, where it is set.
+func (f Fence) Delivered(destination string) {
+	if f.OnDelivered != nil {
+		f.OnDelivered(destination)
+	}
+}
+
 // SendTurn orders the listener sends of the delivery intents one chain relays side by side: a
-// batch's chain of one (owner, destination key) and the intent pass's lane of one
-// (dispatch://INFRA-7343, spec v8 R5). The owner's order holds for the listener sends alone, so
-// each intent's claim, its post's load, its resolve and its prepare before its turn, and its
-// settle after it, may overlap the sends of the intents beside it: the outbox relays several
-// intents of one chain at once, each with its turn (RelayFunc), and each relay waits for its turn
-// (Await) right before its send, so the sends still go one after another, in the chain's order. A
-// relay its turn stops takes back the session its prepare pinned or the resolution it recorded on
-// its attempt, and keeps its claim and the intent's first-try stamp, so its next try reaches whom
-// it would have reached had it never started. A relay hands its turn on (Release) as soon as the
-// listener answered a send it will not try again, before its settle, and in any case as it
-// returns: as sent when it settled the intent, and as not sent when it will try again, failed, or
-// left the attempt to another sender, which stops every turn behind it, as the outbox holds the
-// rest of a chain behind a send that did not settle.
+// batch's chain of one (owner, destination key) and the intent pass's lane of one. The owner's
+// order holds for the listener sends alone, so each intent's claim, its post's load, its resolve
+// and its prepare before its turn, and its settle after it, may overlap the sends of the intents
+// beside it: the outbox relays several intents of one chain at once, each with its turn
+// (RelayFunc), and each relay waits for its turn (Await) right before its send, so the sends still
+// go one after another, in the chain's order. A relay its turn stops takes back the session its
+// prepare pinned or the resolution it recorded on its attempt, and keeps its claim, so its next
+// try reaches whom it would have reached had it never started; the intent takes no first try from
+// it, since it never reached its send. A relay hands its turn on (Release) as soon as the listener
+// answered a send it will not try again, before its settle, and in any case as it returns: as sent
+// when it settled the intent, and as not sent when it will try again, failed, or left the attempt
+// to another sender, which stops every turn behind it, as the outbox holds the rest of a chain
+// behind a send that did not settle.
 type SendTurn struct {
 	after    *SendTurn
 	released chan struct{}

@@ -10,10 +10,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func publishTTLCheck(t *testing.T, rig *repairRig, run runSeed, delivery, ttl string) uint64 {
@@ -37,7 +37,7 @@ func publishTTLItem(t *testing.T, rig *repairRig, item contracts.Envelope, msgID
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.js.GetMsg(bus.Stream, ack.Sequence); err != nil {
+	if _, err := rig.js.GetMsg(testnatsstream.NotificationsStream, ack.Sequence); err != nil {
 		t.Fatalf("read %s before expiry: %v", item.SourceEventID, err)
 	}
 	return ack.Sequence
@@ -50,7 +50,7 @@ func publishTTLReceipt(t *testing.T, rig *repairRig, kind string, seq uint64) ui
 
 func publishTTLReceiptFor(t *testing.T, rig *repairRig, kind string, seq uint64, ttl string) uint64 {
 	t.Helper()
-	raw, err := rig.js.GetMsg(bus.Stream, seq)
+	raw, err := rig.js.GetMsg(testnatsstream.NotificationsStream, seq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,15 +92,25 @@ func TestCIReceiptFilterUpgradeKeepsPendingCopies(t *testing.T) {
 	legacy.FilterSubjects = slices.DeleteFunc(slices.Clone(legacy.FilterSubjects), func(s string) bool {
 		return s == contracts.GitHubCIReceiptFilter
 	})
-	if _, err := rig.js.UpdateConsumer(bus.Stream, &legacy); err != nil {
+	if _, err := rig.js.UpdateConsumer(testnatsstream.NotificationsStream, &legacy); err != nil {
 		t.Fatal(err)
 	}
 	run := runSeed{id: 991, suite: 1991, sha: repairSHA(99), status: "completed", conclusion: "success", at: time.Now().UTC()}
 	seq := publishTTLCheck(t, rig, run, "pending-at-filter-upgrade", "2m")
 	receipt := publishTTLReceipt(t, rig, contracts.GithubCheckRun, seq)
-	before := rig.consumer()
+	before := testwait.Until(t, "the legacy durable to count the pending copy", func() (*natsgo.ConsumerInfo, bool) {
+		read := rig.consumer()
+		return read, read.NumPending >= 1
+	})
 	if before.NumPending != 1 || slices.Contains(before.Config.FilterSubjects, contracts.GitHubCIReceiptFilter) {
 		t.Fatalf("legacy durable: %+v; want the pending copy but not the receipt filter", before)
+	}
+	stream, err := rig.js.StreamInfo(testnatsstream.NotificationsStream)
+	if err != nil {
+		t.Fatalf("read the notification stream before the filter upgrade: %v", err)
+	}
+	if stream.State.Msgs != 2 {
+		t.Fatalf("the notification stream holds %d messages before the filter upgrade, want one copy and one receipt", stream.State.Msgs)
 	}
 	_, stop := rig.start()
 	defer stop()
@@ -125,11 +135,11 @@ func TestCIReceiptBeyondReceiptRetentionDoesNotInventAnObject(t *testing.T) {
 	receipt := publishTTLReceiptFor(t, rig, contracts.GithubCheckRun, raw, "5s")
 	for _, seq := range []uint64{raw, receipt} {
 		testwait.Until(t, fmt.Sprintf("the broker to drop sequence %d", seq), func() (error, bool) {
-			_, err := rig.js.GetMsg(bus.Stream, seq)
+			_, err := rig.js.GetMsg(testnatsstream.NotificationsStream, seq)
 			return err, errors.Is(err, natsgo.ErrMsgNotFound)
 		})
 		if seq == raw {
-			if _, err := rig.js.GetMsg(bus.Stream, receipt); err != nil {
+			if _, err := rig.js.GetMsg(testnatsstream.NotificationsStream, receipt); err != nil {
 				t.Fatalf("the receipt must outlive the raw copy: %v", err)
 			}
 		}

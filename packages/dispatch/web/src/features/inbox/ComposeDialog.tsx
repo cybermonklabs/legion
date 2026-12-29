@@ -43,7 +43,7 @@ import { compositionDelivery, useBroadcastComposition } from "../agents/broadcas
 import { type BroadcastPlan, composedBroadcast } from "../agents/broadcast-plan";
 import { type BroadcastSend, broadcastWrite } from "../agents/broadcast-queue";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
-import { deliveryOutcomeState, queuedWait } from "../conversation/delivery";
+import { deliveryOutcomeState, failedSendWords, queuedWait } from "../conversation/delivery";
 import {
   composerSend,
   composeSendKey,
@@ -159,7 +159,9 @@ function outcomeWords(outcome: Outcome): string {
 }
 
 function attemptOutcome(
-  attempt: Pick<MessageDelivery | CommentDelivery, "error" | "state"> | undefined
+  attempt:
+    | Pick<MessageDelivery | CommentDelivery, "error" | "first_tried_at" | "state" | "stopped_at">
+    | undefined
 ): Outcome {
   if (attempt === undefined) return { kind: "on its way" };
   switch (deliveryOutcomeState(attempt.state)) {
@@ -168,7 +170,10 @@ function attemptOutcome(
     case "queued":
       return { kind: "stored" };
     case "failed":
-      return { error: attempt.error ?? "no reason was recorded", kind: "failed" };
+      return {
+        error: failedSendWords(attempt.error ?? "no reason was recorded", attempt),
+        kind: "failed",
+      };
     case "pending":
       return { kind: "on its way" };
   }
@@ -248,7 +253,7 @@ function SentOutcomes({
       <ul aria-label="Each recipient's outcome" className="space-y-2">
         {rows.map(({ outcome, sessionId }) => (
           <li
-            className={`text-sm ${textSecondaryOnSurface}`}
+            className={`text-sm [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
             data-compose-outcome={sessionId}
             key={sessionId}
           >

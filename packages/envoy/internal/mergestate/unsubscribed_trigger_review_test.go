@@ -12,14 +12,9 @@ type afterInactiveTriggerGitHub struct {
 	calls           int
 }
 
-func (g *afterInactiveTriggerGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
+func (g *afterInactiveTriggerGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	g.calls++
-	answers := map[string]Answer{}
-	for _, number := range numbers {
-		p := PullRequest{Owner: owner, Repo: repo, Number: number}
-		answers[number] = Answer{PullRequest: p, State: "OPEN", Head: g.head, Base: "main", Mergeable: g.mergeable}
-	}
-	return answers, nil
+	return readEach(pulls, Answer{State: "OPEN", Head: g.head, Base: "main", Mergeable: g.mergeable}), nil
 }
 
 func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) {
@@ -42,7 +37,7 @@ func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) 
 			} else if err := listener.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main"); err != nil {
 				t.Fatal(err)
 			}
-			reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now}
+			reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Installation: byOwner, Now: listener.Now}
 			reader.Pass(context.Background())
 			if github.calls != 0 {
 				t.Fatalf("unsubscribed push issued %d GitHub reads", github.calls)
