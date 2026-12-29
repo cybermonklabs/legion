@@ -101,31 +101,26 @@ func requireListedWrites(t *testing.T, part int) {
 	}
 	t.Parallel()
 	worlds := []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
-	drives := compatibilityDrives(t)
-	drives["issues"] = append(drives["issues"], listedFirstPlanDrives(worlds[0].tour)...)
-	at, answered := 0, map[string]*httptest.ResponseRecorder{}
-	for _, family := range []string{"issues", "artifacts", "asks", "comments", "messages", "projects", "agents", "me", "other"} {
-		for _, drive := range drives[family] {
-			at++
-			if at%listedWriteParts != part {
-				continue
-			}
-			for _, kind := range slices.Sorted(maps.Keys(listedCallers)) {
-				t.Run(drive.name+" by "+kind, func(t *testing.T) {
-					answers, own := sendListedWrite(t, worlds, drive, kind)
-					if own && kind != "a session's token" {
-						return
-					}
-					for attempt, what := range []string{"first", "repeated", "repeated after its key expired"} {
-						t.Run(what, func(t *testing.T) {
-							requireCompatibleAnswer(t, drive.route, answers[0][attempt], answers[1][attempt])
-						})
-					}
-					if best := answered[drive.name]; best == nil || answers[0][0].Code < best.Code {
-						answered[drive.name] = answers[0][0]
-					}
-				})
-			}
+	answered := map[string]*httptest.ResponseRecorder{}
+	for at, drive := range listedDrives(t, worlds[0].tour) {
+		if (at+1)%listedWriteParts != part {
+			continue
+		}
+		for _, kind := range slices.Sorted(maps.Keys(listedCallers)) {
+			t.Run(drive.name+" by "+kind, func(t *testing.T) {
+				answers, own := sendListedWrite(t, worlds, drive, kind)
+				if own && kind != "a session's token" {
+					return
+				}
+				for attempt, what := range []string{"first", "repeated", "repeated after its key expired"} {
+					t.Run(what, func(t *testing.T) {
+						requireCompatibleAnswer(t, drive.route, answers[0][attempt], answers[1][attempt])
+					})
+				}
+				if best := answered[drive.name]; best == nil || answers[0][0].Code < best.Code {
+					answered[drive.name] = answers[0][0]
+				}
+			})
 		}
 	}
 	var refused []string
@@ -144,6 +139,29 @@ func requireListedWrites(t *testing.T, part int) {
 	if taken == 0 {
 		t.Error(fmt.Sprintf("no write of a %s project was taken, so the comparison shows nothing", model.ProjectPrivate))
 	}
+}
+
+func listedDrives(t *testing.T, tour *routeTour) []compatibilityDrive {
+	t.Helper()
+	families := compatibilityDrives(t)
+	families["issues"] = append(families["issues"], listedFirstPlanDrives(tour)...)
+	order := []string{"issues", "artifacts", "asks", "comments", "messages", "projects", "agents", "me", "other"}
+	if known := slices.Sorted(maps.Keys(families)); !slices.Equal(known, slices.Sorted(slices.Values(order))) {
+		t.Fatalf("the write families are %v, and the listed writes send %v", known, order)
+	}
+	var drives []compatibilityDrive
+	named := map[string]int{}
+	for _, family := range order {
+		for _, drive := range families[family] {
+			drives, named[drive.name] = append(drives, drive), named[drive.name]+1
+		}
+	}
+	for _, name := range listedWritesTaken {
+		if named[name] != 1 {
+			t.Errorf("%d writes are named %q, want one that must be taken", named[name], name)
+		}
+	}
+	return drives
 }
 
 func writingSession(t *testing.T, sent tourRequest) string {

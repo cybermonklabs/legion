@@ -7,12 +7,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -61,6 +58,36 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 		makeProjectPrivateTo(t, source.database, source.served.deps.Events, legionProjectOf(holder.issue.Key), "bob")
 		wantStatus(t, "select the source's next plan from the team's private project", source.selectPlan(t, holder.daemon, grant.Attempt, work, next), http.StatusOK)
 		wantStatus(t, "refuse a daemon that does not hold the plan", source.selectPlan(t, other.daemon, grant.Attempt, work), http.StatusForbidden)
+	})
+	t.Run("the holder of an imported plan whose text changed", func(t *testing.T) {
+		t.Parallel()
+		rig := newTaskWorkflowRig(t)
+		const oldText, newText = "Build the parser.", "Build the parser and explain the grammar."
+		document := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#build steps=\"implementer\"}\n"+oldText+"\n:::\n")
+		editToVersion(t, rig.handler, document.ID, 2, map[string]any{"op": "replace", "find": oldText, "with": newText})
+		team := activateTaskTeam(t, rig)
+		attempt := rig.planCustody(t).Attempt
+		planID, importID := uuid.NewString(), uuid.NewString()
+		checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, map[string]any{
+			"import_id": importID,
+			"plan": map[string]any{"id": planID, "source": "owner", "plan_group": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
+				"tasks": []map[string]any{{"id": "build", "role": "implementer", "text": oldText, "merges": false}}},
+			"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true,
+				"launches": []map[string]any{{"number": 1, "session": rig.worker(t, "session-retained-implementer").Token, "binding_id": uuid.NewString(),
+					"placement": map[string]any{"workspace": "issue", "place_key": "default/build"}}}}},
+		}), importID, planID, 1)
+		makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, legionProjectOf(rig.issue.Key), "bob")
+		selectText := func(attempt string) *httptest.ResponseRecorder {
+			return rig.call(t, http.MethodPut, "/plans/"+planID, rig.daemon, map[string]any{
+				"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{}, "artifact_id": document.ID, "previous_version": 1, "version": 2,
+				"plan_attempt": attempt, "architect_session": "session-architect",
+			})
+		}
+		wantStatus(t, "refuse an attempt that does not hold the plan", selectText(uuid.NewString()), http.StatusConflict)
+		selected := decodeBody[model.PlanRecord](t, wantStatus(t, "select the new text of the private project's plan", selectText(attempt), http.StatusOK))
+		if selected.Version == nil || *selected.Version != 2 || len(selected.Tasks) != 1 || selected.Tasks[0].Text != newText {
+			t.Errorf("the holder selected %+v, want version 2 with the text %q", selected, newText)
+		}
 	})
 }
 
@@ -133,28 +160,30 @@ func TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork(t *testing.T) {
 
 func TestATerminalPullRequestBoundByAPlanTellsAHiddenDependentOfItsInput(t *testing.T) {
 	t.Parallel()
-	tour := newRouteTour(t)
-	input, containing, hidden := tour.issue(t).Key, tour.issue(t).Key, tour.issue(t).Key
-	wantStatus(t, "block the hidden issue by the input alone", dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/issues/"+hidden,
+	rig := newTaskWorkflowRig(t)
+	rig.serveRepositoryRead(closeRepo)
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), closeRepo)
+	input, dependent := rig.routeTour.issue(t).Key, rig.routeTour.issue(t).Key
+	wantStatus(t, "block the dependent by the input alone", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+dependent,
 		map[string]any{"status": "todo", "blocked_by": []string{input}}, "alice"), http.StatusOK)
-	seedExec(t, tour.database, "the protected default branch", `
+	seedExec(t, rig.database, "the protected default branch", `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, closeRepo, headCommit)
-	seedJoinedPulls(t, tour.database, input, nil, true)
-	finishJoinedPull(t, tour.database)
-	after := eventHead(t, tour.database)
-
-	ctx := store.WithOwnerRules(t.Context(), "PUT /plans", []store.OwnerRule{store.OwnerStoresPullRequestHeads})
-	ctx = store.WithViewer(ctx, store.Viewer{Person: "bob", Sees: []string{legionProjectOf(containing)}})
-	if err := pgx.BeginFunc(ctx, storetest.Request(t, tour.database).Pool, func(tx pgx.Tx) error {
-		var seen int
-		if err := tx.QueryRow(ctx, `select count(*) from issues where key = any($1)`, []string{input, hidden}).Scan(&seen); err != nil || seen != 0 {
-			t.Fatalf("the plan's writer sees %d of the input and its dependent (%v), want neither", seen, err)
-		}
-		return delivery.RecordTaskPullAttribution(ctx, tx, tour.served.deps.Events, closeRepo, 1360, containing)
-	}); err != nil {
-		t.Fatalf("bind the terminal pull request: %v", err)
+	seedJoinedPulls(t, rig.database, input, nil, true)
+	finishJoinedPull(t, rig.database)
+	for _, hidden := range []string{input, dependent} {
+		makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, legionProjectOf(hidden), "bob")
+		wantStatus(t, "hide "+hidden+" from the daemon that writes the plan", rig.serve(rig.request(t, apiRoute{routeRow: routeRow{
+			Method: http.MethodGet, Pattern: "/api/v2/issues/" + hidden}}, tourRequest{As: rig.daemon}, "")), http.StatusNotFound)
 	}
-	dependencyEventAfter(t, tour, containing, delivery.FinalizedEventType, after)
-	dependencyEventAfter(t, tour, hidden, model.IssueEligibilityChangedEventType, after)
+	after := eventHead(t, rig.database)
+	answer := wantStatus(t, "bind the terminal pull request", rig.selectPlan(t, rig.daemon, "",
+		map[string]any{"id": "check", "role": "reviewer", "pull_request": 1360}), http.StatusOK).Body.String()
+	for _, hidden := range []string{input, dependent} {
+		if strings.Contains(answer, hidden) {
+			t.Errorf("the plan's answer names the hidden %s: %s", hidden, answer)
+		}
+	}
+	dependencyEventAfter(t, rig.routeTour, rig.issue.Key, delivery.FinalizedEventType, after)
+	dependencyEventAfter(t, rig.routeTour, dependent, model.IssueEligibilityChangedEventType, after)
 }
