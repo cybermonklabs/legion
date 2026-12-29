@@ -312,6 +312,13 @@ Where the list that follows leaves out a topic that was followed before, and the
 That a topic was followed before is known from the saved list, or, where none counts, from the host's mark `wasFollowed` on a waiting change.
 A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
 
+`step` (`session.ts`) joins them: an event changes what is known, and calls, saves and items for the host go out only at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
+Each kind of call has one lane with its own wait, and an answer ends only the try that it names, so an answer to an older try never frees a newer one.
+A wait that the service named holds for the service; a wait that a page named ends with that page's mailbox.
+A lane that nothing asks for any more rests: its running wait goes on, and no silence is counted from it, so a lost answer to a needless repeat never looks like mail that stands still.
+The modes of delivery that count are those of the presence last written, which the step hears by an event: a new session has none.
+A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
+
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so what the library decides is held against the words of the calls and not against itself.
 Both sides use the codecs of `packages/contracts`, whose own tests hold the wire.
