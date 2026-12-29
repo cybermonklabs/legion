@@ -208,7 +208,9 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error, mode che
 	if due {
 		g.log.Warn("broker: Dispatch could not be asked whether a person is held; serving on its last answer",
 			"person", person, "last_answer", lastAnswer, "error", cause)
-		g.unchecked.Inc([2]string{"last_answer", lastAnswer})
+		if found {
+			g.unchecked.Inc([2]string{"last_answer", lastAnswer})
+		}
 	}
 	return until, nil
 }
