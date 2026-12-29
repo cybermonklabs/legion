@@ -190,7 +190,11 @@ describe("DispatchClient", () => {
       jsonResponse(history),
       jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
     ]);
-    const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
     await expect(
       client.reportWorkflowRun(
         "DSP-1",
@@ -236,9 +240,14 @@ describe("DispatchClient", () => {
       const { fetchImpl, requests } = fakeFetch([
         jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
       ]);
-      const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
-        retryNoRoute: false,
-      });
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          retryNoRoute: false,
+        }
+      );
       await expect(
         client.reportWorkflowRun(
           "DSP-1",
@@ -4101,9 +4110,7 @@ describe("a read that gets no answer is asked once more", () => {
     ["its five tokens", false],
     ["every token from listProjects after NO_ROUTE", true],
   ] as const)("and an error that echoes %s shows none of them", async (_read, typed) => {
-    const tokens = Array.from({ length: typed ? 6 : 5 }, (_, index) =>
-      fixtureSecret(`t${index}`)
-    );
+    const tokens = Array.from({ length: typed ? 6 : 5 }, (_, index) => fixtureSecret(`t${index}`));
     let made = 0;
     const dispatch = await heldDispatch({
       credential: {
