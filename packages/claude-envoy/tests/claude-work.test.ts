@@ -24,6 +24,8 @@ const resumeRace = rows("work-2.1.311-resume-race.jsonl")
 const twoIdle = rows("work-2.1.311-two-idle.jsonl")
 const restartQueued = rows("work-2.1.311-restart-queued.jsonl")
 const stopAll = rows("work-2.1.311-stop-all.jsonl")
+const nestedAgent = rows("work-2.1.311-nested-agent.jsonl")
+const stopAllOneEnded = rows("work-2.1.311-stop-all-one-ended.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -616,6 +618,31 @@ test("a notice Claude Code delivers after SendMessage resumed its subagent does 
   ])
 })
 
+test("a notice that names its subagent only by task id, delivered after SendMessage resumed it, does not end the new run", () => {
+  const view = watching(BEFORE_ROWS)
+  const unnamed = resumeRace.map(
+    (row) =>
+      JSON.parse(
+        JSON.stringify(row).replaceAll(/<tool-use-id>[^<]*<\/tool-use-id>\\n/g, ""),
+      ) as Row,
+  )
+  expect(JSON.stringify(unnamed)).not.toContain("<tool-use-id>")
+  const absorbed = unnamed.findIndex(
+    (row) => fields(row["attachment"])?.["commandMode"] === "task-notification",
+  )
+  view.feed(unnamed.slice(0, absorbed + 1))
+  expect(view.last().subagents.map(({ state }) => state)).toEqual(["running"])
+  view.feed(unnamed.slice(absorbed + 1))
+  const shown = view.shown.map(({ subagents }) => subagents.map(({ state }) => state).join())
+  expect(shown.filter((states, index) => states !== shown[index - 1])).toEqual([
+    "running",
+    "completed",
+    "running",
+    "completed",
+    "",
+  ])
+})
+
 test("a subagent that SendMessage resumed stays while it runs after its late notice, also when a turn starts", () => {
   const view = watching(BEFORE_ROWS)
   const absorbed = resumeRace.findIndex(
@@ -702,6 +729,36 @@ test("subagents a person stops all at once show incomplete, and stay through the
     ["Check the summary", "incomplete"],
   ])
   view.feed(stopAll.slice(next))
+  expect(view.last().subagents).toEqual([])
+})
+
+test("a notice that names a Claude Code subagent only by its task id ends it", () => {
+  const view = watching(BEFORE_ROWS)
+  const seen: string[] = []
+  for (const row of nestedAgent) {
+    view.work.row(row)
+    const state = view.shown.at(-1)?.subagents[0]?.state ?? ""
+    if (state !== seen.at(-1)) seen.push(state)
+  }
+  expect(seen).toEqual(["", "running", "completed", ""])
+  const next = nestedAgent.findIndex((row) => says(row, "PARENT-NEXT"))
+  const left = watching(BEFORE_ROWS)
+  left.feed(nestedAgent.slice(0, next))
+  expect(left.last().subagents.map(({ endedAt, state }) => [endedAt, state])).toEqual([
+    [Date.parse("2026-12-29T05:43:32.491Z"), "completed"],
+  ])
+})
+
+test("a queued notice that Claude Code removes counts as delivered, so its row leaves at the next turn", () => {
+  const view = watching(BEFORE_ROWS)
+  const told = stopAllOneEnded.findIndex(
+    (row) => row["type"] === "user" && says(row, "stopped by the user"),
+  )
+  view.feed(stopAllOneEnded.slice(0, told + 1))
+  expect(view.last().subagents.map(({ title, state }) => [title, state])).toEqual([
+    ["Check the summary", "incomplete"],
+  ])
+  view.feed(stopAllOneEnded.slice(told + 1))
   expect(view.last().subagents).toEqual([])
 })
 

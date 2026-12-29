@@ -47,6 +47,7 @@ const NOTIFIED_ENDS = new Map<string, AgentStreamSubagentState>([
 
 const NOTIFICATION_OPEN = "<task-notification>"
 const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
+const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
 const INTERRUPTION = /^\[Request interrupted by user[^\]\n]*\]$/
@@ -141,6 +142,7 @@ export class ClaudeWork {
         break
       case "queue-operation":
         if (row["operation"] === "enqueue") this.#notified(text(row["content"]) ?? "", at, true)
+        if (row["operation"] === "remove") this.#notified(text(row["content"]) ?? "", at)
         break
     }
     if (!this.#changed) return
@@ -312,12 +314,17 @@ export class ClaudeWork {
     for (const notification of prompt.split(NOTIFICATION_OPEN).slice(1)) {
       const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
       const id =
-        named === undefined || this.#subagents.has(named) ? named : this.#resumes.get(named)
+        named === undefined
+          ? this.#agents.get(NOTIFIED_TASK.exec(notification)?.[1]?.trim() ?? "")
+          : this.#subagents.has(named)
+            ? named
+            : this.#resumes.get(named)
       const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
       const notice = `${named} ${state}`
-      if (!this.#notices.has(notice)) {
-        rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
+      const news = named === undefined ? queued : !this.#notices.has(notice)
+      if (news) {
+        if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
         const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
         this.#mark(
           this.#subagents.end(id, state, at, {
