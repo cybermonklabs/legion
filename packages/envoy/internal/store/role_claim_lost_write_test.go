@@ -85,7 +85,7 @@ func TestARefusedClaimWithNoTimeToTakeItsTopicBackSaysThatItsErrorNamesTheClaima
 	}
 	reg.roleKV = withTwin(wrapped, reg.roleKV)
 
-	_, granted, err := reg.SetRoleWithPrevious(testwait.Context(t), RoleClaimRequest{
+	_, granted, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID: claimant, MachineID: "machine", Role: role, ClientInstanceID: roleClaimInstance,
 	})
 
