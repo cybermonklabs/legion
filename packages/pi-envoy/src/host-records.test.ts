@@ -48,11 +48,13 @@ import {
   onPassClock,
   rowLogSink,
   rowProbe,
+  rowShutdown,
   settle,
   targetedDispatchEnvelope,
   useExtensionHarness,
 } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
+import { shutdownOnFakeClock } from "../test/shutdown-on-fake-clock";
 import { attemptsIn, completionsIn, positionsIn, withdrawnIn } from "../test/stored-records";
 import { COMMAND_RECEIPT_ENTRY, commandReceipts } from "./dispatch-command-receipts";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
@@ -135,6 +137,8 @@ function holdRequest(dispatch: RecordedDispatch, part: string) {
     const missing = { code: "NOT_FOUND", error: "no artifact" };
     return held.promise.then(() => answer(url, init) ?? Response.json(missing, { status: 404 }));
   };
+  // At the row's end its hosts wait for each open request, up to the shutdown's deadline.
+  rowShutdown(held.resolve);
   return { isAsked: () => isAsked, letGo: () => held.resolve() };
 }
 
@@ -3656,9 +3660,8 @@ describe("a relay that closes while Oh My Pi still holds a card", () => {
       const { host, inbox, journal, raw } = await heldCard("card-shutdown-silent", {
         leaving: new Promise(() => undefined),
       });
-      const began = performance.now();
-      await host.shutDown();
-      expect(performance.now() - began).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
+      const { tookMs } = await shutdownOnFakeClock(() => host.shutDown());
+      expect(tookMs).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
       expect(host.settled(inbox)).toEqual([]);
       expect(host.shown(CARD)).toEqual([]);
 
