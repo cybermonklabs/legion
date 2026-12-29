@@ -41,13 +41,7 @@ const issueKeyMarkRoute = http.MethodPatch + " /api/v2/me/marks/{kind}/{id}"
 var issueKeyPathAnswers = map[string]struct {
 	status int
 	code   string
-}{
-	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/runs/{run}/reports":                       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
-	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-}
+}{}
 
 // The census parts below send each write that takes an issue key the next key of a project, which
 // no issue has yet, while another transaction holds that key's owner lock, from before the request
@@ -601,69 +595,33 @@ func withKey(value any, unborn string) any {
 }
 
 func issueKeyBodyRows() []issueKeyRow {
-	only := func(fields map[string]any) func(map[string]any, string) {
-		return func(body map[string]any, unborn string) {
-			clear(body)
-			setting(fields)(body, unborn)
-		}
-	}
-	refused := func(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
-		return issueKeyRow{route: route, field: field, status: status, code: code, namesKey: true, base: base, mutate: mutate}
-	}
-	answered := func(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
-		return issueKeyRow{route: route, field: field, status: status, code: code, base: base, mutate: mutate}
-	}
-	writing := func(row issueKeyRow, tables ...string) issueKeyRow {
-		row.writes = tables
-		return row
-	}
 	check := "dispatch://$/artifact/verification-md#b-k1"
 	block := "dispatch://$/verification-md#b-k1"
 	var rows []issueKeyRow
-	for _, version := range []string{"v1", "v2"} {
-		create := "POST /api/" + version + "/issues"
-		patch := "PATCH /api/" + version + "/issues/{key}"
-		inAnother := fromStep("", noProject)
-		rows = append(rows,
-			refused(create, "parent", http.StatusBadRequest, "PARENT_INPUT", inAnother, setting(map[string]any{"parent": "$"})),
-			refused(create, "needs", http.StatusBadRequest, "NEEDS_INPUT", inAnother, setting(map[string]any{"needs": []any{"$"}})),
-			refused(create, "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", inAnother, setting(map[string]any{"blocked_by": []any{"$"}})),
-			refused(patch, "parent", http.StatusBadRequest, "PARENT_INPUT", fromStep("", pathIssueProject), only(map[string]any{"parent": "$"})),
-			answered(patch, "rank.after", http.StatusBadRequest, "RANK_INPUT", fromStep("", pathIssueProject), only(map[string]any{"rank": map[string]any{"after": "$"}})),
-			answered(patch, "rank.before", http.StatusBadRequest, "RANK_INPUT", fromStep("", pathIssueProject), only(map[string]any{"rank": map[string]any{"before": "$"}})),
-			refused(patch, "needs", http.StatusBadRequest, "NEEDS_INPUT", fromStep("", pathIssueProject), only(map[string]any{"needs": []any{"$"}})),
-			refused(patch, "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), only(map[string]any{"blocked_by": []any{"$"}})),
-			refused(patch, "needs_add[]", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), only(map[string]any{"needs_add": []any{"$"}})),
-			answered(patch, "needs_remove[]", http.StatusOK, "", fromStep("", pathIssueProject), only(map[string]any{"needs_remove": []any{"$"}})),
-			refused("POST /api/"+version+"/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
-			refused("POST /api/"+version+"/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
-			answered("POST /api/"+version+"/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
-			answered("POST /api/"+version+"/issues/{key}/lenses", "triggered_by", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"triggered_by": "dispatch://$"})),
-			refused("POST /api/"+version+"/issues/{key}/results", "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
-				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
-			answered("POST /api/"+version+"/issues/{key}/results/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
-				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
-			refused("POST /api/"+version+"/issues/{key}/result-carries", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
-			refused("POST /api/"+version+"/issues/{key}/result-carries/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
-			refused("POST /api/"+version+"/issues/{key}/result-carries", "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
-				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
-			answered("POST /api/"+version+"/issues/{key}/result-carries/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
-				setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
-			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "returned[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"returned": []any{"$"}})),
-			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "starting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
-			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "holding[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"holding": []any{"$"}})),
-			answered("POST /api/"+version+"/projects/{key}/delivery-rank", "waiting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
-			answered("POST /api/"+version+"/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
-			answered("POST /api/"+version+"/search-records/{id}/opened-hits", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
-				setting(map[string]any{"kind": "issue", "id": "$"})),
-		)
-	}
-	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
-		rows = append(rows,
-			refused(route, "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),
-			refused(route, "exclude_issues[]", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issues": []any{"$"}})),
-		)
-	}
+	rows = append(rows,
+		issueKeyRefused("POST /api/v1/issues", "parent", http.StatusBadRequest, "PARENT_INPUT", fromStep("", noProject), setting(map[string]any{"parent": "$"})),
+		issueKeyRefused("POST /api/v1/issues", "needs", http.StatusBadRequest, "NEEDS_INPUT", fromStep("", noProject), setting(map[string]any{"needs": []any{"$"}})),
+		issueKeyRefused("POST /api/v1/issues", "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", noProject), setting(map[string]any{"blocked_by": []any{"$"}})),
+		issueKeyRefused("PATCH /api/v1/issues/{key}", "parent", http.StatusBadRequest, "PARENT_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"parent": "$"})),
+		issueKeyAnswered("PATCH /api/v1/issues/{key}", "rank.after", http.StatusBadRequest, "RANK_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"rank": map[string]any{"after": "$"}})),
+		issueKeyAnswered("PATCH /api/v1/issues/{key}", "rank.before", http.StatusBadRequest, "RANK_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"rank": map[string]any{"before": "$"}})),
+		issueKeyRefused("PATCH /api/v1/issues/{key}", "needs", http.StatusBadRequest, "NEEDS_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs": []any{"$"}})),
+		issueKeyRefused("PATCH /api/v1/issues/{key}", "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"blocked_by": []any{"$"}})),
+		issueKeyRefused("PATCH /api/v1/issues/{key}", "needs_add[]", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_add": []any{"$"}})),
+		issueKeyAnswered("PATCH /api/v1/issues/{key}", "needs_remove[]", http.StatusOK, "", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_remove": []any{"$"}})),
+		issueKeyRefused("POST /api/v1/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
+		issueKeyRefused("POST /api/v1/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
+		issueKeyAnswered("POST /api/v1/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
+		issueKeyAnswered("POST /api/v1/issues/{key}/lenses", "triggered_by", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"triggered_by": "dispatch://$"})),
+		issueKeyRefused("POST /api/v1/issues/{key}/results", "screenshots[]", http.StatusBadRequest, "RESULT_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
+		issueKeyAnswered("POST /api/v1/issues/{key}/results/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
+			setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
+	)
+	rows = append(rows,
+		issueKeyRefused("POST /api/v1/projects/{key}/related", "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),
+		issueKeyRefused("POST /api/v1/projects/{key}/related", "exclude_issues[]", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issues": []any{"$"}})),
+	)
 	now := time.Now().UTC().Format(time.RFC3339)
 	for route, through := range map[string]string{
 		"POST /api/v1/me/inbox/read": "read_through", "POST /api/v1/me/inbox/read-by-type": "read_through",
@@ -673,56 +631,56 @@ func issueKeyBodyRows() []issueKeyRow {
 		if strings.HasSuffix(route, "-by-type") {
 			fields["type"] = []any{"comment"}
 		}
-		rows = append(rows, answered(route, "issue", http.StatusOK, "", inboxBase, setting(fields)))
+		rows = append(rows, issueKeyAnswered(route, "issue", http.StatusOK, "", inboxBase, setting(fields)))
 	}
 	rows = append(rows,
-		issueKeyRow{route: "PUT /api/v2/issues/{key}/role-holder-session-set", field: "holders[].claim", status: http.StatusBadRequest, code: "INVALID_ROLE_HOLDER", base: fromStep("", pathIssueProject), mutate: func(body map[string]any, unborn string) {
-			holders, _ := body["holders"].([]any)
-			if len(holders) > 0 {
-				holder, _ := holders[0].(map[string]any)
-				holder["claim"] = testserver.ClaimTokenOf(unborn, "implementer")
-			}
-		}},
-		answered("PATCH /api/v2/me/marks", "items[].id", http.StatusNotFound, "ISSUE_NOT_FOUND", fromStep("named marks of several kinds", noProject),
-			only(map[string]any{"items": []any{map[string]any{"kind": "issue", "id": "$", "pinned": true}}})),
-		answered("PATCH /api/v2/me/marks", "filter.issue", http.StatusOK, "", fromStep("the narrowing read", noProject), setting(map[string]any{"filter.issue": "$"})),
-		answered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{
+		issueKeyAnswered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{
 			"lens": "dispatch://$", "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
 		})),
-		answered("POST /api/v2/issues/{key}/parent-approvals", "divides", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", fromStep("", pathIssueProject), setting(map[string]any{
-			"divides": map[string]any{"r1": "dispatch://$/spec#b-r1"},
-		})),
-		answered("POST /api/v2/issues/{key}/parent-approvals", "carries", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
-			"verification_version": 1, "carries": map[string]any{"c1": "dispatch://$/verification-md#b-c1"},
-		})),
-		answered("POST /api/v1/issues/{key}/status-change", "parent", http.StatusOK, "", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
+		issueKeyAnswered("POST /api/v1/issues/{key}/status-change", "parent", http.StatusOK, "", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
 			"status": "done", "dry_run": true, "parent": "$",
 		})),
-		refused("POST /api/v1/issues/{key}/risks", "prevented_by", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+		issueKeyRefused("POST /api/v1/issues/{key}/risks", "prevented_by", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
 			return map[string]any{"lens": lens}
 		}), setting(map[string]any{
 			"heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": block,
 		})),
-		refused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "NOT_FOUND", lensBase(func(string) map[string]any {
+		issueKeyRefused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "NOT_FOUND", lensBase(func(string) map[string]any {
 			return map[string]any{}
 		}), setting(map[string]any{
 			"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": block,
 		})),
-		refused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "from", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+		issueKeyRefused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "from", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
 			return map[string]any{"to": lens}
 		}), setting(map[string]any{
 			"kind": graphstore.TuplePreventedBy, "action": core.PointerRetargetForTest, "from": block,
 		})),
-		refused("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", "prevented_by", http.StatusBadRequest, "ARTIFACT_INPUT", premortemBase, setting(map[string]any{
+		issueKeyRefused("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", "prevented_by", http.StatusBadRequest, "ARTIFACT_INPUT", premortemBase, setting(map[string]any{
 			"dry_run": true, "prevented_by": []any{map[string]any{"risk": 1, "checks": []any{block}, "reason": "It holds."}},
 		})),
-		writing(answered("POST /api/v2/going-runs", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
-			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
-		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
-			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
 	)
+	for moduleRows := range apitest.InModuleOrder(issueKeyBodyRowsByModule) {
+		rows = append(rows, moduleRows()...)
+	}
 	return rows
 }
+
+func issueKeyOnly(fields map[string]any) func(map[string]any, string) {
+	return func(body map[string]any, unborn string) {
+		clear(body)
+		setting(fields)(body, unborn)
+	}
+}
+
+func issueKeyRefused(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
+	return issueKeyRow{route: route, field: field, status: status, code: code, namesKey: true, base: base, mutate: mutate}
+}
+
+func issueKeyAnswered(route, field string, status int, code string, base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest), mutate func(map[string]any, string)) issueKeyRow {
+	return issueKeyRow{route: route, field: field, status: status, code: code, base: base, mutate: mutate}
+}
+
+var issueKeyBodyRowsByModule = map[string]func() []issueKeyRow{}
 
 func withVerification(base func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest)) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
 	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
@@ -775,104 +733,104 @@ func premortemBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRoute
 
 func issueKeyPathRows() []issueKeyRow {
 	person, agent := testserver.TourPerson("alice"), testserver.TourBearer("agent-token")
-	on := func(as testserver.TourCaller, path func(unborn string) map[string]string, body func(unborn string) any) func(*testing.T, *testserver.RouteTour, string) testserver.TourRequest {
-		return func(_ *testing.T, _ *testserver.RouteTour, unborn string) testserver.TourRequest {
-			return testserver.TourRequest{Path: path(unborn), Body: body(unborn), As: as}
-		}
-	}
-	key := func(unborn string) map[string]string { return map[string]string{"key": unborn} }
 	keyAnd := func(name, value string) func(string) map[string]string {
 		return func(unborn string) map[string]string { return map[string]string{"key": unborn, name: value} }
 	}
-	fixed := func(body any) func(string) any { return func(string) any { return body } }
-	daemon := func(unborn string) map[string]any {
-		return apitest.DaemonSessionOf(unborn[:strings.LastIndex(unborn, "-")])
-	}
 	lens, check := "dispatch://lens/"+uuid.NewString(), "dispatch://lens/"+uuid.NewString()
-	row := func(route string, status int, code string, setup func(*testing.T, *testserver.RouteTour, string) testserver.TourRequest) issueKeyRow {
-		return issueKeyRow{route: route, field: "{key}", status: status, code: code, setup: setup}
-	}
 	node := func(route string, body map[string]any) issueKeyRow {
 		return issueKeyRow{route: route, field: "{id}", status: http.StatusNotFound, code: "NOT_FOUND", setup: func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
 			return testserver.TourRequest{Path: map[string]string{"key": tour.Issue(t).Key, "id": "dispatch://" + unborn}, Body: body, As: person}
 		}}
 	}
-	return []issueKeyRow{
-		row("PATCH /api/v1/issues/{key}", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"title": "A title for an issue not yet created"}))),
-		row("POST /api/v1/issues/{key}/comments", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"body": "A remark on an issue not yet created."}))),
-		row("POST /api/v1/issues/{key}/asks", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"question": "Which store do we use?"}))),
-		row("POST /api/v1/issues/{key}/handoffs/{phase}", http.StatusNotFound, "NOT_FOUND", on(agent, keyAnd("phase", "test"),
-			fixed(map[string]any{"body": `{"tested":"H1"}`, "actor": apitest.SessionActor()}))),
-		row("POST /api/v1/issues/{key}/messages", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"body": "A note on an issue not yet created."}))),
-		row("POST /api/v2/issues/{key}/notice-comments", http.StatusForbidden, "PROJECT_SCOPE", func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
-			request := testserver.OutageByItsDaemon(t, tour, projectOfKey(t, unborn), map[string]any{
-				"body": "A notice on an issue not yet created.\n\n<!-- legion-outbox:7 -->", "actor": daemon(unborn),
-			})
-			request.Path = key(unborn)
-			return request
-		}),
-		row("PUT /api/v1/issues/{key}/role-holders", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, key, func(unborn string) any {
-			return map[string]any{"holders": []any{}, "actor": daemon(unborn)}
+	rows := []issueKeyRow{
+		issueKeyPathRow("PATCH /api/v1/issues/{key}", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"title": "A title for an issue not yet created"}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/comments", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"body": "A remark on an issue not yet created."}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/asks", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"question": "Which store do we use?"}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/handoffs/{phase}", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(agent, keyAnd("phase", "test"),
+			issueKeyFixedBody(map[string]any{"body": `{"tested":"H1"}`, "actor": apitest.SessionActor()}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/messages", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"body": "A note on an issue not yet created."}))),
+		issueKeyPathRow("PUT /api/v1/issues/{key}/role-holders", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, issueKeyPath, func(unborn string) any {
+			return map[string]any{"holders": []any{}, "actor": issueKeyDaemon(unborn)}
 		})),
-		row("PUT /api/v1/issues/{key}/design-gates", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"gates": []any{}}))),
-		row("PUT /api/v1/issues/{key}/steps/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("id", uuid.NewString()), fixed(map[string]any{}))),
-		row("PUT /api/v1/issues/{key}/steps/{id}/rating", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
-			return map[string]any{"rating": 3, "rating_reason": "It held.", "actor": daemon(unborn)}
+		issueKeyPathRow("PUT /api/v1/issues/{key}/design-gates", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"gates": []any{}}))),
+		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(person, keyAnd("id", uuid.NewString()), issueKeyFixedBody(map[string]any{}))),
+		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/rating", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
+			return map[string]any{"rating": 3, "rating_reason": "It held.", "actor": issueKeyDaemon(unborn)}
 		})),
-		row("PUT /api/v1/issues/{key}/steps/{id}/experiment", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
-			return map[string]any{"experiment": "e1", "variant": "v1", "actor": daemon(unborn)}
+		issueKeyPathRow("PUT /api/v1/issues/{key}/steps/{id}/experiment", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
+			return map[string]any{"experiment": "e1", "variant": "v1", "actor": issueKeyDaemon(unborn)}
 		})),
-		row("PUT /api/v1/issues/{key}/plans/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
-			return map[string]any{"generation": 1, "source": "default", "tasks": []any{}, "actor": daemon(unborn)}
+		issueKeyPathRow("PUT /api/v1/issues/{key}/plans/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", issueKeyRequest(agent, keyAnd("id", uuid.NewString()), func(unborn string) any {
+			return map[string]any{"generation": 1, "source": "default", "tasks": []any{}, "actor": issueKeyDaemon(unborn)}
 		})),
-		row("POST /api/v1/issues/{key}/constraints", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"standard": "A standard", "reference": "Its notes"}))),
-		row("POST /api/v1/issues/{key}/risks", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{
+		issueKeyPathRow("POST /api/v1/issues/{key}/constraints", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"standard": "A standard", "reference": "Its notes"}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/risks", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{
 			"lens": lens, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": check,
 		}))),
-		row("POST /api/v1/issues/{key}/nodes/{id}/pointers", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens),
-			fixed(map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}))),
-		row("POST /api/v1/issues/{key}/nodes/{id}/findings", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens),
-			fixed(map[string]any{"text": "A finding on an issue not yet created."}))),
-		row("POST /api/v1/issues/{key}/nodes/{id}/state", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens),
-			fixed(map[string]any{"state": graphstore.StateOvertaken}))),
-		row("POST /api/v1/issues/{key}/nodes/{id}/settle", http.StatusNotFound, "NOT_FOUND", on(person, keyAnd("id", lens), fixed(map[string]any{}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/pointers", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, keyAnd("id", lens),
+			issueKeyFixedBody(map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/findings", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, keyAnd("id", lens),
+			issueKeyFixedBody(map[string]any{"text": "A finding on an issue not yet created."}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/state", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, keyAnd("id", lens),
+			issueKeyFixedBody(map[string]any{"state": graphstore.StateOvertaken}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/settle", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, keyAnd("id", lens), issueKeyFixedBody(map[string]any{}))),
 		node("POST /api/v1/issues/{key}/nodes/{id}/findings", map[string]any{"text": "A finding under a node not yet created."}),
 		node("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}),
 		node("POST /api/v1/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
 		node("POST /api/v1/issues/{key}/nodes/{id}/settle", map[string]any{}),
-		row("POST /api/v1/issues/{key}/lenses", http.StatusNotFound, "NOT_FOUND", on(person, key, func(unborn string) any {
+		issueKeyPathRow("POST /api/v1/issues/{key}/lenses", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, func(unborn string) any {
 			return map[string]any{"on": "dispatch://" + unborn + "/spec", "kind": "trade-off"}
 		})),
-		row("POST /api/v1/issues/{key}/artifacts", http.StatusNotFound, "NOT_FOUND", on(person, key,
-			fixed(map[string]any{"name": "notes.md", "content": "A note on an issue not yet created."}))),
-		row("POST /api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusNotFound, "ARTIFACT_NOT_FOUND", on(person, keyAnd("slug", "spec"),
-			fixed(map[string]any{"ops": []map[string]any{{"op": "replace", "find": "A", "with": "B"}}}))),
-		row("POST /api/v1/issues/{key}/artifacts/{slug}/versions", http.StatusNotFound, "ARTIFACT_NOT_FOUND", on(person, keyAnd("slug", "spec"),
-			fixed(map[string]any{"summary": "A version of a document of an issue not yet created."}))),
-		row("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", http.StatusNotFound, "ARTIFACT_NOT_FOUND", on(person, keyAnd("slug", "premortem"),
-			fixed(map[string]any{"prevented_by": []any{}, "dry_run": true}))),
-		row("POST /api/v1/issues/{key}/claim", http.StatusNotFound, "NOT_FOUND", on(agent, key, fixed(map[string]any{"actor": apitest.SessionActor()}))),
-		row("DELETE /api/v1/issues/{key}/claim", http.StatusNotFound, "NOT_FOUND", on(agent, key, fixed(map[string]any{"actor": apitest.SessionActor()}))),
-		row("POST /api/v1/issues/{key}/results", http.StatusBadRequest, "UNKNOWN_CHECK", on(agent, key,
-			fixed(apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, map[string]any{"actor": apitest.SessionActor()})))),
-		row("POST /api/v1/issues/{key}/results/dry-run", http.StatusBadRequest, "UNKNOWN_CHECK", on(agent, key,
-			fixed(apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, map[string]any{"actor": apitest.SessionActor()})))),
-		row("POST /api/v1/issues/{key}/status-change", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"status": "in_progress"}))),
-		row("PUT /api/v1/me/issues/{key}/state", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"pinned": true}))),
-		row("DELETE /api/v1/issues/{key}/subscribers/{session_id}", http.StatusNotFound, "NOT_FOUND", func(_ *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
+		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath,
+			issueKeyFixedBody(map[string]any{"name": "notes.md", "content": "A note on an issue not yet created."}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, keyAnd("slug", "spec"),
+			issueKeyFixedBody(map[string]any{"ops": []map[string]any{{"op": "replace", "find": "A", "with": "B"}}}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/versions", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, keyAnd("slug", "spec"),
+			issueKeyFixedBody(map[string]any{"summary": "A version of a document of an issue not yet created."}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", http.StatusNotFound, "ARTIFACT_NOT_FOUND", issueKeyRequest(person, keyAnd("slug", "premortem"),
+			issueKeyFixedBody(map[string]any{"prevented_by": []any{}, "dry_run": true}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/claim", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(agent, issueKeyPath, issueKeyFixedBody(map[string]any{"actor": apitest.SessionActor()}))),
+		issueKeyPathRow("DELETE /api/v1/issues/{key}/claim", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(agent, issueKeyPath, issueKeyFixedBody(map[string]any{"actor": apitest.SessionActor()}))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/results", http.StatusBadRequest, "UNKNOWN_CHECK", issueKeyRequest(agent, issueKeyPath,
+			issueKeyFixedBody(apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, map[string]any{"actor": apitest.SessionActor()})))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/results/dry-run", http.StatusBadRequest, "UNKNOWN_CHECK", issueKeyRequest(agent, issueKeyPath,
+			issueKeyFixedBody(apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, map[string]any{"actor": apitest.SessionActor()})))),
+		issueKeyPathRow("POST /api/v1/issues/{key}/status-change", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"status": "in_progress"}))),
+		issueKeyPathRow("PUT /api/v1/me/issues/{key}/state", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"pinned": true}))),
+		issueKeyPathRow("DELETE /api/v1/issues/{key}/subscribers/{session_id}", http.StatusNotFound, "NOT_FOUND", func(_ *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
 			tour.Listener.Mu.Lock()
 			tour.Listener.Interests["watcher"] = []string{"notifications.dispatch.issue." + unborn + ".>"}
 			tour.Listener.Mu.Unlock()
 			return testserver.TourRequest{Path: keyAnd("session_id", "watcher")(unborn), As: person}
 		}),
-		row("DELETE /api/v1/issues/{key}/subscribers/{session_id}", http.StatusNotFound, "SUBSCRIBER_NOT_FOUND",
-			on(person, keyAnd("session_id", "unlisted"), fixed(nil))),
-		row("POST /api/v1/issues/{key}/_test/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
-		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
-		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
-		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
+		issueKeyPathRow("DELETE /api/v1/issues/{key}/subscribers/{session_id}", http.StatusNotFound, "SUBSCRIBER_NOT_FOUND",
+			issueKeyRequest(person, keyAnd("session_id", "unlisted"), issueKeyFixedBody(nil))),
+	}
+	for moduleRows := range apitest.InModuleOrder(issueKeyPathRowsByModule) {
+		rows = append(rows, moduleRows()...)
+	}
+	return rows
+}
+
+func issueKeyRequest(as testserver.TourCaller, path func(unborn string) map[string]string, body func(unborn string) any) func(*testing.T, *testserver.RouteTour, string) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, unborn string) testserver.TourRequest {
+		return testserver.TourRequest{Path: path(unborn), Body: body(unborn), As: as}
 	}
 }
+
+func issueKeyPath(unborn string) map[string]string { return map[string]string{"key": unborn} }
+
+func issueKeyFixedBody(body any) func(string) any { return func(string) any { return body } }
+
+func issueKeyDaemon(unborn string) map[string]any {
+	return apitest.DaemonSessionOf(unborn[:strings.LastIndex(unborn, "-")])
+}
+
+func issueKeyPathRow(route string, status int, code string, setup func(*testing.T, *testserver.RouteTour, string) testserver.TourRequest) issueKeyRow {
+	return issueKeyRow{route: route, field: "{key}", status: status, code: code, setup: setup}
+}
+
+var issueKeyPathRowsByModule = map[string]func() []issueKeyRow{}
 
 func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 	t.Parallel()

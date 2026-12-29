@@ -82,6 +82,8 @@ go_test(
         "merge_bot_unknown_tell_test.go",
         "merge_window_decisions_test.go",
         "merge_window_labels_test.go",
+        "module_posts_test.go",
+        "own_rows_test.go",
         "pull_request_attestations_test.go",
         "retire_advice_test.go",
         "retire_document_test.go",

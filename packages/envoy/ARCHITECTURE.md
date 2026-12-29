@@ -191,6 +191,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
+  Its rows in the shared test lists stand in `module_<module>.go` or `module_<module>_test.go` of the package that holds the list.
 
 - A write that changes a comment, a message, an ask or a check result answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
   The route declares `HidesRow`, which the gates before the handler and the kept answer of an `Idempotency-Key` read.

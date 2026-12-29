@@ -16,4 +16,8 @@ paths:
   - packages/envoy/internal/dispatch/api/server_agents_state.go
   - packages/envoy/internal/dispatch/api/core/server_agents_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_agents.go
+  - packages/envoy/internal/dispatch/api/apitest/module_agents.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_agents.go
+  - packages/envoy/internal/dispatch/api/tests/documents/module_agents_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_agents_test.go
 ---

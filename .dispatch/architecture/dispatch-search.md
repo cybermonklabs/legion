@@ -20,4 +20,9 @@ paths:
   - packages/envoy/internal/dispatch/api/core/server_search_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_search.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_search.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_search.go
+  - packages/envoy/internal/dispatch/api/tests/documents/module_search_test.go
+  - packages/envoy/internal/dispatch/api/tests/issues/module_search_test.go
+  - packages/envoy/internal/dispatch/api/tests/legion/module_search_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_search_test.go
 ---

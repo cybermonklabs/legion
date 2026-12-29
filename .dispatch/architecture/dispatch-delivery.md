@@ -35,4 +35,7 @@ paths:
   - packages/envoy/cmd/dispatch/merge_bot_sizes_test.go
   - packages/envoy/cmd/dispatch/merge_bot_stacks_test.go
   - packages/envoy/cmd/dispatch/merge_group_cancel_settings_test.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_delivery.go
+  - packages/envoy/internal/dispatch/api/tests/access/module_delivery_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_delivery_test.go
 ---

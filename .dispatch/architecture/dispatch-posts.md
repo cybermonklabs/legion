@@ -13,4 +13,10 @@ paths:
   - packages/envoy/internal/dispatch/api/server_comments_state.go
   - packages/envoy/internal/dispatch/api/core/server_comments_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_posts.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_posts.go
+  - packages/envoy/internal/dispatch/api/tests/delivery/module_posts_test.go
+  - packages/envoy/internal/dispatch/api/tests/documents/module_posts_test.go
+  - packages/envoy/internal/dispatch/api/tests/issues/module_posts_test.go
+  - packages/envoy/internal/dispatch/api/tests/legion/module_posts_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_posts_test.go
 ---

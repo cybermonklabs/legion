@@ -1,0 +1,44 @@
+//go:build testhooks
+
+package issues_test
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+)
+
+var _ = apitest.AddRows(issueKeyBodyRowsByModule, "issueKeyBodyRowsByModule", map[string]func() []issueKeyRow{
+	"issues": func() []issueKeyRow {
+		return []issueKeyRow{
+			issueKeyAnswered("POST /api/v1/projects/{key}/delivery-rank", "returned[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"returned": []any{"$"}})),
+			issueKeyAnswered("POST /api/v1/projects/{key}/delivery-rank", "starting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
+			issueKeyAnswered("POST /api/v1/projects/{key}/delivery-rank", "holding[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"holding": []any{"$"}})),
+			issueKeyAnswered("POST /api/v1/projects/{key}/delivery-rank", "waiting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
+			issueKeyAnswered("POST /api/v1/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
+			issueKeyRefused("POST /api/v2/issues", "parent", http.StatusBadRequest, "PARENT_INPUT", fromStep("", noProject), setting(map[string]any{"parent": "$"})),
+			issueKeyRefused("POST /api/v2/issues", "needs", http.StatusBadRequest, "NEEDS_INPUT", fromStep("", noProject), setting(map[string]any{"needs": []any{"$"}})),
+			issueKeyRefused("POST /api/v2/issues", "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", noProject), setting(map[string]any{"blocked_by": []any{"$"}})),
+			issueKeyRefused("PATCH /api/v2/issues/{key}", "parent", http.StatusBadRequest, "PARENT_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"parent": "$"})),
+			issueKeyAnswered("PATCH /api/v2/issues/{key}", "rank.after", http.StatusBadRequest, "RANK_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"rank": map[string]any{"after": "$"}})),
+			issueKeyAnswered("PATCH /api/v2/issues/{key}", "rank.before", http.StatusBadRequest, "RANK_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"rank": map[string]any{"before": "$"}})),
+			issueKeyRefused("PATCH /api/v2/issues/{key}", "needs", http.StatusBadRequest, "NEEDS_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs": []any{"$"}})),
+			issueKeyRefused("PATCH /api/v2/issues/{key}", "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"blocked_by": []any{"$"}})),
+			issueKeyRefused("PATCH /api/v2/issues/{key}", "needs_add[]", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_add": []any{"$"}})),
+			issueKeyAnswered("PATCH /api/v2/issues/{key}", "needs_remove[]", http.StatusOK, "", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_remove": []any{"$"}})),
+			issueKeyAnswered("POST /api/v2/projects/{key}/delivery-rank", "returned[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"returned": []any{"$"}})),
+			issueKeyAnswered("POST /api/v2/projects/{key}/delivery-rank", "starting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
+			issueKeyAnswered("POST /api/v2/projects/{key}/delivery-rank", "holding[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"holding": []any{"$"}})),
+			issueKeyAnswered("POST /api/v2/projects/{key}/delivery-rank", "waiting[]", http.StatusOK, "", fromStep("", pathProject), setting(map[string]any{"starting": []any{"$"}, "waiting": []any{"$"}})),
+			issueKeyAnswered("POST /api/v2/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
+			{route: "PUT /api/v2/issues/{key}/role-holder-session-set", field: "holders[].claim", status: http.StatusBadRequest, code: "INVALID_ROLE_HOLDER", base: fromStep("", pathIssueProject), mutate: func(body map[string]any, unborn string) {
+				holders, _ := body["holders"].([]any)
+				if len(holders) > 0 {
+					holder, _ := holders[0].(map[string]any)
+					holder["claim"] = testserver.ClaimTokenOf(unborn, "implementer")
+				}
+			}},
+		}
+	},
+})

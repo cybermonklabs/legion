@@ -28,4 +28,8 @@ paths:
   - packages/envoy/internal/tests3
   - packages/envoy/internal/dispatch/api/core/server_events_state.go
   - packages/envoy/internal/dispatch/api/core/server_source_maps_state.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_platform.go
+  - packages/envoy/internal/dispatch/api/tests/documents/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/issues/module_platform_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_platform_test.go
 ---

@@ -506,133 +506,52 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
 	"GET /api/v1/handoffs/{id}":                                          "a handoff",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
-	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",
 	"GET /api/v1/broadcasts/{id}":                                        "a broadcast",
 	"GET /api/v1/credential-grants":                                      "the agent-secrets broker",
 	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
 	"GET /api/v1/signins":                                                "the agent-secrets broker",
 	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
-
-	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
-	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
-	"GET /api/v2/agents/{session_id}/unsubscribe-requests":     "a session's bearer credential, which the probe's person is not",
-	"GET /api/v2/handoffs/{id}":                                "a handoff",
-	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
-	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
-	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
-	"GET /api/v2/merge-bot/groups":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
-	"GET /api/v2/merge-bot/shadow":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
-	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
-	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
-	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
-	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
-	"GET /api/v2/projects/{key}/exclusion-roster":              "a configured read-only broker service, which the probe's person is not",
-
-	"GET /api/v1/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v2/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v1/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v2/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
-
-	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
-	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
-
-	"GET /api/v1/members":                      "an administrator (DISPATCH_ADMINS), which the probe's person is not",
-	"GET /api/v2/members":                      "an administrator (DISPATCH_ADMINS), which the probe's person is not",
-	"GET /api/v1/access/person":                "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v2/access/person":                "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v1/projects/{key}/membership":    "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v2/projects/{key}/membership":    "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v1/projects/{key}/privacy-state": "a listed privacy store, which the probe's person is not",
-	"GET /api/v2/projects/{key}/privacy-state": "a listed privacy store, which the probe's person is not",
-
-	"GET /api/v1/request-keys/{key}/received": "a keyed request whose body this process is still reading",
-	"GET /api/v2/request-keys/{key}/received": "a keyed request whose body this process is still reading",
 }
 
 func routeProbeQueries(owned crossProject) map[string]string {
-	spec := "dispatch://" + owned.issue + "/spec"
-	referenceReads := url.Values{"read": {
-		"/api/v1/issues/" + owned.issue + "/summary",
-		"/api/v1/asks/" + owned.ask,
-		"/api/v1/comments/" + owned.comment,
-		"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-	}}.Encode()
-	now := time.Now().UTC()
-	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
-	stampQuery := url.Values{
-		"issue": {owned.issue}, "owner": {"acme"}, "repo": {"widgets"},
-		"number": {"17"}, "sha": {strings.Repeat("a", 40)},
-	}.Encode()
-	return map[string]string{
-		"GET /api/v1/search-records":               searchedWindow,
+	queries := map[string]string{
 		"GET /api/v1/search":                       url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/search/results":               url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/references":                   url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
 		"GET /api/v1/references/questions":         url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
-		"GET /api/v1/reference-reads":              referenceReads,
-		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
-		"GET /api/v1/block-links":                  url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v1/lenses":                       url.Values{"on": {spec}}.Encode(),
+		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, routeProbeSpec(owned)}}.Encode(),
+		"GET /api/v1/block-links":                  url.Values{"from": {routeProbeSpec(owned)}, "to": {routeProbeSpec(owned)}}.Encode(),
+		"GET /api/v1/lenses":                       url.Values{"on": {routeProbeSpec(owned)}}.Encode(),
 		"GET /api/v1/issues/resolve":               url.Values{"ref": {owned.issue}}.Encode(),
 		"GET /api/v1/asks/open":                    url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/credential-requests":          url.Values{"approver": {"me"}}.Encode(),
 		"GET /api/v1/near-copy-checks":             url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/deploys":                      url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v1/ci-verification":              stampQuery,
 		"GET /api/v1/artifacts/{id}/changes":       url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
 		"GET /api/v1/agents/known":                 url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v1/agents/states":                url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v1/agents/pods":                  url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
-
-		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
-		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/reference-reads":       referenceReads,
-		"GET /api/v2/reference-targets":     url.Values{"ref": {"dispatch://" + owned.issue}}.Encode(),
-		"GET /api/v2/block-links":           url.Values{"from": {spec}, "to": {spec}}.Encode(),
-		"GET /api/v2/lenses":                url.Values{"on": {spec}}.Encode(),
-		"GET /api/v2/nodes":                 url.Values{"person": {"alice"}}.Encode(),
-		"GET /api/v2/known-sessions":        url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/agents/states":         url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/agents/pods":           url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
-		"GET /api/v2/deploys":               url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v2/ci-verification":       stampQuery,
-		"GET /api/v2/search-records":        searchedWindow,
-		"GET /api/v2/events/pages":          url.Values{"issue": {owned.issue}}.Encode(),
-		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/merge-bot/journal":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/workflow-changes":      url.Values{"day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
-			"base": {"main"},
-			"from": {"1111111111111111111111111111111111111111"},
-			"to":   {"2222222222222222222222222222222222222222"},
-		}.Encode(),
-		"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
-		"GET /api/v2/design-gate-changes":    url.Values{"day": {"2026-12-07"}}.Encode(),
-
-		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
-		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
-
-		"GET /api/v1/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
-		"GET /api/v2/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
 	}
+	for _, moduleRows := range routeProbeQueriesByModule {
+		apitest.AddRows(queries, "routeProbeQueries", moduleRows(owned))
+	}
+	return queries
 }
+
+func routeProbeSpec(owned crossProject) string {
+	return "dispatch://" + owned.issue + "/spec"
+}
+
+func routeProbeSearchedWindow() string {
+	now := time.Now().UTC()
+	return url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+}
+
+var routeProbeQueriesByModule = map[string]func(owned crossProject) map[string]string{}
 
 var growingReads = map[string]func(answered []byte) (string, bool){
 	"GET /api/v1/events/log":            eventLogBound,
