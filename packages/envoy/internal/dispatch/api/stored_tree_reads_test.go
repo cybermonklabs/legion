@@ -267,6 +267,11 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/me/answers: status=%d body=%s", response.Code, response.Body.String())
 	}
+	route, mounted := tourRouteIndex(served)[http.MethodGet+" /api/v2/me/answers"]
+	if !mounted {
+		t.Fatal("the server mounts no GET /api/v2/me/answers")
+	}
+	newTourContract(t).hold(t, route, response)
 	sent := trace.take()
 	counted := make([]string, len(sent))
 	for index, statement := range sent {
@@ -278,7 +283,7 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 	if begin < 0 || commit < begin {
 		t.Fatalf("the read of /api/v2's answers sent no begin followed by a commit:\n%s", lines)
 	}
-	for _, read := range []struct{ what, fragment string }{{"page read", "with answered as"}, {"marks read", "from answer_agreements g"}} {
+	for _, read := range []struct{ what, fragment string }{{"page read", "from person_answers"}, {"marks read", "from answer_agreements g"}} {
 		if index := slices.IndexFunc(counted, func(statement string) bool { return strings.Contains(statement, read.fragment) }); index <= begin || index >= commit {
 			t.Fatalf("the read of /api/v2's answers sent its %s as statement %d, want it inside its snapshot, statements %d to %d:\n%s",
 				read.what, index+1, begin+1, commit+1, lines)

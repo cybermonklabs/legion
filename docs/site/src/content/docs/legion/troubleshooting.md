@@ -956,7 +956,7 @@ processes go on; nothing is held. Each kill is a notice of its own, and a report
 sends twice is still one notice. The notice's own reason tells the controller what to do: not to
 run the same program again unchanged, but to bound its output or send heavy work where the
 deployment's instructions say. An `eval` cell of the controller that answered
-`Kernel died during execution; completion is uncertain` at that moment is that kill.
+`Kernel died during execution` or `kernel died mid-cell` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
@@ -1982,6 +1982,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   hello. When the turn's start arrives, **`supervise: the turn the agent reported has begun`**
   records the delivery it confirms, if any. The daemon logs no second start.
   The turn ends at its end on the agent's stream or at the end of the process.
+  Oh My Pi releases differ when the prompt meets a run the agent started itself, such as one that a
+  background job's result or an Envoy message starts. Some refuse the prompt with this busy answer.
+  Others answer nothing and hold the prompt until that run ends, and then run it. There the send's
+  wait ends with **`supervise: the prompt was lost to the transport; the delivery waits`**, nothing
+  is charged, and a send made meanwhile carries the same delivery ID, so the worker shim passes no
+  second prompt on.
+- **`supervise: an abort dropped the prompt before Oh My Pi started it; the task goes back unread
+  and is sent again`** at Info, with the `delivery`, is a person stopping a run the agent started
+  itself while Oh My Pi held the task's prompt behind it. Nothing is charged. The task is sent again
+  at the next turn end, sweep or hello. An abort of the task's own turn ends the task instead, as
+  the end of any turn of it does. Nothing to do.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
   acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the
@@ -2394,16 +2405,15 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
   its NATS user lacks that grant` naming the subject. With subject
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
-  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)). A deployment gets that
-  grant with the envoy-infra plugin release that carries it: until that release is applied, a
-  consumer whose oldest message the daemon does not hold is `unavailable`. The same get
-  confirms the Dispatch consumer idle; when it does not answer within its bound, from a missing
-  grant or a loaded NATS server, a reconcile reads the consumer as not idle and holds the roots its
-  listing shows behind their log, and the hold poller releases them on the consumer's own count
-  (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
-  both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
-  held until a read answers.
+  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)).
+
+With shared intake, recovery falls back to the stream's last sequence when it cannot confirm the
+last matching Dispatch event. It logs `the last stored message for the Dispatch consumer could not be read`.
+If a hold persists while the consumer reports no waiting messages, look for
+`read Dispatch stream coverage for a quiet consumer`. This means the daemon could not confirm the
+hold's target sequence. Check the logged `error` and any NATS permission refusal for the leader probes on
+`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader` and
+`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-empty`.
 
 ## A message the intake gave up
 
@@ -2437,10 +2447,9 @@ before every other step, for its read-back
 The daemon then logs the preparation that failed, `prepare the issue's repository` or `prepare
 the review's issue`, or `retryable intake processing failure` for a failure in the transaction.
 
-Three more name a write of the record itself, which failed, so the message waits for its next
-delivery rather than being given up: `record the give-up of a message that does not decode`,
-`a message that does not decode has no metadata to record it under` and `give up a message whose
-delivery did not end`. A record write that fails after a failed handling writes the warning
+Two more name a write of the record itself, which failed, so the message waits for its next
+delivery rather than being given up: `record the give-up of a message that does not decode` and
+`give up a message whose delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
 the warning for the step that failed.
 

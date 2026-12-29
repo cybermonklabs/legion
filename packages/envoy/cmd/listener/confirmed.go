@@ -558,7 +558,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	forwarded := send.forwarded()
 	resolved := first
 	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
-	originDropped := originDropReport(*d.delivery, originCopyRoute, item.Topic)
+	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, item.Topic)
 	pastLate := false
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
@@ -592,7 +592,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			attempt, msgID := past.forward(forwarded, send.holder, subject, resolvedAt)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			keep := past.keep
-			keep.OriginDropped = originDropped
 			if past.msgID == "" && send.keep {
 				key := sendersKey(item.DedupeKey)
 				keep.Receipt = owedReceipt(role, msgID, key, send.item, retention)
@@ -608,7 +607,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
 			if err == nil {
 				send.record.charge.stored()
-				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, ack)
+				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, past.keep, ack)
 				if answered {
 					return
 				}
@@ -638,7 +637,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					}
 					if withdrawn {
 						send.settleForward(msgID)
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: bus.ForwardKeep(item.Topic, stored.Keep)}
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: keepPastWithdrawn(*d.delivery, originCopyRoute, past.keep, stored)}
 						continue
 					}
 				}

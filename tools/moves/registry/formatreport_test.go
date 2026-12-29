@@ -160,6 +160,7 @@ func TestRegistryFormatReport(t *testing.T) {
 		{"another head", compared("base", "other", nil, id), want, []string{`"other"`}},
 		{"a report without the map", compared("base", "head", nil), want, []string{id}},
 		{"a report of another map", compared("base", "head", nil, id, other), want, []string{other}},
+		{"a later comparison whose map does not regenerate", append(compared("base", "head", nil, id), compared("head", "next", []string{`"b/BUILD.bazel": the head differs from what the map makes of the merge base`}, other)...), append(compared("base", "head", nil, id), compared("head", "next", nil, other)...), []string{"b/BUILD.bazel"}},
 		{"no report", "text", want, []string{"read the report"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
