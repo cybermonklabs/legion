@@ -86,6 +86,12 @@ func outageJoinComment(input legionOutageInput) string {
 }
 
 func (s *server) outageJoin(w http.ResponseWriter, r *http.Request, project string, input legionOutageInput, writer issueWriter) {
+	if !decodedWriteSchema(r) {
+		s.underDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.outageJoin(w, r, project, input, writer)
+		})
+		return
+	}
 	ctx := r.Context()
 	issue, _, found, err := readOutageItem(ctx, s.deps.Store.Pool, project, input.Item)
 	if err != nil {

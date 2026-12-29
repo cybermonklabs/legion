@@ -277,7 +277,7 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 
 func indexOwedComment(t *testing.T, database *store.Store, id string) {
 	t.Helper()
-	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
+	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool.Begin,
 		refs.OwedItemBlock{Kind: refs.ItemComment, ID: id}, testOrigins); err != nil || !indexed {
 		t.Fatalf("the reconciliation indexed comment %s = %v (%v), want it indexed", id, indexed, err)
 	}

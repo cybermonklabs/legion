@@ -192,6 +192,19 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
+	if !decodedWriteSchema(r) {
+		type answer struct {
+			ask         model.Ask
+			advice      *writeAdvice
+			suggestions *displaymodel.Suggestions
+			ok          bool
+		}
+		made := underDecodedWriteSchema(s, w, r, func(w http.ResponseWriter, r *http.Request) answer {
+			ask, advice, suggestions, ok := s.openAsk(w, r, owner, input, readBack, people)
+			return answer{ask, advice, suggestions, ok}
+		})
+		return made.ask, made.advice, made.suggestions, made.ok
+	}
 	for index := range input.Options {
 		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
 		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
@@ -455,6 +468,17 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
+	if !decodedWriteSchema(r) {
+		type answer struct {
+			ask model.Ask
+			ok  bool
+		}
+		made := underDecodedWriteSchema(s, w, r, func(w http.ResponseWriter, r *http.Request) answer {
+			ask, ok := s.rewordAsk(w, r, input, readBack)
+			return answer{ask, ok}
+		})
+		return made.ask, made.ok
+	}
 	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
 		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
 		return model.Ask{}, false

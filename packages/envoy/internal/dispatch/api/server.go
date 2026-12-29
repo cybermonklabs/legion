@@ -800,6 +800,8 @@ func (s *server) background() Background {
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
 		QueueUndelivered:          s.queueUndelivered,
+		UnderWriteSchema:          underBackgroundWriteSchema,
+		FenceWriteSchema:          docs.FenceTransactionSchema,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -865,6 +867,8 @@ type Background struct {
 	// nor a document. The relay calls it for the posts it ends, and Dispatch's outbox for the ends it
 	// writes (outbox.Deps.QueueUndelivered).
 	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	UnderWriteSchema func(context.Context, func(context.Context) error) error
+	FenceWriteSchema func(context.Context, pgx.Tx) pgx.Tx
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before
@@ -3332,7 +3336,7 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
-	return tx, nil
+	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -372,6 +373,14 @@ type settledAttempt struct {
 }
 
 func (s *server) settleRelayIntent(
+	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
+) (model.IntentOutcome, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.IntentOutcome, error) {
+		return s.settleRelayIntentAttempt(ctx, intent, attempt, in, fence)
+	})
+}
+
+func (s *server) settleRelayIntentAttempt(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	tx, err := s.begin(ctx)

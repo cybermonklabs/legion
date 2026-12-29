@@ -262,7 +262,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update ask_block_state set owed_at = now() where ask_id = $1::uuid`, ask); err != nil {
 		t.Fatalf("mark the ask's part index owed: %v", err)
 	}
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool,
+	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin,
 		refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask}, testOrigins); err != nil || !indexed {
 		t.Fatalf("the drain indexed the owed ask = %v (%v), want it indexed", indexed, err)
 	}

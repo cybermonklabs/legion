@@ -172,6 +172,17 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack, people *[]string) (model.Ask, bool) {
+	if !decodedWriteSchema(r) {
+		type answer struct {
+			ask model.Ask
+			ok  bool
+		}
+		made := underDecodedWriteSchema(s, w, r, func(w http.ResponseWriter, r *http.Request) answer {
+			ask, ok := s.recordAnswer(w, r, actor, input, readBack, people)
+			return answer{ask, ok}
+		})
+		return made.ask, made.ok
+	}
 	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
 	}
@@ -478,6 +489,17 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
+	type closed struct {
+		ask model.Ask
+	}
+	made, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (closed, error) {
+		ask, err := s.closeAskAttempt(ctx, id, actor, transition, readBack)
+		return closed{ask: ask}, err
+	})
+	return made.ask, err
+}
+
+func (s *server) closeAskAttempt(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Ask{}, err

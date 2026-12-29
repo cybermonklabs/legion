@@ -290,6 +290,13 @@ func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, with
 }
 
 func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
+	_, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, s.sweepClosedIssueAsksUnderSchema(ctx, issueKey, withdrawn, actor)
+	})
+	return err
+}
+
+func (s *server) sweepClosedIssueAsksUnderSchema(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return err
