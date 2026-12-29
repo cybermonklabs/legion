@@ -23,6 +23,7 @@ go_binary(
 
 go_test(
     name = "codegraph-bases_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":codegraph-bases_lib"],
 )

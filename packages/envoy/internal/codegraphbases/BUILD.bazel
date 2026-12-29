@@ -42,6 +42,7 @@ go_library(
 
 go_test(
     name = "codegraphbases_test",
+    size = "small",
     srcs = [
         "download_test.go",
         "gate_test.go",
