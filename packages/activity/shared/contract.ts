@@ -51,12 +51,19 @@ const sessionTranscriptTables = [
   "transcripts.messages",
   "transcripts.tool_calls",
 ];
+const skillSessionTables = [
+  ...sessionTranscriptTables,
+  "transcripts.load_starts",
+  "transcripts.sessions",
+  "events.issue_sessions",
+  "events.session_batches",
+];
 const sessionInvalidationStatus = [sessionInvalidationTable];
 
 export const sessionReplicaProofTables = {
-  skillReads: { required: sessionTranscriptTables, extra: sessionInvalidationStatus },
+  skillReads: { required: skillSessionTables, extra: sessionInvalidationStatus },
   skillOffers: {
-    required: sessionTranscriptTables,
+    required: skillSessionTables,
     extra: [...sessionInvalidationStatus, "transcripts.system_prompts"],
   },
   timelineTranscript: {

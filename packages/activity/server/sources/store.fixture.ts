@@ -59,7 +59,10 @@ export function replicaStatusRows(
 }
 
 /** Answers replica checks in HTTP fixtures without changing their domain data. */
-export function withReplicaFixture(fetch: (request: Request) => Response | Promise<Response>) {
+export function withReplicaFixture(
+  fetch: (request: Request) => Response | Promise<Response>,
+  extraTables: readonly string[] = []
+) {
   return async (request: Request) => {
     if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
       const fields = await request.clone().formData();
@@ -67,7 +70,9 @@ export function withReplicaFixture(fetch: (request: Request) => Response | Promi
       if (typeof query === "string") {
         const sql = query.replaceAll("\r\n", "\n");
         if (sql.includes("FROM system.replicas")) {
-          const rows = replicaStatusRows(sql).map((row) => JSON.stringify(row));
+          const rows = replicaStatusRows(sql, undefined, extraTables).map((row) =>
+            JSON.stringify(row)
+          );
           return storeAnswer(rows.join("\n"), { headers: { [backendHeader]: "fixture-replica" } });
         }
       }

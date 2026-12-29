@@ -370,6 +370,8 @@ test("Timeline Skills advertises a retry for transient replica lag", async () =>
   let statuses: ReplicaRows = {};
   let finalStatuses: ReplicaRows | null = null;
   let reads = 0;
+  let switchedGuard = 0;
+  let guards = 0;
   const incoming = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -378,22 +380,27 @@ test("Timeline Skills advertises a retry for transient replica lag", async () =>
       const sql = String(form.get("query")).replaceAll("\r\n", "\n");
       const headers = { "X-ClickHouse-Server-Display-Name": "skills-replica" };
       if (sql.includes("FROM system.replicas")) {
-        const rows = replicaStatusRows(sql, (table) => statuses[table] ?? {});
+        const rows = replicaStatusRows(sql, (table) => statuses[table] ?? {}, [
+          "transcripts.system_prompts",
+        ]);
         return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+      }
+      if (sql.includes("FROM transcripts.load_starts AS s")) {
+        guards++;
+        const backend = guards === switchedGuard ? "other-skills-replica" : "skills-replica";
+        return storeAnswer(JSON.stringify({ host: "good", starts: 1, latest: "1", open: 0 }), {
+          headers: { "X-ClickHouse-Server-Display-Name": backend },
+        });
       }
       if (sql !== skillHistoryCallsQuery) return new Response(null, { status: 422 });
       reads++;
       if (finalStatuses !== null) statuses = finalStatuses;
-      return storeAnswer(
-        JSON.stringify({
-          sessionId: "same",
-          callsObserved: 0,
-          candidates: [],
-          changed: 0,
-          payload: '"<skills>\\n- example: An offer.\\n</skills>"',
-        }),
-        { headers }
-      );
+      const evidence = { sessionId: "same", callsObserved: 0, candidates: [], changed: 0 };
+      const rows = [
+        { ...evidence, transcript: "present", payload: null },
+        { ...evidence, transcript: null, payload: '"<skills>\\n- example: An offer.\\n</skills>"' },
+      ];
+      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
     },
   });
   const model = openModel(":memory:", migrations);
@@ -444,11 +451,18 @@ test("Timeline Skills advertises a retry for transient replica lag", async () =>
     statuses = {};
     finalStatuses = null;
     reads = 0;
-    const ready = await handle(request);
+    const ready = await handle(request.clone());
     expect(ready.status).toBe(200);
     expect(reads).toBe(1);
     expect(ready.headers.get("Retry-After")).toBeNull();
     expect(await ready.json()).toMatchObject({ sessions: [{ offered: ["example"] }] });
+    for (const guard of [1, 2]) {
+      switchedGuard = guards + guard;
+      const refused = await checkHeld({}, guard === 2 ? {} : null);
+      expect(refused.retry).toBeNull();
+      expect(refused.message).toContain("the backend changed");
+      expect(guards).toBe(switchedGuard);
+    }
   } finally {
     model.close();
     await incoming.stop(true);
