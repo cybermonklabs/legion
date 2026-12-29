@@ -36,6 +36,7 @@ import {
   type HostFileRecords,
   type HostFileSteps,
 } from "../host-file-records"
+import type { TakenLines, UnnamedLine } from "../taken-lines"
 import { readSpilledEnding, readSpilledText } from "./codex-cli"
 import {
   type CodexInboxItem,
@@ -129,6 +130,7 @@ export interface CodexHostRecords extends HostFileRecords {
    * earlier release, and one whose record file was lost, stand in no record yet.
    */
   listLegacyRows(olderRuns?: readonly CodexQueueRun[]): Promise<HostRead<readonly CodexLegacyRow[]>>
+  takenLines(olderRuns?: readonly CodexQueueRun[]): Promise<HostRead<TakenLines>>
   close(): Promise<void>
 }
 
@@ -336,6 +338,16 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     })
   }
 
+  function hookMessageIds(text: string): readonly string[] {
+    const items = hookItems(text)
+    if (items === undefined) {
+      return contextBlocks(text).flatMap((block) => readDispatchItemLabel(block)?.messageId ?? [])
+    }
+    return items.flatMap(
+      ({ dispatchMessageId, identity }) => dispatchMessageId ?? identity?.person?.id ?? [],
+    )
+  }
+
   function cardsIn(row: CodexRecordRow): readonly string[] {
     if (row.kind === "user") {
       const typed = row.clientId !== undefined && uuidV7Time(row.clientId) === undefined
@@ -455,6 +467,15 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       if (row.clientId === undefined) claim(row, (same) => same.find((run) => row.at >= run.at))
     }
     return found
+  }
+
+  function olderPersonRows(
+    view: RecordView | undefined,
+    rows: readonly CodexRecordRow[],
+    olderRuns: readonly CodexQueueRun[],
+  ): readonly CodexLegacyRow[] {
+    const recorded = view === undefined ? [] : recordedRuns(view)
+    return personRows(view, rows, [...recorded, ...unrecordedRuns(view, olderRuns)])
   }
 
   const records: HostFileRecords = createHostFileRecords({
@@ -628,6 +649,35 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         )
       return accepted.findLast((identity) => identity.eventId === eventId) ?? accepted.at(-1)
     },
+    async takenLines(olderRuns = []) {
+      const read = await records.read(binding)
+      const view = read.kind === "found" ? read.value : undefined
+      const rows = await shownRows(view)
+      if (rows.kind !== "found") return rows
+      try {
+        const people = olderPersonRows(view, rows.value, olderRuns)
+        const tied = new Set(people.map(({ row }) => rolloutRowKey(row)))
+        const named = new Set(people.flatMap(({ identity }) => identity.person?.id ?? []))
+        const unnamed: UnnamedLine[] = []
+        for (const row of rows.value) {
+          const isHook = row.kind === "hook"
+          if (isHook && !row.text.startsWith(INBOX_CONTEXT_HEADER)) continue
+          const ids = isHook ? hookMessageIds(row.text) : []
+          for (const id of ids) named.add(id)
+          const isOther = ids.length > 0 || tied.has(row.key) || cardsIn(row).length > 0
+          if (isOther) continue
+          const at = row.at === 0 ? undefined : row.at
+          const text = isHook ? row.text : wholeInput(row.text)
+          const ending = isHook ? undefined : readSpilledEnding(text)
+          if (ending === undefined) unnamed.push({ at, text })
+          else unnamed.push({ at, text: text.slice(0, ending.start), isCut: true })
+        }
+        const unread = rollouts.isWhole() ? [] : [Infinity]
+        return { kind: "found", value: { named, unnamed, unread } }
+      } catch (error) {
+        return unavailable(error)
+      }
+    },
     async listLegacyRows(olderRuns = []) {
       const read = await records.read(binding)
       const view = read.kind === "found" ? read.value : undefined
@@ -635,14 +685,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       if (rows.kind !== "found") return rows
       try {
         const people = personRows(view, rows.value)
-        const missing = unrecordedRuns(view, olderRuns)
-        const posts =
-          missing.length === 0
-            ? people
-            : personRows(view, rows.value, [
-                ...(view === undefined ? [] : recordedRuns(view)),
-                ...missing,
-              ])
+        const posts = olderPersonRows(view, rows.value, olderRuns)
         const cards = shownCards(rows.value, posts).flatMap(
           ({ row, content }): CodexLegacyRow[] => {
             const identity = identityFromCard(binding, content)

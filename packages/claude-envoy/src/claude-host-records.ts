@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
 import { resolve } from "node:path"
-import { comparableLines, PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { addCardMarks, heldByMarks, marksOf } from "@legion/envoy-client/host/card-correlation"
 import {
@@ -49,6 +48,7 @@ import {
   type HostFileRecords,
   type HostFileSteps,
 } from "./host-file-records"
+import { spokenWords, type TakenLines, type UnnamedLine } from "./taken-lines"
 import type { DeliveredRow, WaitingPost } from "./user-turn-state"
 
 export interface ClaudeHostRecordsOptions {
@@ -91,12 +91,12 @@ export interface ClaudeHostRecords extends HostFileRecords {
   listLegacyRows(
     olderPosts: ReadonlyMap<string, string>,
   ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
+  takenLines(olderPosts?: ReadonlyMap<string, string>): Promise<HostRead<TakenLines>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
 
 function personContentDigest(words: string): string {
-  const wordLines = comparableLines(words).filter((line) => line !== PICTURE_PLACEHOLDER)
-  return createHash("sha256").update(wordLines.join("\n")).digest("hex")
+  return createHash("sha256").update(spokenWords(words)).digest("hex")
 }
 
 function holdsWords(row: ClaudeRecordRow, { contentDigest }: PersonRowAttribution): boolean {
@@ -670,6 +670,23 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         if (row !== undefined) entered.push({ row: row.uuid, message_id })
       }
       return { kind: "found", value: entered }
+    },
+    async takenLines(olderPosts = new Map()) {
+      const snapshot = await scanner.read()
+      if (snapshot.kind !== "found") return snapshot
+      const view = await records.read(binding)
+      const saved = view.kind === "found" ? view.value.records : []
+      const posts = new Map([...olderPosts, ...recordedPosts(saved)])
+      const { held, rows, unread } = snapshot.value
+      const named = new Set<string>()
+      const unnamed: UnnamedLine[] = []
+      for (const { at, inputUuid, mayBePost, quotes = [], text, uuid } of [...rows, ...held]) {
+        for (const { messageId } of quotes) named.add(messageId)
+        const post = posts.get(uuid) ?? posts.get(inputUuid)
+        if (post !== undefined) named.add(post)
+        else if (mayBePost === true) unnamed.push({ at, text })
+      }
+      return { kind: "found", value: { named, unnamed, unread } }
     },
     async listLegacyRows(olderPosts) {
       const snapshot = await scanner.read()

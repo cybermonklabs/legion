@@ -192,6 +192,8 @@ export type HostRecordPayloads = {
   readonly "acceptance-attempt": {
     readonly identity: HandledIdentity;
     readonly acceptedAt: number;
+    /** When a release without records noted the message as taken, where no line names the message. */
+    readonly takenAt?: number | undefined;
   };
   readonly "command-state": CommandPayload;
   readonly "person-row": { readonly identity: HandledIdentity } & (
@@ -631,6 +633,7 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
         .object({
           identity: HandledIdentitySchema,
           acceptedAt: time,
+          takenAt: time.optional(),
         })
         .passthrough(),
     })
