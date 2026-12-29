@@ -29,6 +29,9 @@ func NewLabel(key []byte) (func(kind, id string) string, error) {
 	}, nil
 }
 
+// IsPersonLabel reports whether label identifies a represented person without revealing the identity.
+func IsPersonLabel(label string) bool { return strings.HasPrefix(label, "envoy-person:") }
+
 type record struct{ kind, id string }
 
 // IsLabelKind reports whether a connection can carry a label of kind. A label of another kind finds no
