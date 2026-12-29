@@ -182,8 +182,6 @@ func (p *Provider) heldForAnotherPerson(ctx context.Context, session, person str
 	}
 	acting := p.holdingPerson(held)
 	switch {
-	case acting == "" && held.Fixed:
-		return &oauthstore.PaneSessionHeldError{Session: session, Holder: held.Holder, Bound: true}
 	case acting == "", fold.Login(acting) == fold.Login(person):
 		return nil
 	}
