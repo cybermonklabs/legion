@@ -46,8 +46,10 @@ const (
 // holds every word of the name query (everyWord) and whose vector holds none, with body false. A
 // name splits a word the parser keeps in one token, as legion in dispatch/legion/envoy
 // (store.SearchNameWords), so a title can hold every word and its item's vector none. The second
-// arm reads the rows of the named kinds through search_items_kind_written_at, since no index holds
-// the names' words, and no row the first arm takes.
+// arm reads every row of the named kinds through search_items_kind_written_at, since no index holds
+// the names' words, and takes no row the first arm takes. Its case tests the name before the
+// vector, which PostgreSQL would test first by its costs: a document's vector is mostly stored out
+// of line, and reading it for each of 61,250 documents cost about 170,000 buffers a search.
 func searchBuiltinMatched(projects searchProjectScope, kinds searchKinds, p searchBM25Params, everyWord string, named []string) string {
 	anyWord := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	titled := "false"
@@ -77,8 +79,8 @@ func searchBuiltinMatched(projects searchProjectScope, kinds searchKinds, p sear
 			quoted[i] = store.QuoteLiteral(kind)
 		}
 		matched += "\n  union all\n  " + arm("false", `s.kind in (`+strings.Join(quoted, ", ")+`) and s.name <> ''
-     and numnode(`+everyWord+`) > 0 and to_tsvector('english', s.name) @@ `+everyWord+`
-     and not (`+anyWord+`)`)
+     and numnode(`+everyWord+`) > 0
+     and case when to_tsvector('english', s.name) @@ `+everyWord+` then not (`+anyWord+`) else false end`)
 	}
 	return "matched as materialized (\n  " + matched + ")"
 }
