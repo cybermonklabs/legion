@@ -1,0 +1,138 @@
+name: Distribution image notice proof
+on:
+  push:
+    branches: [scratch/dist-image-carry-proof]
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    cache-mode: read
+    env:
+      SOURCE_SHA: 51dc76dba4bf5c829b6846dfe396a95e1180b740
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Read the contract rank
+        id: contract_order
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$SOURCE_SHA")
+          printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Export the worker payload
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          target: dist-input
+          platforms: linux/amd64
+          provenance: false
+          push: false
+          outputs: type=local,dest=${{ runner.temp }}/dist-input
+          build-args: |
+            LEGION_REVISION=${{ env.SOURCE_SHA }}
+            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+      - name: Check notices and assemble the same image twice
+        id: archive
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/dist-input/rootfs/usr/share/doc/legion-dist"
+          for file in bun-LICENSE.md omp-LICENSE omp-coding-agent-THIRD-PARTY-NOTICES.txt omp-natives-THIRD-PARTY-NOTICES.txt; do
+            printf '\nnotice control\n' > "$RUNNER_TEMP/notice-control"
+            result=0
+            cmp "$RUNNER_TEMP/notice-control" "$root/$file" || result=$?
+            test "$result" -eq 1
+            test -s "$root/$file"
+            cmp "$RUNNER_TEMP/worker-notice-sources/$file" "$root/$file"
+            sha256sum "$root/$file"
+          done
+          for file in go-notices-legion go-notices-legion-harness go-notices-legion-toolwrap go-notices-agent-secrets go-notices-legion-carry; do
+            test -s "$root/$file"
+          done
+          bazel test --config=ci //bazel/images/legion-dist:inventory_test
+          GITHUB_SHA="$SOURCE_SHA" bash bazel/images/legion-dist/archive.sh "$RUNNER_TEMP/dist-input" "$RUNNER_TEMP" 0.0.0-notice-proof
+          digest=$(tar -xOf "$RUNNER_TEMP/dist.oci.tar" ./index.json | jq -er '.manifests[0].digest')
+          pin=$(awk -F= '$1 == "ARG LEAK_CHECK_TAG" {print $2}' packages/daemon/docker/worker.Dockerfile)
+          test -n "$pin"
+          skopeo inspect --config "oci-archive:$RUNNER_TEMP/dist.oci.tar" |
+            jq -e --arg pin "LEGION_LEAK_CHECK_TAG=$pin" --arg source "$SOURCE_SHA" \
+              '.os == "linux" and .architecture == "amd64" and .config.Labels["org.opencontainers.image.revision"] == $source and (.config.Env | index($pin) != null)'
+          cp "$RUNNER_TEMP/dist-files.txt" "$RUNNER_TEMP/first-files.txt"
+          sha256sum bazel/images/legion-dist/release-payload.tar.gz > "$RUNNER_TEMP/first-payload.sha256"
+          GITHUB_SHA="$SOURCE_SHA" bash bazel/images/legion-dist/archive.sh "$RUNNER_TEMP/dist-input" "$RUNNER_TEMP" 0.0.0-notice-proof
+          test "$digest" = "$(tar -xOf "$RUNNER_TEMP/dist.oci.tar" ./index.json | jq -er '.manifests[0].digest')"
+          sha256sum --check "$RUNNER_TEMP/first-payload.sha256"
+          cmp "$RUNNER_TEMP/first-files.txt" "$RUNNER_TEMP/dist-files.txt"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'source=%s\nindex=%s\nchecker=%s\n' "$SOURCE_SHA" "$digest" "$pin" | tee "$RUNNER_TEMP/dist-receipt.txt"
+      - name: Exercise the release scan with the public rules
+        env:
+          DIGEST: ${{ steps.archive.outputs.digest }}
+          PRIVATE_NAME_INCLUDE_BINARY: 'yes'
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/layout" "$work/files/metadata"
+          tar -xf "$RUNNER_TEMP/dist.oci.tar" -C "$work/layout"
+          index_digest=$(jq -er '.manifests | select(length == 1) | .[0].digest' "$work/layout/index.json")
+          test "$index_digest" = "$DIGEST"
+          blob() {
+            local ref=$1 path
+            [[ $ref =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+            path="$work/layout/blobs/sha256/${ref#sha256:}"
+            printf '%s  %s\n' "${ref#sha256:}" "$path" | sha256sum --check --strict --status || return 1
+            printf '%s\n' "$path"
+          }
+          index=$(blob "$DIGEST")
+          manifest=$(blob "$(jq -er '.manifests | select(length == 1) | .[0].digest' "$index")")
+          config=$(blob "$(jq -er '.config.digest' "$manifest")")
+          layer=$(blob "$(jq -er '.layers | select(length == 1) | .[0].digest' "$manifest")")
+          tar -xzf "$layer" -C "$work/files" --no-same-owner --no-same-permissions
+          tar -tvzf "$layer" > "$work/files/metadata/archive-entries.txt"
+          cp "$index" "$manifest" "$config" "$work/files/metadata/"
+          cd "$work/files"
+          PRIVATE_NAME_SCAN_ROOT="$work/files" "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" .
+          printf 'Private-name scan passed for distribution index %s\n' "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: dist-notice-proof
+          path: |
+            ${{ runner.temp }}/dist.oci.tar
+            ${{ runner.temp }}/dist-files.txt
+            ${{ runner.temp }}/dist-receipt.txt
+          if-no-files-found: error
+          compression-level: 0
+      - name: Copy into Debian 13 and run as the worker user
+        env:
+          DIGEST: ${{ steps.archive.outputs.digest }}
+        run: |
+          layout=$(mktemp -d)
+          tar -xf "$RUNNER_TEMP/dist.oci.tar" -C "$layout"
+          docker buildx build --progress=plain --platform linux/amd64 --build-context "distribution=oci-layout://$layout@$DIGEST" - <<'DOCKERFILE'
+          FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+          RUN install -d -m 0755 -o 1000 -g 1000 /home/legion
+          COPY --from=distribution / /
+          ENV HOME=/home/legion PATH=/opt/legion/bin:/opt/omp/bin:/usr/local/bin:/usr/bin:/bin
+          USER 1000:1000
+          RUN set -eu; getconf GNU_LIBC_VERSION; legion version; legiond version; legion-harness run --help >/dev/null; test "$(command -v legion-toolwrap)" = /opt/legion/bin/legion-toolwrap; test -x /opt/legion/bin/legion-toolwrap; agent-secrets --help >/dev/null; legion-carry --help >/dev/null; omp --version; bun --version; test "$(readlink /usr/local/bin/bunx)" = bun; /opt/legion/codex/bin/codex --version; test -x /opt/legion/codex/bin/codex-code-mode-host; test -s /opt/legion/codex-envoy/.codex-plugin/plugin.json; test -s /opt/legion/claude-envoy/legion/codex-role-server.js; /opt/legion/pi-dispatch/bin/dispatch --help; test -s /opt/legion/pi-dispatch/dist/THIRD_PARTY_NOTICES
+          DOCKERFILE
