@@ -305,13 +305,6 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
-// envoy_dispatch_search_degraded_total{reason, cause} counts each search answer that carried a
-// degraded mark once: reason is embedder_unavailable, meaning_timeout or indexes_building, and
-// cause is slots_busy or the fallback reason (no_embedder, embed_timeout, embed_cancelled or
-// embed_failed) beside embedder_unavailable, and empty where the reason has none. The search's
-// request line and its search record name the same pair; a search abandoned while embedding has no
-// answer and is not counted.
-//
 // envoy_dispatch_priorities_request_duration_seconds{api, form, code} is a histogram of the
 // server's time for each priorities read, from the route taking the request to the end of its
 // answer's last write, or to its handler's return where it wrote nothing. api is v1 or v2, the
