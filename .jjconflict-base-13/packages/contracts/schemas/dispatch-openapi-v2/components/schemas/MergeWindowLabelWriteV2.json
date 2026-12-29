@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "enum": [
+        "add",
+        "remove"
+      ],
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "outcome": {
+      "enum": [
+        "written",
+        "absent",
+        "failed",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "written_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "number",
+    "head",
+    "action",
+    "written_at",
+    "outcome"
+  ],
+  "type": "object"
+}

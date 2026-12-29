@@ -1,0 +1,90 @@
+{
+  "properties": {
+    "closed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "duration_seconds": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "experiment": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "failed_steps": {
+      "type": "integer"
+    },
+    "fixes": {
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/PlanRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ratings": {
+      "items": {
+        "$ref": "#/components/schemas/PlanRating"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "set_model_steps": {
+      "$ref": "#/components/schemas/SetModelSteps"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "variant": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "issue",
+    "title",
+    "closed_at",
+    "plan",
+    "ratings",
+    "started_at",
+    "ended_at",
+    "duration_seconds",
+    "failed_steps",
+    "experiment",
+    "variant",
+    "set_model_steps",
+    "fixes"
+  ],
+  "type": "object"
+}

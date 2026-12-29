@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Which `before_merge` checks gate a pull request no longer depends on how many pull requests are open or on merge order: a check that names branches applies to the pull requests on them, and one that names none to each pull request on a branch no check names, so `not_yet_due` is no longer answered. The results read, the check states settler and the merge bot's gate share the rule; the settler gives a head only the checks that apply to it and scopes ordinary checks by `ci_repo`. The gate reads the pull request's branch from the stored heads, asks GitHub nothing to place checks, and answers an error for a pull request Dispatch holds no head of.
+time: 2026-12-20T19:31:17Z
+custom:
+  Issue: INFRA-4843

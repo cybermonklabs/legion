@@ -1,0 +1,17 @@
+{
+  "answers": [
+    {
+      "answer": "register-controller",
+      "addKeyPaths": [
+        "repositorySkills",
+        "repositorySkills.*",
+        "repositorySkills.*.content",
+        "repositorySkills.*.executable",
+        "repositorySkills.*.path"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}
