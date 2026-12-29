@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -17,7 +16,6 @@ func TestAnIssueWithNoLiveClaimKeepsItsPodPastTheQuietPeriod(t *testing.T) {
 		t.Fatalf("fail the implementer: %v", err)
 	}
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
-	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661"})
 
 	for pass := range 3 {
 		if queued := rig.queuedBy(t, func() { rig.w.idlePass(ctx) }); len(queued) != 0 {

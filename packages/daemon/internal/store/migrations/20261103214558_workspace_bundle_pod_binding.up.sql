@@ -23,8 +23,7 @@
 -- this column its refusal recorded nothing, so the bundle stayed open and the next pod of the
 -- issue — an eviction's, an update round's, a park and unpark's — took it and ran
 -- `jj bookmark set --allow-backwards` and `jj edit` over the branch that newer work was pushed to.
--- The bytes stay for a person to recover (store.WorkspaceBundleSize, the operator's procedure in
--- docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md) and the row goes on holding the issue's pod
+-- The bytes stay for a person to recover (store.WorkspaceBundleSize) and the row goes on holding the issue's pod
 -- (workflow.IdleHoldBundleUnrestored) until the issue's work is over.
 --
 -- A row written before these columns names no source pod, so its released pod could spend the

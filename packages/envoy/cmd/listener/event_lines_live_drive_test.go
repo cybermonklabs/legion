@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,16 +61,18 @@ func (r *linesRun) gap(t *testing.T, meanwhile func()) {
 	m2 := r.store(t, subject, "gap m2", sessionRecipient(id))
 	first := streamFirstSeq(t, r.publisher)
 	awaitDurableDelivered(t, r.publisher, m1)
+	durable, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.ListenerDurable(linesMachine), natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read the listener's durable: %v", err)
+	}
 	r.ledger.mu.Lock()
 	r.ledger.deletedAcked = map[string]int{}
 	for seq := first; seq <= m1; seq++ {
 		if seq == m0 || seq == m1 {
 			continue
 		}
-		if m, err := r.publisher.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err == nil {
-			if family := eventline.SubjectFamily(m.Subject); !slices.Contains(linesOwnLanes, family) {
-				r.ledger.deletedAcked[family]++
-			}
+		if m, err := r.publisher.JS().GetMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err == nil && m.Time.After(durable.Created) {
+			r.ledger.deletedAcked[eventline.SubjectFamily(m.Subject)]++
 		}
 	}
 	r.ledger.deleted = append(r.ledger.deleted, m0, m1)

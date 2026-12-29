@@ -1,8 +1,7 @@
 // Package linequery runs a query file of packages/envoy/docs/queries with the pinned DuckDB, as the
 // measurement runs it over its copy of the log store: each kept line or record becomes a Cloud
-// Logging entry in the form of testdata/copied-entry.json, an entry read from the store, and the
-// stream read, the consumer-list reads, the repeated session-registry reads and the native-context
-// head reads are written in docs/queries/schemas.md's schema.
+// Logging entry in the form of testdata/copied-entry.json, an entry read from the store, and
+// each read becomes JSON lines with the keys that the query files name in their read_json calls.
 //
 // DUCKDB names the DuckDB command-line program of bazel/tools/pins.yaml's duckdb row: an absolute
 // path, or a path in the test's runfiles as Bazel's $(rlocationpath //bazel/tools:duckdb) gives
@@ -46,7 +45,7 @@ type StoredMessage struct {
 }
 
 // Consumer is one consumer of one consumer-list read. A nil Filters or Metadata is written as an
-// empty list or object, as schemas.md has them.
+// empty list or object.
 type Consumer struct {
 	ReadTime           time.Time         `json:"read_time"`
 	Name               string            `json:"name"`

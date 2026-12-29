@@ -21,6 +21,9 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+	}
 	judged, err := a.judgeStoredPullRequests(ctx, tx, limit)
 	if err != nil {
 		return 0, err
@@ -69,10 +72,14 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	}); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
+	finalized, err := appendStoredFinalized(ctx, tx, broker, judged)
+	if err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	for _, event := range moved {
+	for _, event := range append(moved, finalized...) {
 		broker.Publish(event)
 	}
 	return writes.changed, nil
@@ -103,12 +110,23 @@ type storedJudgement struct {
 	write          storedWrite
 	followed       *string
 	mover          int
+	unidentified   bool
+	outdated       bool
+}
+
+// keepsIssue answers whether the row keeps the issue it stores because a GitHub repository id was
+// unknown (AttributionRuleVersion). The batch query reads that with the verdict, so that an id
+// recorded after it cannot give an old verdict the standing of one that knew both ids.
+func (j storedJudgement) keepsIssue() bool {
+	return j.unidentified && headInOwnRepository(j.repo, j.headRepository())
 }
 
 type followedHead struct {
 	repo, state, ref string
 	issue            *string
 	complete         bool
+	source           attributionSource
+	ids              string
 }
 
 type ownerRow struct {
@@ -151,9 +169,10 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		var pickedRank, pickedN, passedRank, passedN *int
 		var headIssue *string
 		var headComplete *bool
+		var headIDs string
 		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
 			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
-			&headRepo, &headIssue, &headState, &headRef, &headComplete, &j.owner.repo, &j.owner.issue); err != nil {
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &headIDs, &j.owner.repo, &j.owner.issue, &j.unidentified); err != nil {
 			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
 		if pickedKey != nil {
@@ -163,7 +182,7 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 			j.passed = &attributionCandidate{key: *passedKey, rank: *passedRank, n: *passedN}
 		}
 		if headRepo != nil {
-			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete}
+			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete, ids: headIDs}
 		}
 		j.write, j.followed = j.wants()
 		judged = append(judged, j)
@@ -197,13 +216,16 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if len(repos) == 0 {
 		return nil
 	}
+	if err := lockRepositoryHeadWrites(ctx, tx, repos); err != nil {
+		return fmt.Errorf("serialize finalization of the stored pull requests the pass writes: %w", err)
+	}
 	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
 	}
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
 		rows, err := tx.Query(ctx, `
-			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, `+headRowIDs+` from pull_request_heads h
 			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
 			order by h.repo collate "C", h.number
 			for no key update of h`, headRepos, headNumbers)
@@ -213,7 +235,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		for rows.Next() {
 			var k pullRequestKey
 			var head followedHead
-			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete); err != nil {
+			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source, &head.ids); err != nil {
 				rows.Close()
 				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 			}
@@ -273,7 +295,11 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				j.locked = false
 				continue
 			}
+			j.outdated = !sameText(j.head.issue, head.issue) || j.head.ids != head.ids
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
+			if head.source == sourceTaskBinding && head.issue != nil {
+				j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
+			}
 		}
 	}
 	return nil
@@ -374,10 +400,10 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 			return writeFollow, j.owner.issue
 		}
 	case j.head == nil:
-		if !sameText(j.issue, to) {
+		if !sameText(j.issue, to) && !j.keepsIssue() {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to):
+	case j.isOwner() && j.head.state == "merged" && !j.outdated && !sameText(j.head.issue, to) && !j.keepsIssue():
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue
@@ -465,13 +491,13 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		orderedAt = pr.MergedAt
 	}
 	var headed, reopened bool
-	var headIssue, ownerIssue *string
+	var headIssue, ownerIssue, headSource *string
 	if err := tx.QueryRow(ctx, `
 		select h.repo is not null, h.issue_key, r.issue_key,
-			coalesce(h.reopen_event_at > $3::timestamptz, false)
+			coalesce(h.reopen_event_at > $3::timestamptz, false), h.attribution_source
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
-		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened); err != nil {
+		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened, &headSource); err != nil {
 		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if reopened {
@@ -481,7 +507,9 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	pr.IssueKey = ownerIssue
 	if headed {
 		pr.IssueKey = headIssue
-		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, *pr.Attribution)
+		inputs := *pr.Attribution
+		inputs.pull = PullRequestKey{Repo: pr.Repo, Number: pr.Number}
+		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, inputs)
 		if err != nil {
 			return false, err
 		}
@@ -494,6 +522,11 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 			headRepo = *pr.Attribution.HeadRepo
 		}
 		verdict, _ := attributedTo(pr.Repo, headRepo, picked)
+		// The row carries no pull request ids of its own, so a binding's credit, which a write gave
+		// the head by its ids, stands as the pass over stored rows keeps it (lockStoredPullRequests).
+		if headSource != nil && *headSource == string(sourceTaskBinding) && headIssue != nil {
+			verdict = headIssue
+		}
 		stale = !sameText(verdict, headIssue)
 	}
 	if err := upsertPullRequestRow(ctx, tx, pr, stale, mergeEventAt); err != nil {

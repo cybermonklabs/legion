@@ -32,17 +32,14 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/activity":         reflect.TypeFor[claim.ActivityRequest](),
 	"POST /legion/v1/grants":                  reflect.TypeFor[GrantRequest](),
 	"POST /legion/v1/handoff/complete":        reflect.TypeFor[HandoffCompleteRequest](),
-	"POST /legion/v1/issues/status":           reflect.TypeFor[IssueStatusRequest](),
 	"POST /legion/v1/claims/fresh-session":    reflect.TypeFor[ClaimRequest](),
 	"POST /legion/v1/claims/compact":          reflect.TypeFor[ClaimRequest](),
 	"POST /legion/v1/gates/register":          reflect.TypeFor[GateRegisterRequest](),
 	"POST /legion/v1/plans/register":          reflect.TypeFor[PlanRegisterRequest](),
 	"POST /legion/v1/tasks/stop":              reflect.TypeFor[TaskStopRequest](),
-	"POST /legion/v1/waves/release":           reflect.TypeFor[WaveReleaseRequest](),
 	"POST /legion/v1/phase/backward":          reflect.TypeFor[PhaseBackwardRequest](),
 	"POST /legion/v1/signoff":                 reflect.TypeFor[SignOffRequest](),
 	"POST /legion/v1/roots/close":             reflect.TypeFor[RootCloseRequest](),
-	"POST /legion/v1/children/rerun":          reflect.TypeFor[ChildRequest](),
 	"POST /legion/v1/project/pause":           reflect.TypeFor[ProjectPauseRequest](),
 	"POST /legion/v1/project/resume":          reflect.TypeFor[ProjectResumeRequest](),
 	"POST /legion/v1/intake/replay":           reflect.TypeFor[IntakeReplayRequest](),
@@ -75,8 +72,7 @@ var routesWithNoPluginBody = map[string]string{
 	"POST /legion/v1/operator/intake/discard":         sameBuild + " (`legion intake discard`)",
 	"POST /legion/v1/operator/project/p0-bound":       sameBuild + " (`legion project set-p0-bound`)",
 	"POST /legion/v1/operator/project/p0-bound/clear": sameBuild + " (`legion project clear-p0-bound`)",
-
-	"POST /legion/v1/operator/issues/pod-release-confirmation": sameBuild + " (`legion issue confirm-pod-release`)",
+	"POST " + OperatorCheckRescheduleRoute:            sameBuild + " (`legion project reschedule-check`)",
 }
 
 var routesReadingNoBody = map[string]bool{

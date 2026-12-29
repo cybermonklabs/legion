@@ -67,6 +67,20 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-private-names-terms.test.sh",
     data = [
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/check-private-names-test-lib.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_private_names_terms_pr_text_test",
+    size = "small",
+    src = ".github/scripts/check-private-names-terms-pr-text.test.sh",
+    data = [
         ".github/scripts/check-pr-text.sh",
         ".github/scripts/check-pr-title.sh",
         ".github/scripts/check-private-names.sh",
@@ -195,6 +209,39 @@ tool_harness_test(
 )
 
 # keep
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_build_and_test_test." + case,
+        ],
+        data = [
+            ".github/scripts/ci-build-and-test.sh",
+            ".github/scripts/ci-failed-targets.py",
+            ".github/scripts/ci-oom-kills.sh",
+            ".github/scripts/ci-package-parts.py",
+            ".github/scripts/ci-required.py",
+            ".github/scripts/ci_build_and_test_test.py",
+            ".github/scripts/testdata/bazel-cold-test-start.jsonl",
+            ".github/workflows/ci.yaml",
+        ],
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "pyyaml",
+        ],
+    )
+    for name, case in [
+        ("ci_build_and_test_test", "RecorderTest"),
+        ("ci_package_results_test", "PackageResultsTest"),
+        ("ci_package_steps_test", "PackagePartsStepTest"),
+    ]
+]
+
+# keep
 harness_test(
     name = "ci_disk_guard_test",
     size = "small",
@@ -216,6 +263,53 @@ harness_test(
     tags = ["block-network"],
 )
 
+_CI_REQUIRED_PARTS = [
+    (
+        "ci_required_native_test",
+        ["ci_required_test.NativeVetTest"],
+    ),
+    (
+        "ci_required_workspace_test",
+        ["ci_required_test.WorkspaceInputsTest"],
+    ),
+    (
+        "ci_required_guards_test",
+        [
+            "ci_package_parts_test",
+            "ci_required_test.SelectionGuardTest",
+        ],
+    ),
+]
+
+# keep
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [".github/scripts"] + suites,
+        data = [
+            ".github/changelog-packages",
+            ".github/scripts/ci-package-parts.py",
+            ".github/scripts/ci-required.py",
+            ".github/scripts/ci_package_parts_test.py",
+            ".github/scripts/ci_required_test.py",
+            ".github/workflows/ci.yaml",
+            ".github/workflows/ci-full.yaml",
+        ],
+        env = {"CI_REQUIRED_SEPARATE": " ".join([suite for _, part in _CI_REQUIRED_PARTS for suite in part])} if name == "ci_required_test" else {},
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "pyyaml",
+        ],
+    )
+    for name, suites in [(
+        "ci_required_test",
+        ["ci_required_test"],
+    )] + _CI_REQUIRED_PARTS
+]
+
 # keep
 tool_harness_test(
     name = "ci_selection_inputs_test",
@@ -225,6 +319,7 @@ tool_harness_test(
         ".github/actions/setup-bazel/action.yml",
         ".github/scripts/ci-selection-inputs.py",
         ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
         ".github/workflows/main-cache.yaml",
         "//bazel/sh:test-lib.sh",
     ],
@@ -242,6 +337,7 @@ tool_harness_test(
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
         ".github/workflows/ci.yaml",
+        "REPO.bazel",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
@@ -324,43 +420,51 @@ tool_harness_test(
     tools = ["git"],
 )
 
-# keep
-tool_harness_test(
-    name = "check_private_names_pr_text_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-text.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
+# A test of its own for each part: the test inventory refuses a rise of a test's shard_count, since
+# each shard gets the whole time limit.
+_PR_TEXT_PARTS = {
+    "history": [
+        "commits",
+        "targets",
+        "roots",
+        "settings",
     ],
-    tools = [
-        "git",
-        "jq",
+    "lists": [
+        "pages",
+        "counts",
+        "retries",
     ],
-)
+    "text": [
+        "titles",
+        "edits",
+        "conversation",
+    ],
+}
 
 # keep
-tool_harness_test(
-    name = "check_private_names_pr_lists_test",
-    size = "small",
-    src = ".github/scripts/check-private-names-pr-lists.test.sh",
-    data = [
-        ".github/scripts/check-pr-text.sh",
-        ".github/scripts/check-pr-title.sh",
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/check-private-names-test-lib.sh",
-        ".github/scripts/gh-read.sh",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = [
-        "git",
-        "jq",
-    ],
-)
+[
+    tool_harness_test(
+        name = "check_private_names_pr_%s_%s_test" % (script, part),
+        size = "small",
+        src = ".github/scripts/check-private-names-pr-%s.test.sh" % script,
+        args = [part],
+        data = [
+            ".github/scripts/check-pr-text.sh",
+            ".github/scripts/check-pr-title.sh",
+            ".github/scripts/check-private-names.sh",
+            ".github/scripts/check-private-names-test-lib.sh",
+            ".github/scripts/gh-read.sh",
+            "//bazel/sh:test-lib.sh",
+        ],
+        env = {"PR_TEXT_DECLARED_PARTS": " ".join(parts)},
+        tools = [
+            "git",
+            "jq",
+        ],
+    )
+    for script, parts in _PR_TEXT_PARTS.items()
+    for part in parts
+]
 
 # keep
 tool_harness_test(
@@ -445,6 +549,39 @@ tool_harness_test(
     ]),
     tags = ["block-network"],
     tools = ["pyyaml"],
+)
+
+# keep
+harness_test(
+    name = "disk_cache_flags_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "disk_cache_flags_test",
+    ],
+    data = [
+        ".github/scripts/disk_cache_flags_test.py",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/disk-cache.yaml",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "disk_cache_prune_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "disk_cache_prune_test",
+    ],
+    data = [
+        ".github/scripts/disk-cache-prune.py",
+        ".github/scripts/disk_cache_prune_test.py",
+    ],
+    tags = ["block-network"],
 )
 
 # keep
@@ -670,10 +807,10 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/release-version-args.jq",
     ".github/scripts/release_workflows_test.py",
     ".github/workflows/aws-provider.yaml",
+    ".github/workflows/dispatch-grant-backfill.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/release-envoy-infra.yaml",
     ".github/workflows/release-envoy-listener.yaml",
-    ".github/workflows/release-plan-reserve.yaml",
     ".github/workflows/worker-image.yaml",
 ]
 
@@ -687,7 +824,9 @@ _RELEASE_WORKFLOW_DATA = [
             ".github/scripts",
             module + "." + case,
         ],
-        data = _RELEASE_WORKFLOW_DATA + ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]),
+        data = _RELEASE_WORKFLOW_DATA +
+               ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
+               (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
         tags = ["block-network"],
         tools = [
             "git",
@@ -771,6 +910,7 @@ filegroup(
         "//packages/design:package.json",
         "//packages/dispatch:e2e/package.json",
         "//packages/dispatch:package.json",
+        "//packages/dispatch-client:package.json",
         "//packages/envoy-client:package.json",
         "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
         "//packages/pi-envoy:package.json",
@@ -780,6 +920,7 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//plugins/host-abi:package.json",
         "//plugins/pi-dispatch:package.json",
         "//scripts:package.json",
     ],
@@ -835,7 +976,6 @@ filegroup(
     ] + glob([
         "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
-        "docs/rollbacks/sections/*.md",
         "docs/testing/*.md",
     ]),
     visibility = ["//scripts:__pkg__"],

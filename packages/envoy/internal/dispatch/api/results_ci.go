@@ -881,7 +881,7 @@ func newestResultsFirst(results []displaymodel.CheckResult) []displaymodel.Check
 }
 
 func newerResultFirst(a, b displaymodel.CheckResult) int {
-	if order := b.CreatedAt.Compare(a.CreatedAt); order != 0 {
+	if order := b.OrderTime().Compare(a.OrderTime()); order != 0 {
 		return order
 	}
 	return strings.Compare(b.ID, a.ID)
@@ -968,6 +968,9 @@ func gitHubErrorText(err error, keepPage bool) string {
 		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), message)
 	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
+		if limited.Incomplete {
+			return err.Error()
+		}
 		return withGitHubMessage(err.Error(), githubapp.ShownBody(limited.Body), limited.Message())
 	}
 	return err.Error()

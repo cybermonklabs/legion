@@ -18,9 +18,6 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 }
 
 func (c *Client) publishOnOwnID(ctx context.Context, item contracts.Envelope, stream string, bound time.Duration) (StoredAck, error) {
-	if err := checkSubject(item.Topic); err != nil {
-		return StoredAck{}, err
-	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, bound)
 	defer cancel()
 	if maxPayload := c.payloadLimit(); maxPayload > 0 && int64(len(item.Payload)) > maxPayload {
@@ -42,5 +39,3 @@ func (r APIRequester) RequestWithContext(ctx context.Context, subject string, da
 // StreamsOperatorMade reports whether c started with StreamsOperatorMadeEnvVar set, a start that
 // makes no store.
 func (c *Client) StreamsOperatorMade() bool { return c.operatorMade }
-
-func (c *Client) StartHangGuard() time.Duration { return c.ownStartGuard() }
