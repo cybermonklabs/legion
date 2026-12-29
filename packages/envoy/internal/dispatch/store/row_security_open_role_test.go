@@ -172,7 +172,9 @@ func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 		{"every column but the last in place of a table", `revoke select on public.comments from dispatch_open;
 			do $$ begin execute (select format('grant select (%s) on public.comments to dispatch_open', string_agg(quote_ident(attname), ', '))
 				from pg_attribute a where attrelid = 'public.comments'::regclass and attnum > 0 and not attisdropped
-					and attnum < (select max(attnum) from pg_attribute last where last.attrelid = a.attrelid and not last.attisdropped)); end $$`,
+					and attnum < (select max(attnum) from pg_attribute last where last.attrelid = a.attrelid and not last.attisdropped));
+				execute (select format('revoke select (%I) on public.comments from dispatch_reader', attname)
+				from pg_attribute where attrelid = 'public.comments'::regclass and not attisdropped order by attnum desc limit 1); end $$`,
 			[]string{"the roles differ on comments/SELECT"}},
 		{"a default right that dispatch_app alone has", `alter default privileges in schema public revoke insert on tables from dispatch_open`,
 			[]string{"the default rights differ on tables"}},
