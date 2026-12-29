@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -15,13 +17,19 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// WithCICopies enables the dedicated CI copy and receipt streams. epoch reads a
-// cached stream identity; refresh is called when the copy publish fails.
-func WithCICopies(on bool, epoch func() int64, refresh func(context.Context)) GitHubOption {
+// WithCICopies enables the dedicated CI copy and receipt streams. epoch returns
+// the cached identity of the copy stream, bus.StreamEpoch of its creation time,
+// or 0 when none is known. read asks the stream's leader for the identity of
+// the stream that exists when it answers (0 when there is none). It must send
+// its own request even while another read is in progress, since each copy calls
+// it after the copy's acknowledgement. read may update the cache that epoch
+// returns: the listener's read does so only when no other read holds the
+// cache's lock, so the cache can lag the answer of a concurrent read.
+func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64, error)) GitHubOption {
 	return func(o *githubOptions) {
-		o.ciCopyEpoch, o.refreshCICopyEpoch = nil, nil
+		o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = nil, nil, nil
 		if on {
-			o.ciCopyEpoch, o.refreshCICopyEpoch = epoch, refresh
+			o.ciCopyEpoch, o.readCICopyEpoch, o.ciCopyRefreshing = epoch, read, new(atomic.Bool)
 		}
 	}
 }
@@ -62,8 +70,8 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	delivery := item
 	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
 	store, ok := publisher.(storedCIPublisher)
-	if !ok {
-		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copies require a stored publisher"), failedOn{input.Delivery, input.Event, item.Topic})
+	if !ok || o.readCICopyEpoch == nil {
+		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copies require a stored publisher and a read of the copy stream's epoch"), failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
 	copyID := ciWebhookStoreKey(secret, item.DedupeKey)
@@ -77,16 +85,23 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		}
 	}
 	sizes := o.ciCopySizes[input.Event]
-	// The acknowledgement only carries a stream name and sequence. Read the
-	// epoch before publishing: a concurrent refresh after the acknowledgement
-	// must not give this sequence the identity of a replacement stream.
+	// The acknowledgement names the stream and the sequence, not which
+	// incarnation of the stream (its creation epoch) took the copy. A cached
+	// epoch can predate a replacement, and a read alone can finish after one.
+	// So take the epoch before the publish and ask the stream's leader again after the
+	// acknowledgement: a deleted stream never returns, so the same epoch on both
+	// sides is the stream that took this sequence. Otherwise answer 503, store
+	// no receipt, and let the redelivery copy the delivery again.
 	epoch := o.ciCopyEpoch()
-	if epoch <= 0 && o.refreshCICopyEpoch != nil {
-		o.refreshCICopyEpoch(ctx)
-		epoch = o.ciCopyEpoch()
+	var err error
+	if epoch <= 0 {
+		epoch, err = o.readCICopyEpoch(ctx)
 	}
 	if epoch <= 0 {
-		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copy stream identity is unavailable"), failedOn{input.Delivery, input.Event, item.Topic})
+		if err == nil {
+			err = errors.New("CI copy stream identity is unavailable")
+		}
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
 	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
@@ -95,8 +110,14 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
 	}
 	if err != nil {
-		if o.refreshCICopyEpoch != nil {
-			o.refreshCICopyEpoch(ctx)
+		// A failed publish can follow a replacement, so read the epoch again.
+		o.refreshAfterFailedCopy(ctx)
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
+		return true, false
+	}
+	if after, err := o.readCICopyEpoch(ctx); err != nil || after != epoch {
+		if err == nil {
+			err = fmt.Errorf("CI copy stream was replaced during the publish: epoch %d before it, %d after its acknowledgement", epoch, after)
 		}
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
@@ -136,6 +157,19 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		}
 	}
 	return true, true
+}
+
+// refreshAfterFailedCopy reads the copy stream's epoch after a copy publish
+// failed, since the failure can follow a replacement of the stream. The 503
+// waits for the read, so the read keeps to the request's deadline. While NATS
+// is unreachable every publish fails and every read waits its whole timeout,
+// so at most one of these reads runs at a time; a failure during it sends none.
+func (o githubOptions) refreshAfterFailedCopy(ctx context.Context) {
+	if o.ciCopyRefreshing == nil || !o.ciCopyRefreshing.CompareAndSwap(false, true) {
+		return
+	}
+	defer o.ciCopyRefreshing.Store(false)
+	_, _ = o.readCICopyEpoch(ctx)
 }
 
 func ciWebhookStoreKey(secret, key string) string {
