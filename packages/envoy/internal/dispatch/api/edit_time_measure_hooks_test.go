@@ -258,11 +258,12 @@ func textsOf(fragment *crdt.YXmlFragment) []*crdt.YXmlText {
 func grownState(t *testing.T, state []byte, size int) []byte {
 	t.Helper()
 	const wordsOfAClient = 3600
+	const clientsBetweenSizes = 8
 	const word = "a-word-that-does-not-stay "
-	doc := decodedState(t, state)
-	want := markdownOf(t, treeOf(t, doc))
+	base, all := decodedState(t, state), decodedState(t, state)
+	want := markdownOf(t, treeOf(t, base))
 	var gaps []wordGap
-	for number, text := range textsOf(doc.GetXmlFragment("prosemirror")) {
+	for number, text := range textsOf(base.GetXmlFragment("prosemirror")) {
 		content := text.ToString()
 		for index := range len(content) {
 			if content[index] == ' ' {
@@ -272,12 +273,12 @@ func grownState(t *testing.T, state []byte, size int) []byte {
 	}
 	shuffle := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: the same history in each run, and no secret.
 	shuffle.Shuffle(len(gaps), func(i, j int) { gaps[i], gaps[j] = gaps[j], gaps[i] })
-	grown, next := state, 0
-	for client := crdt.ClientID(1_000_001); len(grown) < size; client++ {
-		doc = doc.Clone(crdt.WithClientID(client), crdt.WithFormatCleanup(false))
-		texts := textsOf(doc.GetXmlFragment("prosemirror"))
-		words := min(wordsOfAClient, max(100, (size-len(grown))/16))
-		doc.Transact(func(transaction *crdt.Transaction) {
+	grown, held, next := state, len(state), 0
+	for client := crdt.ClientID(1_000_001); held < size; client++ {
+		writer := base.Clone(crdt.WithClientID(client), crdt.WithFormatCleanup(false))
+		texts := textsOf(writer.GetXmlFragment("prosemirror"))
+		words := min(wordsOfAClient, max(100, (size-held)/16))
+		writer.Transact(func(transaction *crdt.Transaction) {
 			for range words {
 				gap := gaps[next%len(gaps)]
 				next++
@@ -285,7 +286,12 @@ func grownState(t *testing.T, state []byte, size int) []byte {
 				texts[gap.text].Delete(transaction, gap.index, len(word))
 			}
 		})
-		grown = crdt.EncodeStateAsUpdateV1(doc, nil)
+		update := crdt.EncodeStateAsUpdateV1(writer, base.StateVector())
+		applyState(t, all, update)
+		if held += len(update); held >= size || client%clientsBetweenSizes == 0 {
+			grown = crdt.EncodeStateAsUpdateV1(all, nil)
+			held = len(grown)
+		}
 	}
 	read := decodedState(t, grown)
 	if got := markdownOf(t, treeOf(t, read)); got != want {
@@ -320,8 +326,9 @@ func rewrittenState(t *testing.T, state []byte) []byte {
 		next := *tree
 		next.Children = slices.Clone(tree.Children)
 		next.Children[at] = &line
+		fragment := doc.GetXmlFragment("prosemirror")
 		if err := doc.TransactE(func(transaction *crdt.Transaction) error {
-			return pmdoc.Update(transaction, doc.GetXmlFragment("prosemirror"), &next)
+			return pmdoc.Update(transaction, fragment, &next)
 		}); err != nil {
 			t.Fatalf("rewrite the line for the %dth time: %v", pass, err)
 		}
@@ -333,9 +340,9 @@ func rewrittenState(t *testing.T, state []byte) []byte {
 type editPlace struct{ block, phrase, text string }
 
 type editPlaces struct {
-	table                    string
-	columns                  int
-	change, own, besideAList []editPlace
+	table                string
+	columns              int
+	change, own, inAList []editPlace
 }
 
 var plainText = regexp.MustCompile(`^[A-Za-z0-9 ,.-]+$`)
@@ -376,6 +383,18 @@ func fromTheMiddle(blocks []*pmdoc.Node) func(yield func(int, *pmdoc.Node) bool)
 	}
 }
 
+func appendPlace(places []editPlace, wanted int, markdown string, block, paragraph *pmdoc.Node, suits bool) []editPlace {
+	if !suits || len(places) == wanted || paragraph.Type != "paragraph" {
+		return places
+	}
+	text := plainTextOf(paragraph)
+	phrase := uniquePhrase(markdown, text)
+	if phrase == "" {
+		return places
+	}
+	return append(places, editPlace{block: block.ID(), phrase: phrase, text: text})
+}
+
 func placesOf(t *testing.T, state []byte) editPlaces {
 	t.Helper()
 	tree := treeOf(t, decodedState(t, state))
@@ -390,25 +409,9 @@ func placesOf(t *testing.T, state []byte) editPlaces {
 		return at >= 0 && at < len(tree.Children) && strings.HasSuffix(tree.Children[at].Type, "_list")
 	}
 	for at, block := range fromTheMiddle(tree.Children) {
-		if block.Type != "paragraph" {
-			continue
-		}
-		text := plainTextOf(block)
-		phrase := uniquePhrase(markdown, text)
-		if phrase == "" {
-			continue
-		}
-		place := editPlace{block: block.ID(), phrase: phrase, text: text}
-		switch {
-		case isList(at-1) || isList(at+1):
-			if len(places.besideAList) < editsInACell {
-				places.besideAList = append(places.besideAList, place)
-			}
-		case len(places.change) < editPlacesWanted:
-			places.change = append(places.change, place)
-		}
-		if len(places.change) == editPlacesWanted && len(places.besideAList) == editsInACell {
-			break
+		places.change = appendPlace(places.change, editPlacesWanted, markdown, block, block, !isList(at-1) && !isList(at+1))
+		if isList(at) && len(block.Children[0].Children) == 1 {
+			places.inAList = appendPlace(places.inAList, editsInACell, markdown, block, block.Children[0].Children[0], true)
 		}
 	}
 	places.own = places.change[:min(editsInACell, len(places.change))]
@@ -438,12 +441,13 @@ func rowPlaces(t *testing.T, markdown string, table *pmdoc.Node) editPlaces {
 	return places
 }
 
-func halvesOf(text string) (first, rest string) {
-	at := len(text)/2 + strings.IndexByte(text[len(text)/2:], ' ')
-	if at < len(text)/2 {
-		return text, text
+func partsOf(text string, count int) []string {
+	words := strings.Fields(text)
+	parts := make([]string, count)
+	for part := range parts {
+		parts[part] = strings.Join(words[part*len(words)/count:(part+1)*len(words)/count], " ")
 	}
-	return text[:at], text[at+1:]
+	return parts
 }
 
 func (p editPlaces) operation(operation string, number int) (op model.EditOp, block string, ok bool) {
@@ -460,13 +464,13 @@ func (p editPlaces) operation(operation string, number int) (op model.EditOp, bl
 	case editTwo, editList:
 		places = p.own
 	case editListBeside:
-		places = p.besideAList
+		places = p.inAList
 	}
 	if number > len(places) {
 		return model.EditOp{}, "", false
 	}
 	place := places[number-1]
-	first, rest := halvesOf(place.text)
+	halves, thirds := partsOf(place.text, 2), partsOf(place.text, 3)
 	switch operation {
 	case editChange, editChangeUnguarded:
 		op = model.EditOp{Op: "replace", Find: place.phrase, With: place.phrase + " again"}
@@ -481,9 +485,11 @@ func (p editPlaces) operation(operation string, number int) (op model.EditOp, bl
 			Markdown: fmt.Sprintf("An added paragraph for %s says that %s.\n", linkedIssue(number), editWords(number, editedBlockBytes-60)),
 		}
 	case editTwo:
-		op = model.EditOp{Op: "replace", Find: place.text, With: first + "\n\nThen " + rest}
-	case editList, editListBeside:
-		op = model.EditOp{Op: "replace", Find: place.text, With: "- " + first + "\n- Then " + rest}
+		op = model.EditOp{Op: "replace", Find: place.text, With: halves[0] + "\n\nThen " + halves[1]}
+	case editList:
+		op = model.EditOp{Op: "replace", Find: place.text, With: "- " + halves[0] + "\n- Then " + halves[1]}
+	case editListBeside:
+		op = model.EditOp{Op: "replace", Find: place.text, With: thirds[0] + "\n\nThen " + thirds[1] + "\n\n- Then " + thirds[2]}
 	}
 	return op, place.block, true
 }
@@ -721,7 +727,7 @@ func (m *editTimeMeasure) shapes(t *testing.T) []editShape {
 func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 	t.Helper()
 	for _, operation := range m.operations {
-		if !measures(operation, shape.name) {
+		if !timesOperation(operation, shape.name) {
 			continue
 		}
 		cell := editCell{shape: shape.name, operation: operation, situation: situationNone}
@@ -740,7 +746,7 @@ func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 	}
 }
 
-func measures(operation, shape string) bool {
+func timesOperation(operation, shape string) bool {
 	switch operation {
 	case editRow:
 		return shape != "blocks" && shape != "prose"
