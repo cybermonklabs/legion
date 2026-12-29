@@ -27,8 +27,17 @@ interface LinkedImageData {
   linkTitle?: string | null;
 }
 
+function writableAddress(address: string): boolean {
+  for (let index = 0; index < address.length; index += 1) {
+    const code = address.charCodeAt(index);
+    if (code < 9 || code === 11 || (code > 13 && code < 32) || code === 127) return false;
+  }
+  return address !== "";
+}
+
 function asLinkedImage(node: MdastNode): MdastNode | undefined {
-  if (node.type !== "link" || !node.url || node.children?.length !== 1) return undefined;
+  if (node.type !== "link" || node.children?.length !== 1) return undefined;
+  if (node.url === undefined || !writableAddress(node.url)) return undefined;
   const [image] = node.children;
   if (image.type !== "image") return undefined;
   const data: LinkedImageData = { link: node.url, linkTitle: node.title };

@@ -226,7 +226,7 @@ func referenceUseOf(node ast.Node) (referenceUse, bool) {
 	case *ast.Link:
 		if link.Reference != nil {
 			_, whole := wholeImage(link)
-			return referenceUse{node, link.Destination, link.Title, util.ToLinkReference(link.Reference.Value), whole && len(link.Destination) > 0}, true
+			return referenceUse{node, link.Destination, link.Title, util.ToLinkReference(link.Reference.Value), whole}, true
 		}
 	case *ast.Image:
 		if link.Reference != nil {

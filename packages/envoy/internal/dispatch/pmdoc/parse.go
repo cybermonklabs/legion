@@ -1152,12 +1152,18 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 
 func wholeImage(link *ast.Link) (*ast.Image, bool) {
 	image, first := link.FirstChild().(*ast.Image)
-	return image, first && link.ChildCount() == 1
+	return image, first && link.ChildCount() == 1 && writableAddress(decodeMarkdownText(link.Destination))
+}
+
+func writableAddress(href string) bool {
+	return href != "" && !strings.ContainsFunc(href, func(char rune) bool {
+		return asciiControl(char) && numericReferenceCharacter(int(char)) != char
+	})
 }
 
 func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]string) (*Node, error) {
 	image, whole := wholeImage(link)
-	if !whole || href == "" {
+	if !whole {
 		return nil, nil
 	}
 	node, err := parseImage(image, source, footnotes)
