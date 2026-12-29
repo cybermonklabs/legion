@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +32,10 @@ func fillWithPages(t *testing.T, service *Service, serverURL string, ids []strin
 	service.roomSlots.mu.Lock()
 	defer service.roomSlots.mu.Unlock()
 	service.roomSlots.limit = service.roomSlots.charged
+}
+
+func keepSilentPagesConnected(service *Service) {
+	service.srv.HandshakeTimeout = time.Hour
 }
 
 func lowerLimit(service *Service, limit int64) {
@@ -133,6 +139,7 @@ func TestAWriteThatIsRolledBackPastTheLimitLetsItsDocumentClose(t *testing.T) {
 	t.Parallel()
 	service, server := newTestServiceInstance(t, storetest.Open(t))
 	service.srv.RoomIdleTimeout = time.Hour
+	keepSilentPagesConnected(service)
 	ids := denseDocuments(t, service, 2, 2)
 	admitSocket(t, server.URL, ids[0], "the document of a page")
 	openWithNoPage(t, service, ids[1])
@@ -198,9 +205,10 @@ func TestADocumentLargerThanTheLimitClosesOnceItIsSaved(t *testing.T) {
 		t.Errorf("the document was charged %d while its save ran, want the whole limit of %d", openedAt(), service.roomSlots.limit)
 	}
 	awaitOnlyOpen(t, service, "the document larger than the limit to close once it is saved")
-	if charged := chargedSum(service); charged != 0 {
-		t.Errorf("%d bytes are charged with no document open, want none", charged)
-	}
+	testwait.Until(t, "the closed document to give its whole charge back", func() (int64, bool) {
+		charged := chargedSum(service)
+		return charged, charged == 0
+	})
 }
 
 func TestMoreAPageClosesAsManyUnusedDocumentsAsItNeeds(t *testing.T) {
@@ -365,6 +373,7 @@ func TestADocumentWhoseReadStoppedACloseForTheLimitClosesOnceTheReadEnds(t *test
 	t.Parallel()
 	service, server := newTestServiceInstance(t, storetest.Open(t))
 	service.srv.RoomIdleTimeout = time.Hour
+	keepSilentPagesConnected(service)
 	ids := denseDocuments(t, service, 2, 2)
 	gaveWay := make(chan struct{}, 1)
 	service.afterRetireLeft = func(room string) {
@@ -398,6 +407,7 @@ func TestADocumentPastTheLimitClosesOnceItsLastUpdateIsStored(t *testing.T) {
 	t.Parallel()
 	service, server := newTestServiceInstance(t, storetest.Open(t))
 	service.srv.RoomIdleTimeout = time.Hour
+	keepSilentPagesConnected(service)
 	ids := denseDocuments(t, service, 2, 2)
 	admitSocket(t, server.URL, ids[0], "the document of a page")
 	openWithNoPage(t, service, ids[1])
@@ -420,9 +430,18 @@ func TestADocumentPastTheLimitClosesOnceItsLastUpdateIsStored(t *testing.T) {
 
 func TestADocumentPastTheLimitClosesOnceItsWaitingUpdatesAreStored(t *testing.T) {
 	t.Parallel()
-	service, server := newTestServiceInstance(t, storetest.Open(t))
+	service, _ := newTestServiceInstance(t, storetest.Open(t))
 	service.srv.RoomIdleTimeout = time.Hour
+	keepSilentPagesConnected(service)
 	ids := denseDocuments(t, service, 2, 2)
+	ended := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		service.ServeHTTP(w, r)
+		if socketRoom(r) == ids[1] {
+			ended <- struct{}{}
+		}
+	}))
+	testcleanup.Add(t, server.Close)
 	storing, resume := make(chan struct{}, 1), make(chan struct{})
 	storeThem := sync.OnceFunc(func() { close(resume) })
 	testcleanup.Add(t, storeThem)
@@ -442,10 +461,7 @@ func TestADocumentPastTheLimitClosesOnceItsWaitingUpdatesAreStored(t *testing.T)
 	}
 	testwait.Receive(t, "the waiting update to be on its way to its row", storing)
 	page.Close()
-	testwait.Until(t, "the page to leave", func() (int64, bool) {
-		connected := service.connections.Load()
-		return connected, connected == 1
-	})
+	testwait.Receive(t, "the page's handler and limit check to end", ended)
 
 	lowerLimit(service, chargeOf(service, ids[0]))
 	awaitLimitCloses(t, service)
@@ -464,7 +480,8 @@ func TestABackfillKeepsItsDocumentOpenPastTheLimitUntilItsRepairIsStored(t *test
 	ctx := context.Background()
 	service, _ := newTestServiceInstance(t, storetest.Open(t))
 	service.srv.RoomIdleTimeout = time.Hour
-	id := denseDocuments(t, service, 1, 1)[0]
+	id := createDocuments(t, service.store, 1)[0]
+	storeRows(t, service.store, id, [][]byte{docspeer.Transact(crdt.New(), limitParagraph("A paragraph with no block id."))})
 	openWithNoPage(t, service, id)
 	live := service.srv.GetDoc(id)
 
@@ -478,7 +495,7 @@ func TestABackfillKeepsItsDocumentOpenPastTheLimitUntilItsRepairIsStored(t *test
 	}
 	backfilled := make(chan BlockIDBackfill, 1)
 	go func() { backfilled <- service.backfillBlockIDs(ctx, id) }()
-	testwait.Until(t, "the backfill to wait for the document's lock with its repair not stored", func() (int, bool) {
+	testwait.UntilBeforeAnswer(t, "the backfill to wait for the document's lock with its repair not stored", "the backfill", backfilled, func() (int, bool) {
 		waits := lockWaits(t, ctx, service.store, "%pg_advisory_xact_lock(hashtext%")
 		return waits, waits > 0
 	})
