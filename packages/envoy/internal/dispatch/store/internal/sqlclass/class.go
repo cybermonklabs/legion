@@ -76,12 +76,15 @@ func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTa
 // of the two reads it. ControlStart and ControlEnd are the place of the first command that begins or
 // ends a transaction or a savepoint, and both are 0 where the text holds none. SetsModes is whether
 // a SET of the text names the modes of a transaction (pgmigrate.LeavesReadOnly), which can make a
-// read-only one writable; SET TRANSACTION SNAPSHOT names none.
+// read-only one writable, or the reader could not read the text whole; SET TRANSACTION SNAPSHOT names
+// none. PreparesForPgx is whether a PREPARE of the text takes a name that pgx gives its own statements
+// (stmtcache_ and stmt_), so that pgx would run it for another text.
 type Result struct {
 	Class                    Class
 	SelectInto               bool
 	ControlStart, ControlEnd int
 	SetsModes                bool
+	PreparesForPgx           bool
 }
 
 // SentClass is the class of r's text as Postgres reads it in SQL.
@@ -106,8 +109,10 @@ func Inspect(sql string, function Function) Result {
 		r.control()
 		r.statement(0)
 	}
+	complete := r.scan.Complete()
+	r.result.SetsModes = r.result.SetsModes || !complete
 	switch {
-	case r.wrote || !r.scan.Complete():
+	case r.wrote || !complete:
 		r.result.Class = Write
 	case r.copied:
 		r.result.Class = Copy
@@ -203,7 +208,8 @@ func (r *reader) statement(depth int) {
 	case r.word(head, "select"), r.word(head, "values"), r.word(head, "show"), r.word(head, "reset"):
 	case r.word(head, "set") && !r.word(r.t, "constraints"):
 		snapshot := r.word(r.t, "transaction") && r.word(r.next, "snapshot")
-		if !snapshot && pgmigrate.LeavesReadOnly(r.sql[head.Start:]) != "" {
+		r.rest(depth)
+		if !snapshot && pgmigrate.LeavesReadOnly(r.sql[head.Start:r.t.Start]) != "" {
 			r.result.SetsModes = true
 		}
 	case r.word(head, "insert"), r.word(head, "merge"):
@@ -246,6 +252,13 @@ func (r *reader) statement(depth int) {
 		}
 		if r.take("function") || r.take("procedure") {
 			r.routine(depth)
+		}
+	case r.word(head, "prepare"):
+		r.wrote = true
+		name, read := r.t.Name(r.sql)
+		name = strings.ToLower(name)
+		if !read || strings.HasPrefix(name, "stmtcache_") || strings.HasPrefix(name, "stmt_") {
+			r.result.PreparesForPgx = true
 		}
 	case r.word(head, "lock"):
 		r.locked = true

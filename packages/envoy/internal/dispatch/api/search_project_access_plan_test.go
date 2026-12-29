@@ -140,7 +140,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if err != nil {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine, statements.bm25ReadNames[path]), bm25Read: true,
+		return planCorpusStatement{name: name, sql: bm25ReadText(t, sql, p, engine, statements.bm25ReadNames[path]), bm25Read: true,
 			scan: p.readScan(nil)}
 	}
 	count := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
@@ -261,16 +261,16 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	run, arguments := sql, statement.arguments
+	run := sql
 	if !statement.bm25Read {
 		if _, err := tx.Exec(ctx, "prepare plan_corpus_read("+strings.Join(types, ", ")+") as "+sql); err != nil {
 			t.Fatalf("prepare %s: %v", name, err)
 		}
 		defer func() { _, _ = tx.Exec(ctx, "deallocate plan_corpus_read") }()
-		run, arguments = "execute plan_corpus_read("+strings.Join(literals, ", ")+")", nil
+		run = "execute plan_corpus_read(" + strings.Join(literals, ", ") + ")"
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+run, arguments...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+run).Scan(&raw); err != nil {
 		t.Fatalf("explain %s: %v", name, err)
 	}
 	var plans []struct {
@@ -436,13 +436,15 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
 		statements := parameters.statements()
-		arguments := searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path])
-		planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments, scan: parameters.readScan(nil),
-			sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
+		text := func(statement string) string {
+			return bm25ReadText(t, statement, parameters, engine, statements.bm25ReadNames[path])
+		}
+		planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, scan: parameters.readScan(nil),
+			sql: text(bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
 				return strings.Replace(filter, "i.key = s.id and ",
 					"i.key = s.id and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0) and ", 1)
-			})}
-		original := planCorpusStatement{name: "bm25Read", sql: statements.bm25Read[path], arguments: arguments, bm25Read: true, scan: parameters.readScan(nil)}
+			}))}
+		original := planCorpusStatement{name: "bm25Read", sql: text(statements.bm25Read[path]), bm25Read: true, scan: parameters.readScan(nil)}
 		without := strings.ReplaceAll(original.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
 		with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
 		bare := readPlanCorpusStatement(t, connection, "bm25Read without its access tests", original, without, "custom")

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -863,13 +864,54 @@ func explainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 	}
 	_, names := parameters.bm25Read(path)
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, names)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+bm25ReadText(t, read, parameters, engine, names)).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
 		t.Fatalf("%s: %v", searchBM25ReadPlanReset, err)
 	}
 	return explaintest.OnePlan(t, raw)
+}
+
+func bm25ReadText(tb testing.TB, statement string, parameters searchParameters, engine searchEngine, names bool) string {
+	tb.Helper()
+	text, err := searchBM25ReadText(statement, parameters, engine, names)
+	if err != nil {
+		tb.Fatalf("write the bm25 read for %q: %v", parameters.text, err)
+	}
+	return text
+}
+
+func TestTheRankedReadsTextIsWhatPgxWritesForItsArguments(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sent := new(storetest.SentStatements)
+	connection, err := storetest.SentStore(t, storetest.Open(t), sent).Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	until := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	who, viewer := model.Actor{Kind: "user", ID: "o'hara"}, model.Viewer{Person: "o'hara@d.example", Open: true}
+	engine := searchEngine{ranked: `'it''s' & 'a\b' & '$1'`, conditions: `'"plain"' & 'wörd'`}
+	for name, parameters := range map[string]searchParameters{
+		"every project":              {who: who, viewer: viewer},
+		"one project, filtered":      {project: "OPEN", status: "todo", author: "o'hara", who: who, viewer: viewer},
+		"several projects, an until": {projects: []string{"OPEN", `a"b\c`}, until: &until, who: who, viewer: viewer},
+	} {
+		for path := range parameters.statements().bm25Read {
+			read, names := parameters.bm25Read(searchBM25Path(path))
+			before := len(sent.Statements())
+			rows, err := connection.Query(ctx, read, append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25ReadArguments(parameters, engine, names)...)...)
+			if err == nil {
+				rows.Close()
+			}
+			wrote := sent.Statements()[before:]
+			if text := bm25ReadText(t, read, parameters, engine, names); len(wrote) != 1 || wrote[0].SQL != text {
+				t.Errorf("%s, path %d: pgx sent %d statements (%v), want this one text:\n%s\nit sent:\n%v", name, path, len(wrote), err, text, wrote)
+			}
+		}
+	}
 }
 
 func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {

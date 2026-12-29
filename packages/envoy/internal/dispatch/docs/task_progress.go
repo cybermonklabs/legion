@@ -529,7 +529,7 @@ func (s *Service) runTaskProgressTransaction(
 			test.afterTransaction(record)
 		}()
 	}
-	tx, err := store.BeginSet(ctx, s.store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, bounds.settings())
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, bounds.settings())
 	if err != nil {
 		return fmt.Errorf("begin the task progress %s: %w", phase, err)
 	}

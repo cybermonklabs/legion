@@ -85,15 +85,13 @@ const (
 	keptCountTransactionBound = 4500 * time.Millisecond
 )
 
-// keptCountSettings is the first statement of each of the worker's transactions: it ends the
-// transaction at keptCountTransactionBound whatever holds it, a statement or its client stalled
-// between two, ends each statement at keptCountStatementBound, and marks the transaction as the
-// worker's. Each part is a SET, which takes no snapshot, so the transaction's snapshot, taken by its
-// first statement that reads, stands only once every bound is armed: a SELECT of set_config would
-// take it at its own parse, before its calls run. It is one text with no arguments, which pgx sends
-// as one simple query. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a
-// session default armed at the begin when a positive value replaces it, and arms one anew only from
-// 0.
+// keptCountSettings goes with the begin of each of the worker's transactions: it ends the transaction
+// at keptCountTransactionBound whatever holds it, a statement or its client stalled between two, ends
+// each statement at keptCountStatementBound, and marks the transaction as the worker's. Each part is a
+// SET, which takes no snapshot, so the transaction's snapshot, taken by its first statement that reads,
+// stands only once every bound is armed: a SELECT of set_config would take it at its own parse, before
+// its calls run. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session
+// default armed at the begin when a positive value replaces it, and arms one anew only from 0.
 var keptCountSettings = `set local transaction_timeout = 0; ` +
 	`set local transaction_timeout = ` + strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10) + `; ` +
 	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
@@ -214,7 +212,7 @@ func (w *KeptCounts) clock() clock.Clock {
 // begin opens one of the worker's transactions, REPEATABLE READ under keptCountSettings, as the worker
 // that may change the count's own tables.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
-	return store.BeginSet(ctx, w.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, keptCountSettings)
+	return w.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, keptCountSettings)
 }
 
 // expand turns up to keptCountFillList pending rows into marks of the asks each reaches in the

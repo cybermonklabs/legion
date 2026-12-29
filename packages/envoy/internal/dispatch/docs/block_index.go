@@ -838,7 +838,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 
-	tx, err := store.BeginSet(ctx, s.store.Pool, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
 	if err != nil {
 		return false, false, err
 	}
