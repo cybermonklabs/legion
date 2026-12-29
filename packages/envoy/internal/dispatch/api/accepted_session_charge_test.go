@@ -63,7 +63,8 @@ import (
 // stored as it committed: KEY_IN_FLIGHT, KEY_COMMITTED, RECOVERY_UNREADABLE, a replay that fails,
 // and, on the status change, which a repeat resumes, a key freed while the repeat's body arrives, a take-over that other
 // repeats win each time, one that fails, a claim or a read of the key that fails after a lost
-// take-over, and the 404 of a repeat whose own run has ended. A repeat answered
+// take-over, the 404 of a repeat whose own run has ended, and the 404 of a repeat whose person may
+// no longer read the row. A repeat answered
 // KEY_IN_FLIGHT before the run committed is charged to its own token, and one that the token's
 // person sends signed in is charged to the person.
 //
@@ -730,6 +731,27 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusServiceUnavailable).send(t, write(), named)
 		change(`update request_keys set charged_session = null where idempotency_key = $1`)
 		measureCharges(handler, rig.logged, rig.charged, "token", http.StatusServiceUnavailable).send(t, write(), token.ID)
+	})
+
+	t.Run("a repeat of a resolve whose person may no longer read the ask, and a first resolve there", func(t *testing.T) {
+		rig := newRig(t)
+		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A project that turns private between two calls", "A spec")
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		resolved := openAskAs(t, handler, issue.Key, "session-asking", "Which option?")
+		open := openAskAs(t, handler, issue.Key, "session-asking", "Which color?")
+		resolve := func(askID, idempotencyKey string) *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/asks/"+askID+"/resolve?session="+named, token.Token,
+				map[string]any{"kind": "resolved", "reason": "Settled in the thread."})
+			req.Header.Set("Idempotency-Key", idempotencyKey)
+			return req
+		}
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusOK).send(t, resolve(resolved, "a-resolve-then-hidden"), named)
+		seedExec(t, stored, "ACT made private", `update projects set owner = 'bob', visibility = 'private' where key = 'ACT'`)
+		hidden := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusNotFound)
+		hidden.send(t, resolve(resolved, "a-resolve-then-hidden"), named)
+		hidden.send(t, resolve(resolved, "a-resolve-then-hidden"), named)
+		hidden.send(t, resolve(open, "a-first-resolve-of-a-hidden-ask"), named)
 	})
 
 	t.Run("a replay that cannot read whether a delete ended its answer", func(t *testing.T) {
