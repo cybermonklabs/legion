@@ -635,6 +635,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 		if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply author: %w", err)
 		}
+		body = shownCommentBody(ctx, row.Reply.Author, body)
 	}
 	if rootAuthor != nil {
 		row.RootAuthor = &model.Actor{}

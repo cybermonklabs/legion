@@ -287,6 +287,73 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 	}
 }
 
+func TestAStatusCommentInAThreadIsReadAsItsReaderSeesIt(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of the change", nil)
+	hidden := rig.issue(t, privateTestProject, "Other issue of the change", nil)
+	const owner, colleague = brokerTestPerson, "bob"
+	body := "Dispatch reopened " + parent + " because " + hidden + " is still open.\n\n- " + hidden + " moved from `icebox` to `todo`"
+	asks := map[string]string{}
+	for _, login := range []string{owner, colleague} {
+		asked := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+parent+"/asks", map[string]any{
+			"question": "Which way, " + login + "?", "asked_of": login, "actor": sessionActor(),
+		})
+		requireTaken(t, "ask "+login, asked, http.StatusCreated)
+		asks[login] = decodeBody[model.Ask](t, asked).ID
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, $3, $4::uuid)
+		`, parent, parentStatusRuleActor, body, asks[login]); err != nil {
+			t.Fatalf("store the status comment in the thread of %s's ask: %v", login, err)
+		}
+		root := rig.serve(withPerson(brokerRequest(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Is it moving?"}, "", ""), login))
+		requireTaken(t, login+" starts a thread", root, http.StatusCreated)
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into comments (issue_key, author, body, reply_to) values ($1, $2::jsonb, $3, $4::uuid)
+		`, parent, parentStatusRuleActor, body, decodeBody[model.Comment](t, root).ID); err != nil {
+			t.Fatalf("store the status comment as the newest reply of %s's thread: %v", login, err)
+		}
+	}
+	rig.makePrivate(t)
+
+	for _, reader := range []string{owner, colleague} {
+		shown, _ := contracts.RedactDispatchStatusComment(body, func(project string) bool {
+			return reader == owner || project == brokerTestProject
+		})
+		newest, _ := refs.FirstLine(shown, rig.served.deps.Origins)
+		for path, want := range map[string][]string{
+			"/api/v2/me/inbox":                       {shown, newest},
+			"/api/v1/inbox?assignee=me":              {shown},
+			"/api/v2/asks?state=open&include=thread": {shown},
+			"/api/v1/asks/" + asks[reader]:           {shown},
+			"/api/v1/me/replies":                     {newest},
+			"/api/v2/me/threads?state=inbox":         {newest},
+		} {
+			for _, trees := range []string{"", "1"} {
+				t.Run(reader+path+" trees "+trees, func(t *testing.T) {
+					request := withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), reader)
+					if trees != "" {
+						request.Header.Set("Dispatch-Trees", trees)
+					}
+					response := rig.serve(request)
+					requireTaken(t, "read "+path, response, http.StatusOK)
+					answer := jsonStrings(decodeBody[any](t, response))
+					for _, text := range want {
+						if !slices.Contains(answer, text) {
+							t.Errorf("the answer does not hold %q: %s", text, response.Body)
+						}
+					}
+					for _, said := range answer {
+						if reader == colleague && (strings.Contains(said, hidden) || strings.Contains(said, "icebox")) {
+							t.Errorf("the answer holds %q", said)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 func jsonStrings(value any) []string {
 	switch value := value.(type) {
 	case string:
