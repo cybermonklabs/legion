@@ -136,7 +136,6 @@ function skillEvidenceQuery(period: SkillPeriod) {
     : `${period === "window" ? `started_at >= ${lower} AND ` : ""}started_at < ${upper}`;
   const callScope = `${sessionScope} AND ${timeScope}`;
   const receiptScope = period === "window" ? `AND (m.ts IS NULL OR m.ts >= ${lower})` : "";
-  // Both periods resolve revisions and result lines with exactly the same rules.
   return `WITH
   loads AS (SELECT batch, loaded_at FROM transcripts.loads FINAL WHERE host = {host:String}),
   committed AS (SELECT batch FROM loads WHERE loaded_at < ${observed}),
@@ -185,13 +184,20 @@ function skillEvidenceQuery(period: SkillPeriod) {
           OR match(m.text, '(?mi)^[[:space:]]*(/bin/|/usr/bin/)?cat: [^\\r\\n]+: (no such file or directory|permission denied|is a directory)'),
           'file-error',
         match(m.text, '(?i)^[[:space:]]*backgrounded as job '), 'launch',
+        m.text_chars != lengthUTF8(m.text) OR m.text_source = 'preview'
+          OR match(m.text, '(?m)^\\[(?:Showing |More lines in file \\(|File not scanned to EOF|Line [0-9]+ is [^\\r\\n]*(?:exceeds |could not fit ))[^\\r\\n]*\\]\\r?$')
+          OR match(m.text, '(?m)^\\[(?:…[0-9]+(?:B elided…|ln elided(?:…|; [^\\r\\n]+))|raw output: artifact://[0-9]+)\\]\\r?$')
+          OR match(m.text, '(?m)^\\[(?:[^\\r\\n]*\\. )?(?:Some lines truncated to -?[0-9]+(?:\\.[0-9]+)?(?:e[+-][0-9]+)? (?:chars|bytes)|Full output was not saved completely \\(artifact |[0-9]+ (?:matches|results) limit reached)[^\\r\\n]*\\]\\r?$')
+          OR match(m.text, '(?m)^Output incomplete: the command finished before its timeout, but delivery of its output stalled after the timeout and the rest was dropped\\r?$'),
+          'truncated',
         match(m.text, '[^[:space:]]'), 'output', NULL)),
         if(startsWith(m.text, 'Note: interpreted as '),
           extractAll(m.text, '(?m)^\\[(Skill file: [^\\r\\n\\]]+|Could not read skill://[^\\r\\n\\]]+?|(?:[^\\r\\n\\]]*/)?[A-Za-z0-9_.-]+/SKILL[.]md)(?:: |(?:#[0-9A-Fa-f]+)?\\][[:blank:]]*$)'), []),
         if(startsWith(m.text, 'Note: interpreted as '),
           extractAll(m.text, '(?m)^\\[Could not read ([A-Za-z0-9_./,:+%~ -]+?): '), []),
         if(startsWith(m.text, 'Note: interpreted as '),
-          hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), '')
+          hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), ''),
+        nullIf(extract(m.text, '^\\[Skill file: ([^\\r\\n\\]]+)\\](?:\\r?\\n|$)'), '')
       ), m.batch) AS receipt
     FROM transcripts.messages AS m
     LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
@@ -209,7 +215,7 @@ function skillEvidenceQuery(period: SkillPeriod) {
     SELECT session_id,
       groupArray((call_id, toUnixTimestamp64Milli(assumeNotNull(at)), reader, arguments,
         toUnixTimestamp64Milli(outcome.1), outcome.2, outcome.3, outcome.4,
-        receipt.2.1, receipt.2.2, receipt.2.3, receipt.2.4, receipt.2.5)) AS candidates
+        receipt.2.1, receipt.2.2, receipt.2.3, receipt.2.4, receipt.2.5, receipt.2.6)) AS candidates
     FROM (
       SELECT c.session_id AS session_id, c.call_id AS call_id, c.at AS at,
         c.reader AS reader, c.arguments AS arguments, c.outcome AS outcome,
@@ -228,6 +234,7 @@ ${
   beforeWindow
     ? ""
     : `
+
 UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0)
 FROM transcripts.system_prompts AS p FINAL
@@ -238,6 +245,7 @@ WHERE p.host = {host:String} AND p.session_id = {session:String} AND p.ts < ${up
 GROUP BY session_id, payload
 `
 }
+
 UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0)
 FROM (
@@ -279,10 +287,11 @@ const callGroup = z.object({
       int.nullable(),
       z.boolean().nullable(),
       int.nullable(),
-      z.enum(["output", "file-error", "launch"]).nullable(),
+      z.enum(["output", "file-error", "launch", "truncated"]).nullable(),
       z.array(z.string()).optional(),
       z.array(z.string()).optional(),
       z.string().optional(),
+      text.optional(),
     ])
   ),
   changed: z.union([z.literal(0), z.literal(1)]),
@@ -361,6 +370,7 @@ export async function readSessionSkills(
           loaded,
           failed,
           listHash,
+          resultHeader,
         ]) =>
           parseSkillLoads({
             tool,
@@ -374,6 +384,7 @@ export async function readSessionSkills(
             isAsync,
             resultAt,
             resultKind,
+            resultHeader: resultHeader ?? null,
             ...(listHash && loaded && failed ? { members: { listHash, loaded, failed } } : {}),
           }).map((read, index) => ({
             ...read,

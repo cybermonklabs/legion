@@ -25,16 +25,15 @@ const tones: Record<SkillRead["state"], string> = {
 };
 const reasons: Record<NonNullable<SkillRead["reason"]>, string> = {
   "completion-missing": "Call completion was not recorded.",
-  "result-missing": "The tool result was not recorded.",
+  "result-missing": "No usable result was recorded for this read.",
   "exit-status-missing": "The shell exit status was not recorded.",
-  "bundle-result-unattributed":
-    "The bundle failed and the result does not identify which files were read.",
+  "bundle-result-unattributed": "The result does not establish which files the tool read in full.",
   "setup-result-unattributed": "The command failed and may have stopped before reading the file.",
-  "reader-not-supported": "The command does not establish that the entire skill file was read.",
+  "reader-not-supported": "The recorded request and result do not establish a whole guide read.",
   "async-completion-unproven":
     "The result shows the command started. Its completion is unverified.",
   "shell-output-unverified": "The transcript has no usable shell output for this read.",
-  "partial-read": "The tool returned selected lines. The full guide was not verified.",
+  "partial-read": "The transcript contains only part of this read.",
   "tool-error": "The read tool reported an error.",
   "nonzero-exit": "The shell reader exited with an error.",
 };

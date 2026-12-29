@@ -1,7 +1,11 @@
 [
   {
     "name": "loads a literal skill URI from the read path",
-    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill\"}" },
+    "row": {
+      "tool": "read",
+      "command": "{\"path\":\"skill://example-skill\"}",
+      "resultHeader": "/repo/skills/example-skill/SKILL.md"
+    },
     "expected": [
       {
         "name": "example-skill",
@@ -13,28 +17,28 @@
     ]
   },
   {
-    "name": "loads a named Skill tool call",
+    "name": "keeps a named Skill acknowledgement unknown",
     "row": { "tool": "Skill", "command": "{\"skill\":\"example-skill\"}" },
     "expected": [
       {
         "name": "example-skill",
         "method": "skill-uri",
         "file": null,
-        "state": "loaded",
-        "reason": null
+        "state": "unknown",
+        "reason": "reader-not-supported"
       }
     ]
   },
   {
-    "name": "loads the explicit skill URI file with a raw selector",
+    "name": "keeps an explicit raw skill URI without a file receipt unknown",
     "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill/SKILL.md:raw\"}" },
     "expected": [
       {
         "name": "example-skill",
         "method": "skill-uri",
         "file": null,
-        "state": "loaded",
-        "reason": null
+        "state": "unknown",
+        "reason": "reader-not-supported"
       }
     ]
   },
@@ -53,10 +57,14 @@
   },
   {
     "name": "preserves the name of a namespaced skill",
-    "row": { "tool": "read", "command": "{\"path\":\"skill://pi-envoy/example-skill\"}" },
+    "row": {
+      "tool": "read",
+      "command": "{\"path\":\"skill://garden-tools/example-skill\"}",
+      "resultHeader": "/repo/plugins/garden-tools/dist/skills/example-skill/SKILL.md"
+    },
     "expected": [
       {
-        "name": "pi-envoy/example-skill",
+        "name": "garden-tools/example-skill",
         "method": "skill-uri",
         "file": null,
         "state": "loaded",
@@ -341,9 +349,39 @@
     "expected": []
   },
   {
-    "name": "rejects companion documents reached through a skill URI",
-    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill/reference.md\"}" },
+    "name": "omits a confirmed companion document reached through a skill URI",
+    "row": {
+      "tool": "read",
+      "command": "{\"path\":\"skill://example-skill/reference.md\"}",
+      "resultHeader": "/repo/skills/example-skill/reference.md"
+    },
     "expected": []
+  },
+  {
+    "name": "omits a confirmed companion without a file extension",
+    "row": {
+      "tool": "read",
+      "command": "{\"path\":\"skill://example-skill/LICENSE\"}",
+      "resultHeader": "/repo/skills/example-skill/LICENSE"
+    },
+    "expected": []
+  },
+  {
+    "name": "keeps a nested SKILL.md without qualified identity unknown",
+    "row": {
+      "tool": "read",
+      "command": "{\"path\":\"skill://example-skill/reference/SKILL.md\"}",
+      "resultHeader": "/repo/skills/example-skill/reference/SKILL.md"
+    },
+    "expected": [
+      {
+        "name": "example-skill/reference",
+        "method": "skill-uri",
+        "file": null,
+        "state": "unknown",
+        "reason": "reader-not-supported"
+      }
+    ]
   },
   {
     "name": "rejects an unidentified SKILL.md in the working directory",

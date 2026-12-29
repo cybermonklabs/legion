@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { parseSkillLoads } from "../skill-loads";
 import {
+  readSessionSkills,
   skillCallsQuery,
   skillHistoryCallsQuery,
   skillPriorCallsQuery,
@@ -28,6 +28,7 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
+import type { StoreReader } from "./store";
 import { storeAnswer } from "./store.fixture";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
@@ -114,7 +115,8 @@ const tables: Record<string, string> = {
     ('${h}','other-project',${time(130_001)},80), ('${h}','future-invalidation',${time(130_001)},80))`,
   "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
     ('${h}',2,${time(124_000)}), ('uncovered',1,${time(2)}), ('fixture-held',2,${time(119_500)}))`,
-  "transcripts.messages": `values('host String, session_id String, batch Int32, seq Int64, ts Nullable(DateTime64(3)), role String, kind String, text String, raw_file String, raw_line Int64, source_entry_id Nullable(String), source_entry_row Nullable(Int64)',
+  "transcripts.messages": `(SELECT *, toInt64(lengthUTF8(text)) AS text_chars, toLowCardinality('line') AS text_source
+   FROM values('host String, session_id String, batch Int32, seq Int64, ts Nullable(DateTime64(3)), role String, kind String, text String, raw_file String, raw_line Int64, source_entry_id Nullable(String), source_entry_row Nullable(Int64)',
     ('${h}','${s}',1,1,${time(4)},'assistant','assistant','too early','sample.jsonl',1,NULL,NULL),
     ('${h}','${s}',1,2,${time(8)},'assistant','assistant','first','sample.jsonl',2,'fixture-entry',0),
     ('${h}','${s}',1,2,${time(8)},'user','user','second','sample.jsonl',2,'fixture-entry',1),
@@ -131,7 +133,7 @@ const tables: Record<string, string> = {
     ('${legacyHost}','${legacySession}',1,1,${time(150)},'assistant','assistant','Synthetic legacy activity','run.jsonl',1,NULL,NULL),
     ('${legacyHost}','${experimentSession}',1,1,${time(150)},'assistant','assistant','Wrong corpus','run.jsonl',1,NULL,NULL),
     ('${experimentHost}','${legacySession}',1,1,${time(150)},'assistant','assistant','Wrong corpus','run.jsonl',1,NULL,NULL),
-    ('','${hostlessSession}',1,1,${time(20)},'assistant','assistant','Hostless activity must not publish','sample.jsonl',1,NULL,NULL))`,
+    ('','${hostlessSession}',1,1,${time(20)},'assistant','assistant','Hostless activity must not publish','sample.jsonl',1,NULL,NULL)))`,
   "transcripts.calls": `values('host String, session_id String, batch Int32, call_id String, started_at Nullable(DateTime64(3)), tool Nullable(String), intent Nullable(String), command Nullable(String), rev Int64',
     ('${h}','${s}',3,'call',${time(120_000)},'tool',NULL,'outside',1),
     ('${h}','late-tool',3,'late-call',${time(25)},'tool',NULL,'unobserved replacement',2),
@@ -166,7 +168,7 @@ const localFunctions = new Set(
   `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
    as assumenotnull cast char coalesce concat count countif distinct empty extract extractall from greatest
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
-   least length match max maxornull min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
+   least length lengthutf8 match max maxornull min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
    sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tuple
    tupleelement upper using nullable prewhere where with`.split(/\s+/)
 );
@@ -501,6 +503,35 @@ if (import.meta.main) {
 
   const evidenceFields =
     "host String, session_id String, call_id String, raw_file String, tool Nullable(String), command Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3)), is_error Nullable(Bool), exit_code Nullable(Int32), is_async Nullable(Bool), result_line Nullable(Int64), batch Int32, rev Int64";
+  const guideCommand = JSON.stringify({ path: "skill://garden-tools/sample" });
+  const guideHeader = "/fixture/garden-tools/skills/sample/SKILL.md";
+  const guideText = `[Skill file: ${guideHeader}]\n# Guide café`;
+  const missingResultIds = [
+    "native-no-result",
+    "native-wrong-host",
+    "native-wrong-session",
+    "native-wrong-file",
+    "native-wrong-line",
+  ];
+  const truncatedNotices = [
+    ["native-window", "[Showing lines 1-2 of 4. Use :3 to continue]"],
+    ["native-column", "[Some lines truncated to 768 chars. Use :raw:2-2 to read line 2 whole]"],
+    ["native-joined", "[17 results limit reached. Some lines truncated to 512 bytes]"],
+    [
+      "native-more",
+      "[More lines in file (4KB total; not scanned to EOF). Use guide:3 to continue]",
+    ],
+    ["native-not-eof", "[File not scanned to EOF]"],
+    [
+      "native-line-budget",
+      "[Line 2 is 8KB, exceeds 4KB limit. Hashline output requires full lines; cannot emit an editable numbered preview for a truncated line.]",
+    ],
+    ["native-elided-bytes", "[…400B elided…]"],
+    ["native-elided-lines", "[…5ln elided…]"],
+    ["native-summary", "[…4ln elided; re-read needed ranges with guide:3-6]"],
+    ["native-artifact", "[raw output: artifact://42]"],
+    ["native-artifact-error", "[Full output was not saved completely (artifact write failed)]"],
+  ] as const;
   const evidenceCalls = [
     ["launch", "cat skills/launch/SKILL.md", 20, true, 1],
     ["completed", "cat skills/completed/SKILL.md", 30, true, 2],
@@ -552,6 +583,17 @@ if (import.meta.main) {
       false,
       14,
     ],
+    ...missingResultIds.map((id) => [id, guideCommand, 20, false, 20] as const),
+    ["native-ambiguous-line", guideCommand, 20, false, null],
+    ["native-whole", guideCommand, 20, false, 20],
+    ["native-wrong-namespace", guideCommand, 20, false, 20],
+    ["native-quoted", guideCommand, 20, false, 20],
+    ["native-undated", guideCommand, 20, false, 20],
+    ["native-blank", guideCommand, 20, false, 20],
+    ["native-split", guideCommand, 20, false, 20],
+    ["native-preview", guideCommand, 20, false, 20],
+    ...truncatedNotices.map(([id]) => [id, guideCommand, 20, false, 20] as const),
+    ["shell-incomplete", "cat skills/incomplete/SKILL.md", 20, false, 20],
   ] as const;
   const callValues = `values(${quote(evidenceFields)},${evidenceCalls
     .map(
@@ -559,99 +601,143 @@ if (import.meta.main) {
         `('${h}','${s}','${id}','fixture.jsonl','${id.startsWith("native-") ? "read" : "exec_command"}',${quote(command)},${time(10)},${time(end)},false,0,${background},${line ?? "NULL"},1,1)`
     )
     .join(",")})`;
-  const resultValues = `values('host String, session_id String, tool_call_id Nullable(String), raw_file String, raw_line Int64, ts Nullable(DateTime64(3)), kind String, text String, batch Int32',
-    ('${h}','${s}','launch','fixture.jsonl',1,${time(20)},'tool_result','Backgrounded as job bg_1',1),
-    ('${h}','${s}','completed','fixture.jsonl',2,${time(20)},'tool_result','Backgrounded as job bg_2',1),
-    ('${h}','${s}','missing','fixture.jsonl',3,${time(20)},'tool_result','cat: skills/missing/SKILL.md: No such file or directory',1),
-    ('${h}','${s}','bundle','fixture.jsonl',4,${time(20)},'tool_result',${quote("# First file\ncat: skills/b/SKILL.md: No such file or directory")},1),
-    ('${other}','${s}','uncaptured','fixture.jsonl',5,${time(20)},'tool_result','# Wrong host',2),
-    ('${h}','${s}','uncaptured','other-file.jsonl',5,${time(20)},'tool_result','# Wrong file',1),
-    ('${h}','${s}','uncaptured','fixture.jsonl',12,${time(20)},'tool_result','# Wrong line',1),
-    ('${h}','${s}','clean','fixture.jsonl',6,${time(20)},'tool_result',${quote("# Skill\nExample: Error: ENOENT: no such file or directory")},1),
-    ('${h}','${s}','unknown-line','fixture.jsonl',7,${time(20)},'tool_result','Error: ENOENT: no such file or directory',1),
-    ('${h}','${s}','native-list','fixture.jsonl',8,${time(20)},'tool_result',${quote("Note: interpreted as 3 paths: skill://a, skill://b, skill://c\n\n[Skill file: /skills/a/SKILL.md]\n# First guide\n\n[Could not read skill://b: No such file or directory]")},1),
-    ('${h}','${s}','native-reference','fixture.jsonl',9,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/references/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]")},1),
-    ('${h}','${s}','native-spaced-path','fixture.jsonl',10,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: repo with spaces/skills/a/SKILL.md, skills/b/SKILL.md\n\n[spaces/skills/a/SKILL.md#ABCD]\nWrong file\n\n[skills/b/SKILL.md#BCDE]\nSecond")},1),
-    ('${h}','${s}','native-encoded-reference','fixture.jsonl',11,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/%72eferences/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]")},1),
-    ('${h}','${s}','native-encoded-and-main','fixture.jsonl',12,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/references%2F./review/%53KILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\nReference\n\n[Skill file: /skills/review/SKILL.md]\nGuide")},1),
-    ('${h}','${s}','native-link-only','fixture.jsonl',13,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference")},1),
-    ('${h}','${s}','native-link-and-main','fixture.jsonl',14,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nGuide")},1))`;
-  const evidenceRows = readClickHouse(
-    tq,
-    fixtureQuery(
-      skillCallsQuery,
-      [
-        ["host", h],
-        ["session", s],
-        ["from", String(sqlCut.from)],
-        ["to", String(sqlCut.to)],
-        ["observedAt", String(sqlCut.observedAt)],
-      ],
-      {
-        "transcripts.calls": callValues,
-        "transcripts.tool_calls": callValues,
-        "transcripts.messages": resultValues,
-        "transcripts.resets":
-          "values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('unselected',1,'other',NULL,'other.jsonl'))",
-        "transcripts.system_prompts":
-          "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl',NULL,'none',0,'',1))",
-      }
+  const resultFields =
+    "host String, session_id String, tool_call_id Nullable(String), raw_file String, raw_line Int64, ts Nullable(DateTime64(3)), kind String, text String, text_chars Int64, text_source LowCardinality(String), batch Int32";
+  const resultRow = (
+    call: string,
+    line: number,
+    text: string,
+    {
+      host = h,
+      session = s,
+      file = "fixture.jsonl",
+      timestamp = time(20),
+      textChars = Array.from(text).length,
+      source = "line",
+      batch = 1,
+    } = {}
+  ) =>
+    `(${quote(host)},${quote(session)},${quote(call)},${quote(file)},${line},${timestamp},'tool_result',${quote(text)},${textChars},${quote(source)},${batch})`;
+  const resultValues = `values(${quote(resultFields)},${[
+    resultRow("launch", 1, "Backgrounded as job bg_1"),
+    resultRow("completed", 2, "Backgrounded as job bg_2\n[raw output: artifact://42]"),
+    resultRow(
+      "missing",
+      3,
+      "cat: skills/missing/SKILL.md: No such file or directory\n[File not scanned to EOF]"
+    ),
+    resultRow("bundle", 4, "# First file\ncat: skills/b/SKILL.md: No such file or directory"),
+    resultRow("uncaptured", 5, "# Wrong host", { host: other, batch: 2 }),
+    resultRow("uncaptured", 5, "# Wrong file", { file: "other-file.jsonl" }),
+    resultRow("uncaptured", 12, "# Wrong line"),
+    resultRow("clean", 6, "# Skill\nExample: Error: ENOENT: no such file or directory"),
+    resultRow("unknown-line", 7, "Error: ENOENT: no such file or directory"),
+    resultRow(
+      "native-list",
+      8,
+      "Note: interpreted as 3 paths: skill://a, skill://b, skill://c\n\n[Skill file: /skills/a/SKILL.md]\n# First guide\n\n[Could not read skill://b: No such file or directory]"
+    ),
+    resultRow(
+      "native-reference",
+      9,
+      "Note: interpreted as 2 paths: skill://other/references/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]"
+    ),
+    resultRow(
+      "native-spaced-path",
+      10,
+      "Note: interpreted as 2 paths: repo with spaces/skills/a/SKILL.md, skills/b/SKILL.md\n\n[spaces/skills/a/SKILL.md#ABCD]\nWrong file\n\n[skills/b/SKILL.md#BCDE]\nSecond"
+    ),
+    resultRow(
+      "native-encoded-reference",
+      11,
+      "Note: interpreted as 2 paths: skill://other/%72eferences/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]"
+    ),
+    resultRow(
+      "native-encoded-and-main",
+      12,
+      "Note: interpreted as 2 paths: skill://other/references%2F./review/%53KILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\nReference\n\n[Skill file: /skills/review/SKILL.md]\nGuide"
+    ),
+    resultRow(
+      "native-link-only",
+      13,
+      "Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference"
+    ),
+    resultRow(
+      "native-link-and-main",
+      14,
+      "Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nGuide"
+    ),
+    resultRow("native-wrong-host", 20, guideText, { host: other }),
+    resultRow("native-wrong-session", 20, guideText, { session: "other" }),
+    resultRow("native-wrong-file", 20, guideText, { file: "other-file.jsonl" }),
+    resultRow("native-wrong-line", 19, guideText),
+    resultRow("native-ambiguous-line", 19, guideText),
+    resultRow("native-ambiguous-line", 20, guideText),
+    resultRow(
+      "native-whole",
+      20,
+      `${guideText}\nShowing an example\nThe notice says [Some lines truncated to 512 bytes].`
+    ),
+    resultRow("native-whole", 19, "# An unrelated result line"),
+    resultRow("native-wrong-namespace", 20, guideText.replace("garden-tools", "tool-shed")),
+    resultRow("native-quoted", 20, `A guide header can look like this:\n${guideText}`),
+    resultRow("native-undated", 20, guideText, { timestamp: "NULL" }),
+    resultRow("native-blank", 20, " \n\t"),
+    resultRow("native-split", 20, guideText, { textChars: Array.from(guideText).length + 4 }),
+    resultRow("native-split", 20, "\nEnd", { textChars: Array.from(guideText).length + 4 }),
+    resultRow("native-preview", 20, guideText, { source: "preview" }),
+    ...truncatedNotices.map(([id, notice]) => resultRow(id, 20, `${guideText}\n\n${notice}`)),
+    resultRow(
+      "shell-incomplete",
+      20,
+      "# Guide\nOutput incomplete: the command finished before its timeout, but delivery of its output stalled after the timeout and the rest was dropped"
+    ),
+  ].join(",")})`;
+  const evidenceSelection = { ...sqlCut, host: h, session: s, issue: "DEMO-1" };
+  const evidenceRows: { candidates: [string, ...unknown[]][]; payload: string | null }[] =
+    readClickHouse(
+      tq,
+      fixtureQuery(
+        skillCallsQuery,
+        Object.entries(evidenceSelection).map(([key, value]) => [key, String(value)]),
+        {
+          "transcripts.calls": callValues,
+          "transcripts.tool_calls": callValues,
+          "transcripts.messages": resultValues,
+          "transcripts.resets":
+            "values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('unselected',1,'other',NULL,'other.jsonl'))",
+          "transcripts.system_prompts":
+            "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl',NULL,'none',0,'',1))",
+        }
+      )
     )
-  )
-    .trim()
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const [evidenceRow] = evidenceRows;
   assert.equal(evidenceRows.length, 1);
+  assert(evidenceRow);
+  assert.equal(evidenceRow.payload, null);
+  const readEvidence: StoreReader = async function* (_query, _params, decode) {
+    yield decode(evidenceRow);
+  };
+  const {
+    sessions: [evidence],
+  } = await readSessionSkills(
+    readEvidence,
+    evidenceSelection,
+    new AbortController().signal,
+    "window"
+  );
   const evidenceStates = Object.fromEntries(
-    evidenceRows[0].candidates.map(
-      ([
-        id,
-        _at,
-        tool,
-        command,
-        ended,
-        is_error,
-        exit_code,
-        isAsync,
-        resultAt,
-        resultKind,
-        loaded,
-        failed,
-        listHash,
-      ]: [
-        string,
-        string,
-        string,
-        string,
-        string | null,
-        boolean | null,
-        number | null,
-        boolean | null,
-        string | null,
-        "output" | "file-error" | "launch" | null,
-        string[],
-        string[],
-        string,
-      ]) => [
-        id,
-        parseSkillLoads({
-          tool,
-          command,
-          ended_at: ended === null ? null : new Date(Number(ended)).toISOString(),
-          is_error,
-          exit_code,
-          isAsync,
-          resultAt: resultAt === null ? null : Number(resultAt),
-          resultKind,
-          ...(listHash ? { members: { listHash, loaded, failed } } : {}),
-        }).map(({ state }) => state),
-      ]
-    )
+    evidenceRow.candidates.map(([id]) => [
+      id,
+      evidence.reads.filter((read) => read.id.startsWith(`${id}:`)).map(({ state }) => state),
+    ])
   );
   assert.deepEqual(evidenceStates, {
     launch: ["unknown"],
-    completed: ["loaded"],
+    completed: ["unknown"],
     missing: ["failed"],
     bundle: ["unknown", "unknown"],
     uncaptured: ["unknown", "unknown"],
@@ -664,59 +750,185 @@ if (import.meta.main) {
     "native-encoded-and-main": ["loaded"],
     "native-link-only": ["unknown"],
     "native-link-and-main": ["loaded"],
+    ...Object.fromEntries(missingResultIds.map((id) => [id, ["unknown"]])),
+    "native-ambiguous-line": ["unknown"],
+    "native-whole": ["loaded"],
+    "native-wrong-namespace": ["unknown"],
+    "native-quoted": ["unknown"],
+    "native-undated": ["unknown"],
+    "native-blank": ["unknown"],
+    "native-split": ["unknown"],
+    "native-preview": ["unknown"],
+    ...Object.fromEntries(truncatedNotices.map(([id]) => [id, ["unknown"]])),
+    "shell-incomplete": ["unknown"],
   });
+  const projected = new Map(evidenceRow.candidates.map((candidate) => [candidate[0], candidate]));
+  const reasons = new Map(evidence.reads.map(({ id, reason }) => [id, reason]));
+  for (const id of [...missingResultIds, "native-ambiguous-line"]) {
+    assert.deepEqual(projected.get(id)?.slice(8), [null, null, [], [], "", null], id);
+    assert.equal(reasons.get(`${id}:0`), "result-missing", id);
+  }
+  assert.equal(Number(projected.get("native-whole")?.[8]), at + 20);
+  assert.deepEqual(projected.get("native-whole")?.slice(9), ["output", [], [], "", guideHeader]);
+  assert.equal(projected.get("native-quoted")?.[13], null);
+  assert.equal(
+    projected.get("native-wrong-namespace")?.[13],
+    "/fixture/tool-shed/skills/sample/SKILL.md"
+  );
+  assert.equal(reasons.get("native-quoted:0"), "reader-not-supported");
+  assert.equal(reasons.get("native-wrong-namespace:0"), "reader-not-supported");
+  assert.deepEqual(projected.get("native-undated")?.slice(8), [
+    null,
+    "output",
+    [],
+    [],
+    "",
+    guideHeader,
+  ]);
+  assert.equal(reasons.get("native-undated:0"), "result-missing");
+  assert.equal(Number(projected.get("native-blank")?.[8]), at + 20);
+  assert.equal(projected.get("native-blank")?.[9], null);
+  assert.equal(reasons.get("native-blank:0"), "result-missing");
+  for (const id of [
+    "native-split",
+    "native-preview",
+    "shell-incomplete",
+    ...truncatedNotices.map(([noticeId]) => noticeId),
+  ]) {
+    assert.equal(Number(projected.get(id)?.[8]), at + 20, id);
+    assert.equal(projected.get(id)?.[9], "truncated", id);
+    assert.equal(reasons.get(`${id}:0`), "partial-read", id);
+  }
+  assert.equal(projected.get("missing")?.[9], "file-error");
+  assert.equal(projected.get("completed")?.[9], "launch");
+  assert.equal(reasons.get("completed:0"), "shell-output-unverified");
+  assert.deepEqual(projected.get("native-link-and-main")?.[10], [
+    "Skill file: /plugins/pkg/other/references/review/SKILL.md",
+    "Skill file: /plugins/pkg/other/references/review/SKILL.md",
+  ]);
+  assert.equal(projected.get("native-link-and-main")?.[13], null);
   assert(!JSON.stringify(evidenceRows).includes("No such file or directory"));
   console.log(
-    "skill result control: original async receipts, false success flags, and wrong host, file and line"
+    "skill result control: exact receipt keys, standalone and ordered headers, truncated output"
   );
 
   const historicalCalls = `values(${quote(evidenceFields)},
     ('${h}','${s}','before','retained.jsonl','read','{"path":"skill://retained"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','unresolved','retained.jsonl','read','{"path":"skill://garden-tools/seeds"}',${time(-8)},${time(-7)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','upper-receipt','retained.jsonl','read','{"path":"skill://upper"}',${time(-6)},${time(-5)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','reset','replaced.jsonl','read','{"path":"skill://reset"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','late','retained.jsonl','read','{"path":"skill://late"}',${time(-10)},${time(-9)},false,NULL,false,NULL,3,1),
     ('${h}','${s}','left-boundary','retained.jsonl','read','{"path":"skill://left"}',${time(0)},${time(1)},false,NULL,false,NULL,1,1),
     ('${h}','${s}','right-boundary','retained.jsonl','read','{"path":"skill://right"}',${time(120_000)},${time(120_001)},false,NULL,false,NULL,1,1))`;
+  const historicalOffer = JSON.stringify("<skills>\n- garden-tools/seeds: Seeds.\n</skills>");
+  const excludedOffer = json("<skills>\n- garden-tools/roses: Roses.\n</skills>");
   const historicalRelations = {
     "transcripts.calls": historicalCalls,
     "transcripts.tool_calls": historicalCalls,
-    "transcripts.messages": resultValues,
+    "transcripts.messages": `values(${quote(resultFields)},
+      ${resultRow("before", 1, "[Skill file: /skills/retained/SKILL.md]\n# Retained", {
+        file: "retained.jsonl",
+        timestamp: time(-9),
+      })},
+      ${resultRow("upper-receipt", 2, "[Skill file: /skills/upper/SKILL.md]\n# After the cut", {
+        file: "retained.jsonl",
+        timestamp: time(120_000),
+      })},
+      ${resultRow("left-boundary", 3, "[Skill file: /skills/left/SKILL.md]\n# In the window", {
+        file: "retained.jsonl",
+        timestamp: time(1),
+      })})`,
     "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('${h}',2,'${s}',NULL,'replaced.jsonl'))`,
-    "transcripts.system_prompts":
-      "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl',NULL,'none',0,'',1))",
+    "transcripts.system_prompts": `values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32',
+      ('${h}','${s}','retained.jsonl',${time(20)},'system-prompt',0,${quote(historicalOffer)},1),
+      ('${h}','${s}','retained.jsonl',${time(120_000)},'system-prompt',0,${excludedOffer},1),
+      ('${other}','${s}','retained.jsonl',${time(20)},'system-prompt',0,${excludedOffer},1),
+      ('${h}','other','retained.jsonl',${time(20)},'system-prompt',0,${excludedOffer},1),
+      ('${h}','${s}','replaced.jsonl',${time(20)},'system-prompt',0,${excludedOffer},1),
+      ('${h}','${s}','retained.jsonl',${time(20)},'system-prompt',0,${excludedOffer},3))`,
     "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)', ('${h}',1,${time(1)}),('${h}',2,${time(2)}),('${h}',3,${time(10_000_000)}))`,
   };
-  for (const [query, expected, appended] of [
-    [skillPriorCallsQuery, "before", 1],
-    [skillCallsQuery, "left-boundary", 0],
-  ] as const) {
-    const result: { candidates: [string, ...unknown[]][]; appended: number }[] = readClickHouse(
-      tq,
-      fixtureQuery(
-        query,
-        [
-          ["host", h],
-          ["session", s],
-          ["from", String(at)],
-          ["to", String(at + 120_000)],
-          ["observedAt", String(sqlCut.observedAt)],
-        ],
-        historicalRelations
+  const historicalSelection = {
+    host: h,
+    session: s,
+    issue: "DEMO-1",
+    from: at,
+    to: at + 120_000,
+    observedAt: sqlCut.observedAt,
+  };
+  const readHistoryPeriod = async (
+    period: "before" | "window" | "all",
+    candidates: string[],
+    appended: number
+  ) => {
+    const payloads: string[] = [];
+    const read: StoreReader = async function* (query, params, decode) {
+      const result: {
+        candidates: [string, ...unknown[]][];
+        appended: number;
+        payload: string | null;
+      }[] = readClickHouse(
+        tq,
+        fixtureQuery(
+          query,
+          Object.entries(params).map(([key, value]) => [key, String(value)]),
+          historicalRelations
+        )
       )
-    )
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    assert.equal(result.length, 1);
-    const [row] = result;
-    assert(row);
-    assert.deepEqual(
-      row.candidates.map(([id]) => id),
-      [expected]
-    );
-    assert.equal(row.appended, appended);
-  }
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const callRows = result.filter((row) => row.payload === null);
+      assert.equal(callRows.length, 1);
+      const [row] = callRows;
+      assert(row);
+      assert.deepEqual(row.candidates.map(([id]) => id).sort(), candidates);
+      assert.equal(row.appended, appended);
+      for (const row of result) {
+        if (row.payload !== null) payloads.push(row.payload);
+        yield decode(row);
+      }
+    };
+    const {
+      sessions: [session],
+    } = await readSessionSkills(read, historicalSelection, new AbortController().signal, period);
+    return { session, payloads };
+  };
+  const before = await readHistoryPeriod("before", ["before", "unresolved", "upper-receipt"], 1);
+  assert.deepEqual(before.payloads, [], "proof-backed before returns zero prompt rows");
+  assert.deepEqual(
+    before.session.reads.map(({ id, name, state, reason }) => [id, name, state, reason]),
+    [
+      ["before:0", "retained", "loaded", null],
+      ["unresolved:0", "garden-tools/seeds", "unknown", "result-missing"],
+      ["upper-receipt:0", "upper", "unknown", "completion-missing"],
+    ]
+  );
+  assert.equal(before.session.offered, null);
+  assert.equal(before.session.earlierReads, null);
+  assert.equal(before.session.appended, true);
+
+  const window = await readHistoryPeriod("window", ["left-boundary"], 0);
+  assert.deepEqual(
+    window.session.reads.map(({ id, state }) => [id, state]),
+    [["left-boundary:0", "loaded"]]
+  );
+  assert.deepEqual(window.session.offered, ["garden-tools/seeds"]);
+  assert.equal(window.session.appended, undefined);
+  assert.deepEqual(window.payloads, [historicalOffer]);
+
+  const all = await readHistoryPeriod(
+    "all",
+    ["before", "left-boundary", "unresolved", "upper-receipt"],
+    1
+  );
+  assert.deepEqual(all.session.earlierReads, before.session.reads);
+  assert.deepEqual(all.session.reads, window.session.reads);
+  assert.deepEqual(all.session.offered, window.session.offered);
+  assert.equal(all.session.appended, true);
+  assert.deepEqual(all.payloads, [historicalOffer]);
   console.log(
-    "skill history control: retained earlier read, committed reset, late batch and both window boundaries"
+    "skill history control: retained earlier reads, scoped catalog, committed reset, late batch and both window boundaries"
   );
 
   // The claim-period read on ClickHouse, with the columns the store adds: a root claim row

@@ -261,7 +261,7 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
   const prior = page.getByText("Reads before this window (2)").parentElement;
   expect(prior?.textContent).toContain("earlier-guide");
   expect(prior?.querySelector("time")?.dateTime).toBe("2024-12-31T22:10:00.000Z");
-  expect(prior?.textContent).toContain("The tool returned selected lines.");
+  expect(prior?.textContent).toContain("The transcript contains only part of this read.");
   expect(page.getByRole("heading", { name: "Subagents (21)" })).toBeDefined();
   expect(page.getByRole("button", { name: "Next subagents" })).toBeDefined();
   expect(page.queryByText("skill://child-guide")).toBeNull();

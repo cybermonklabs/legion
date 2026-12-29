@@ -73,6 +73,15 @@ export const workflowSkillSessionsSchema = z.strictObject({
 export type SkillRead = z.infer<typeof skillReadSchema>;
 export type SessionSkills = z.infer<typeof sessionSkillsSchema>;
 
+const guideNamePattern =
+  /^([A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/(?!SKILL\.md(?:\/|$))[A-Za-z0-9_-][A-Za-z0-9_.-]*)?)(?:\/SKILL\.md)?$/;
+
+/** Get the guide name from a bare or single-namespace path with an optional filename. */
+export function skillGuideName(path: string): string | undefined {
+  const match = guideNamePattern.exec(path);
+  return match?.[0] === path ? match[1] : undefined;
+}
+
 export function unmatchedSkillOffers(
   offered: readonly string[],
   reads: readonly Pick<SkillRead, "name" | "state">[],
@@ -84,6 +93,11 @@ export function unmatchedSkillOffers(
       ? "not_observed"
       : "unknown";
   return offered
-    .filter((name) => !seen.has(name) && !seen.has(name.slice(name.lastIndexOf("/") + 1)))
+    .filter((name) => {
+      const guide = skillGuideName(name) ?? name;
+      return (
+        !seen.has(name) && !seen.has(guide) && !seen.has(guide.slice(guide.lastIndexOf("/") + 1))
+      );
+    })
     .map((name) => ({ name, state }));
 }
