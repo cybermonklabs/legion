@@ -19,7 +19,7 @@ class RequiredTest(unittest.TestCase):
         self.root = Path(work.name)
         self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                         BAZEL=str(self.root / 'bazel'))
-        for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL'):
+        for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD'):
             self.env.pop(name, None)
         self.git('init', '-q')
         self.git('config', 'user.email', 'test@example.com')
@@ -64,6 +64,27 @@ exit "${STATUS:-0}"
         self.results(rows, tags, path=workspace / 'results')
         return workspace
 
+    def stub_go(self):
+        self.write('bin/go', r'''#!/bin/sh
+set -eu
+test -z "${LEGION_VET_STATUS_FD+x}"
+if [ -n "${CHECK_FD:-}" ] && [ -p "/proc/self/fd/$CHECK_FD" ]; then exit 77; fi
+if [ "${GO_FAIL:-}" = interrupted ]; then kill -TERM "$$"; fi
+echo "$PWD $GOWORK $GOENV $GOTOOLCHAIN $*" >> "$GO_LOG"
+echo "diagnostic from $1" >&2
+if [ "$1" = list ] && [ "${GO_FAIL:-}" = empty ]; then
+    printf ' \n'
+else
+    echo "output from $1"
+fi
+if [ "$1" = "${GO_FAIL:-}" ]; then exit 23; fi
+''')
+        (self.root / 'bin/go').chmod(0o755)
+        log = self.root / 'go.log'
+        self.env.update(PATH=f'{self.root}/bin:{self.env["PATH"]}', GO_LOG=str(log), GO_FAIL='',
+                        GOWORK='auto', GOENV='inherited', GOTOOLCHAIN='local')
+        return log
+
     def results(self, rows, tags=None, *, path='results'):
         entries = []
         for line in rows.splitlines():
@@ -76,11 +97,11 @@ exit "${STATUS:-0}"
             entries.append(json.dumps(entry))
         self.write(path, '\n'.join(entries))
 
-    def select(self, head, rows='', *, fails=False, tags=None, mode=()):
+    def select(self, head, rows='', *, fails=False, tags=None, mode=(), pass_fds=()):
         self.results(rows, tags)
         script = Path(self.env.get('GITHUB_WORKSPACE', SCRIPT.parents[2])) / '.github/scripts/ci-required.py'
         result = subprocess.run([sys.executable, '-I', script, self.base, head, *mode], env=self.env,
-                                cwd=self.root, capture_output=True, text=True)
+                                cwd=self.root, capture_output=True, text=True, pass_fds=pass_fds)
         if fails:
             self.assertNotEqual(0, result.returncode, result)
             self.assertEqual('', result.stdout)
@@ -168,9 +189,181 @@ source file //packages/envoy/sub:BUILD.bazel
 service_test rule //packages/envoy/sub:smoke
 ''')
         self.assertEqual(['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
-                          '//packages/envoy/sub:smoke', '//packages/envoy:code_rules_vet',
-                          '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                          '//packages/envoy/sub:smoke', '//packages/envoy:go_vet_darwin',
+                          '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
+
+    def test_native_vets_run_once_per_module_alongside_aggregate_vets(self):
+        modules = {
+            'tools': 'go1.27.3',
+            'scripts/nats-census': 'go1.27.3',
+            'scripts/red-at-base': 'go1.27.3',
+            'packages/envoy/alerts/check': 'go1.27.3',
+            'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
+        }
+        for module in modules:
+            self.write(f'{module}/go.mod')
+            self.write(f'{module}/old.go')
+        self.base = self.commit()
+        for module in modules:
+            (self.root / module / 'old.go').unlink()
+            self.write(f'{module}/nested/new_test.go')
+        self.write('packages/daemon/stockgit/go.mod')
+        self.write('packages/daemon/stockgit/main.go')
+        self.write('.github/scripts/ci-required.py', 'raise SystemExit(99)')
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\nsource file //scripts:BUILD\nsh_test rule //:unit\n'
+        self.comparison(rows)
+        log = self.stub_go()
+        result = self.select(head, rows, mode=('required',))
+        self.assertEqual(['//:unit', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
+                          '//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live',
+                          '//packages/envoy:code_rules_vet', '//packages/envoy:go_vet_darwin',
+                          '//packages/envoy:go_vet_linux'], result.stdout.splitlines())
+        expected = [f'{self.root}/{module} off off {version} {action} -mod=readonly ./...'
+                    for module, version in sorted(modules.items()) for action in ('list', 'vet')]
+        self.assertEqual(expected, log.read_text().splitlines())
+        self.env['GO_FAIL'] = 'vet'
+        self.assertIn('go vet failed', self.select(head, rows, fails=True).stderr)
+
+    def test_native_vet_required_even_with_zero_labels(self):
+        self.write('scripts/red-at-base/go.mod')
+        self.write('scripts/red-at-base/verdict/main.go')
+        head = self.commit()
+        rows = 'source file //scripts:BUILD\n'
+        self.comparison(rows)
+        log = self.stub_go()
+        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+        self.assertFalse(log.exists())
+        result = self.select(head, rows, mode=('required',))
+        self.assertEqual('', result.stdout)
+        self.assertIn('output from list', result.stderr)
+        self.assertIn('output from vet', result.stderr)
+        self.assertIn('diagnostic from list', result.stderr)
+        self.assertIn('diagnostic from vet', result.stderr)
+        for failure, error in [('list', 'go list failed'), ('empty', 'no packages'), ('vet', 'go vet failed')]:
+            with self.subTest(failure=failure):
+                self.env['GO_FAIL'] = failure
+                result = self.select(head, rows, fails=True)
+                self.assertIn(error, result.stderr)
+                self.assertIn('scripts/red-at-base', result.stderr)
+                self.assertEqual(failure == 'vet', 'diagnostic from vet' in result.stderr)
+
+    def test_only_a_definite_native_failure_reaches_the_status_pipe(self):
+        self.write('scripts/red-at-base/go.mod')
+        self.write('scripts/nats-census/go.mod')
+        head = self.commit()
+        rows = 'source file //scripts:BUILD\n'
+        self.comparison(rows)
+        self.stub_go()
+        for failure in ('list', 'vet', 'empty', 'interrupted', ''):
+            with self.subTest(failure=failure):
+                reader, writer = os.pipe()
+                with os.fdopen(reader, 'rb') as stream:
+                    with os.fdopen(writer, 'wb'):
+                        self.env.update(GO_FAIL=failure, LEGION_VET_STATUS_FD=str(writer), CHECK_FD=str(writer))
+                        result = self.select(head, rows, fails=bool(failure), pass_fds=(writer,))
+                    if failure in ('list', 'vet'):
+                        self.assertEqual(1, result.returncode)
+                        self.assertEqual({'module': 'scripts/nats-census', 'stage': failure, 'exit': 23},
+                                         json.loads(stream.readline()))
+                    self.assertEqual(b'', stream.read())
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, 'wb'):
+            self.env.update(GO_FAIL='vet', LEGION_VET_STATUS_FD=str(writer), CHECK_FD=str(writer))
+            result = self.select(head, rows, fails=True, pass_fds=(writer,))
+            self.assertEqual(1, result.returncode)
+            self.assertIn('go vet failed in scripts/nats-census (exit 23)', result.stderr)
+            self.assertIn('Cannot report the failed Go check', result.stderr)
+        self.env['LEGION_VET_STATUS_FD'] = '1'
+        self.assertIn('separate pipe', self.select(head, rows, fails=True).stderr)
+
+    def test_nested_dependency_module_does_not_select_tools(self):
+        self.write('tools/go.mod')
+        self.write('tools/pinned/linter/go.mod')
+        self.base = self.commit()
+        self.write('tools/pinned/linter/go.sum')
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        log = self.stub_go()
+        self.assertEqual('', self.select(head, rows).stdout)
+        self.assertFalse(log.exists())
+
+    def test_removing_a_whole_native_module_runs_no_go(self):
+        self.write('tools/go.mod')
+        self.write('tools/main.go')
+        self.base = self.commit()
+        (self.root / 'tools/go.mod').unlink()
+        (self.root / 'tools/main.go').unlink()
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        log = self.stub_go()
+        self.assertIn('Removed Go module: tools', self.select(head, rows).stderr)
+        self.assertFalse(log.exists())
+
+    def test_missing_tracked_go_mod_cannot_fall_back_to_another_module(self):
+        self.write('tools/go.mod')
+        self.write('tools/main.go')
+        self.base = self.commit()
+        (self.root / 'tools/go.mod').unlink()
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        log = self.stub_go()
+        self.write('tools/go.mod')
+        self.assertIn('regular tracked tools/go.mod', self.select(head, rows, fails=True).stderr)
+        self.assertFalse(log.exists())
+
+    def test_native_vet_rejects_a_symlinked_manifest_or_parent(self):
+        self.write('scripts/nats-census/go.mod')
+        head = self.commit()
+        rows = 'source file //scripts:BUILD\n'
+        self.comparison(rows)
+        log = self.stub_go()
+        manifest = self.root / 'scripts/nats-census/go.mod'
+        sums = manifest.with_name('go.sum')
+        sums.symlink_to('go.mod')
+        self.assertIn('Symlink', self.select(head, rows, fails=True).stderr)
+        sums.unlink()
+        manifest.rename(self.root / 'other')
+        self.assertIn('regular tracked', self.select(head, rows, fails=True).stderr)
+        manifest.symlink_to('../../other')
+        self.assertIn('Symlink', self.select(head, rows, fails=True).stderr)
+        manifest.unlink()
+        (self.root / 'other').rename(manifest)
+        (self.root / 'scripts').rename(self.root / 'elsewhere')
+        (self.root / 'scripts').symlink_to('elsewhere')
+        self.assertIn('Symlink', self.select(head, rows, fails=True).stderr)
+        self.assertFalse(log.exists())
+
+    def test_moving_a_native_module_needs_coverage_at_the_new_path(self):
+        self.write('scripts/red-at-base/go.mod')
+        self.write('scripts/red-at-base/main.go')
+        self.base = self.commit()
+        (self.root / 'scripts/red-at-base').rename(self.root / 'scripts/moved')
+        head = self.commit()
+        rows = 'source file //scripts:BUILD\n'
+        self.comparison(rows)
+        log = self.stub_go()
+        result = self.select(head, rows, fails=True)
+        self.assertIn("'scripts/moved' needs vet coverage", result.stderr)
+        self.assertFalse(log.exists())
+        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+
+    def test_new_nested_module_cannot_hide_existing_sources_from_tools(self):
+        self.write('tools/go.mod')
+        self.write('tools/cmd/main.go')
+        self.base = self.commit()
+        self.write('tools/cmd/go.mod')
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        log = self.stub_go()
+        self.assertIn("'tools/cmd' needs vet coverage", self.select(head, rows, fails=True).stderr)
+        self.assertFalse(log.exists())
 
     def test_empty_diff_runs_no_query(self):
         self.comparison('')
