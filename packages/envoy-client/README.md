@@ -1616,10 +1616,9 @@ under its key then runs the write again, and a fresh echoed refusal or a `KEY_RE
 would read as nothing written. A fleet commit that names `b1c42d1d7d` while a rollout is still
 going does not prove that every replica runs it.
 
-A non-2xx answer is thrown as `DispatchServiceError`, unless it leaves a write unsettled, is a
-`409 KEY_COMMITTED` (a `DispatchWriteLandedError`, or a `DispatchAnswerMissingError` for a call
-that stores nothing; below), or is an answer the airlock proxy wrote itself before anything of the
-write left it (`Cipher-Proxy-Forwarded: false`), which is an `AirlockRefusedError`.
+A non-2xx answer is thrown as `DispatchServiceError` unless a more specific outcome applies.
+A `409 KEY_COMMITTED` raises a `DispatchWriteLandedError`, or a `DispatchAnswerMissingError` for a call that stores nothing.
+An approve review refused by Cipher's bound proxy raises a `DispatchProxyRefusalError`, which can be the last error of an unsettled write.
 Dispatch's own refusal, JSON with a string
 `error`, is the error's message under its `code` (`HTTP_<status>` when the server set none), with
 `fromDispatch` true. Any other body — a gateway's HTML page, an empty body, JSON of another shape —
@@ -1637,9 +1636,8 @@ cut short, split by markup or overlapping another leaves no such piece. A body n
 part is text is named
 by its size in bytes. Only a body with nothing in it is "an empty body".
 A gateway's 5xx, 408 or 429 may clear on a retry of a read or a call whose route stores nothing.
-A gateway status does not establish whether a write was forwarded.
-Check whether a write took effect before sending it again unless the proxy proves it did not
-forward the write and Bun could not have sent an earlier copy.
+A gateway's status or headers do not establish whether an ordinary request was forwarded.
+Check whether the write took effect before sending it again.
 After a gateway returns a plain-text 429 for a keyed write, the client keeps the same key if it retries and remembers
 that the write may have reached Dispatch.
 The error's `answer`,
@@ -2626,8 +2624,8 @@ usage error, such as a path outside `/api/v1` or a body with no method, exits 2.
 
 A session move reservation prints its HTTP status and omits the response body.
 For a 4xx or 5xx response, the command writes `dispatch: status: <number>` to standard error.
-When an error response leaves forwarding uncertain, the command advises checking whether the reservation took effect before retrying.
-A proxy response that proves it forwarded nothing gives a definite refusal.
+After an error response to the reservation POST, check whether the reservation took effect before retrying.
+The command reports a definite refusal when the proxy refuses the CONNECT before any request bytes can be sent.
 
 Under a host it acts as that host's session, as every command does, and refuses a missing
 session id with the usage error they give. Where no host is found (`commandHost`), as in a

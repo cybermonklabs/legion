@@ -2,5 +2,7 @@ kind: Fixed
 body: >-
   When a retry of a phase report reaches a Dispatch server without the report route, Pi Legion
   tells the worker that an earlier copy may have reached Dispatch.
+  A gateway's forwarding header does not settle an ordinary report write that may have reached
+  Dispatch.
 custom:
   Issue: pr15205

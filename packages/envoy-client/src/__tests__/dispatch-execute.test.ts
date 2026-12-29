@@ -6797,13 +6797,6 @@ describe("executeDispatchTool", () => {
 
   test.each([
     [
-      "a marked 403",
-      () =>
-        new Response("blocked", { status: 403, headers: { "Cipher-Proxy-Forwarded": "false" } }),
-      1,
-      "403",
-    ],
-    [
       "unavailable broker",
       () => errorAnswer(503, "BROKER_UNAVAILABLE", "broker unavailable"),
       5,
@@ -6849,7 +6842,34 @@ describe("executeDispatchTool", () => {
     }
   );
 
-  test("dispatch_issue_update preserves close uncertainty after a later marked refusal", async () => {
+  test("dispatch_issue_update treats a marked ordinary 403 as uncertain for both writes", async () => {
+    const marked = () =>
+      new Response("blocked", { status: 403, headers: { "Cipher-Proxy-Forwarded": "false" } });
+    const reasonDenied = closingServer({
+      message: marked,
+      patch: () => {
+        throw new Error("close must not be sent");
+      },
+    });
+    const reason = await closeCall(reasonDenied.fetchImpl).catch((error: Error) => error.message);
+    expect(reason).toContain("HTTP_403");
+    expect(reason).toMatch(
+      /reason may or may not have been posted.*read the issue's messages before retrying/i
+    );
+    expect(reasonDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
+
+    const closeDenied = closingServer({
+      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
+      patch: marked,
+    });
+    const close = await closeCall(closeDenied.fetchImpl).catch((error: Error) => error.message);
+    expect(close).toContain("HTTP_403");
+    expect(close).toContain("dispatch://ACME-175/message/message-7");
+    expect(close).toMatch(/close may or may not have taken effect.*read the issue's status/i);
+    expect(closeDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
+  });
+
+  test("dispatch_issue_update preserves close uncertainty after a later marked gateway answer", async () => {
     let copies = 0;
     const server = closingServer({
       message: () => response({ id: "message-7", issue_key: "ACME-175" }),

@@ -345,7 +345,11 @@ interface ProxyOwnAnswer {
   readonly left: boolean;
 }
 
-function proxyOwnAnswer(response: Response): ProxyOwnAnswer | undefined {
+function boundProxyAnswer(
+  response: Response,
+  via: ProxyTransport | undefined
+): ProxyOwnAnswer | undefined {
+  if (via === undefined || via.bypass !== undefined) return undefined;
   const forwarded = response.headers.get(PROXY_FORWARDED_HEADER)?.trim().toLowerCase();
   const named = response.headers.get(PROXY_CODE_HEADER)?.trim() ?? "";
   if (forwarded !== "false" && forwarded !== "unknown" && named === "") return undefined;
@@ -379,13 +383,11 @@ const CONDITIONAL_COMMENT_ROUTE = /\/api\/v2\/comments\/[^/]+\/body$/;
 function sameForEveryCopy(
   method: string,
   url: string,
-  answer: Response,
   refusal: unknown
 ): refusal is DispatchServiceError {
   return (
     refusal instanceof DispatchServiceError &&
     refusal.fromDispatch &&
-    proxyOwnAnswer(answer) === undefined &&
     !isNoRoute(refusal) &&
     ((SAME_FOR_EVERY_COPY.has(refusal.status) &&
       (refusal.status !== 400 ||
@@ -1222,7 +1224,11 @@ function canHoldBody(status: number): boolean {
   return status >= 200 && status <= 599 && !NULL_BODY_STATUSES.has(status);
 }
 
-async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAnswer> {
+async function writeAnswer(
+  response: Response,
+  echoed: boolean,
+  proxy: ProxyOwnAnswer | undefined
+): Promise<WriteAnswer> {
   if (NULL_BODY_STATUSES.has(response.status)) {
     return {
       response,
@@ -1234,7 +1240,7 @@ async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAn
       error: undefined,
       replayed: response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1",
       echoed,
-      proxy: proxyOwnAnswer(response),
+      proxy,
     };
   }
   const text = await response.text();
@@ -1251,7 +1257,7 @@ async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAn
     error: refusal?.error,
     replayed: response.headers.get(IDEMPOTENCY_REPLAYED_HEADER)?.trim() === "?1",
     echoed,
-    proxy: proxyOwnAnswer(response),
+    proxy,
   };
 }
 
@@ -1387,14 +1393,13 @@ function whyNotAnArray(answer: unknown): string {
 
 const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispatch's own answer";
 
-function gatewayAdvice(writes: boolean, status: number, mayHaveReachedDispatch: boolean): string {
-  if (writes && mayHaveReachedDispatch) {
+function gatewayAdvice(writes: boolean, status: number): string {
+  if (writes) {
     return "the write may or may not have reached Dispatch: check whether it took effect before retrying it";
   }
-  const retry = gatewayClears(status)
+  return gatewayClears(status)
     ? "a retry may succeed"
     : "a retry gets the same answer until the Dispatch URL, or whatever answers in its place, is fixed";
-  return writes ? `the proxy did not forward the write to Dispatch, and ${retry}` : retry;
 }
 
 function gatewayClears(status: number): boolean {
@@ -1523,20 +1528,6 @@ export class AirlockRefusedError extends Error {
     readonly body: string
   ) {
     super(`the airlock proxy answered ${status} ${code} itself, and sent nothing on: ${body}`);
-  }
-}
-
-class AirlockOutcomeUnknownError extends Error {
-  override readonly name = "AirlockOutcomeUnknownError";
-
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    readonly body: string
-  ) {
-    super(
-      `the airlock proxy answered ${status} ${code} itself after the write may have reached Dispatch: ${body}`
-    );
   }
 }
 
@@ -3727,16 +3718,13 @@ export class DispatchClient {
       const message = "Dispatch session move reservation response body omitted";
       if (!response.ok) {
         const answer = `${message} (HTTP ${response.status})`;
-        const mayHaveReachedDispatch = proxyOwnAnswer(response)?.left ?? true;
-        const advice = mayHaveReachedDispatch
-          ? "The reservation may have taken effect. Check it before retrying."
-          : "The proxy sent nothing to Dispatch. The reservation was not made.";
+        const advice = "The reservation may have taken effect. Check it before retrying.";
         throw new DispatchGatewayError(
           response.status,
           answer,
           advice,
           `${answer}. ${advice}`,
-          mayHaveReachedDispatch
+          true
         );
       }
       return { status: response.status, payload: { message, status: response.status } };
@@ -3891,7 +3879,7 @@ export class DispatchClient {
       const refusal: unknown = await this.#response(method, url, current.answer, writes).catch(
         (error: unknown) => error
       );
-      if (!(refusal instanceof Error) || sameForEveryCopy(method, url, current.answer, refusal)) {
+      if (!(refusal instanceof Error) || sameForEveryCopy(method, url, refusal)) {
         throw refusal;
       }
       throw unsettled(refusal, 1);
@@ -4162,7 +4150,7 @@ export class DispatchClient {
       const heard = { retryAfterMs: retryAfterMs(response.headers) };
       let answer: WriteAnswer;
       try {
-        answer = await writeAnswer(response, echoed);
+        answer = await writeAnswer(response, echoed, boundProxyAnswer(response, via));
       } catch (error) {
         return {
           ...bodyInterruption(limit, error, write.request, response.status),
@@ -4468,19 +4456,16 @@ export class DispatchClient {
       return this.#missingWriteAnswer(method, url, answer.response, write, answer.text);
     }
     let own: unknown = failure;
-    if (answer?.proxy !== undefined) {
-      own =
-        via === undefined
-          ? this.#airlockAnswer(answer, answer.proxy, resent)
-          : this.#proxyRefusal(
-              request,
-              via,
-              answer.response.status,
-              answer.proxy.code,
-              answer.text,
-              state,
-              event
-            );
+    if (via !== undefined && answer?.proxy !== undefined) {
+      own = this.#proxyRefusal(
+        request,
+        via,
+        answer.response.status,
+        answer.proxy.code,
+        answer.text,
+        state,
+        event
+      );
     } else if (via !== undefined && failure instanceof AirlockTunnelRefusedError) {
       own = this.#proxyRefusal(
         request,
@@ -4562,14 +4547,6 @@ export class DispatchClient {
           ? `${by} before any of it left the proxy, so nothing reached Dispatch. ${retryAfterFailure}`
           : `${by} before any of it left the proxy, so nothing reached Dispatch, and a new \`dispatch review\` trades a new grant.`;
     return new DispatchProxyRefusalError(code, status, message);
-  }
-
-  #airlockAnswer(answer: WriteAnswer, proxy: ProxyOwnAnswer, resent: boolean): Error {
-    const body = excerpt(answer.text, this.#sent.with(this.token));
-    const { status } = answer.response;
-    return proxy.left || resent
-      ? new AirlockOutcomeUnknownError(status, proxy.code, body)
-      : new AirlockRefusedError(status, proxy.code, body);
   }
 
   #url(path: readonly string[], query?: object, asOf?: string): string {
@@ -4679,13 +4656,11 @@ export class DispatchClient {
     const redirected =
       target === undefined ? "" : ` (a redirect to ${target}, which this client does not follow)`;
     const request = `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
-    const mayHaveReachedDispatch = writes
-      ? sentAgainByBun(method) || proxyOwnAnswer(response)?.left !== false
-      : mayHaveReachedServer(response.status);
+    const mayHaveReachedDispatch = writes || mayHaveReachedServer(response.status);
     return new DispatchGatewayError(
       response.status,
       `${request} answered ${response.status}${reason}${redirected} with ${body}, ${caller.also ?? ""}${GATEWAY_PAGE}`,
-      caller.advice ?? gatewayAdvice(writes, response.status, mayHaveReachedDispatch),
+      caller.advice ?? gatewayAdvice(writes, response.status),
       undefined,
       mayHaveReachedDispatch
     );

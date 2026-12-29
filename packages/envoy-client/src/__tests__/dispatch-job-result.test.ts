@@ -1429,18 +1429,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
       },
     });
 
-  test("the airlock's refusal inside an open connection prints its status, its code and its words as the excerpt quotes them, and says nothing was stored", async () => {
+  test("a 403 with forwarding headers on the ordinary result route reports uncertainty", async () => {
     const words =
       "airlock: a request to this host carries the grant's placeholder as its one Authorization header, DPoP <placeholder>; this one does not, so nothing was sent (answer 7f3a)";
     dispatchAnswer = airlockRefusal(403, "NO_PLACEHOLDER", `${words} ${PLACEHOLDER}`);
     const { code, stdout, stderr } = await runJob(record, jobEnvironment());
     expect({ code, stdout, stderr, posts: posts() }).toEqual({
       code: 1,
-      stdout: airlockLine(
-        403,
-        "NO_PLACEHOLDER",
-        "NO_PLACEHOLDER: airlock: a request to this host carries the grant's [redacted] as its one Authorization header, DPoP ; this one does not…; nothing was stored"
-      ),
+      stdout: `${JSON.stringify({ write_outcome_unknown: "HTTP_403" })}\n`,
       stderr: "",
       posts: 1,
     });
@@ -1457,7 +1453,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       },
     });
 
-  test("the airlock's own answer after the write may have left is asked again under the key, and ends write_outcome_unknown", async () => {
+  test("the ordinary result route uses the HTTP status for retries and uncertainty despite forwarding headers", async () => {
     useRowGuard(30_000);
     const broke = airlockAfterSend(
       502,
@@ -1487,38 +1483,32 @@ describe("dispatch result --project, as a CI job writes it", () => {
         "a 502 after the write was sent, for the whole bound",
         broke,
         1,
-        (out) => out === `${JSON.stringify({ write_outcome_unknown: "UPSTREAM_UNREACHABLE" })}\n`,
+        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_502" })}\n`,
         true,
       ],
       [
-        "a 407 of a grant that ended while Dispatch held the write, then stored",
+        "a 407 with an unverified proxy code ends the write before another attempt",
         () => (posts() <= 1 ? cut() : storedAnswer()),
-        0,
-        (out) => JSON.stringify(JSON.parse(out)) === JSON.stringify(stored),
-        true,
+        1,
+        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_407" })}\n`,
+        false,
       ],
       [
         "a 407 of a grant that ended while Dispatch held the write, for the whole bound",
         cut,
         1,
-        (out) => out === `${JSON.stringify({ write_outcome_unknown: "GRANT_NOT_LIVE" })}\n`,
-        true,
+        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_407" })}\n`,
+        false,
       ],
       [
-        "the same 502 written before anything left the proxy, the control",
+        "a 502 with an unverified claim that nothing was sent",
         airlockRefusal(
           502,
           "UPSTREAM_UNREACHABLE",
           "airlock: dispatch.example: dial tcp: connection refused"
         ),
         1,
-        (out) =>
-          out ===
-          airlockLine(
-            502,
-            "UPSTREAM_UNREACHABLE",
-            "UPSTREAM_UNREACHABLE: airlock: dispatch.example: dial tcp: connection refused; nothing was stored"
-          ),
+        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_502" })}\n`,
         true,
       ],
     ];
@@ -1544,7 +1534,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     );
   }, 30_000);
 
-  test("the airlock's GRANT_UNREADABLE inside an open connection is asked again within the bound", async () => {
+  test("a marked 503 on the ordinary result route retries under the same key and can stay uncertain", async () => {
     useRowGuard(30_000);
     const unreadable = airlockRefusal(
       503,
@@ -1567,13 +1557,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         "for the whole bound",
         unreadable,
         1,
-        (out) =>
-          out ===
-          airlockLine(
-            503,
-            "GRANT_UNREADABLE",
-            "GRANT_UNREADABLE: airlock: the grant could not be read; nothing was stored"
-          ),
+        (out) => out === `${JSON.stringify({ write_outcome_unknown: "HTTP_503" })}\n`,
       ],
       [
         "Dispatch's own 503, the control",
@@ -1779,15 +1763,17 @@ describe("dispatch result --project, as a CI job writes it", () => {
         },
       ],
       [
-        "the airlock proxy's own refusal",
-        "excerpted",
-        (value) => {
+        "a gateway response with unverified forwarding headers",
+        "none",
+        async (value) => {
           dispatchAnswer = () =>
             new Response(value, {
               status: 403,
               headers: { [AIRLOCK_FORWARDED]: "false", [AIRLOCK_CODE]: "NO_PLACEHOLDER" },
             });
-          return runJob(record, jobEnvironment());
+          const result = await runJob(record, jobEnvironment());
+          expect(result.stdout).toBe(`${JSON.stringify({ write_outcome_unknown: "HTTP_403" })}\n`);
+          return result;
         },
       ],
       [

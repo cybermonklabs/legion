@@ -6,6 +6,8 @@ body: |-
 
   The client also reports uncertainty if a resend reaches an older server that has no route for the write, or if a conditional comment edit returns `INVALID_COMMENT` for a block the first copy may have removed. A refusal that applies to every copy still settles the write, such as `PRECONDITION_REQUIRED` when the edit lacks `If-Match`.
 
+  If a gateway returns 429 after a write, `dispatch` keeps the status and tells you to check whether the write took effect, even if the response says the gateway did not forward it.
+
   When Dispatch answers a direct post take with 429, the client retries under the same key. If the take succeeds while the receiving session is closing, that session learns that it took the post.
 
   When the connection or proxy tunnel for `dispatch_api` `POST /api/v2/session-moves` is refused before sending, the tool reports that no reservation was made. When every `envoy_send` attempt fails certificate verification or meets a refused proxy tunnel before sending, the tool reports a refusal because nothing reached the listener.

@@ -53,34 +53,22 @@ prints `{"write_outcome_unknown":"<code>"}`, the code of its last failure such a
 each result. The command refuses an empty `--project`, `--check` or `--commit` before any request,
 with exit 2, and names the flag. An empty variable of the step gives such a value.
 
-The airlock proxy can refuse the write itself, and then nothing reached Dispatch. Before any byte
-of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again within
-the write's bound, and every other status ends the write at once. The command prints such a
-refusal as one JSON line, `{"airlock_refused":{"status":<status>,"code":<code>,"said":"<words>"}}`,
-so a program reads its status and the airlock's own code and never its words;
-`said` is the line a person reads. A tunnel it refuses at the CONNECT reaches the command as Bun's
-`ERR_PROXY_TUNNEL`, whose message carries the status line and which keeps the answer's headers,
-the `Cipher-Proxy-Code` among them (`code`, null at the CONNECT where the answer names none): a
-407 for a grant that ended (`GRANT_NOT_LIVE`), or a proxy password that names none, ends the
-write at once, and `said` is `AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection
-(407 Proxy Authentication Required); nothing was sent to Dispatch`; an outage, such as a 503, is
-a connection that never opened, asked again within the write's bound as a refused connection is,
-and then printed the same way. An answer the proxy gives itself inside an open connection, before
-any byte of the write left it, carries `Cipher-Proxy-Forwarded: false`: its line's `code` is its
-`Cipher-Proxy-Code`, or `HTTP_<status>` where it names none, and its `said` is `<code>: <the
-proxy's words>; nothing was stored`, the words quoted through the client's bounded excerpt, one
-line with each piece of the
-placeholder redacted; an outage of it (`503 GRANT_UNREADABLE`, `502 UPSTREAM_UNREACHABLE` for a
-dial to Dispatch that failed) is asked again within the bound first, since nothing reached
-Dispatch and the write is keyed, and any other status ends the write at once. Each exits 1, and
-none is a `write_outcome_unknown`, but where an earlier attempt of the
-same write may have reached Dispatch, which leaves its outcome unknown. An answer the proxy gives
-itself after the
-write may have reached Dispatch, a connection to Dispatch that broke after the write was sent
-(`502 UPSTREAM_UNREACHABLE`) or a grant that ended while Dispatch held the call (`407
-GRANT_NOT_LIVE`), carries `Cipher-Proxy-Forwarded: unknown` and its `Cipher-Proxy-Code`: the
-write may be stored, so it is asked again under its key within the bound, and ends
-`{"write_outcome_unknown":"<code>"}` when no answer settles it. A call that Dispatch's check of
+A proxy may refuse the CONNECT before the command can send the POST.
+Bun returns `ERR_PROXY_TUNNEL` with the HTTP status and proxy headers.
+The command retries an outage, such as 503, within the write's bound.
+A 407 stops immediately.
+When no attempt may have reached Dispatch, the command prints `{"airlock_refused":{"status":<status>,"code":<code>,"said":"<words>"}}`.
+The `code` is the proxy's own code or `null`.
+The `said` field explains the refusal, for example `AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (407 Proxy Authentication Required); nothing was sent to Dispatch`.
+If an earlier attempt may have reached Dispatch, the command prints `write_outcome_unknown` instead.
+
+An error response to the POST itself can leave the result uncertain.
+The default result route does not use the proxy's forwarding claim as proof.
+An opaque outage, such as HTTP 502 or 503, is retried under the same key within the bound.
+An opaque HTTP 407 ends the call.
+If no later reply settles the result, the command prints `write_outcome_unknown` with the HTTP code, for example `HTTP_502`.
+
+A call that Dispatch's check of
 the run's token (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`,
 `503 PROOF_STORE_UNAVAILABLE`, `tokenNotChecked`) turns away before anything is stored is asked
 again after the answer's `Retry-After`, or a second. Every CI write reaches Dispatch from a broker

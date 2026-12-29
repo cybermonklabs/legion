@@ -35,8 +35,8 @@ Raw `dispatch api` passes through other successful bodies, including an HTML pag
 For a read, a gateway's 408, 429 or 5xx can clear on a retry.
 For a write, a gateway's status alone tells you nothing about whether it forwarded the request.
 A gateway can return a plain-text or uncoded JSON 429 after Dispatch accepted the write.
-Check whether the write took effect before retrying unless the proxy reports that it did not forward the write and Bun could not have sent an earlier copy.
-For a PUT or DELETE, `Cipher-Proxy-Forwarded: false` describes only the copy it answered ([An answer to a copy Bun sent again](#an-answer-to-a-copy-bun-sent-again)).
+The client ignores forwarding claims on ordinary responses, including the default route used for raw and keyed writes.
+Check whether such a write took effect before retrying.
 A caller that knows more about its own request can give its own advice from the error's `answer`, `advice`, `transient` and `mayHaveReachedDispatch`.
 The close path of `dispatch issue-update` does so.
 The executor reads a status as Dispatch's meaning only when `fromDispatch` is true.
@@ -88,24 +88,15 @@ A PUT or a DELETE may have reached Dispatch before the refusal: Bun 1.4.4 keeps 
 So an unkeyed PUT or DELETE that meets a refused tunnel ends as `DispatchWriteUnsettledError`, which says to check whether the write took effect, and a keyed one counts the refusal as `proxy-unsettled`: it is asked again under its key, and at the end it is unsettled.
 The unsettled error's message names the refusal as `the airlock proxy refused the connection for it (<status> <reason>)`, without the tunnel error's "nothing was sent to Dispatch", which its `last` and `cause` still carry.
 
-An answer that the proxy gives itself inside an open connection, before any byte of the request left it, carries `Cipher-Proxy-Forwarded: false` and a `Cipher-Proxy-Code`.
-It is an `AirlockRefusedError`, with the status, that code, or `HTTP_<status>` where it names none, and the proxy's words as `body`, quoted through the client's bounded excerpt, as every answer that the proxy gives itself is: one line, cut at the excerpt's length, read from the body's first 64 KiB, each piece of a token the client presented redacted.
-A word of the proxy's that the placeholder spells, such as "placeholder", is redacted with it.
-For a keyed write, an outage such as `503 GRANT_UNREADABLE` or `502 UPSTREAM_UNREACHABLE` triggers another attempt under the same key.
-Other statuses end the write on that attempt.
-
-Neither error is a `DispatchServiceError`, and `writeOutcomeUnknown` is false for both.
-Where an earlier attempt of the same write may have reached Dispatch, the write ends as a `DispatchWriteUnsettledError`, as for any answer that proves nothing of that attempt.
-For a PUT or a DELETE, the proxy's own answer proves nothing of an earlier copy, even with `Cipher-Proxy-Forwarded: false`: Bun may have sent such a copy through a tunnel that then reset, and the proxy may have forwarded it (`sentAgainByBun`).
-A non-outage response ends a keyed PUT or DELETE on that attempt as a `DispatchWriteUnsettledError` with `AirlockOutcomeUnknownError` as its last error.
-An outage still triggers another attempt under the same key.
-An unkeyed PUT or DELETE ends as `DispatchWriteUnsettledError`.
-
-An answer that the proxy gives itself after the request may have reached Dispatch carries `Cipher-Proxy-Forwarded: unknown` and a `Cipher-Proxy-Code`: the proxy's connection to Dispatch broke after the write was sent (`502 UPSTREAM_UNREACHABLE`), or the write's grant ended while Dispatch held the call (`407 GRANT_NOT_LIVE`).
-The write loop reads it as an answer after the write went out (`proxy-unsettled`, `AirlockOutcomeUnknownError`, with the status, the code and the redacted words): the write may have landed, so it asks again under its key, and ends as a `DispatchWriteUnsettledError` when no answer settles it.
-
-A review through the proxy reads the same answers by the same rule, and ends with a `DispatchProxyRefusalError` in place of the two airlock errors: a refusal with the proxy's status and code that names the proxy by its origin, says whether anything may have reached Dispatch, and quotes the proxy's words through the client's bounded excerpt.
-It is thrown only while no attempt may have reached Dispatch, so `writeOutcomeUnknown` is false for it; once one may have, it is the `last` of a `DispatchWriteUnsettledError`.
+The client uses forwarding headers on an approve review only when Bun is configured to send it through Cipher's bound proxy, with the broker's approved host and certificate authority, and no possibility of bypass.
+Cipher replaces the upstream service's forwarding marker with `true` and removes the service's copy of the proxy code on this route.
+A bound proxy refusal before any byte left carries `Cipher-Proxy-Forwarded: false` and its own response code.
+A keyed review retries a proxy outage under the same key and stops on other definite refusals.
+If the bound proxy answers after the review may have reached Dispatch, it marks the outcome `unknown`, so the review keeps its key and retries within the write's bound.
+The diagnostic names the proxy by origin and includes the status, its code or `HTTP_<status>`, and a redacted excerpt of its response.
+`DispatchProxyRefusalError` is definite only while no attempt may have reached Dispatch.
+If an earlier attempt may have reached Dispatch, the refusal is the last error of a `DispatchWriteUnsettledError`.
+Ordinary HTTP responses, including those on a route an older Bun can bypass, supply no forwarding proof.
 
 ## A path value that names nothing
 
