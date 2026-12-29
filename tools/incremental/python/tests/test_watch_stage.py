@@ -1424,6 +1424,14 @@ FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
         ),
         {"files": ["other", "sub", "sub/data"]},
     ),
+    "a listing": (
+        lambda: _in_folder("sub", os.listdir),
+        {"files": ["sub"], "dirs": ["sub"]},
+    ),
+    "a listing with the kinds": (
+        lambda: _in_folder("sub", lambda at: list(os.scandir(at))),
+        {"files": ["sub"], "dirs": ["sub"]},
+    ),
     "an open of nothing": (
         lambda: _in_folder("sub", lambda at: _fails_to_open("none", at)),
         {"files": ["sub", "sub/none"]},

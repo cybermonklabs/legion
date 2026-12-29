@@ -325,7 +325,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         elif event in {"os.listdir", "os.scandir"}:
             path = given[0]
             if type(path) is int:
-                return
+                path = posix.readlink(f"/proc/self/fd/{path}")
             if told.hears_all or not (_is_import() or _asker().startswith(own)):
                 if told.hears_all or not _is_for_packages():
                     told.list(whole(path or "."))
