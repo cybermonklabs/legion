@@ -232,6 +232,7 @@ type routeRow struct {
 	Scope                   writeScope
 	WritesContent           bool
 	ProjectOf               projectPath
+	HidesRow                func(id string) error
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
@@ -252,6 +253,8 @@ type routeRow struct {
 	BodyLimit              routeBodyLimit
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
+	RequiresRequestKey     bool
+	NoWriteRecipients      bool
 	NoSession              bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
@@ -333,7 +336,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
+		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.bodyLimit(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,

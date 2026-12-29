@@ -327,7 +327,7 @@ const roomsApplicationName = "dispatch-rooms"
 // It cannot deadlock. A batch holds its connection and the document's advisory lock and takes no
 // other connection (poolguard.HoldsConnection stays on its context, so a read of the shared pool under
 // it is refused), and no holder of a document lock ever waits for a connection of this pool:
-// settlements, live writes and the other withRoomLock callers take theirs where they always have,
+// settlements, live writes and the other withRoomTx callers take theirs where they always have,
 // so every holder of a lock a batch can wait on finishes without one of these connections.
 const roomAppendsPoolSize = 8
 
@@ -1978,7 +1978,7 @@ func (p *Pool) guard(ctx context.Context) error {
 // Query runs a query on a pooled connection. The rows hold that connection until they close,
 // so the caller counts as holding one for as long as they are open. A cursor is one of this
 // pool's three connection-holders - a transaction, an open cursor, and a connection taken
-// with Acquire (the durable append's withRoomLock, marked with HoldsConnection) - and work
+// with Acquire (a document room writer's, which holdRoom marks with HoldsConnection) - and work
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
 // that wedges the pool.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -2185,7 +2185,7 @@ func effectiveTransactionOptions(options pgx.TxOptions) pgx.TxOptions {
 }
 
 func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions, source TransactionViewerSource) (pgx.Tx, error) {
-	tx, err := beginOn(ctx, p.pgxFor(ctx), options, settings)
+	tx, releaseConn, err := beginBounded(ctx, p.pgxFor(ctx), options, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -2198,8 +2198,8 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		tx = request
 	}
 	beforeCommit := beforeCommitOf(ctx)
-	if poolguard.Tracked(ctx) || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
+	if poolguard.Tracked(ctx) || beforeCommit != nil || releaseConn != nil {
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn}
 	}
 	if source != nil {
 		viewerContext, viewer, err := source(ctx, tx, options)
@@ -2233,6 +2233,57 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		}
 	}
 	return tx, nil
+}
+
+// ErrAcquireWait reports that the pool waited for capacity or made a connection.
+var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
+
+type acquireBoundKey struct{}
+
+// BeginTxWithAcquireBound waits for a connection with acquireCtx and opens the
+// transaction with ctx. A pool wait releases the connection without beginning.
+func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	return p.conn.BeginTx(context.WithValue(ctx, acquireBoundKey{}, acquireCtx), options)
+}
+
+func beginBounded(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, func(), error) {
+	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
+	if acquireCtx == nil {
+		tx, err := beginOn(ctx, pool, options, settings)
+		return tx, nil, err
+	}
+	return beginWithinAcquireBound(ctx, acquireCtx, pool, settings.begins(options))
+}
+
+func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool, options pgx.TxOptions) (pgx.Tx, func(), error) {
+	waited := pool.Stat().EmptyAcquireCount()
+	conn, err := pool.Acquire(acquireCtx)
+	if err != nil {
+		return nil, nil, err
+	}
+	release := conn.Release
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	if err := acquireCtx.Err(); err != nil {
+		return nil, nil, err
+	}
+	// The counter also includes other callers. Refresh when any wait overlaps
+	// this acquisition. Health pings and scheduling delays do not increment it.
+	if pool.Stat().EmptyAcquireCount() != waited {
+		return nil, nil, ErrAcquireWait
+	}
+	tx, err := conn.BeginTx(ctx, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	release = nil
+	return tx, conn.Release, nil
 }
 
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
@@ -2326,6 +2377,7 @@ type trackedTx struct {
 	pgx.Tx
 	release      func()
 	beforeCommit BeforeCommit
+	releaseConn  func()
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
@@ -2348,6 +2400,10 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
+	}
+	if t.releaseConn != nil {
+		t.releaseConn()
+		t.releaseConn = nil
 	}
 }
 

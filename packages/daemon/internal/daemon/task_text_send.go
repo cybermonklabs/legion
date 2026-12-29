@@ -101,15 +101,19 @@ type taskTextDelivery struct {
 func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, stored *record.StoredPlan, taskID string, target taskTextDelivery, hasOwnerText bool, task string) (string, error) {
 	if target.retro {
 		generation := stored.Version.Generation
-		if taskID == "" {
-			taskID, _ = stored.MergingTask()
-		}
-		if taskID == "" || !record.RetroTaskHolds(*issue, generation) {
-			return task, nil
-		}
-		retro, err := records.RunRetro(ctx, tx, issue.Key, generation)
-		if err != nil || retro == nil || !retro.AfterClose() || !retro.Open() || retro.Agent != target.claim {
+		retro, err := readTaskRetro(ctx, tx, records, record.TaskRetroKey{Issue: issue.Key, Generation: generation, Task: taskID}, target.claim)
+		if err != nil || retro == nil || !retro.Open() || retro.Agent != target.claim || !record.TaskRetroHolds(*issue, stored, *retro) {
 			return task, err
+		}
+		if retro.Task != "" {
+			taskID = retro.Task
+		} else if taskID == "" {
+			if merging := stored.MergingTasks(); len(merging) == 1 {
+				taskID = merging[0]
+			}
+		}
+		if taskID == "" {
+			return task, nil
 		}
 		return workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, record.TaskPlace{Kind: record.PlaceRetro}, nil, task)
 	}

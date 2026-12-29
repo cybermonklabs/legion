@@ -16,6 +16,7 @@ func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 		branch: "topic", commits: []string{"Do the work"}, merged: true,
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
+	seedHeadRowIDs(t, ctx, pool, "acme/gadgets", number, "")
 	eraseFirstSourceTrailerKeys(t, ctx, pool, number)
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
