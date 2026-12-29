@@ -3015,3 +3015,90 @@ fn a_unit_that_read_from_one_that_ended_later_is_decided_again() {
     let ends = drive(&mut scratch.engine(&mut plugin), &[], 4).unwrap();
     assert_eq!(scratch.read("read"), "2", "{ends:?}");
 }
+
+/// What the compile of a changed unit waits for is decided before it starts, and the hundreds that no compile waits for
+/// are decided after it. Each of those has a unit above it, so being waited for is not what puts a unit first.
+#[test]
+fn what_the_changed_unit_waits_for_is_decided_before_it_starts() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    scratch.write("steady", "1");
+    let decided = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    let at_first_start = Cell::new(None);
+    let answer = |_: Option<&str>, question: &Question| {
+        if let Question::MayKeep(unit) = question {
+            decided.borrow_mut().insert(unit.clone());
+        }
+        yes(question)
+    };
+    let run = |name: &str| {
+        if at_first_start.get().is_none() {
+            at_first_start.set(Some(decided.borrow().len()));
+        }
+        let asked = if name == "changed" { file("in") } else { file("steady") };
+        done(name, vec![Asked::Alone(asked)])
+    };
+    // `changed` lies two levels deep. The others stand at its depth and at that of what it needs, and some lie deeper.
+    let mut units = vec![needs("changed", &["middle"]), needs("middle", &["low"]), unit("low")];
+    for no in 0..250 {
+        let names = ["bottom", "other", "above", "top"].map(|name| format!("{name}{no:03}"));
+        units.push(unit(&names[0]));
+        units.extend(names.windows(2).map(|two| needs(&two[1], &[&two[0]])));
+    }
+    let mut plugin = Closures::new(units, answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    at_first_start.set(None);
+    decided.borrow_mut().clear();
+    let ends = scratch.drive(&mut plugin);
+    let ran: Vec<&String> = ends.iter().filter(|(_, end)| **end != KEPT).map(|(unit, _)| unit).collect();
+    assert_eq!(ran, ["changed"], "one source changed, and only its unit runs");
+    // Every unit is decided in this pass, so a count of three before the first start is not a count of nothing.
+    assert_eq!(decided.borrow().len(), 1003, "the units that were decided were not counted");
+    let before = at_first_start.get().expect("no unit ran in the second pass");
+    assert_eq!(before, 3, "`low`, `middle` and `changed` are all that is decided before the first unit starts");
+}
+
+/// What waits for a unit that has just run comes before what nobody waits for, and so does what it waits for besides.
+#[test]
+fn what_waits_for_a_unit_that_ran_is_decided_before_the_rest() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    scratch.write("steady", "1");
+    let decided = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    let at_start = std::cell::RefCell::new(BTreeMap::new());
+    let answer = |_: Option<&str>, question: &Question| {
+        if let Question::MayKeep(unit) = question {
+            decided.borrow_mut().insert(unit.clone());
+        }
+        yes(question)
+    };
+    let run = |name: &str| {
+        at_start.borrow_mut().insert(name.to_owned(), decided.borrow().len());
+        scratch.write(&format!("{name}.out"), &scratch.read("in"));
+        let asked = match name {
+            "a" => file("in"),
+            "b" => file("a.out"),
+            _ => file("steady"),
+        };
+        with_path(done(name, vec![Asked::Alone(asked)]), "text", &format!("{name}.out"))
+    };
+    // `b` waits for `beside` too, which nothing puts first before `a` ran. It stands behind the thousand others, so in the
+    // order of the list it would be decided after them, and `b` after it.
+    let mut units = vec![unit("a"), needs("b", &["a", "beside"])];
+    units.extend((0..1000).map(|no| unit(&format!("other{no:04}"))));
+    units.push(unit("beside"));
+    let mut plugin = Closures::new(units, answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    at_start.borrow_mut().clear();
+    decided.borrow_mut().clear();
+    let ends = scratch.drive(&mut plugin);
+    // First the state that the count rests on: `a` ran first, and `b` after it, for what `a` made.
+    assert_eq!(at_start.borrow().keys().collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(at_start.borrow()["a"], 1, "`a` was not decided first and started first");
+    assert!(ran_for(&ends["b"], &file("a.out")), "{:?}", ends["b"]);
+    assert_eq!(decided.borrow().len(), 1003, "the units that were decided were not counted");
+    let before = at_start.borrow()["b"];
+    assert!(before <= 3, "{before} of 1,003 units were decided before `b` started");
+}

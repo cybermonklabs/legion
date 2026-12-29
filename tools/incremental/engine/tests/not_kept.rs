@@ -468,6 +468,9 @@ fn an_output_that_was_edited_by_hand() {
     }
 }
 
+/// `d` needs nothing of `c`, and nothing waits for it, so the order can decide it before `c` runs or while it runs. Either
+/// way it ends as a unit that ran: its answer rests on what `c` makes, and a unit that was kept on the old one is decided
+/// again at `c`'s end. The result is the one of the moment at which the unit was decided, and its record says which.
 #[test]
 fn an_answer_that_was_given_before_what_the_unit_needs_was_settled() {
     let scratch = Scratch::new();
@@ -492,10 +495,13 @@ fn an_answer_that_was_given_before_what_the_unit_needs_was_settled() {
     scratch.write("in", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(ran_for(&ends["c"], &file("in")));
-    // `d` needs `c` for nothing, so it is decided before `c` runs and kept on the answer that it had. The run decides it
-    // again at `c`'s end, because its own answer rests on what `c` makes (`Reads::of`), and so it runs in this run.
+    // `d` needs `c` for nothing. Whether it is decided before `c` ran or while it runs, it runs in this run: its own
+    // answer rests on what `c` makes (`Reads::of`), so a keep on the old answer is decided again at `c`'s end.
     assert!(ran_for(&ends["d"], &question), "{ends:?}");
     assert!(ran_for(&ends["b"], &question), "{ends:?}");
+    // What ran once with the new answer is kept in the next pass, whatever the order was.
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["b"], &ends["c"], &ends["d"]), (&KEPT, &KEPT, &KEPT), "{ends:?}");
 }
 
 #[test]

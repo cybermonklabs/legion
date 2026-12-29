@@ -1309,6 +1309,39 @@ impl<'a> Engine<'a> {
         Ok(units)
     }
 
+    /// The units whose newest result rests on something that the engine sees as another thing today: a file, a directory,
+    /// a right, a variable.
+    ///
+    /// It asks the plug-in nothing. So a unit of which only an answer of the plug-in is another one is not named, and one
+    /// that has no result yet is not named either, since it has nothing that can rest on anything.
+    ///
+    /// This is for the order in which units are decided, and it decides nothing: no unit is given out before all that it
+    /// needs and all that it reads from is decided, whatever is named here. An order can never keep anything wrongly.
+    pub fn what_changed<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<Vec<String>> {
+        let _span = profile::Span::new(profile::Class::Look);
+        // What it finds is found as a decision finds it, with the looks that the decisions then take: they ask no more
+        // for it, and nothing is looked at twice.
+        let at = self.begin_looks()?;
+        self.today.begin(at, self.ended(), &self.world, &self.store.facts);
+        let newest = units.filter_map(|unit| Some((unit, self.store.records(unit).first()?.clone())));
+        let newest: Vec<(&str, Rc<Record>)> = newest.collect();
+        // Records share lists, and most of what a unit rests on stands in lists that thousands of them share.
+        let mut lists: Set<*const NoteNo> = Set::default();
+        let notes = newest.iter().flat_map(|(_, record)| record.notes.iter());
+        let notes = notes.filter(|list| lists.insert(list.as_ptr())).flat_map(|list| list.iter().copied());
+        let notes: Vec<NoteNo> = notes.filter(|note| self.engine_answers(*note)).collect();
+        let (mut states, mut asked) = (self.states_now(), Vec::new());
+        let found = self.find_notes(&mut states, &mut asked, notes);
+        let is_another = |note: &NoteNo| states[*note as usize] == State::Fails && self.engine_answers(*note);
+        let rests_on = |record: &Rc<Record>| record.notes.iter().flat_map(|list| list.iter()).any(is_another);
+        let changed = newest.iter().filter(|(_, record)| rests_on(record));
+        let changed: Vec<String> = changed.map(|(unit, _)| (*unit).to_owned()).collect();
+        self.keep_states(states, asked);
+        found?;
+        profile::note("units_changed", changed.len() as u64);
+        Ok(changed)
+    }
+
     /// Which of these units hold. All that they need is settled. Each answer is found within this call, so after all that
     /// they need was settled: an answer that came before is asked again, or its layer is looked at again.
     ///
@@ -1702,24 +1735,7 @@ impl<'a> Engine<'a> {
         let records = candidates.iter().flat_map(|candidate| &candidate.records);
         let records = records.filter(|(record, excluded)| excluded.is_none() && !record.notes.is_empty());
         let records: Vec<&Record> = records.map(|(record, _)| &**record).collect();
-        let mut states = std::mem::take(&mut self.states);
-        let looks = self.world.looks_number();
-        if self.states_of != looks {
-            match self.states_of.and_then(|of| self.world.gone_since(of)) {
-                Some(gone) => {
-                    let facts = &self.store.facts;
-                    let gone: Set<QuestionNo> = gone.iter().filter_map(|one| facts.questions.find(one)).collect();
-                    for (note, state) in facts.notes.all().iter().zip(&mut states) {
-                        if *state != State::NotAsked && gone.contains(&note.question) {
-                            *state = State::NotAsked;
-                        }
-                    }
-                }
-                None => states.clear(),
-            }
-            self.states_of = looks;
-        }
-        states.resize(self.store.facts.notes.len(), State::NotAsked);
+        let mut states = self.states_now();
         let mut asked = Vec::new();
         let all = records.iter().flat_map(|record| record.notes.iter()).flat_map(|list| list.iter());
         let is_open = |note: &NoteNo| states[*note as usize] == State::NotAsked;
@@ -1746,16 +1762,43 @@ impl<'a> Engine<'a> {
                 holds && *place < record.notes.len()
             });
         }
-        // What the engine found with looks that it keeps stays so in the next turn.
+        self.keep_states(states, asked);
+        self.ask_askers(candidates, &looks)?;
+        self.look_at_views(candidates, &looks)?;
+        Ok(looks)
+    }
+
+    /// What each note comes to by the looks of now. What was found with these looks in an earlier turn stays found.
+    fn states_now(&mut self) -> Vec<State> {
+        let mut states = std::mem::take(&mut self.states);
+        let looks = self.world.looks_number();
+        if self.states_of != looks {
+            match self.states_of.and_then(|of| self.world.gone_since(of)) {
+                Some(gone) => {
+                    let facts = &self.store.facts;
+                    let gone: Set<QuestionNo> = gone.iter().filter_map(|one| facts.questions.find(one)).collect();
+                    for (note, state) in facts.notes.all().iter().zip(&mut states) {
+                        if *state != State::NotAsked && gone.contains(&note.question) {
+                            *state = State::NotAsked;
+                        }
+                    }
+                }
+                None => states.clear(),
+            }
+            self.states_of = looks;
+        }
+        states.resize(self.store.facts.notes.len(), State::NotAsked);
+        states
+    }
+
+    /// Keeps these states for the turns that come: what the engine found with looks that it keeps stays found.
+    fn keep_states(&mut self, mut states: Vec<State>, asked: Vec<NoteNo>) {
         for note in asked {
             if !self.today.is_steady(self.store.facts.notes.get(note).question) {
                 states[note as usize] = State::NotAsked;
             }
         }
         self.states = states;
-        self.ask_askers(candidates, &looks)?;
-        self.look_at_views(candidates, &looks)?;
-        Ok(looks)
     }
 
     /// Whether the engine answers the question of this note itself.

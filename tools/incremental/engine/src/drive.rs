@@ -353,6 +353,8 @@ struct Drive<'a, 'b> {
     ask_at: Instant,
     /// The units that did not run because they have to be decided again. The plug-in holds their claims.
     again: BTreeSet<String>,
+    /// Whether the profile was told how many units were decided before the first unit started.
+    told_first: bool,
 }
 
 /// How long to wait before a claim is asked for again that another run held.
@@ -382,6 +384,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             busy: Vec::new(),
             ask_at: Instant::now(),
             again: BTreeSet::new(),
+            told_first: false,
         }
     }
 
@@ -393,6 +396,10 @@ impl<'a, 'b> Drive<'a, 'b> {
         if let Some((unit, need)) = self.plan.circle() {
             return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
         }
+        // Only the order of the decisions: what probably runs, and all that it waits for, comes before the rest. It is
+        // asked for here, where every unit of the project is in the plan and nothing has run.
+        let changed = self.engine.what_changed(self.plan.needed())?;
+        self.plan.expect(&changed);
         loop {
             if self.waits_for_others() && self.ask_at <= Instant::now() && self.engine.can_ask() {
                 self.claim_busy()?;
@@ -669,6 +676,10 @@ impl<'a, 'b> Drive<'a, 'b> {
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
         self.count += 1;
         self.is_late |= matches!(end, End::Ran(..) | End::Restored(_)) && self.engine.changes_the_load(&unit.unit);
+        // Whoever waits for it probably runs now, so what they wait for is decided before the rest.
+        if matches!(end, End::Ran(..) | End::Restored(_)) {
+            self.plan.came(&unit.unit)?;
+        }
         let decided = self.decided.remove(&unit.unit).unwrap_or_default();
         if end.is_good() && unit.makes {
             self.makers.push(unit.unit.clone());
@@ -726,6 +737,11 @@ impl<'a, 'b> Drive<'a, 'b> {
             });
             let units: Vec<(Unit, Why)> = units.collect();
             let time = units.iter().map(|(unit, _)| unit.time_ms).sum::<Option<u64>>();
+            if !std::mem::replace(&mut self.told_first, true) {
+                // What the first unit of a run waited for: the decisions that were taken before it could be given out.
+                let decided = self.decided.len() + self.count;
+                crate::profile::note("decided_before_the_first_start", decided as u64);
+            }
             let id = self.engine.start(units.iter().map(|(unit, why)| (unit.unit.clone(), why.clone())).collect())?;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
             self.open.insert(id, Open { units, until, ended: false });
