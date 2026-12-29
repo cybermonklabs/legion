@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { readDispatchFeedback } from "../../../skills/owner-proxy/scripts/lib/dispatch-feedback.ts";
+import {
+  readDispatchAskFeedback,
+  readDispatchFeedback,
+} from "../../../skills/owner-proxy/scripts/lib/dispatch-feedback.ts";
 
 const askId = "01930000-0000-7000-8000-000000000001";
 const threadId = "01930000-0000-7000-8000-000000000002";
@@ -394,4 +397,44 @@ test("a failed read stays unknown instead of returning a zero feedback count", a
   await expect(readDispatchFeedback(incomplete, sources)).rejects.toThrow(
     "previous answer for event 25"
   );
+});
+
+test("scoped feedback reads one recorded ask and rejects a server without the scoped route", async () => {
+  const original = answerRow(11, answer(1, { token_id: "proxy-token" }));
+  const correction = changeEvent(25, 3, original.answer);
+  const read = async (path: string) => {
+    const url = new URL(path, "https://dispatch.example");
+    if (url.pathname === `/api/v2/asks/${askId}/my-answers`) {
+      const { rows, ...page } = offsetPage(url, [
+        answerRow(25, correction.payload.answer),
+        original,
+      ]);
+      return { ...page, items: rows };
+    }
+    if (url.pathname === "/api/v1/me/agreements" && url.searchParams.get("ask") === askId) {
+      return offsetPage(url, [
+        { ask_id: askId, answer_event_id: 11, answer_at: at(1), agreed_at: at(2), current: false },
+      ]);
+    }
+    if (url.pathname === "/api/v1/issues/TEST-1/events" && url.searchParams.get("ids") === "25") {
+      return [correction];
+    }
+    throw new Error(`Unexpected read: ${path}`);
+  };
+  expect(await readDispatchAskFeedback(read, sources, [askId, askId])).toMatchObject([
+    { kind: "disagreement", originalAnswerEventId: 11, changedAnswerEventId: 25 },
+  ]);
+  const refused = async (path: string) => {
+    if (path.startsWith(`/api/v2/asks/${askId}/my-answers?`)) {
+      throw new Error("404: scoped answer route is missing");
+    }
+    if (path.startsWith(`/api/v1/me/agreements?ask=${askId}&`)) {
+      return read(path);
+    }
+    throw new Error(`An unscoped fallback sent ${path}`);
+  };
+  await expect(readDispatchAskFeedback(refused, sources, [askId])).rejects.toThrow(
+    "404: scoped answer route is missing"
+  );
+  expect(await readDispatchAskFeedback(refused, sources, [])).toEqual([]);
 });

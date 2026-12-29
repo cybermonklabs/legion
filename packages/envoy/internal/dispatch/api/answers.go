@@ -56,7 +56,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAnswers(r, caller, limit, offset, filters)
+	response, err := s.readMyAnswers(r, caller, limit, offset, filters, "")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -67,22 +67,29 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
+func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters, askID string) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
+	answerScope := `user_threads_login(e.actor->>'id') = $1`
+	replyScope := ""
+	if askID != "" {
+		args = append(args, askID)
+		answerScope += fmt.Sprintf(` and e.payload->>'id' = $%d::uuid::text`, len(args))
+		replyScope = fmt.Sprintf(` and c.ask_id = $%d::uuid`, len(args))
+	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
 		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 		       coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') as act`, `events e`,
-		`user_threads_login(e.actor->>'id') = $1`)+`
+		answerScope)+`
 		), mine as (
 			select * from answered
 			union all
 			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by, c.author->'act'
 			from comments c
-			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
+			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1`+replyScope+`
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
 		       `+inboxsql.AskItemRefExpression+` as ref,
