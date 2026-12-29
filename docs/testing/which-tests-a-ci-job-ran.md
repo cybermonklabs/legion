@@ -1,6 +1,8 @@
 # Which tests a CI job ran
 
 On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+When a build or test fails, the required check stops instead of waiting for the remaining tests.
+Only the tests that finished before it stopped have results.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
 Remove a label from `KNOWN_FAILURES` with its repair.
