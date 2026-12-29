@@ -1,0 +1,546 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type placedUnder struct{ Kind, ID string }
+
+func currentPartOf(t *testing.T, database *store.Store, kind, id string) []placedUnder {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select held.to_kind, held.to_id from (
+			select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted
+			from graph_tuples t
+			where t.from_kind = $1 and t.from_id = $2 and t.kind = 'part_of' and t.to_kind <> 'value'
+			order by t.to_kind, t.to_id, t.seq desc
+		) held
+		where held.asserted
+		order by held.to_kind, held.to_id
+	`, kind, id)
+	if err != nil {
+		t.Fatalf("read the current part_of of %s %s: %v", kind, id, err)
+	}
+	placed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (placedUnder, error) {
+		var held placedUnder
+		return held, row.Scan(&held.Kind, &held.ID)
+	})
+	if err != nil {
+		t.Fatalf("read the current part_of of %s %s: %v", kind, id, err)
+	}
+	return placed
+}
+
+func partOfRows(t *testing.T, database *store.Store, kind, id string) int64 {
+	t.Helper()
+	return countRows(t, database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2 and kind = 'part_of'`, kind, id)
+}
+
+func eventUnder(t *testing.T, database *store.Store, eventType, id string) (under string, present bool) {
+	t.Helper()
+	var payload []byte
+	if err := database.Pool.QueryRow(context.Background(), `
+		select payload from events where type = $1 and payload->>'id' = $2 order by id desc limit 1
+	`, eventType, id).Scan(&payload); err != nil {
+		t.Fatalf("read the %s event of %s: %v", eventType, id, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatalf("decode the %s event of %s: %v", eventType, id, err)
+	}
+	raw, present := fields["under"]
+	if present {
+		if err := json.Unmarshal(raw, &under); err != nil {
+			t.Fatalf("decode under of the %s event of %s: %v", eventType, id, err)
+		}
+	}
+	return under, present
+}
+
+type underFixture struct {
+	handler            http.Handler
+	database           *store.Store
+	deps               Deps
+	issue, other, spec string
+	comment, message   string
+	ask, otherComment  string
+	deletedComment     string
+	deletedMessage     string
+	privateComment     string
+	privateCommentRef  string
+	missingComment     string
+	missingCommentRef  string
+	otherCommentRef    string
+	deletedCommentRef  string
+	deletedMessageRef  string
+	commentRef, askRef string
+	messageRef         string
+}
+
+func newUnderFixture(t *testing.T) underFixture {
+	t.Helper()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	f := underFixture{handler: handler, database: database, deps: deps}
+	created := createInteractionIssue(t, handler, "CORE", "A tree", "A spec")
+	f.issue, f.spec = created.Key, created.PrimaryArtifactID
+	f.other = createUnderIssue(t, handler, "CORE", "Another issue")
+	f.comment = postUnderComment(t, handler, f.issue, "alice", map[string]any{"body": "A thought."})
+	f.otherComment = postUnderComment(t, handler, f.other, "alice", map[string]any{"body": "A thought elsewhere."})
+	f.deletedComment = postUnderComment(t, handler, f.issue, "alice", map[string]any{"body": "A thought taken back."})
+	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+f.deletedComment, nil, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("delete the comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	f.message = postUnderMessage(t, handler, f.issue, "A message.")
+	f.deletedMessage = postUnderMessage(t, handler, f.issue, "A message taken back.")
+	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+f.deletedMessage, map[string]any{}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("delete the message: status=%d body=%s", response.Code, response.Body.String())
+	}
+	f.ask = openAskAs(t, handler, f.issue, "session-0123456789abcdef", "First question?")
+	vault := createInteractionIssue(t, handler, "VAULT", "A private issue", "A spec").Key
+	f.privateComment = postUnderComment(t, handler, vault, "alice", map[string]any{"body": "A private thought."})
+	makeMessageProjectPrivate(t, deps)
+	f.missingComment = uuid.NewString()
+	f.commentRef = "dispatch://" + f.issue + "/comment/" + f.comment
+	f.askRef = "dispatch://" + f.issue + "/ask/" + f.ask
+	f.messageRef = "dispatch://" + f.issue + "/message/" + f.message
+	f.otherCommentRef = "dispatch://" + f.other + "/comment/" + f.otherComment
+	f.deletedCommentRef = "dispatch://" + f.issue + "/comment/" + f.deletedComment
+	f.deletedMessageRef = "dispatch://" + f.issue + "/message/" + f.deletedMessage
+	f.privateCommentRef = "dispatch://" + vault + "/comment/" + f.privateComment
+	f.missingCommentRef = "dispatch://" + f.issue + "/comment/" + f.missingComment
+	return f
+}
+
+func createUnderIssue(t *testing.T, handler http.Handler, project, title string) string {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": title}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return decodeBody[struct {
+		Key string `json:"key"`
+	}](t, response).Key
+}
+
+func postUnderComment(t *testing.T, handler http.Handler, issue, login string, body map[string]any) string {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", body, login)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("write the comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return decodeBody[model.Comment](t, response).ID
+}
+
+func postUnderMessage(t *testing.T, handler http.Handler, issue, body string) string {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": body}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("write the message: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return decodeBody[model.Message](t, response).ID
+}
+
+type writtenUnder struct {
+	ID      string  `json:"id"`
+	Under   *string `json:"under"`
+	ReplyTo *string `json:"reply_to"`
+	Answers *string `json:"answers"`
+	AskID   *string `json:"ask_id"`
+}
+
+func TestAnAskWrittenUnderANodeOfItsIssueStandsUnderItByOnePartOf(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	for _, target := range []struct {
+		name, under string
+		want        placedUnder
+	}{
+		{"the issue itself", "dispatch://" + f.issue, placedUnder{"issue", f.issue}},
+		{"an ask", f.askRef, placedUnder{"ask", f.ask}},
+		{"a comment", f.commentRef, placedUnder{"comment", f.comment}},
+		{"a message", f.messageRef, placedUnder{"message", f.message}},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(target.name+" on "+version, func(t *testing.T) {
+				response := sessionRequest(t, f.handler, http.MethodPost, "/api/"+version+"/issues/"+f.issue+"/asks", map[string]any{
+					"question": "What does " + target.name + " leave open?",
+					"under":    target.under,
+					"actor":    sessionActor(),
+				})
+				if response.Code != http.StatusCreated {
+					t.Fatalf("open the ask: status=%d body=%s", response.Code, response.Body.String())
+				}
+				written := decodeBody[writtenUnder](t, response)
+				if written.Under == nil || *written.Under != target.under {
+					t.Errorf("the answer carries under %v, want %q: %s", written.Under, target.under, response.Body.String())
+				}
+				if placed := currentPartOf(t, f.database, "ask", written.ID); !slices.Equal(placed, []placedUnder{target.want}) {
+					t.Errorf("the ask's current part_of is %v, want exactly %v", placed, target.want)
+				}
+				if rows := partOfRows(t, f.database, "ask", written.ID); rows != 1 {
+					t.Errorf("the store holds %d part_of rows from the ask, want 1", rows)
+				}
+				if under, present := eventUnder(t, f.database, "ask.opened", written.ID); !present || under != target.under {
+					t.Errorf("ask.opened carries under %q (present %t), want %q", under, present, target.under)
+				}
+			})
+		}
+	}
+}
+
+func TestACommentWrittenUnderItsIssueStandsAtTheTopOfTheTreeByOnePartOf(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			under := "dispatch://" + f.issue
+			response := dispatchRequest(t, f.handler, http.MethodPost, "/api/"+version+"/issues/"+f.issue+"/comments", map[string]any{
+				"body": "What I want to build.", "under": under,
+			}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("write the comment: status=%d body=%s", response.Code, response.Body.String())
+			}
+			written := decodeBody[writtenUnder](t, response)
+			if written.Under == nil || *written.Under != under {
+				t.Errorf("the answer carries under %v, want %q: %s", written.Under, under, response.Body.String())
+			}
+			if written.ReplyTo != nil || written.Answers != nil || written.AskID != nil {
+				t.Errorf("a comment at the top of the tree is no reply: %s", response.Body.String())
+			}
+			if placed := currentPartOf(t, f.database, "comment", written.ID); !slices.Equal(placed, []placedUnder{{"issue", f.issue}}) {
+				t.Errorf("the comment's current part_of is %v, want exactly the issue", placed)
+			}
+			if rows := partOfRows(t, f.database, "comment", written.ID); rows != 1 {
+				t.Errorf("the store holds %d part_of rows from the comment, want 1", rows)
+			}
+			if got, present := eventUnder(t, f.database, "comment.created", written.ID); !present || got != under {
+				t.Errorf("comment.created carries under %q (present %t), want %q", got, present, under)
+			}
+		})
+	}
+}
+
+func TestACommentUnderACommentOrAnAskIsTheReplyItWouldBeToday(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	for _, target := range []struct {
+		name, under string
+		today       map[string]any
+	}{
+		{"a comment", f.commentRef, map[string]any{"reply_to": f.comment}},
+		{"an ask", f.askRef, map[string]any{"ask_id": f.ask}},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			todayBody := map[string]any{"body": "A reply."}
+			for key, value := range target.today {
+				todayBody[key] = value
+			}
+			today := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments", todayBody, "alice")
+			under := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments", map[string]any{
+				"body": "A reply.", "under": target.under,
+			}, "alice")
+			if today.Code != http.StatusCreated || under.Code != http.StatusCreated {
+				t.Fatalf("write the replies: today %d %s; under %d %s", today.Code, today.Body.String(), under.Code, under.Body.String())
+			}
+			was, is := decodeBody[writtenUnder](t, today), decodeBody[writtenUnder](t, under)
+			if is.Under != nil {
+				t.Errorf("a reply carries under %q: its reply fields place it", *is.Under)
+			}
+			if !samePointer(was.ReplyTo, is.ReplyTo) || !samePointer(was.Answers, is.Answers) || !samePointer(was.AskID, is.AskID) {
+				t.Errorf("under %s made reply_to %v answers %v ask_id %v, want the reply's %v %v %v",
+					target.name, deref(is.ReplyTo), deref(is.Answers), deref(is.AskID), deref(was.ReplyTo), deref(was.Answers), deref(was.AskID))
+			}
+			if placed := currentPartOf(t, f.database, "comment", is.ID); len(placed) != 0 {
+				t.Errorf("a reply stands by its reply fields, yet holds part_of %v", placed)
+			}
+			if got, present := eventUnder(t, f.database, "comment.created", is.ID); present {
+				t.Errorf("comment.created of a reply carries under %q", got)
+			}
+		})
+	}
+	refused := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments", map[string]any{
+		"body": "A reply.", "under": f.messageRef,
+	}, "alice")
+	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "/api/v2/messages/"+f.message+"/replies") {
+		t.Errorf("a comment under a message: status=%d body=%s, want 400 naming the message's reply route", refused.Code, refused.Body.String())
+	}
+}
+
+func samePointer(a, b *string) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
+func TestUnderThatNamesNoNodeTheWriterMayStandUnderIsRefusedAlike(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	for _, route := range []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"an ask", "/api/v2/issues/" + f.issue + "/asks", map[string]any{"question": "Which one?"}},
+		{"a comment", "/api/v2/issues/" + f.issue + "/comments", map[string]any{"body": "This one."}},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			var first string
+			for _, target := range []struct{ name, under string }{
+				{"missing", f.missingCommentRef},
+				{"deleted comment", f.deletedCommentRef},
+				{"deleted message", f.deletedMessageRef},
+				{"of another issue", f.otherCommentRef},
+				{"another issue itself", "dispatch://" + f.other},
+				{"not visible", f.privateCommentRef},
+				{"no address", "a thought"},
+			} {
+				body := map[string]any{"under": target.under}
+				for key, value := range route.body {
+					body[key] = value
+				}
+				response := dispatchRequest(t, f.handler, http.MethodPost, route.path, body, "bob")
+				if response.Code != http.StatusBadRequest {
+					t.Errorf("%s: status=%d body=%s, want 400", target.name, response.Code, response.Body.String())
+					continue
+				}
+				if !strings.Contains(response.Body.String(), `"code":"UNDER_INPUT"`) {
+					t.Errorf("%s: body=%s, want UNDER_INPUT", target.name, response.Body.String())
+				}
+				switch {
+				case first == "":
+					first = response.Body.String()
+				case response.Body.String() != first:
+					t.Errorf("%s answers %s, unlike %s: a refusal says which case it was", target.name, response.Body.String(), first)
+				}
+			}
+			if rows := countRows(t, f.database, `select count(*) from graph_tuples where kind = 'part_of' and from_kind in ('ask', 'comment')`); rows != 0 {
+				t.Errorf("the refusals left %d part_of rows from asks and comments", rows)
+			}
+		})
+	}
+}
+
+func TestUnderWaitsForADeleteOfItsTargetThatHoldsTheIssue(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	ctx := context.Background()
+	for _, route := range []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"an ask", "/api/v2/issues/" + f.issue + "/asks", map[string]any{"question": "Still?"}},
+		{"a comment", "/api/v2/issues/" + f.issue + "/comments", map[string]any{"body": "Still."}},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			target := postUnderComment(t, f.handler, f.issue, "alice", map[string]any{"body": "Soon taken back."})
+			holder, err := f.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer holder.Rollback(ctx)
+			if err := store.LockOwner(ctx, holder, store.IssueOwner(f.issue)); err != nil {
+				t.Fatalf("hold the issue: %v", err)
+			}
+			if _, err := holder.Exec(ctx, `update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb, body = '' where id = $1`, target); err != nil {
+				t.Fatalf("delete the target under the issue's lock: %v", err)
+			}
+			body := map[string]any{"under": "dispatch://" + f.issue + "/comment/" + target}
+			for key, value := range route.body {
+				body[key] = value
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- dispatchRequest(t, f.handler, http.MethodPost, route.path, body, "alice") }()
+			awaitLockWaiters(t, f.database, 1)
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatalf("commit the delete: %v", err)
+			}
+			response := awaitAnswer(t, answered, "the write under the deleted comment")
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"UNDER_INPUT"`) {
+				t.Errorf("a write under a comment deleted while it waited: status=%d body=%s, want 400 UNDER_INPUT", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestUnderIsRefusedWhereNoTreeTakesIt(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	issueRef := "dispatch://" + f.issue
+	document := createProjectDocument(t, f.handler, "CORE", "Notes", "# Notes\n\nA note.\n")
+	for _, refused := range []struct {
+		name, path string
+		body       map[string]any
+		code       string
+	}{
+		{"an anchored ask", "/api/v2/issues/" + f.issue + "/asks", map[string]any{
+			"question": "Quoted?", "under": issueRef, "anchor": map[string]any{"artifact": f.spec, "quote": "A spec"},
+		}, "INVALID_ASK"},
+		{"an anchored comment", "/api/v2/issues/" + f.issue + "/comments", map[string]any{
+			"body": "Quoted.", "under": issueRef, "anchor": map[string]any{"artifact": f.spec, "quote": "A spec"},
+		}, "INVALID_COMMENT"},
+		{"a reply naming its parent twice", "/api/v2/issues/" + f.issue + "/comments", map[string]any{
+			"body": "Twice.", "under": issueRef, "reply_to": f.comment,
+		}, "INVALID_COMMENT"},
+		{"an ask reply naming its parent twice", "/api/v2/issues/" + f.issue + "/comments", map[string]any{
+			"body": "Twice.", "under": issueRef, "ask_id": f.ask,
+		}, "INVALID_COMMENT"},
+		{"an ask on a project document", "/api/v2/artifacts/" + document.ID + "/asks", map[string]any{
+			"question": "Noted?", "under": issueRef,
+		}, "INVALID_ASK"},
+		{"a comment on a project document", "/api/v2/artifacts/" + document.ID + "/comments", map[string]any{
+			"body": "Noted.", "under": issueRef,
+		}, "INVALID_COMMENT"},
+	} {
+		response := dispatchRequest(t, f.handler, http.MethodPost, refused.path, refused.body, "alice")
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"`+refused.code+`"`) {
+			t.Errorf("%s: status=%d body=%s, want 400 %s", refused.name, response.Code, response.Body.String(), refused.code)
+		}
+	}
+}
+
+var (
+	fingerprintUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	fingerprintTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}(:\d{2})?)?`)
+)
+
+func fingerprintOf(value any, key string) any {
+	switch held := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(held))
+		for name, inner := range held {
+			out[name] = fingerprintOf(inner, name)
+		}
+		return out
+	case []any:
+		out := make([]any, len(held))
+		for index, inner := range held {
+			out[index] = fingerprintOf(inner, key)
+		}
+		return out
+	case string:
+		return fingerprintTime.ReplaceAllString(fingerprintUUID.ReplaceAllString(held, "<uuid>"), "<time>")
+	case float64:
+		if key == "id" || key == "seq" || strings.HasSuffix(key, "_id") || strings.HasSuffix(key, "_event") {
+			return "<n>"
+		}
+	}
+	return value
+}
+
+func fingerprintJSON(t *testing.T, raw []byte) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	return fingerprintOf(value, "")
+}
+
+func storedFingerprint(t *testing.T, database *store.Store, kind, id, row string) map[string]any {
+	t.Helper()
+	ctx := context.Background()
+	var stored, node, tuples, payload []byte
+	if err := database.Pool.QueryRow(ctx, row, id).Scan(&stored); err != nil {
+		t.Fatalf("read the %s row %s: %v", kind, id, err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		select jsonb_build_object('kind', n.kind, 'supertag', n.supertag, 'visibility', n.visibility, 'state', n.state,
+		                          'attributes', n.attributes, 'project', n.project_key, 'parties', n.parties)
+		from graph_nodes n where n.kind = $1 and n.id = $2
+	`, kind, id).Scan(&node); err != nil {
+		t.Fatalf("read the %s node %s: %v", kind, id, err)
+	}
+	created := kind + ".opened"
+	if kind == "comment" {
+		created = "comment.created"
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		with created as (select e.id, e.payload from events e where e.type = $3 and e.payload->>'id' = $2 order by e.id limit 1)
+		select coalesce((
+			select jsonb_agg(jsonb_build_array(t.kind, t.to_kind, t.to_id, t.asserted) order by t.kind, t.to_kind, t.to_id, t.seq)
+			from graph_tuples t
+			where t.from_kind = $1 and t.from_id = $2 and t.source_event = (select created.id from created)
+		), '[]'::jsonb), (select created.payload from created)
+	`, kind, id, created).Scan(&tuples, &payload); err != nil {
+		t.Fatalf("read the facts of %s %s: %v", kind, id, err)
+	}
+	return map[string]any{
+		"row": fingerprintJSON(t, stored), "node": fingerprintJSON(t, node),
+		"tuples": fingerprintJSON(t, tuples), "event": fingerprintJSON(t, payload),
+	}
+}
+
+const (
+	askRowFingerprint = `select to_jsonb(a) from (
+		select id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, state,
+		       created_at, node_kind, node_address, asked_of
+		from asks where id = $1) a`
+	commentRowFingerprint = `select to_jsonb(c) from (
+		select id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
+		       replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at
+		from comments where id = $1) c`
+)
+
+// TestAWriteWithoutUnderAnswersAndStoresWhatItDidBefore holds the answer, the row, the node, the
+// tuples and the event of each create that names no under to the fingerprint the same requests
+// left before under existed, recorded in testdata/under_absent_fingerprint.json.
+//
+// If this test fails because it is brittle, delete it.
+func TestAWriteWithoutUnderAnswersAndStoresWhatItDidBefore(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	got := map[string]any{}
+	for _, write := range []struct {
+		name, path, login, kind string
+		body                    map[string]any
+	}{
+		{"ask v1", "/api/v1/issues/" + f.issue + "/asks", "", "ask", map[string]any{"question": "Which way?", "options": []map[string]string{{"label": "Left"}}, "actor": sessionActor()}},
+		{"ask v2", "/api/v2/issues/" + f.issue + "/asks", "", "ask", map[string]any{"question": "Which way now?", "actor": sessionActor()}},
+		{"comment v1", "/api/v1/issues/" + f.issue + "/comments", "alice", "comment", map[string]any{"body": "A root."}},
+		{"comment v2", "/api/v2/issues/" + f.issue + "/comments", "alice", "comment", map[string]any{"body": "A root again."}},
+		{"reply", "/api/v2/issues/" + f.issue + "/comments", "alice", "comment", map[string]any{"body": "A reply.", "reply_to": f.comment}},
+		{"ask reply", "/api/v2/issues/" + f.issue + "/comments", "alice", "comment", map[string]any{"body": "An answer in words.", "ask_id": f.ask}},
+	} {
+		var response *httptest.ResponseRecorder
+		if write.login == "" {
+			response = sessionRequest(t, f.handler, http.MethodPost, write.path, write.body)
+		} else {
+			response = dispatchRequest(t, f.handler, http.MethodPost, write.path, write.body, write.login)
+		}
+		if response.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s", write.name, response.Code, response.Body.String())
+		}
+		id := decodeBody[writtenUnder](t, response).ID
+		row := askRowFingerprint
+		if write.kind == "comment" {
+			row = commentRowFingerprint
+		}
+		fingerprint := storedFingerprint(t, f.database, write.kind, id, row)
+		fingerprint["answer"] = fingerprintJSON(t, response.Body.Bytes())
+		got[write.name] = fingerprint
+	}
+	encoded, err := json.MarshalIndent(got, "", "  ")
+	if err != nil {
+		t.Fatalf("encode the fingerprint: %v", err)
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "under_absent_fingerprint.json"))
+	if err != nil {
+		t.Fatalf("read the fingerprint recorded before under: %v; this run's fingerprint is:\n%s", err, encoded)
+	}
+	if !bytes.Equal(bytes.TrimSpace(want), bytes.TrimSpace(encoded)) {
+		t.Errorf("a write without under answers or stores otherwise than before under existed; this run's fingerprint is:\n%s", encoded)
+	}
+}
