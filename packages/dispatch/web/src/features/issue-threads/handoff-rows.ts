@@ -32,13 +32,13 @@ export function handoffSearchHaystack(handoff: HandoffSummary): string {
   return parts.filter(Boolean).join(" ").toLowerCase();
 }
 
-export function placeHandoffs<T>(
+export function placeHandoffs<T, H>(
   entries: readonly T[],
   at: (entry: T) => string,
   handoffs: readonly HandoffSummary[],
   boundary: string | undefined,
-  entryOf: (handoff: HandoffSummary) => T
-): T[] {
+  entryOf: (handoff: HandoffSummary) => H
+): (T | H)[] {
   const drawn = handoffs
     .filter(
       (handoff) => boundary === undefined || compareTimestamps(handoff.created_at, boundary) >= 0
@@ -47,7 +47,7 @@ export function placeHandoffs<T>(
       (one, two) =>
         compareTimestamps(two.created_at, one.created_at) || one.id.localeCompare(two.id)
     );
-  const placed: T[] = [];
+  const placed: (T | H)[] = [];
   let next = 0;
   for (const entry of entries) {
     while (next < drawn.length) {

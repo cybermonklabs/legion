@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { answerRequests } from "../../__tests__/network";
 import { test } from "../../__tests__/unmounting-test";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import {
   handoffQuery,
   handoffsQuery,
@@ -464,6 +464,68 @@ test("Agents holds the issue's handoffs among its agent threads by the time each
     "handoff-before",
   ]);
   expect(all.rows.filter((entry) => entry.row.kind === "handoff")).toEqual([]);
+});
+
+test("Agents keeps its agent threads when its handoff read fails, says so in one line above them, and Retry draws the handoffs", async () => {
+  const lost = spyOn(api, "listHandoffs").mockRejectedValue(
+    new ApiError(503, { error: "unavailable" })
+  );
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: handoffsQuery(ISSUE.key).queryKey });
+    const list = hookOf("agents", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    expect([list.current.pending, list.current.error]).toEqual([false, false]);
+    expect(list.current.rows.map(entryRecord)).toEqual(
+      AGENT_MESSAGES.map((thread) => thread.message.id)
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
+        <QueryClientProvider client={client}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("Couldn't load some of this issue's threads.")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load this issue's threads.")).toBeNull();
+    const drawn = () =>
+      [...document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")].map((row) =>
+        row.getAttribute("data-inbox-row")
+      );
+    expect(drawn()).toHaveLength(AGENT_MESSAGES.length);
+
+    lost.mockResolvedValue([handoff("handoff-back", "2026-11-26T12:00:00Z")]);
+    act(() => screen.getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(drawn()).toContain("handoff:handoff-back"));
+    expect(screen.queryByText("Couldn't load some of this issue's threads.")).toBeNull();
+  } finally {
+    lost.mockRestore();
+  }
+});
+
+test("the tab counts a handoff as Closed: State Closed lists it and State Open leaves it out", async () => {
+  const client = seededClient({ handoffs: [handoff("handoff-done", "2026-11-26T12:00:00Z")] });
+  const drawnAt = async (state: string) => {
+    const view = render(
+      <MemoryRouter
+        initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents&state=${state}`]}
+      >
+        <QueryClientProvider client={client}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await screen.findByRole("list", { name: "Threads" });
+    const rows = [...document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")].map(
+      (row) => row.getAttribute("data-inbox-row")
+    );
+    view.unmount();
+    return rows;
+  };
+
+  expect(await drawnAt("closed")).toContain("handoff:handoff-done");
+  expect(await drawnAt("open")).not.toContain("handoff:handoff-done");
 });
 
 test("a handoff's address opens it from the list, or from its own record when the list does not hold it, and another issue's handoff says where it is", () => {

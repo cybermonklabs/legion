@@ -117,6 +117,7 @@ export function entryRecord(entry: IssueThreadsEntry): string {
 export interface IssueThreadList {
   readonly closed: ReadonlySet<string>;
   readonly detailFailed: boolean;
+  readonly partFailed: boolean;
   readonly error: boolean;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
@@ -315,17 +316,18 @@ export function useIssueThreads(
     [askRoots, inboxRows, issue, replyRows, viewer]
   );
   const handoffRows = handoffs.data;
+  const handoffsLost = section === "agents" && handoffs.isError && handoffRows === undefined;
+  const handoffsWaiting = section === "agents" && handoffRows === undefined && !handoffs.isError;
   const merged = useMemo(():
     | { readonly next: readonly number[]; readonly rows: readonly IssueThreadsEntry[] }
     | undefined => {
     if (section === "waiting") {
       return waiting === undefined ? undefined : { next: [], rows: waiting };
     }
-    if (streams === undefined) return undefined;
-    if (section === "agents" && handoffRows === undefined) return undefined;
+    if (streams === undefined || handoffsWaiting) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
     const threads = mergeIssueThreads(issue, streams, unread);
-    const posts = threads.rows.map((thread): IssueThreadsEntry => {
+    const posts = threads.rows.map((thread): IssueThreadEntry => {
       const ask = askRows.get(thread.thread_id);
       return {
         row: ask === undefined ? { kind: "thread", thread } : { ask, kind: "ask" },
@@ -334,15 +336,15 @@ export function useIssueThreads(
     });
     return {
       next: threads.next,
-      rows: placeHandoffs<IssueThreadsEntry>(
+      rows: placeHandoffs(
         posts,
-        (entry) => (isHandoffEntry(entry) ? entry.row.handoff.created_at : entryAt(entry)),
+        entryAt,
         section === "agents" ? (handoffRows ?? []) : [],
         threads.boundary,
-        (handoff) => ({ row: { handoff, kind: "handoff" } })
+        (handoff): IssueHandoffEntry => ({ row: { handoff, kind: "handoff" } })
       ),
     };
-  }, [askRows, handoffRows, issue, markRows, section, streams, waiting]);
+  }, [askRows, handoffRows, handoffsWaiting, issue, markRows, section, streams, waiting]);
   const closedRootKey = closedRoots.join(" ");
   const closed = useMemo(
     () =>
@@ -359,14 +361,14 @@ export function useIssueThreads(
     section === "waiting"
       ? (replies.isError && replies.data === undefined) ||
         (inbox.isError && inbox.data === undefined)
-      : reads.some((read) => read.isError && read.data === undefined) ||
-        (section === "agents" && handoffs.isError && handoffs.data === undefined);
+      : reads.some((read) => read.isError && read.data === undefined);
   return {
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
     error: failed,
     loadingMore,
     moreFailed,
+    partFailed: !failed && handoffsLost,
     more:
       next.length === 0 || loadingMore
         ? undefined

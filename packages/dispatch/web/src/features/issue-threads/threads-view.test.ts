@@ -185,3 +185,27 @@ test("a handoff shows under no Type or Urgency filter, counts as Closed, is foun
   expect(ids({ ...VIEW, sort: "urgency" }, rows).at(-1)).toBe(id);
   expect(ids({ ...VIEW, sort: "type" }, rows).at(-1)).toBe(id);
 });
+
+test("search finds a handoff by its phase as written, its author's id, its session's title and its owner, each alone", () => {
+  const handoff: HandoffSummary = {
+    author: {
+      id: "e2e-builder",
+      kind: "session",
+      origin: { session_title: "Night shift" },
+      owner: "fleet-owner",
+    },
+    created_at: "2026-11-26T12:00:00Z",
+    id: "handoff-2",
+    issue_key: ISSUE.key,
+    phase: "plan-review",
+    version: 3,
+  };
+  const row: HandoffRow = { handoff, kind: "handoff" };
+  const rows: readonly ThreadsRow[] = [row, ...ROWS];
+  const id = threadsRowId(row);
+
+  for (const q of ["plan-review", "e2e-builder", "night shift", "fleet-owner"]) {
+    expect(ids({ ...VIEW, q }, rows), q).toEqual([id]);
+  }
+  expect(ids({ ...VIEW, q: "day shift" }, rows)).toEqual([]);
+});
