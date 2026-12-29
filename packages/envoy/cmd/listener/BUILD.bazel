@@ -54,7 +54,6 @@ _DISPATCH_ROLE_ROUTE = [
 go_library(
     name = "listener_lib",
     srcs = [
-        "absence_census.go",
         "api.go",
         "apiauth.go",
         "body_limit.go",
@@ -157,7 +156,6 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/census",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
@@ -207,6 +205,15 @@ go_binary(
     name = "listener",
     embed = [":listener_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "listener_audited",
+    embed = [":listener_lib"],
+    pure = "on",
+    race = "off",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
 )
 
 # keep
@@ -292,17 +299,8 @@ _LISTENER_DEFS = {
 
 _NATSLIVE_DEFS = {
     "plain": [],
-    "absence_census": [("main.absenceCensusTickBuild", "500ms")],
     "relay_check": [("main.relaySocketCheckBuild", "1s")],
 }
-
-# keep
-go_binary(
-    name = "listener_test_absence_census",
-    embed = [":listener_lib"],
-    race = "off",
-    x_defs = dict(_NATSLIVE_DEFS["absence_census"]),
-)
 
 # keep
 go_binary(
@@ -602,8 +600,6 @@ go_test(
     name = "listener_test",
     size = "medium",  # keep
     srcs = [
-        "absence_census_live_test.go",
-        "absence_census_test.go",
         "agent_subject_forms_test.go",
         "agent_subject_wake_test.go",
         "api_pods_test.go",
@@ -775,6 +771,7 @@ go_test(
         "interest_subject_query_test.go",
         "issuer_health_test.go",
         "jetstream_twins_test.go",
+        "keep_copy_unread_test.go",
         "kept_role_unsent_test.go",
         "key_taken_header_test.go",
         "known_session_handoff_test.go",
@@ -957,14 +954,17 @@ go_test(
         "role_claim_sweep_route_test.go",
         "role_claim_unreadable_test.go",
         "role_epoch_answers_test.go",
+        "role_epoch_fence_test.go",
         "role_epoch_frames_test.go",
         "role_epoch_helpers_test.go",
+        "role_epoch_outage_test.go",
         "role_epoch_raise_test.go",
         "role_epoch_routes_test.go",
         "role_frame_test.go",
         "role_grant_guard_test.go",
         "role_guard_remote_work_test.go",
         "role_handoff_copy_behind_test.go",
+        "role_handoff_failure_test.go",
         "role_handoff_leader_only_test.go",
         "role_handoff_session_copy_behind_test.go",
         "role_handover_pending_counter_test.go",
@@ -1378,6 +1378,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_STORE),
     ],
+    services = ["postgres_dispatch"],
     shared = True,
 )
 
@@ -1389,6 +1390,7 @@ go_test_part(
         "-test.run",
         anchored(_DISPATCH_ROLE_ROUTE),
     ],
+    services = ["postgres_dispatch"],
     shared = True,
 )
 
