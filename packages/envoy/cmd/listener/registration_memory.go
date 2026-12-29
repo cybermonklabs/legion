@@ -32,6 +32,7 @@ const (
 	causeDeleteRepairReadFailed
 	causeFormerHolderUnnarrowed
 	causeLeftOutTopic
+	causeInterestRowHeld
 )
 
 type causeReach uint8
@@ -78,7 +79,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the relay, which runs only in the task that holds the durable binding (sessionRelays.restartFailed, relayRun.ended)", reaches: reachLocal},
 	{cause: causeConsumerMissingOffRelay, what: "the consumer missing, met outside the relay: a filter step that finds no consumer, or a delete's repair whose Ensure was answered with an error",
 		arises: "any listener (storedFilterStep; repairRegistered after tryDelete)", reaches: reachRevision},
-	{cause: causeConsumerRecreated, what: "the consumer created again at a new start: RestartAtFloor or RestartAtFloorDroppingRequests in the relay, or a repair's create after a registration",
+	{cause: causeConsumerRecreated, what: "the consumer created again at a new start: RestartAtFloor, RestartAtFloorDroppingRequests or RestartAtFloorDroppingUnfollowed in the relay, or a repair's create after a registration",
 		arises: "the relay in the binding task; the registering listener, whose entry write moves the revision", reaches: reachLocal | reachRevision},
 	{cause: causeConsumerDeletedAndCreated, what: "the consumer deleted and created again by another listener's session reaper, clean stop, consumer sweep or retry by name",
 		arises: "the repairing listener (tryDelete, repairRegistered), whose rewrite of the entry follows the create (rewriteAfterDelete, sessionRewrites)", reaches: reachLocal | reachRevision},
@@ -92,6 +93,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the claimant's listener (narrowFormerHolder), for a former holder another listener may answer", reaches: reachRevision},
 	{cause: causeLeftOutTopic, what: "a left-out topic in the stored row or record, which an earlier build stored",
 		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
+	{cause: causeInterestRowHeld, what: "a rebuild of the session's consumer filter held over an interest row the bucket lost or this build cannot decode",
+		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
 }
 
 type subscribeFieldClass int
@@ -233,7 +236,7 @@ func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool 
 		k.body.Dir == body.Dir && k.body.Title == body.Title &&
 		slices.Equal(k.body.Capabilities, body.Capabilities) &&
 		k.body.ClientInstanceID == body.ClientInstanceID &&
-		before.Consumer == now.Consumer && before.Epoch == now.Epoch &&
+		before.Consumer == now.Consumer && before.Epoch == now.Epoch && before.ConfirmsGap == now.ConfirmsGap &&
 		(now.Consumer || k.body.Plugin == body.Plugin && k.body.PluginVersion == body.PluginVersion)
 }
 

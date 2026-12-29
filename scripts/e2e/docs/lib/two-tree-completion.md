@@ -12,8 +12,9 @@ An empty `SERVER_REF` selects its HEAD, and an empty `PLUGINS_REF` selects no ol
 Its stdout is the absolute path of `EVIDENCE/two-tree-input.json`; build and source output goes to stderr.
 
 The helper obtains main's history before computing the release stamps.
-It archives each selected release under a private `TMPDIR` directory, installs that archive's dependencies, and builds its actual `legion` command with its own stamp linked into `api.contractOrder`.
+It archives each selected release under a private `TMPDIR` directory, installs that archive's dependencies, and builds its actual `legion` command with its own stamp linked into the API package that Go resolves in that tree.
 The client build uses the current checkout and its HEAD stamp.
+The source directories stay unchanged under nested modules or a repository-root module; linker package identities come from each selected tree's Go metadata.
 Explicit-tree mode refuses tracked or untracked source changes before builds, rechecks the client source before plugin installation, and refuses a changed HEAD.
 No-flag hosted mode does not take this explicit-tree preflight.
 
@@ -22,6 +23,7 @@ The input's `server`, `client` and optional `old` objects record `ref`, `commit`
 The two must agree.
 `version` and `entries` are that command's `version` and `version --contracts` output.
 `digests.legion` is its SHA-256.
+A release whose daemon is a command of its own also has `digests.legiond`, the SHA-256 of the `legiond` built beside it, which is the executable a boot runs and `daemon-boot` records.
 The live constructor hashes and invokes all three selected executables, including `old` when present.
 It requires the executable's commit, contract number and stamped map to match the input and its source evidence.
 It prints the command output it just observed, not a declaration substituted for that output.

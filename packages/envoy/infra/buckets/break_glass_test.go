@@ -11,29 +11,28 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	stream := "KV_" + bus.SessionBucket
 	normalURI, normalJS := server(t)
-	if code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--nats", normalURI, "--bucket", bus.SessionBucket); code != 0 {
+	if code, stdout, stderr := runCommandOn(t, clock.Real(), testnats.SeedOnly(""), &world{}, nil, "create", "--nats", normalURI, "--bucket", bus.SessionBucket); code != 0 {
 		t.Fatalf("the normal path's create = %d\n%s%s", code, stdout, stderr)
 	}
 	normal, err := normalJS.StreamInfo(stream)
@@ -42,11 +41,11 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	}
 
 	server, uri, seed := listenerUserServer(t)
-	t.Setenv("NATS_NKEY_SEED", seed)
+	env := testnats.SeedOnly(seed)
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, server, watcher)
 
-	code, stdout, stderr := runCreateWithRefusedInbox(t, "create", "--nats", uri, "--bucket", bus.SessionBucket)
+	code, stdout, stderr := runCreateWithRefusedInbox(t, env, "create", "--nats", uri, "--bucket", bus.SessionBucket)
 	const unanswered = "envoy-infra buckets: read " + bus.SessionBucket + ": context deadline exceeded"
 	if code != 1 || !strings.Contains(stderr, unanswered) {
 		t.Fatalf("control: create as a listener's user without --break-glass = %d, want 1 and %q\n%s%s", code, unanswered, stdout, stderr)
@@ -57,8 +56,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	requests.take(t)
 
 	w := &world{}
-	resends := recordResends(t)
-	code, stdout, stderr = runCommand(t, w, nil, "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.SessionBucket, "--nats", uri)
+	code, stdout, stderr, resends := runCommandRecordingResends(t, env, w, nil, "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.SessionBucket, "--nats", uri)
 	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix {
 		t.Fatalf("create --break-glass as a listener's user = %d\n%s%s", code, stdout, stderr)
 	}
@@ -88,7 +86,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 		var stderr bytes.Buffer
 		buckets := []string{bus.RoleClaimBucket, bus.KnownSessionBucket}
 		args := append([]string{"create", "--break-glass", "--operator", "operator@example.com", "--nats", uri}, bucketFlags(buckets...)...)
-		code := command(context.Background(), clock.Real(), args, &brokenStdout{}, &stderr, w.run, http.DefaultClient)
+		code := command(context.Background(), clock.Real(), env, args, &brokenStdout{}, &stderr, w.run, http.DefaultClient)
 		if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
 			t.Fatalf("break-glass create with stdout refusing its report = %d, want 1 naming the write failure:\n%s", code, stderr.String())
 		}
@@ -200,6 +198,15 @@ type holdingRelay struct {
 	end      func()
 }
 
+func (r *holdingRelay) requireHeld(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.held:
+	default:
+		t.Fatalf("the run ended and sent nothing on %s", r.trigger)
+	}
+}
+
 func startHoldingRelay(t *testing.T, target, trigger string) *holdingRelay {
 	t.Helper()
 	server, err := url.Parse(target)
@@ -301,7 +308,7 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 		t.Fatalf("connect the racer: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("the racer's jetstream: %v", err)
 	}
@@ -314,41 +321,44 @@ func race(t *testing.T, uri string, relay *holdingRelay, stream string, makeBuck
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the racer's watch: %v", err)
 	}
+	ctx := testwait.Context(t)
 	r := &racer{done: make(chan struct{})}
 	go func() {
 		defer close(r.done)
 		defer relay.end()
 		select {
 		case <-relay.held:
-		case <-time.After(30 * time.Second):
-			r.err = fmt.Errorf("the run sent nothing on %s within 30 s", relay.trigger)
+		case <-ctx.Done():
+			r.err = fmt.Errorf("the run sent nothing on %s before the test gave up: %w", relay.trigger, ctx.Err())
 			return
 		}
-		if r.answer, r.err = answerTo(replies, relay.reply); r.err != nil {
+		if r.answer, r.err = answerTo(ctx, replies, relay.reply); r.err != nil {
 			return
 		}
 		if r.err = makeBucket(js); r.err != nil {
 			return
 		}
+		asks := testnats.NewReadLimit()
 		r.err = testwait.InHelper("race", "the hub to answer for "+stream, func() bool {
 			var err error
-			r.made, err = js.StreamInfo(stream)
+			r.made, err = testnats.ReadWithin(ctx, asks, func(ctx context.Context) (*natsgo.StreamInfo, error) {
+				return js.StreamInfo(stream, natsgo.Context(ctx))
+			})
 			return err == nil
 		})
 	}()
 	return r
 }
 
-func answerTo(replies <-chan *natsgo.Msg, reply string) (string, error) {
-	deadline := time.After(10 * time.Second)
+func answerTo(ctx context.Context, replies <-chan *natsgo.Msg, reply string) (string, error) {
 	for {
 		select {
 		case msg := <-replies:
 			if msg.Subject == reply {
 				return string(msg.Data), nil
 			}
-		case <-deadline:
-			return "", fmt.Errorf("no answer to %s in 10 s", reply)
+		case <-ctx.Done():
+			return "", fmt.Errorf("no answer to %s before the test gave up: %w", reply, ctx.Err())
 		}
 	}
 }
@@ -357,11 +367,12 @@ const resentRequest = "envoy nats stream request unanswered; sending it again"
 
 var resentAs = map[string]string{"STREAM.INFO": "INFO", "handle open": "INFO", "create": "CREATE", "STREAM.CREATE": "CREATE"}
 
-func recordResends(t *testing.T) *logtest.Recorder {
+func runCommandRecordingResends(t *testing.T, env func(string) (string, bool), w *world, options []bus.ConnectOption, args ...string) (int, string, string, *logtest.Recorder) {
 	t.Helper()
-	recorder := &logtest.Recorder{}
-	logtest.SetDefault(t, recorder)
-	return recorder
+	var stdout, stderr bytes.Buffer
+	resends := &logtest.Recorder{}
+	code := command(t.Context(), clock.Real(), env, args, &stdout, &stderr, w.run, http.DefaultClient, append(options, bus.WithLogger(slog.New(resends)))...)
+	return code, stdout.String(), stderr.String(), resends
 }
 
 func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []string {
@@ -407,11 +418,10 @@ func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []st
 }
 
 func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
+	t.Parallel()
 	config, seed := listenerUsers(t)
 	cluster := testnats.StartClusterConfig(t, 3, config)
 	uri := cluster.Servers[0].URL()
-	t.Setenv("NATS_NKEY_SEED", seed)
-	t.Setenv(bus.ReplicasEnvVar, "3")
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, cluster.Servers[0], watcher)
 	for _, c := range []struct {
@@ -478,24 +488,23 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 		for _, path := range []string{"break-glass", "normal"} {
 			t.Run(c.name+", "+path, func(t *testing.T) {
 				args := []string{"create", "--break-glass", "--operator", "op", "--bucket", c.bucket}
+				env := testEnv("3", seed)
 				if path == "normal" {
 					args = []string{"create", "--bucket", c.bucket}
-					t.Setenv("NATS_NKEY_SEED", "")
-					if err := os.Unsetenv("NATS_NKEY_SEED"); err != nil {
-						t.Fatalf("unset NATS_NKEY_SEED: %v", err)
-					}
+					env = testEnv("3", "")
 				}
 				stream := "KV_" + c.bucket
 				t.Cleanup(func() {
 					if err := js.DeleteStream(stream); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
 						t.Errorf("delete %s for the next run: %v", stream, err)
 					}
+					cluster.AwaitMetaApplied(t)
 				})
 				requests.take(t)
-				resends := recordResends(t)
 				relay := startHoldingRelay(t, uri, c.trigger)
 				r := race(t, uri, relay, stream, c.makeBucket)
-				code, stdout, stderr := runCommand(t, &world{}, nil, append(args, "--nats", relay.url)...)
+				code, stdout, stderr, resends := runCommandRecordingResends(t, env, &world{}, bustest.Answered(t), append(args, "--nats", relay.url)...)
+				relay.requireHeld(t)
 				<-r.done
 				if r.err != nil || !strings.Contains(r.answer, c.answered) {
 					t.Fatalf("the racer: %v; the hub answered the run's request %q, want %q", r.err, r.answer, c.answered)

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -77,12 +78,22 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
-		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
+	route := v1Route(served, keyedRigRoute(pattern))
+	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.gateCallerScopes(route, served.keyedWrites(
+		route,
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	)))
+	))))
 	rig.handler = mux
 	return rig
+}
+
+func keyedRigRoute(pattern string) routeDecl {
+	route := routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}
+	if declared, held := declaredRoute(http.MethodPost + " " + pattern); held {
+		route.BodyLimit, route.Reread = declared.BodyLimit, declared.Reread
+		route.AnswerHoldsSecret, route.RefusesClosedOwner = declared.AnswerHoldsSecret, declared.RefusesClosedOwner
+	}
+	return route
 }
 
 func (rig *keyedRig) send(t *testing.T, thing string, body any, login, key string) *httptest.ResponseRecorder {
@@ -179,6 +190,7 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
 	}
 	before := databaseFingerprint(t, rig.database)
+	want := contracts.IdempotencyKeyHeader + ` "reused" was already used for a different request; this request was not run: a changed request needs a new key`
 	for name, request := range map[string]struct {
 		target string
 		body   any
@@ -190,9 +202,9 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			response := keyedRequest(t, rig.handler, http.MethodPost, request.target, request.body, "alice", "reused")
 			code, text := refusalOf(t, response)
-			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused ||
-				!strings.Contains(text, "POST /test/a/writes") || !strings.Contains(text, "this request was not run") {
-				t.Fatalf("status=%d code=%s error=%q, want 422 %s naming POST /test/a/writes", response.Code, code, text, contracts.IdempotencyKeyReused)
+			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused || text != want {
+				t.Fatalf("status=%d code=%s error=%q, want 422 %s and %q, which name nothing of the first request",
+					response.Code, code, text, contracts.IdempotencyKeyReused, want)
 			}
 		})
 	}
@@ -778,6 +790,121 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	}
 }
 
+func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		ends   func(s *server, w http.ResponseWriter, r *http.Request, write rigWrite)
+		status int
+	}{
+		{"it_commits_its_write", func(s *server, w http.ResponseWriter, r *http.Request, write rigWrite) {
+			if err := write(r.Context(), nil); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			answerRun(1, w, r)
+		}, http.StatusConflict},
+		{"it_says_that_it_lost_its_key", func(s *server, w http.ResponseWriter, r *http.Request, _ rigWrite) {
+			s.writeHandlerError(w, r, errRequestKeyTakenOver)
+		}, http.StatusConflict},
+		{"it_answers_a_refusal_of_its_own", func(_ *server, w http.ResponseWriter, _ *http.Request, _ rigWrite) {
+			WriteJSON(w, http.StatusBadRequest, errorBody{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
+		}, http.StatusBadRequest},
+		{"it_fails", func(s *server, w http.ResponseWriter, r *http.Request, _ rigWrite) {
+			s.writeHandlerError(w, r, errors.New("the old holder fails"))
+		}, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const key = "released-since"
+			oldRuns, newHolds := make(chan struct{}), make(chan struct{})
+			endOld, letOldEnd := heldUntilReleased(t)
+			commitNew, letNewCommit := heldUntilReleased(t)
+			rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+				s := &server{}
+				var err error
+				switch run {
+				case 1:
+					close(oldRuns)
+					<-endOld
+					tc.ends(s, w, r, write)
+					return
+				case 2:
+					err = errors.New("the repeat fails before it writes")
+				case 3:
+					err = write(r.Context(), func() {
+						close(newHolds)
+						<-commitNew
+					})
+				default:
+					err = write(r.Context(), nil)
+				}
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				answerRun(run, w, r)
+			})
+			rig.server.requestKeyRenewal = pastTheRun
+			send := func() <-chan *httptest.ResponseRecorder {
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() { answered <- rig.send(t, "a", nil, "alice", key) }()
+				return answered
+			}
+
+			old := send()
+			testwait.Receive(t, "the old holder to run", oldRuns)
+			seedExec(t, rig.database, "lapse the old holder's lease", `update request_keys set leased_at = now() - interval '2 minutes'`)
+			if repeat := awaitResponse(t, send()); repeat.Code != http.StatusInternalServerError {
+				t.Fatalf("the repeat that fails: HTTP %d %s, want 500", repeat.Code, repeat.Body)
+			}
+			if rows := countRequestKeys(t, rig.database); rows != 0 {
+				t.Fatalf("the failed repeat left %d key rows, want its key released", rows)
+			}
+			next := send()
+			testwait.Receive(t, "the next holder to hold its write", newHolds)
+			letOldEnd()
+			if ended := awaitResponse(t, old); ended.Code != tc.status {
+				t.Errorf("the old holder: HTTP %d %s, want %d", ended.Code, ended.Body, tc.status)
+			}
+			beside := awaitResponse(t, send())
+			if code, _ := refusalOf(t, beside); beside.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight {
+				t.Errorf("a repeat beside the next holder: HTTP %d %s, want 409 %s", beside.Code, beside.Body, contracts.IdempotencyKeyInFlight)
+			}
+			letNewCommit()
+			landed := awaitResponse(t, next)
+			if landed.Code != http.StatusCreated || !strings.Contains(landed.Body.String(), `"run":3`) {
+				t.Errorf("the next holder: HTTP %d %s, want 201 of run 3", landed.Code, landed.Body)
+			}
+			again := awaitResponse(t, send())
+			if again.Code != http.StatusCreated || !replayed(again) || !bytes.Equal(again.Body.Bytes(), landed.Body.Bytes()) {
+				t.Errorf("a later repeat: HTTP %d %s (replayed=%t), want the next holder's answer replayed", again.Code, again.Body, replayed(again))
+			}
+			if writes := rig.writes(t); !slices.Equal(writes, []int32{3}) {
+				t.Errorf("the rig's writes = %v, want the next holder's alone", writes)
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatTheKeyWasLostIsNeverKept(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+		if run == 1 {
+			(&server{}).writeHandlerError(w, r, errRequestKeyTakenOver)
+			return
+		}
+		answerRun(run, w, r)
+	})
+	if first := rig.send(t, "a", nil, "alice", "said-lost"); first.Code != http.StatusConflict {
+		t.Fatalf("the run that says its key was lost: HTTP %d %s, want 409", first.Code, first.Body)
+	}
+	again := rig.send(t, "a", nil, "alice", "said-lost")
+	if again.Code != http.StatusCreated || replayed(again) || rig.runs.Load() != 2 {
+		t.Fatalf("a repeat: HTTP %d %s (replayed=%t) after %d runs, want the request run again", again.Code, again.Body, replayed(again), rig.runs.Load())
+	}
+}
+
 func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 	t.Parallel()
 	answeredSignal := make(chan struct{})
@@ -884,7 +1011,6 @@ func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, r *http.Request) {
@@ -1027,8 +1153,11 @@ func TestACommentPostedAgainUnderItsKeyLandsOnce(t *testing.T) {
 func requestDigestOf(t *testing.T, request *http.Request, pattern string) string {
 	t.Helper()
 	digest := sha256.New()
-	limit, _ := routeBody(request.Method, pattern)
-	writeRequestFields(digest, request, request.Method, pattern, patternWildcards(pattern))
+	limit := jsonBodyLimit.Bytes
+	if declaration, declared := declaredRoute(request.Method + " " + pattern); declared {
+		limit = declaration.bodyLimit().Bytes
+	}
+	writeRequestFields(digest, request, request.Method, pattern, PatternWildcards(pattern))
 	body, err := readKeyedBody(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer body.close()
 	if err != nil {
@@ -1079,4 +1208,163 @@ func jsonRequest(t *testing.T, method, target string, body any, pathValues map[s
 		request.SetPathValue(name, value)
 	}
 	return request
+}
+
+func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
+	t.Parallel()
+	for _, unavailable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("GitHub unavailable %t", unavailable), func(t *testing.T) {
+			t.Parallel()
+			checks := newCheckRunsFake()
+			standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
+			handler, database, served := standIn.process(t, nil)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry a refused close after head discovery").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
+			closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+			standIn.fake.answers(openPullAt(91, issue))
+			forgetCommitPullReads(t, served)
+			const heldHead = `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`
+			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 0 {
+				t.Fatalf("the new head was already stored before the close")
+			}
+
+			close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+			const key = "retry-close-after-discovery"
+			passed := completedRun(91, ciCheckRun, "success")
+			if unavailable {
+				checks.failWith(http.StatusBadGateway)
+			} else {
+				checks.set(headCommit, passed)
+			}
+			closeCheckRefusal(t, close(key), http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
+			closeCheckStatus(t, database, issue, "triage", false)
+			if got := countRows(t, database, heldHead, closeCheckRepo, issue); got != 1 {
+				t.Fatalf("refused close stored %d discovered heads, want one", got)
+			}
+			if !unavailable {
+				if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != headCommit {
+					t.Fatalf("refused close asked for a whole read of %q, want %s", asked, headCommit)
+				}
+			}
+			if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
+				t.Fatalf("discovery marked %d close keys committed, want none", got)
+			}
+			if !unavailable {
+				seedExec(t, database, "no whole-read request", `update pull_request_heads set ci_read_whole_sha = null where repo = $1 and number = 91`, closeCheckRepo)
+				preview := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue), map[string]any{"status": "done", "dry_run": true}, "alice")
+				closeCheckRefusal(t, preview, http.StatusServiceUnavailable, closeCheckUnreadable, "job (unknown, read_failed)")
+				if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != "" {
+					t.Fatalf("the dry run asked for a whole read of %q, want none", asked)
+				}
+			}
+
+			checks.failWith(0)
+			checks.set(headCommit, passed)
+			deliverListenerCIRuns(t, standIn.records, closeCheckRepo, 91, headCommit, []map[string]any{passed})
+			requireTaken(t, "retry the close under the same key", close(key), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+			requireTaken(t, "replay the successful close under the same key", close(key), http.StatusOK)
+			if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 1 {
+				t.Errorf("the successful close marked %d keys committed, want one", got)
+			}
+		})
+	}
+}
+
+func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"results", "close preflight", "keyed close"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			checks := newCheckRunsFake()
+			standIn := newReadThroughStandInWithChecks(t, checks.serve, closeCheckRepo)
+			handler, database, served := standIn.process(t, nil)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Keep the refresh after an answer error").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("manual", ciCheckOrdinary)+"\n"+ciCheckBlock("job", ciCheckKept))
+			closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+			seedExec(t, database, "an earlier result stamp", `
+				update check_results set check_version = check_version - 1, check_sha256 = repeat('0', 64)
+				where issue_key = $1 and check_block_id = 'manual'
+			`, issue)
+			standIn.fake.answers(openPullAt(91, issue))
+			forgetCommitPullReads(t, served)
+			checks.set(headCommit, completedRun(91, ciCheckRun, "success"))
+			fault := &failingStatement{marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}
+			served.deps.Store = storetest.TracedStore(t, database, fault)
+			ctx := t.Context()
+			switch route {
+			case "results":
+				_, _, err := served.readIssueChecks(ctx, issue, noCommitNamed, false, nil, nil)
+				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
+					t.Fatalf("results read returned %v, want the original block-text query error", err)
+				}
+			case "close preflight":
+				read, err := served.readCloseChecks(ctx, issue, nil, false)
+				if err != nil || read == nil || !errors.Is(read.refusal, context.Canceled) ||
+					!strings.Contains(read.refusal.Error(), "read recorded text of block") {
+					t.Fatalf("close preflight returned %+v, %v, want the original block-text query error", read, err)
+				}
+			case "keyed close":
+				const key = "close-after-answer-error"
+				close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+				closeCheckRefusal(t, close(key), http.StatusInternalServerError, "INTERNAL")
+				if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
+					t.Fatalf("the failed close marked %d action keys committed, want none", got)
+				}
+			}
+			if fault.failed.Load() == 0 {
+				t.Fatal("the read never reached the failing check-word query")
+			}
+			if asked := ciReadWholeSHA(t, database, closeCheckRepo, 91); asked != headCommit {
+				t.Errorf("the answer error left a whole-read request for %q, want %s", asked, headCommit)
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func TestAKeyedCloseReplaysAConflict(t *testing.T) {
+	t.Parallel()
+	t.Run("checks not passing", func(t *testing.T) {
+		handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
+		issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry once a check passes").Key
+		closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary)+"\n"+ciCheckBlock("manual", ciCheckOrdinary))
+		closeCheckStoredMerge(t, database, issue)
+		closeCheckResult(t, handler, issue, "manual", "pass", headCommit)
+		fake.answers(openPullAt(91, issue))
+		forgetCommitPullReads(t, served)
+		close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+		const key = "retry-close-after-check-conflict"
+		closeCheckRefusal(t, close(key), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+		closeCheckStatus(t, database, issue, "triage", false)
+		if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, closeCheckRepo, issue); got != 1 {
+			t.Fatalf("conflict stored %d discovered heads, want one", got)
+		}
+		if got := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and committed_at is not null`, key); got != 0 {
+			t.Errorf("discovery marked %d request keys committed before the conflict, want none", got)
+		}
+		closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
+		closeCheckRefusal(t, close(key), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+		requireTaken(t, "new close after recording the check", close(key+"-new"), http.StatusOK)
+		closeCheckStatus(t, database, issue, "done", true)
+	})
+	t.Run("basis changed", func(t *testing.T) {
+		handler, database, _ := newTestServer(t, testServerOptions{})
+		issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Retry once linked work is saved").Key
+		closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+		writePullRequestHeads(t, database, pullRequestHead{repo: "acme/gadgets", number: 5, state: "merged", mergedAt: &mergedHeadsAt})
+		const url = "https://github.com/acme/gadgets/pull/5"
+		close := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+			"status": "done", "external_links": []map[string]string{{"url": url}},
+		})
+		const key = "retry-close-after-basis-conflict"
+		closeCheckRefusal(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+		closeCheckStatus(t, database, issue, "triage", false)
+		linkPullRequests(t, handler, issue, url)
+		closeCheckRefusal(t, close(key), http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+		closeCheckRefusal(t, close(key+"-new"), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+		closeCheckStatus(t, database, issue, "triage", false)
+	})
 }

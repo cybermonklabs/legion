@@ -1,5 +1,6 @@
 /** @stack real label writes and a server-filtered list; writes labels, then reloads and measures */
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
+import { expectFieldRow } from "./design-audits";
 import { filterPicker, pickFilterOption } from "./filters";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -278,7 +279,13 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     const labelSearch = page.getByRole("combobox", { name: "Search or create label" });
     await expect(labelSearch).toBeVisible();
     await expectTouchTarget(editLabels);
-    await expectTouchTarget(labelSearch);
+    await expectFieldRow(labelSearch);
+    await labelSearch.fill("Frontend");
+    await labelSearch.blur();
+    await labelSearch.tap({ position: { x: 12, y: 12 } });
+    await expect(labelSearch).toBeFocused();
+    expect(await labelSearch.evaluate(node => (node as HTMLInputElement).selectionStart)).toBeLessThan(4);
+    await labelSearch.clear();
     const shots = process.env.DISPATCH_LABEL_SCREENSHOT_DIR;
     if (shots !== undefined) {
       await page.screenshot({
@@ -292,8 +299,13 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     await expect(page.getByText("Frontend documentation", { exact: true })).toBeVisible();
     await filterPicker(page, "Labels").click();
     await expectTouchTarget(filterPicker(page, "Labels"));
-    await expectTouchTarget(page.getByRole("option", { exact: true, name: "docs, 1 issue" }));
-    await expectTouchTarget(page.getByRole("button", { name: "Clear labels" }));
+    await expectFieldRow(page.getByRole("option", { exact: true, name: "docs, 1 issue" }));
+    await expectFieldRow(page.getByRole("button", { name: "Clear labels" }));
+    await page.getByRole("option", { exact: true, name: "docs, 1 issue" }).tap();
+    await expect(page.getByRole("option", { exact: true, name: "docs, 1 issue" })).toHaveAttribute("aria-selected", "false");
+    await page.getByRole("option", { exact: true, name: "docs, 1 issue" }).tap();
+    await page.getByRole("button", { name: "Clear labels" }).tap();
+    await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
     await expect(
       page.evaluate(
         () => document.documentElement.scrollWidth <= document.documentElement.clientWidth

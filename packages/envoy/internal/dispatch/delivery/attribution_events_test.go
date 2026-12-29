@@ -66,6 +66,7 @@ func attributedHeadRow(number int, issue *string, source attributionSource) Pull
 		AttributionSource: string(source), AttributionComplete: true, Title: "feat: the work",
 		AttributionReason: noAttributionReason,
 		URL:               "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+		PullRepositoryID:  testRepositoryID("acme/widgets"), PullRequestID: testPullRequestID("acme/widgets", number),
 	}
 	if source == sourceBranch {
 		head.AttributionReason = "the head branch " + head.HeadRef
@@ -73,6 +74,17 @@ func attributedHeadRow(number int, issue *string, source attributionSource) Pull
 		head.Title = *issue + ": the work"
 		head.AttributionReason = *issue + " mentioned in the title"
 	}
+	return head
+}
+
+// withReadInputs gives head the digest of the inputs a complete read of it decides from, which
+// every complete read this build writes stores (readInputsOf). A row that holds none is a row an
+// older build wrote, which the reconcile offers once to fill (ListStalePullRequestHeads).
+func withReadInputs(head PullRequestHead) PullRequestHead {
+	digest := readInputsDigest(attributionInputsFrom(attributionFacts{
+		Repo: head.Repo, URL: head.URL, Title: head.Title, HeadRef: head.HeadRef,
+	}))
+	head.readInputs = &digest
 	return head
 }
 

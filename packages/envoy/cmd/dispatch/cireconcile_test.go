@@ -4,20 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,7 +36,7 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
 	client := connectDispatchPublisher(t, natsURL, natsURL)
-	window, settler := ciRecordReaders(client)
+	window, settler := ciRecordReaders(client, cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	for _, row := range []struct {
 		name                    string
 		storedOwner, storedRepo string
@@ -38,7 +47,7 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			sha := fmt.Sprintf("%040s", row.number)
-			if err := listener.Record(testnats.Context(t), contracts.CIObservation{
+			if _, err := listener.Record(testnats.Context(t), contracts.CIObservation{
 				Owner: row.storedOwner, Repo: row.storedRepo, Number: row.number, SHA: sha, CheckName: "acme-unit",
 				CheckRunID: 901, URL: "https://github.com/" + row.storedOwner + "/" + row.storedRepo + "/runs/901",
 				Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339),
@@ -109,7 +118,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	if err := listener.Record(ctx, contracts.CIObservation{
+	if _, err := listener.Record(ctx, contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: "7", SHA: sha, CheckName: "ci-ok", CheckRunID: 901,
 		URL: "https://github.com/acme/widgets/runs/901", Status: "completed", Conclusion: "success", ObservedAt: completedAt,
 	}); err != nil {
@@ -120,9 +129,9 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 		t.Fatal(err)
 	}
 
-	gate := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, cistore.Key(owner, repo, "7", sha))
+	gate := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+cievidence.BucketName, cirecord.Key(owner, repo, "7", sha))
 	t.Cleanup(gate.Release)
-	readCtx, cancel := context.WithTimeout(ctx, 3*bus.RequestTimeout)
+	readCtx, cancel := context.WithTimeout(ctx, 3*envoybustest.RequestTimeout)
 	defer cancel()
 	journalled := make(chan error, 1)
 	go func() {
@@ -143,5 +152,64 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 	}
 	if eventErr != nil || !got.Equal(want) {
 		t.Fatalf("journal kept %s, write returned %v; want GitHub's completion time %s", got, eventErr, want)
+	}
+}
+
+func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
+	listener := makeCIStateBucket(t, natsURL)
+	t.Cleanup(listener.StopWatch)
+	client := connectDispatchPublisher(t, natsURL, natsURL)
+	bucket := ciStateBucket(t, natsURL)
+	_, pemText := githubtest.Key(t)
+	const windowApp = 4242
+	app := &auth.AppConfig{ID: windowApp, ClientID: "Iv1.cireconcile", PEM: pemText}
+	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp,
+		time.Minute, &registeredInstance{}, nil, nil, newCIVerifyWatch(), clocktest.TimeoutsAtGiveUp(t, clock.Real()))
+	if err != nil || reconciler == nil {
+		t.Fatalf("build the CI reconciler: %v, %v", reconciler, err)
+	}
+	writer, err := reconciler.Open()
+	if err != nil {
+		t.Fatalf("bind the reconciler's CI record writer: %v", err)
+	}
+	completed := time.Now().UTC().Truncate(time.Second)
+	for i, row := range []struct{ name, app string }{
+		{checknames.MergeWindowCheck, strconv.Itoa(windowApp)},
+		{checknames.MergeBotCheck, strconv.FormatInt(mergewindow.MergeBotApp, 10)},
+	} {
+		number := strconv.Itoa(i + 1)
+		run := func(id uint64, app, conclusion string, at time.Time) contracts.CIObservation {
+			return contracts.CIObservation{
+				Owner: ciReconcileOwner, Repo: ciReconcileName, Number: number, SHA: ciReconcileHeadSHA,
+				AppID: app, CheckName: row.name, CheckRunID: id, Status: "completed", Conclusion: conclusion,
+				ObservedAt: at.Format(time.RFC3339), CompletedAt: at.Format(time.RFC3339),
+			}
+		}
+		own := run(100, row.app, "failure", completed)
+		foreign := run(101, "15368", "success", completed.Add(time.Minute))
+		head := contracts.CIHead{Owner: ciReconcileOwner, Repo: ciReconcileName, Number: number, SHA: ciReconcileHeadSHA}
+		if _, err := writer.RecordHeadRuns(t.Context(), head, []contracts.CIObservation{own, foreign}); err != nil {
+			t.Fatalf("record App %s's %s run beside another App's newer run: %v", row.app, row.name, err)
+		}
+		entry, err := bucket.Get(cirecord.Key(ciReconcileOwner, ciReconcileName, number, ciReconcileHeadSHA))
+		if err != nil {
+			t.Fatalf("read the record of %s: %v", row.name, err)
+		}
+		var state cirecord.State
+		if err := json.Unmarshal(entry.Value(), &state); err != nil {
+			t.Fatalf("decode the record of %s: %v", row.name, err)
+		}
+		if primary := state.Checks[row.name]; uint64(primary.CheckRunID) != foreign.CheckRunID {
+			t.Fatalf("the record's %s check is run %d, want the other App's newer run %d", row.name, primary.CheckRunID, foreign.CheckRunID)
+		}
+		for filed, held := range state.ChecksByApp[row.name] {
+			if filed == row.app || uint64(held.CheckRunID) == own.CheckRunID {
+				t.Errorf("the reconciler's writer filed App %s's own %s run %d among the other Apps' runs under App %s: %+v",
+					row.app, row.name, own.CheckRunID, filed, state.ChecksByApp)
+			}
+		}
 	}
 }

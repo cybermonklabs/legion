@@ -20,19 +20,6 @@ type roleHolderSessions struct {
 	clock clock.Timeouts
 }
 
-// Holder is the claim holder's record for a resolution, whatever state that record is in: the
-// cached one while it reads live, and otherwise the session bucket itself (Refresh), because the
-// cache follows the bucket through a watcher and so trails it - a session another listener
-// registered a moment ago, or one this listener has not re-read since its bus connection came
-// back, is in the bucket before it is here, and a holder that re-registered while its cached
-// record stood stalled must be found. The bucket read is bounded by roleHolderReadTimeout within
-// ctx, timed on s.clock, as every role path's session read is, so a route answers inside the
-// budget its own caller holds.
-//
-// nats.ErrKeyNotFound is the registry's word that no record stands, a key no session can register
-// under among them (session.SessionRegistry.Refresh, bus.ErrRefused); the resolution reads it as
-// a holder with nothing to date it, and takes nothing from it either way. Any other error is a
-// read that did not answer.
 func (s roleHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
 	return holderRecord(ctx, s.clock, s.SessionRegistry, sessionID, s.Refresh)
 }
@@ -129,6 +116,18 @@ func liveSessionEntry(
 	if entry, state := sessions.Lookup(sessionID); accept(state) {
 		return entry, state, nil
 	}
+	return readSessionEntry(ctx, clk, sessions, sessionID, bound, accept, read)
+}
+
+func readSessionEntry(
+	ctx context.Context,
+	clk clock.Timeouts,
+	sessions *session.SessionRegistry,
+	sessionID string,
+	bound time.Duration,
+	accept func(session.State) bool,
+	read func(context.Context, string) (session.SessionEntry, error),
+) (session.SessionEntry, session.State, error) {
 	readCtx, cancel := clock.WithShownTimeout(clk, ctx, bound)
 	defer cancel()
 	entry, err := read(readCtx, sessionID)

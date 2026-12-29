@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -107,23 +108,11 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes)
-		values ('legion', $1, 'unpushed_work', 'newest id', $2, $2, 1)`, withRecords, observedAt); err != nil {
+		values ('legion', $1, 'delivery_waiting', 'newest id', $2, $2, 1)`, withRecords, observedAt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes, ended)
 		values ('legion', $1, 'ended', 'later ended hold', $2, $2, 1, true)`, withRecords, observedAt.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into workspace_no_reader_observations
-		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id, controller_outbox_id)
-		values ('legion', $1, 'pod-unread', 'idle_release', '{"architect: the shim refused workspace-work"}', $2, 900001, 900002)`,
-		withRecords, observedAt.Add(-20*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into workspace_release_confirmations
-		(project, issue, pod_uid, caller_kind, confirmed_by, reason, confirmed_at, started_row)
-		values ('legion', $1, 'pod-unread', 'operator', 'operator', 'the record route test', $2, 0)`,
-		withRecords, observedAt.Add(-10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	trace := &claimsTrace{}
@@ -150,10 +139,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	if len(whole.Issues) == 0 {
 		t.Fatal("the whole state holds no issue: this proves nothing")
 	}
-	if view := whole.Issues[withRecords].PodReleaseRecords; view == nil || len(view.Observations) != 1 || len(view.Confirmations) != 1 {
-		t.Fatalf("the whole state's %s carries the release records %+v, want one observation and one confirmation: this proves nothing", withRecords, view)
-	}
-	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "unpushed_work" {
+	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "delivery_waiting" {
 		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
 	}
 	unrecorded := []string{"LEGION-7", "LEGION-8"}
@@ -164,8 +150,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		}
 		mark := trace.mark()
 		record := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-			state, _, err := src.Record(ctx, tx, key, nil)
-			return state, err
+			return src.Record(ctx, tx, key)
 		})
 		if len(record.Issues) != 1 {
 			t.Errorf("the record of %s projects %d issues, want one", key, len(record.Issues))
@@ -182,33 +167,11 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			t.Errorf("the record of %s = %s,\nwant its entry in the whole state %s", key, got, want)
 		}
 		sent := trace.since(mark)
-		var pullReads int
-		for _, statement := range sent {
-			if !strings.Contains(statement.SQL, "from pull_requests") {
-				continue
-			}
-			if !strings.Contains(statement.SQL, "from pull_requests where issue = any($1)") {
-				t.Errorf("record of %s sent an unexpected pull request read: %s", key, statement.SQL)
-				continue
-			}
-			pullReads++
-			if len(statement.Args) != 1 {
-				t.Fatalf("record of %s: pull request read has %d arguments, want one", key, len(statement.Args))
-			}
-			issues, ok := statement.Args[0].([]string)
-			if !ok || !slices.Equal(issues, []string{key}) {
-				t.Errorf("record of %s reads pull requests for %v, want only %s", key, statement.Args[0], key)
-			}
-		}
-		wantPullReads := 1
-		if inState.Status == string(api.Unrecorded) {
-			wantPullReads = 0
-		}
-		if pullReads != wantPullReads {
-			t.Errorf("record of %s sent %d batched pull request reads, want %d", key, pullReads, wantPullReads)
-		}
 		var holdReads int
 		for _, statement := range sent {
+			if recordPullRequestRead.MatchString(statement.SQL) {
+				t.Errorf("record of %s read pull requests, which its response no longer carries: %s", key, statement.SQL)
+			}
 			if !strings.Contains(statement.SQL, "from pod_holds") {
 				continue
 			}
@@ -242,14 +205,13 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	}
 	mark := trace.mark()
 	missing := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-		state, _, err := src.Record(ctx, tx, "LEGION-999999", nil)
-		return state, err
+		return src.Record(ctx, tx, "LEGION-999999")
 	})
 	if len(missing.Issues) != 0 {
 		t.Errorf("the missing issue projected %d entries, want none", len(missing.Issues))
 	}
 	for _, statement := range trace.since(mark) {
-		if strings.Contains(statement.SQL, "from pull_requests") || strings.Contains(statement.SQL, "from pod_holds") {
+		if recordPullRequestRead.MatchString(statement.SQL) || strings.Contains(statement.SQL, "from pod_holds") {
 			t.Errorf("missing issue sent an unnecessary read: %s", statement.SQL)
 		}
 	}
@@ -260,8 +222,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	withoutRoot := *src
 	withoutRoot.records = omitRecordIssue{Store: src.records, key: root}
 	control := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-		state, _, err := withoutRoot.Record(ctx, tx, withRecords, nil)
-		return state, err
+		return withoutRoot.Record(ctx, tx, withRecords)
 	})
 	if got := control.Issues[withRecords].RootRank; got == whole.Issues[withRecords].RootRank {
 		t.Fatalf("control omitted root %s but the record still has its rank %q", root, got)
@@ -271,6 +232,8 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 }
 
 var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
+
+var recordPullRequestRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:only\s+)?(?:(?:"[^"]+"|[a-z_][\w$]*)\s*\.\s*)?(?:"pull_requests"|pull_requests)(?:[^\w$]|$)`)
 
 type omitRecordIssue struct {
 	record.Store
@@ -307,10 +270,14 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 		(token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause,
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values
-		('carried-retired','legion','LEGION-99012','LEGION-99011','tester',1,'','','retired','carried failure','died',0,0,0,0),
-		('ended-retired','legion','LEGION-99013','LEGION-99013','tester',1,'','','retired','ended failure','died',0,0,0,0),
-		('operator-retired','legion','LEGION-99015','LEGION-99014','tester',1,'','','retired','operator failure','died',0,0,0,0)`); err != nil {
+		('carried-over','legion','LEGION-99012','LEGION-99011','tester',1,'','','queued','carried failure','died',0,0,0,0),
+		('ended-over','legion','LEGION-99013','LEGION-99013','tester',1,'','','queued','ended failure','died',0,0,0,0),
+		('operator-over','legion','LEGION-99015','LEGION-99014','tester',1,'','','queued','operator failure','died',0,0,0,0)`); err != nil {
 		t.Fatal(err)
+	}
+	var over int
+	if err := r.pool.QueryRow(ctx, `select count(*) from claims where token like '%-over' and over`).Scan(&over); err != nil || over != 3 {
+		t.Fatalf("%d of the three claims are over (%v), want each: the fixture stands for over claims", over, err)
 	}
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		whole, _, err := r.src.State(ctx, tx)
@@ -322,7 +289,7 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 			if !ok {
 				t.Fatalf("state has no %s", key)
 			}
-			got, _, err := r.src.Record(ctx, tx, key, nil)
+			got, err := r.src.Record(ctx, tx, key)
 			if err != nil {
 				return err
 			}
@@ -341,7 +308,7 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 			t.Errorf("open operator tree's failure = %+v", operator)
 		}
 		if _, ok := whole.Issues["LEGION-99013"].Workers["tester"]; ok {
-			t.Error("ended tree still shows its retired tester")
+			t.Error("ended tree still shows its over tester")
 		}
 		return nil
 	})

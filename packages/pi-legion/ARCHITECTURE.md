@@ -20,16 +20,32 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - In a Legion session the entry exits, which the daemon sees as a failed launch, when no pi-envoy is loaded, the loaded one speaks another interface version, or the pre-split package is still installed: every role claims through pi-envoy.
 
-- The `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; each operation mints its grant in-process.
+- The `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; operations that need a daemon grant mint it in-process.
+  A task-bound completion goes directly to Dispatch, as described in `packages/pi-shared/ARCHITECTURE.md`.
   It answers only for a claimed role session or the claimed controller, so a `task` subagent cannot use it.
 
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
+  A custom role of the issue's plan takes the row of Legion's role of its step's type, which the daemon tells it in `LEGION_ROLE_TYPE`.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
 
-- The daemon-launched controller's role owns its configured Slack-channel interests, so they follow its claim across relaunches rather than outlive the role as the session's own.
-
 - A prompt names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`, the forms the daemon's boot gate checks (`skills/AGENTS.md`, "Links and names").
+
+- The vendor base prompt trial is off unless `LEGION_VENDOR_BASE_TRIAL` names a trial file, and its prompt text lives only in the module that file names, which the operator mounts: this public repository holds none of it.
+  Its arm is the issue key's, so every role of an issue and every subagent share one arm.
+  A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
+  It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
+
+- A Task child's live instruction-trial lookup waits at most 1 s to choose its prompt.
+  Only its root's authenticated roster can supply an arm.
+  After the bound the child keeps its ordinary prompt, but a late positive answer records unverified ancestry without an issue or arm, once, at its first provider request or immediately if that request has gone out.
+  No answer or a no-trial answer records nothing.
+  The listener does not keep the worker alive, and shutdown, a session change or replacement of a run that sent no request closes it.
+
+- A claimed role in the memory arm looks up Oh My Pi's enabled `reflect` tool before the first task reaches the model.
+  The daemon carries the arm in the launch attributes, and the tool uses the session's configured memory bank.
+  Oh My Pi records the attempt's outcome with the task.
+  The plugin sends recalled text as conversation data while the session has the memory arm.
 
 ## Decisions
 
@@ -45,9 +61,12 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 ## Build and deploy
 
-`scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.
+`scripts/pi-plugin-prepack.sh`, shared with the other Oh My Pi plugins, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.
 The release workflow (`.github/workflows/release.yaml`) publishes it to npm and tags `pi-legion-v<version>`, on a version line of its own, and a `legion` release goes out only once both plugins it links are on npm.
 The daemon's profile and the operator's controller machine install both plugins, and the worker image carries both (`README.md`, "Installing both into the daemon's profile").
+
+The scenario parsers build against each selected checkout's Go metadata, not the module layout of the checkout that supplies their templates.
+The shared Go import materializer under `scripts/e2e/lib` changes only parsed import literals in scratch copies, so old served builds keep their dependency pins and API-specific glue while canonical templates stay unchanged.
 
 ## Where to start
 
@@ -58,5 +77,7 @@ The daemon's profile and the operator's controller machine install both plugins,
 ## Component notes
 
 - `.dispatch/architecture/pi-legion.md` at the repository root: the Oh My Pi Legion plugin.
+
+- `.dispatch/architecture/skill-scenario-rig.md` at the repository root: the skill-scenario rig (`scripts/skill-scenarios`) and the test helpers (`test`).
 
 - `.dispatch/architecture/skills.md` at the repository root: the skill catalogs and their distribution.

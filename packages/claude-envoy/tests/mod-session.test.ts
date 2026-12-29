@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
+import {
+  HOST_STOPPED,
+  type ModCallArguments,
+  type ModCallName,
+  type ModCallResults,
+} from "../hooks/mod-protocol"
 import { modSession } from "../src/mod-session"
 import { settled } from "./channel-session-harness"
 
@@ -86,6 +91,22 @@ test("a card with no Envoy event of its own is handed over without one", async (
   expect(mod.written[0]?.eventId).toBeUndefined()
 })
 
+test("show returns the row uuid when the mod appended the card as a row", async () => {
+  const mod = driven(() => ({ as: "row", uuid: "row-receipt-1" }))
+
+  const answer = await mod.session.show({ content: BLOCKS, eventId: EVENT, text: CARD })
+
+  expect(answer).toEqual({ as: "row", uuid: "row-receipt-1" })
+})
+
+test("show returns a prompt answer when the mod submitted the card as a prompt", async () => {
+  const mod = driven(() => ({ as: "prompt" }))
+
+  const answer = await mod.session.show({ content: BLOCKS, eventId: EVENT, text: CARD })
+
+  expect(answer).toEqual({ as: "prompt" })
+})
+
 // If this test fails because it is brittle, delete it.
 test("the rows the mod stamped are claimed by their uuids", () => {
   const mod = driven(() => ({ as: "row", uuid: "row-card" }))
@@ -129,7 +150,7 @@ test("a person's message answers with the row an append wrote, and with none for
   const stored = driven(() => ({ as: "row", uuid: "row-person" }))
   const delivered = { content: BLOCKS, eventId: EVENT, messageId: MESSAGE, text: "ship it" }
 
-  expect(await stored.session.deliver(delivered)).toBe("row-person")
+  expect(await stored.session.deliver(delivered)).toEqual({ row: "row-person" })
   expect(stored.written).toEqual([
     {
       content: BLOCKS,
@@ -139,7 +160,7 @@ test("a person's message answers with the row an append wrote, and with none for
   ])
 
   const prompted = driven(() => ({ as: "prompt" }))
-  expect(await prompted.session.deliver(delivered)).toBeUndefined()
+  expect(await prompted.session.deliver(delivered)).toEqual({})
 })
 
 test("a person's prompt the session dropped is reported, and a refused row throws", async () => {
@@ -149,7 +170,7 @@ test("a person's prompt the session dropped is reported, and a refused row throw
 
   expect(
     await dropped.session.deliver({ ...delivered, failed: (error) => failures.push(error) }),
-  ).toBeUndefined()
+  ).toEqual({})
   await settled()
   expect(String(failures[0])).toContain("a UserPromptSubmit hook blocked it")
 
@@ -229,4 +250,47 @@ test("a cancel the mod does not answer within its bound is warned, naming its to
   expect(warned).toHaveLength(1)
   expect(warned[0]).toContain(token)
   expect(warned[0]).toContain("the mod did not answer session.withdraw-cancel within 50 ms")
+})
+
+test("a state answer that lands during a Send's guarded Enter does not refuse the Send", async () => {
+  const answers: { readonly [N in ModCallName]?: ModCallResults[N] } = {
+    "session.message": { as: "prompt", deny: HOST_STOPPED },
+    "composer.prepare": {},
+    "composer.ready": { ready: true },
+    "composer.finish": { kind: "prompt", uuid: "recovered-row" },
+    "session.state": { interactive: true, idle: true, unread: [] },
+  }
+  const recovered: string[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      request<N extends ModCallName>(call: N): Promise<ModCallResults[N]> {
+        const answer = answers[call]
+        return answer === undefined
+          ? Promise.reject(new Error(`the Send made an unexpected mod call: ${call}`))
+          : Promise.resolve(answer as ModCallResults[N])
+      },
+    },
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready())) return false
+        session.refreshStopState()
+        await settled()
+        if (!current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+    warn: () => undefined,
+  })
+  await session.deliver({
+    text: CARD,
+    messageId: MESSAGE,
+    content: BLOCKS,
+    recordRecovered: async (uuid) => {
+      recovered.push(uuid)
+    },
+  })
+  expect(recovered).toEqual(["recovered-row"])
 })

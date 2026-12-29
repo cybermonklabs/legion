@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
+ARG OMP_SHA256=bf3c754612e00d65d6d8e447c8c06adfb6fb4b884aa6b3ce7da103404fda28e8
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -20,11 +20,12 @@ ARG BAZELISK_VERSION=1.31.0
 ARG BAZELISK_SHA256=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1
 ARG BAZEL_VERSION=8.9.0
 ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa
-ARG LEAK_CHECK_TAG=leak-check-v69
+ARG LEAK_CHECK_TAG=leak-check-v72
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 ARG GO_VERSION=1.27.3
 ARG GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
+# Held back: gopls v0.25.0 answers a rename sent right after an edit from the old text, https://go.dev/cl/865513
 ARG GOPLS_VERSION=0.23.0
 ARG UV_VERSION=0.13.5
 ARG UV_SHA256=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
@@ -40,6 +41,10 @@ ARG YQ_VERSION=4.54.1
 ARG YQ_SHA256=8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
 ARG GCLOUD_VERSION=594.0.0
 ARG GCLOUD_SHA256=1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde
+ARG GKE_AUTH_PLUGIN_SDK_VERSION=594.0.0
+ARG GKE_AUTH_PLUGIN_ARCHIVE=google-cloud-sdk-gke-gcloud-auth-plugin-linux-x86_64-20261030071842.tar.gz
+ARG GKE_AUTH_PLUGIN_SHA256=b8d3bf3ebce3aff0146d85457146869ea66da7dc62d291e176cb88b6e73dd452
+ARG CLOUD_PROVIDER_GCP_COMMIT=b501ae55ece88511bfb26bc0cd4fe828a857fa8d
 ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 ARG AGENT_BROWSER_VERSION=0.45.0
 ARG AGENT_BROWSER_SHA256=5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087
@@ -50,14 +55,13 @@ ARG PGVECTOR_SHA256=c0943d51cba6f7150f0be2b75adaa47f160e12404cfbab78426ddf31f7eb
 ARG TAR_VERSION=1.35+dfsg-4ubuntu0.5
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
 ARG TAR_DEBIAN_SHA256=bf4a58f9465c635b2534ce5a1c28ac81c3e0fa41c214778abe8f83a7798d04c4
-# UBUNTU_SNAPSHOT is a Snapshot ID of Ubuntu's snapshot service (https://snapshot.ubuntu.com): a
 ARG UBUNTU_SNAPSHOT=20261213T000000Z
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
+FROM docker.io/oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun
 
-FROM bun AS plugin-deps
+FROM bun AS plugin-runtime-deps
 WORKDIR /repo
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends jq \
@@ -67,10 +71,12 @@ COPY patches patches
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/cipher-client/package.json packages/cipher-client/package.json
 COPY packages/envoy-client/package.json packages/envoy-client/package.json
+COPY packages/dispatch-client/package.json packages/dispatch-client/package.json
 COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/design/package.json packages/design/package.json
@@ -88,6 +94,8 @@ RUN start=$(date +%s); \
       fi; \
       exit "$status"; \
     }
+
+FROM plugin-runtime-deps AS plugin-deps
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
     set -eu; \
     core="$(bun /tmp/resolve-playwright-core.mjs /repo/packages/dispatch/package.json)"; \
@@ -119,7 +127,7 @@ RUN mkdir -p /out \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
 
-FROM plugin-deps AS plugin
+FROM plugin-runtime-deps AS plugin
 WORKDIR /repo
 COPY packages/contracts packages/contracts
 COPY packages/cipher-client packages/cipher-client
@@ -127,8 +135,10 @@ COPY packages/envoy-client packages/envoy-client
 COPY packages/pi-shared packages/pi-shared
 COPY packages/pi-envoy packages/pi-envoy
 COPY packages/pi-legion packages/pi-legion
+COPY plugins/pi-dispatch plugins/pi-dispatch
 COPY skills skills
 COPY scripts/pi-plugin-prepack.sh scripts/pi-plugin-prepack.sh
+COPY scripts/plugin-skills.ts scripts/plugin-skills.ts
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
@@ -149,6 +159,12 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-legion \
     && tar xzf ./*.tgz -C /out/pi-legion --strip-components=1
+WORKDIR /repo/plugins/pi-dispatch
+RUN jq '.omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
+    && mv tmp.json package.json \
+    && rm -f ./*.tgz && bun pm pack \
+    && mkdir -p /out/pi-dispatch \
+    && tar xzf ./*.tgz -C /out/pi-dispatch --strip-components=1
 
 COPY .bun-version /repo/.bun-version
 COPY bun.lock /repo/bun.lock
@@ -158,22 +174,26 @@ RUN set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
+    bun scripts/build.ts --codex-out /out/codex-envoy --dist /out/claude-envoy/dist; \
+    test -s /out/claude-envoy/legion/codex-role-server.js; \
     for role in architect planner implementer tester reviewer merger; do \
       for plugin in legion superpowers compound-engineering; do \
         test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
       done; \
     done
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools-base
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM tools-base AS tools
 ARG MISE_VERSION
 ARG MISE_SHA256
 ARG JJ_TOOL
 ARG GH_TOOL
 ARG GH_STACK_TOOL
 ARG WATCHMAN_TOOL
-# hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
-    && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
@@ -243,6 +263,13 @@ RUN set -eu; \
     stack="$(/opt/tools/gh-extensions/gh-stack/gh-stack --version)"; echo "tools: gh-stack: $stack"; \
     [ "$stack" = "gh stack version ${stack_version}" ] || { echo "tools: gh-stack: the binary says '$stack', and ARG GH_STACK_TOOL pins ${stack_version}" >&2; exit 1; }
 
+FROM tools-base AS codex
+ARG TARGETARCH
+RUN --mount=type=bind,source=.codex-pin,target=/tmp/codex-pin \
+    --mount=type=bind,source=bazel/tools/tools.MODULE.bazel,target=/tmp/codex-tools.MODULE.bazel \
+    --mount=type=bind,source=packages/daemon/docker/install-codex.sh,target=/tmp/install-codex.sh \
+    sh /tmp/install-codex.sh /tmp/codex-pin "$TARGETARCH" /out/codex /tmp/codex-tools.MODULE.bazel
+
 FROM tools AS bazel
 ARG BAZELISK_VERSION
 ARG BAZELISK_SHA256
@@ -264,7 +291,7 @@ RUN set -eu; \
     printf 'BAZELISK_HOME=/opt/bazelisk\n' > /out/bazeliskrc; \
     rm -rf "$t"
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
+FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-base
 WORKDIR /src
 
 ENV GOPROXY=https://proxy.golang.org|direct
@@ -278,19 +305,10 @@ COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
 
-# gopls at the release tools/pinned/gopls/go.mod requires, built from that module, whose versions
 FROM go-base AS gopls
 ARG GOPLS_VERSION
-COPY tools/pinned/gopls/go.mod tools/pinned/gopls/go.sum /src/gopls/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    set -eu; \
-    pinned=$(GOWORK=off sh /tmp/retry-fetch.sh go -C /src/gopls list -m -f '{{.Version}}' golang.org/x/tools/gopls); \
-    if [ "$pinned" != "v${GOPLS_VERSION}" ]; then \
-      echo "tools/pinned/gopls/go.mod builds gopls $pinned, and ARG GOPLS_VERSION is ${GOPLS_VERSION}: move the two together" >&2; \
-      exit 1; \
-    fi; \
-    mkdir -p /out; \
-    GOWORK=off CGO_ENABLED=0 sh /tmp/retry-fetch.sh go -C /src/gopls build -o /out/gopls golang.org/x/tools/gopls
+    CGO_ENABLED=0 GOBIN=/out sh /tmp/retry-fetch.sh go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
 
 FROM go-base AS go-modules
 ENV GOMODCACHE=/gomodcache
@@ -322,6 +340,8 @@ COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion ./cmd/legiond \
+    && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-harness ./cmd/legion-harness \
+    && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-toolwrap ./cmd/legion-toolwrap \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
     && (cd /src/tools \
@@ -342,10 +362,12 @@ RUN test -n "$LEGION_REVISION" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=${PI_LEGION_VERSION} -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$daemon_flags" -o /out/legiond ./cmd/legiond \
+    && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
+    && CGO_ENABLED=0 go build -o /out/legion-toolwrap ./cmd/legion-toolwrap \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
+FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
 ARG UV_VERSION
 ARG UV_SHA256
 ARG NODE_VERSION
@@ -424,6 +446,20 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     ln -s /opt/google-cloud-sdk/bin/gcloud /opt/google-cloud-sdk/bin/bq /out/bin/; \
     cp /opt/google-cloud-sdk/LICENSE /out/licenses/google-cloud-sdk-LICENSE; \
     cp /opt/google-cloud-sdk/platform/bundledpythonunix/lib/python3.*/LICENSE.txt /out/licenses/google-cloud-sdk-python-LICENSE.txt
+ARG GKE_AUTH_PLUGIN_SDK_VERSION
+ARG GKE_AUTH_PLUGIN_ARCHIVE
+ARG GKE_AUTH_PLUGIN_SHA256
+ARG CLOUD_PROVIDER_GCP_COMMIT
+RUN set -eu; \
+    test "$(cat /opt/google-cloud-sdk/VERSION)" = "$GKE_AUTH_PLUGIN_SDK_VERSION"; \
+    t="$(mktemp -d)"; \
+    curl --retry 3 --retry-all-errors --max-time 60 -fsSL -o "$t/plugin.tar.gz" \
+      "https://dl.google.com/dl/cloudsdk/channels/rapid/components/${GKE_AUTH_PLUGIN_ARCHIVE}"; \
+    printf '%s  %s\n' "$GKE_AUTH_PLUGIN_SHA256" "$t/plugin.tar.gz" | sha256sum --check --strict; \
+    tar -xzf "$t/plugin.tar.gz" -C /opt/google-cloud-sdk --no-same-owner bin/gke-gcloud-auth-plugin; \
+    /opt/google-cloud-sdk/bin/gke-gcloud-auth-plugin --version | grep -F -- "-g$(printf %.9s "$CLOUD_PROVIDER_GCP_COMMIT")"; \
+    ln -s /opt/google-cloud-sdk/bin/gke-gcloud-auth-plugin /out/bin/; \
+    rm -rf "$t"
 ARG AZURE_CLI_PYTHON_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
     set -eu; \
@@ -471,7 +507,7 @@ RUN mkdir -p /opt/chromium-launcher/bin \
     && ln -s /opt/chromium-launcher/bin/chromium /out/bin/chromium
 COPY --chmod=0755 packages/daemon/docker/chromium/chromium packages/daemon/docker/chromium/chromium-install /opt/chromium-launcher/bin/
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS textsearch-build
+FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS textsearch-build
 ARG PGDG_KEY_SHA256
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # hadolint ignore=DL3008
@@ -498,7 +534,12 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5 AS tar
+FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
+# hadolint ignore=DL3018
+RUN apk add --no-cache \
+      acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
+      ca-certificates coreutils curl diffutils file findutils fortify-headers gettext-dev linux-headers \
+      lzip patch xz zstd
 RUN adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
@@ -632,7 +673,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp
     sh /tmp/tar/tar-check.sh /out/tar kernel tar-stage-kernel; \
     /out/openat2-enosys run sh /tmp/tar/tar-check.sh /out/tar enosys tar-stage-enosys
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS runtime-base
+FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS runtime-base
 ARG PGDG_KEY_SHA256
 ARG PGVECTOR_VERSION
 ARG PGVECTOR_SHA256
@@ -680,6 +721,17 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       /var/run/legion/state /var/run/legion/agent-secrets \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
 
+# Use the source package of the Git installed in runtime-base so both builds get Debian's updates.
+FROM runtime-base AS virtual-git
+WORKDIR /build/virtual-git
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends build-essential dpkg-dev gettext \
+      libcurl4-gnutls-dev libexpat1-dev libpcre2-dev zlib1g-dev
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git,target=/tmp/virtual-git \
+    sh /tmp/virtual-git/build.sh /tmp/virtual-git/promised-cache-tree.patch /out \
+    && rm -rf /build/virtual-git /var/lib/apt/lists/*
+
 FROM tar-checked AS tar-stressed
 RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
     --mount=type=bind,from=go,source=/out/legion-carry,target=/tmp/legion-carry \
@@ -687,7 +739,6 @@ RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/
     OPENAT2_ENOSYS=/out/openat2-enosys sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress \
     && touch /out/stress-passed
 
-# debian-packages (build only): trixie's own dpkg-query over runtime-base's own database, one
 FROM runtime-base AS debian-packages
 RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
     && sed -n 's/^installed //p' /tmp/dpkg-packages | LC_ALL=C sort -u > /debian-packages
@@ -702,16 +753,25 @@ ARG WATCHMAN_TOOL
 ARG UV_VERSION
 ARG AWS_CLI_VERSION
 ARG KUBECTL_VERSION
+ARG CLOUD_PROVIDER_GCP_COMMIT
 ARG YQ_VERSION
 ARG AGENT_BROWSER_VERSION
 ARG GO_VERSION
 ARG GOPLS_VERSION
 ARG BAZELISK_VERSION
 ARG BAZEL_VERSION
-COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version
+COPY --from=worker-notice-sources / /in/
+COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version.built
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
-RUN set -eu; \
+RUN --network=none set -eu; \
+    test -s /in/worker-notice-pins; \
+    while IFS='=' read -r name pinned; do \
+      if ! actual="$(printenv "$name")" || [ "$actual" != "$pinned" ]; then \
+        printf 'Worker notice sources do not match the image argument %s\n' "$name" >&2; exit 1; \
+      fi; \
+    done < /in/worker-notice-pins; \
+    rm /in/worker-notice-pins; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
@@ -719,6 +779,9 @@ RUN set -eu; \
     stack_repo="${GH_STACK_TOOL#github:}"; stack_repo="${stack_repo%@*}"; stack_tag="v${GH_STACK_TOOL##*@}"; \
     watchman_repo="${WATCHMAN_TOOL#github:}"; watchman_repo="${watchman_repo%@*}"; watchman_tag="v${WATCHMAN_TOOL##*@}"; \
     codegraph_node_tag="$(cat /in/codegraph-node-version)"; \
+    if [ "$codegraph_node_tag" != "$(cat /in/codegraph-node-version.built)" ]; then \
+      echo "Worker notice sources do not match the installed CLI's Node version" >&2; exit 1; \
+    fi; \
     pin() { sed -n "s|^ *\"$2\": \"\([^\"]*\)\".*|\1|p" "/in/$1/package.json"; }; \
     typescript_version=$(pin language-servers typescript); tsls_version=$(pin language-servers typescript-language-server); pyright_version=$(pin language-servers pyright); \
     codegraph_version=$(pin codegraph @colbymchenry/codegraph); \
@@ -726,57 +789,25 @@ RUN set -eu; \
     printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\nwatchman_repo=%s\nwatchman_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\n' \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$watchman_repo" "$watchman_tag" "$codegraph_node_tag" "$codegraph_version" \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
-    gh_raw_url() { printf 'https://raw.githubusercontent.com/%s/%s/%s' "$1" "$2" "$3"; }; \
-    fetch() { curl --retry 1 --retry-all-errors -fsSL "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; }; \
-    fetch oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md bun-LICENSE.md; \
-    fetch "$omp_repo" "$omp_tag" LICENSE omp-LICENSE; \
-    fetch "$omp_repo" "$omp_tag" packages/coding-agent/THIRD-PARTY-NOTICES.txt omp-coding-agent-THIRD-PARTY-NOTICES.txt; \
-    fetch "$omp_repo" "$omp_tag" packages/natives/THIRD-PARTY-NOTICES.txt omp-natives-THIRD-PARTY-NOTICES.txt; \
-    fetch "$jj_repo" "$jj_tag" LICENSE jj-LICENSE; \
-    fetch cli/cli "$gh_tag" LICENSE gh-LICENSE; \
-    fetch "$stack_repo" "$stack_tag" LICENSE gh-stack-LICENSE; \
-    fetch "$watchman_repo" "$watchman_tag" LICENSE watchman-LICENSE; \
-    fetch jdx/mise "${MISE_VERSION}" LICENSE mise-LICENSE; \
-    fetch astral-sh/uv "$UV_VERSION" LICENSE-APACHE uv-LICENSE-APACHE; \
-    fetch astral-sh/uv "$UV_VERSION" LICENSE-MIT uv-LICENSE-MIT; \
-    fetch aws/aws-cli "$AWS_CLI_VERSION" LICENSE.txt aws-cli-LICENSE.txt; \
-    fetch kubernetes/kubernetes "v${KUBECTL_VERSION}" LICENSE kubectl-LICENSE; \
-    fetch mikefarah/yq "v${YQ_VERSION}" LICENSE yq-LICENSE; \
-    fetch colbymchenry/codegraph "v${codegraph_version}" LICENSE codegraph-LICENSE; \
-    fetch nodejs/node "$codegraph_node_tag" LICENSE codegraph-node-LICENSE; \
-    fetch golang/go "go${GO_VERSION}" LICENSE go-LICENSE; \
-    fetch golang/tools "gopls/v${GOPLS_VERSION}" LICENSE gopls-LICENSE; \
-    fetch vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" cli/src/native/react/installHook.js agent-browser-installHook.js; \
     sed -n '1,/^ \*\/$/p' /in/agent-browser-installHook.js > /in/agent-browser-react-devtools-LICENSE; \
     grep -qx ' \*/' /in/agent-browser-react-devtools-LICENSE; grep -q 'MIT license' /in/agent-browser-react-devtools-LICENSE; \
     rm /in/agent-browser-installHook.js; \
-    fetch bazelbuild/bazelisk "v${BAZELISK_VERSION}" LICENSE bazelisk-LICENSE; \
-    fetch bazelbuild/bazel "${BAZEL_VERSION}" LICENSE bazel-LICENSE; \
     crates() { \
       lock="${5:-Cargo.lock}"; \
-      curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$1" "$2" "$lock")"; \
       printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/%s, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$3" "$1" "$2" "$lock" > "/in/$4"; \
     }; \
     crates "$jj_repo" "$jj_tag" jj jj-crates; \
     crates astral-sh/uv "$UV_VERSION" uv uv-crates; \
     crates jdx/mise "${MISE_VERSION}" mise mise-crates; \
     crates vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" agent-browser agent-browser-crates cli/Cargo.lock; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" pnpm-lock.yaml)"; \
     printf 'agent-browser embeds a static build of its packages/dashboard web app. The npm packages it is built from are the\ndependencies listed under the packages/dashboard importer of\nhttps://github.com/vercel-labs/agent-browser/blob/v%s/pnpm-lock.yaml, the lockfile of the release this image\ninstalls, and the packages that lockfile resolves them to; the license of each is published with it on npmjs.com.\n' "$AGENT_BROWSER_VERSION" > /in/agent-browser-dashboard-npm; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod)"; \
     printf 'gopls links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/golang/tools/blob/gopls/v%s/gopls/go.mod, the module file of the release this image builds; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$GOPLS_VERSION" > /in/gopls-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod)"; \
     printf 'kubectl links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/kubernetes/blob/v%s/go.mod, the module file of the release this image installs.\nThe k8s.io modules that file replaces with ./staging/src (kubectl itself, client-go, apimachinery, cli-runtime\nand component-base among them) are source of the Kubernetes release itself, each with its license file under\nhttps://github.com/kubernetes/kubernetes/tree/v%s/staging/src/k8s.io; the license of every other module is in\nhttps://github.com/kubernetes/kubernetes/tree/v%s/LICENSES/vendor.\n' "$KUBECTL_VERSION" "$KUBECTL_VERSION" "$KUBECTL_VERSION" > /in/kubectl-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url mikefarah/yq "v${YQ_VERSION}" go.mod)"; \
+    printf 'gke-gcloud-auth-plugin links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/cloud-provider-gcp/blob/%s/go.mod, the module file of the commit its version names; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$CLOUD_PROVIDER_GCP_COMMIT" > /in/gke-gcloud-auth-plugin-modules; \
     printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$YQ_VERSION" > /in/yq-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$stack_repo" "$stack_tag" go.mod)"; \
     printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$watchman_repo" "$watchman_tag" .github/workflows/linux.yml)"; \
     printf 'watchman links statically every library it uses but glibc and the GCC runtime, and its release ships none of\ntheir license texts. They are the Ubuntu 24.04 packages\nhttps://github.com/%s/blob/%s/.github/workflows/linux.yml installs for the release build, and the projects the\nCMake build at that tag fetches, folly and Boost among them; the license of each is published with its source.\n' "$watchman_repo" "$watchman_tag" > /in/watchman-libraries; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazelisk "v${BAZELISK_VERSION}" go.mod)"; \
     printf 'bazelisk links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/bazelbuild/bazelisk/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$BAZELISK_VERSION" > /in/bazelisk-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" maven_install.json)"; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" third_party/BUILD)"; \
     printf 'Bazel bundles a JDK and libraries whose license texts its binary does not all carry. Those of the JDK are in the\nbinary, under embedded_tools/jdk/legal of the zip archive appended to it. The Java libraries its server links are\nthe artifacts listed in https://github.com/bazelbuild/bazel/blob/%s/maven_install.json, the lockfile of the\nrelease this image installs, each with its license published beside it in its Maven repository; the sources it\nvendors are under https://github.com/bazelbuild/bazel/tree/%s/third_party, with the license files kept there.\n' "$BAZEL_VERSION" "$BAZEL_VERSION" > /in/bazel-libraries
 ARG GCLOUD_VERSION
 ARG GITLEAKS_VERSION
@@ -789,9 +820,12 @@ COPY scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY --from=debian-packages /debian-packages /in/debian-packages
 COPY --from=textsearch-build /src/pg_textsearch/LICENSE /in/pg_textsearch-LICENSE
 COPY --from=go-notices /out/go-notices-legion /in/go-notices-legion
+COPY --from=go-notices /out/go-notices-legion-harness /in/go-notices-legion-harness
+COPY --from=go-notices /out/go-notices-legion-toolwrap /in/go-notices-legion-toolwrap
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
 COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
+COPY --from=plugin /out/pi-dispatch/dist/THIRD_PARTY_NOTICES /in/pi-dispatch-notices
 COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
 COPY --from=plugin /out/claude-envoy/dist/THIRD_PARTY_NOTICES /in/claude-envoy-notices
 COPY --from=tar-checked /out/licenses/ /in/tar-licenses/
@@ -809,6 +843,7 @@ COPY --from=toolchain /opt/language-servers/node_modules/typescript/ThirdPartyNo
 COPY --from=toolchain /opt/language-servers/node_modules/typescript-language-server/LICENSE /in/typescript-language-server-LICENSE
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/LICENSE.txt /in/pyright-LICENSE.txt
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-fallback/LICENSE /in/pyright-typeshed-LICENSE
+COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -827,14 +862,18 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
+      "Git for virtual workspaces: source and license locations" /in/virtual-git-source \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
       "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
       "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
       "Go modules compiled into /opt/legion/bin/legion and /opt/legion/bin/legiond" /in/go-notices-legion \
+      "Go modules compiled into /opt/legion/bin/legion-harness" /in/go-notices-legion-harness \
+      "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
+      "npm packages inlined into the pi-dispatch plugin, /opt/legion/pi-dispatch (also its dist/THIRD_PARTY_NOTICES)" /in/pi-dispatch-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
       "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
       "Bun ${BUN_VERSION}, /usr/local/bin/bun: LICENSE.md of github.com/oven-sh/bun at bun-v${BUN_VERSION}" /in/bun-LICENSE.md \
@@ -865,6 +904,8 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "azure-cli: the Python distributions it installs" /in/azure-cli-distributions \
       "kubectl v${KUBECTL_VERSION}, /usr/local/bin/kubectl: LICENSE of github.com/kubernetes/kubernetes at v${KUBECTL_VERSION}" /in/kubectl-LICENSE \
       "kubectl: the Go modules it links" /in/kubectl-modules \
+      "gke-gcloud-auth-plugin, /usr/local/bin/gke-gcloud-auth-plugin: LICENSE of github.com/kubernetes/cloud-provider-gcp at ${CLOUD_PROVIDER_GCP_COMMIT}, the same bytes as that of kubectl" /in/kubectl-LICENSE \
+      "gke-gcloud-auth-plugin: the Go modules it links" /in/gke-gcloud-auth-plugin-modules \
       "yq v${YQ_VERSION}, /usr/local/bin/yq: LICENSE of github.com/mikefarah/yq at v${YQ_VERSION}" /in/yq-LICENSE \
       "yq: the Go modules it links" /in/yq-modules \
       "agent-browser v${AGENT_BROWSER_VERSION}, /opt/agent-browser (/usr/local/bin/agent-browser): the LICENSE its npm package ships" /in/agent-browser-LICENSE \
@@ -887,7 +928,6 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pyright ${pyright_version}, /opt/language-servers/node_modules/pyright (pyright and pyright-langserver at /usr/local/bin): the LICENSE.txt its npm package ships" /in/pyright-LICENSE.txt \
       "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE
 
-# webkit-check (build only): the launch check of Playwright's WebKit build. It downloads the
 FROM runtime-base AS webkit-check
 RUN install -d -m 0755 -o 1000 -g 1000 /out
 USER 1000:1000
@@ -902,7 +942,6 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
     cat /out/webkit-check; \
     rm -rf "$scratch"
 
-# tar-control (build only): the Debian half of the tar checks' negative control, so that the build
 FROM runtime-base AS tar-control
 RUN install -d -m 0755 -o 1000 -g 1000 /out
 USER 1000:1000
@@ -938,6 +977,60 @@ RUN --mount=type=bind,from=tar-checked,source=/out/openat2-enosys,target=/tmp/ta
     esac; \
     echo "tar-control: $(cat /out/marker)"; \
     rm -rf "$scratch"
+
+# List the variable trees at their producers, independently of the COPYs into the payload.
+FROM plugin AS dist-plugins
+ARG LEGION_REVISION
+RUN set -eu; \
+    printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; \
+    for plugin in pi-envoy claude-envoy; do \
+      printf '%s\n' "$LEGION_REVISION" > "/out/$plugin/dist/build-commit"; \
+      chmod 0444 "/out/$plugin/dist/build-commit"; \
+    done; \
+    cd /out; \
+    find pi-envoy pi-dispatch pi-legion claude-envoy codex-envoy ! -type d -printf 'opt/legion/%p\n' > /plugin-inventory
+
+FROM codex AS dist-codex
+RUN cd /out && find codex ! -type d -printf 'opt/legion/%p\n' > /codex-inventory
+
+FROM tools AS dist-runtime
+ARG LEAK_CHECK_TAG
+RUN set -eu; \
+    cd /; find opt/omp ! -type d -print > /omp-inventory; \
+    printf 'LEGION_LEAK_CHECK_TAG=%s\n' "${LEAK_CHECK_TAG:?}" > /release-env; \
+    mkdir /bun-links; ln -s bun /bun-links/bunx
+
+FROM scratch AS dist-direct
+COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
+COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
+COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/legion-carry /rootfs/opt/legion/bin/
+COPY --chmod=0755 packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj /rootfs/opt/legion/bin/
+COPY --chmod=0755 packages/daemon/docker/githooks/pre-push packages/daemon/docker/githooks/prepush-check packages/daemon/docker/githooks/prepush-work /rootfs/opt/legion/githooks/
+COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
+COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
+COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
+COPY --from=worker-notice-sources /bun-LICENSE.md /omp-LICENSE /omp-coding-agent-THIRD-PARTY-NOTICES.txt /omp-natives-THIRD-PARTY-NOTICES.txt /rootfs/usr/share/doc/legion-dist/
+COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
+COPY LICENSE /rootfs/usr/share/doc/legion-dist/LICENSE
+
+FROM dist-runtime AS dist-direct-inventory
+RUN --mount=type=bind,from=dist-direct,source=/rootfs,target=/direct \
+    cd /direct && find . ! -type d -printf '%P\n' > /direct-inventory
+
+FROM scratch AS dist-input
+COPY --from=dist-direct /rootfs/ /rootfs/
+COPY --from=dist-direct-inventory /direct-inventory /
+COPY --from=dist-plugins /plugin-inventory /
+COPY --from=dist-runtime /omp-inventory /
+COPY --from=dist-codex /codex-inventory /
+COPY --from=dist-runtime /release-env /
+COPY --from=dist-plugins /out/pi-envoy /rootfs/opt/legion/pi-envoy
+COPY --from=dist-plugins /out/pi-dispatch /rootfs/opt/legion/pi-dispatch
+COPY --from=dist-plugins /out/pi-legion /rootfs/opt/legion/pi-legion
+COPY --from=dist-plugins /out/claude-envoy /rootfs/opt/legion/claude-envoy
+COPY --from=dist-plugins /out/codex-envoy /rootfs/opt/legion/codex-envoy
+COPY --from=dist-codex /out/codex /rootfs/opt/legion/codex
+COPY --from=dist-runtime /opt/omp /rootfs/opt/omp
 
 FROM runtime-base AS runtime
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
@@ -997,6 +1090,7 @@ COPY --from=bazel /out/bin/bazelisk /usr/local/bin/bazelisk
 RUN ln -s bazelisk /usr/local/bin/bazel
 COPY --from=bazel /out/bazelisk /opt/bazelisk
 COPY --from=bazel /out/bazeliskrc /home/legion/.bazeliskrc
+COPY --chmod=0644 packages/daemon/docker/bazel.bazelrc /etc/bazel.bazelrc
 COPY --from=plugin-deps /out/codegraph /opt/codegraph
 COPY --from=plugin-deps /opt/omp-plugins /opt/omp-plugins
 COPY --from=tools /opt/omp /opt/omp
@@ -1036,7 +1130,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
       CLOUDSDK_CONFIG="$scratch/gcloud" AZURE_CONFIG_DIR="$scratch/azure"; \
     uv --version; uvx --version; node --version; npm --version; npx --version; corepack --version; \
     aws --version; kubectl version --client; yq --version; \
-    gcloud --version; bq version; az version; \
+    gcloud --version; bq version; gke-gcloud-auth-plugin --version; az version; \
     test "$(gcloud config get-value core/custom_ca_certs_file 2>/dev/null)" = /etc/ssl/certs/ca-certificates.crt; \
     test "$(gcloud config get-value component_manager/disable_update_check 2>/dev/null)" = true; \
     sh /tmp/retry-fetch.sh pnpm --version; \
@@ -1068,6 +1162,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
     LEGION_TESTPG_DIR="$scratch/testpg" LEGION_TEST_PG_DSN="$probe_dsn" legion-testpg ensure; \
     psql -X -q "$probe_dsn" -c 'set session_replication_role = replica'; \
+    psql -X -q "$probe_dsn" -c "set deadlock_timeout = '2s'"; \
     psql -X -q "$probe_dsn" -c 'create database probe'; \
     probe_db_dsn='postgres://legion_test@127.0.0.1:5433/probe?sslmode=disable'; \
     test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'vector'")" = 0.8.7; \
@@ -1094,22 +1189,34 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
     esac
 COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
+COPY --from=plugin /out/pi-dispatch /opt/legion/pi-dispatch
 COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
+COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
+COPY --from=codex /out/codex /opt/legion/codex
 COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
+COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
+COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
-USER root
-RUN install -d -m 0755 /opt/legion/lib/kubectl-incluster
-COPY --chmod=0755 packages/daemon/docker/kubectl/kubectl /opt/legion/bin/kubectl
-COPY --chmod=0644 packages/daemon/docker/kubectl/fallback.sh packages/daemon/docker/kubectl/in-cluster.kubeconfig /opt/legion/lib/kubectl-incluster/
-USER 1000:1000
-RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,target=/tmp/kubectl-image-check.go \
-    set -eu; scratch="$(mktemp -d)"; \
-    GOCACHE="$scratch" GO111MODULE=off go run /tmp/kubectl-image-check.go; \
-    rm -rf "$scratch"
+COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
+    set -eu; \
+    git=/opt/legion/virtual-git/bin/git; \
+    sh /tmp/virtual-git-check.sh "$git"; \
+    test "$("$git" config --system --get core.packedGitWindowSize)" = 32m; \
+    unset GIT_EXEC_PATH; \
+    exec_path="$("$git" --exec-path)"; \
+    helper="$(realpath -e "$exec_path/git-remote-https")"; \
+    case "$helper" in \
+      /opt/legion/virtual-git/*) test -x "$helper" ;; \
+      *) echo "virtual workspace Git resolved its HTTPS helper outside its prefix: $helper" >&2; exit 1 ;; \
+    esac; \
+    printf 'capabilities\n\n' | "$git" remote-https fixture https://example.invalid > /tmp/virtual-git-capabilities; \
+    grep -Fx fetch /tmp/virtual-git-capabilities; \
+    rm /tmp/virtual-git-capabilities
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
@@ -1118,6 +1225,8 @@ COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/gith
 COPY --chmod=0755 packages/daemon/docker/githooks/prepush-work /opt/legion/githooks/prepush-work
 ARG LEAK_CHECK_TAG
 ENV LEGION_LEAK_CHECK_TAG=${LEAK_CHECK_TAG}
+ARG LEAK_CHECK_READ_TARGET=
+ENV LEAK_CHECK_READ_TARGET=${LEAK_CHECK_READ_TARGET}
 ARG GH_STACK_TOOL
 RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,target=/tmp/legion-carry-check.sh \
     sh /tmp/legion-carry-check.sh
@@ -1161,14 +1270,9 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \
     done; \
-    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     echo "plugin and gh extension files not root's alone: ${plugins:-none}"; test -z "$plugins"; \
-    kubectl="$(command -v kubectl)"; test "$kubectl" = /opt/legion/bin/kubectl; \
-    for path in /opt/legion/lib /opt/legion/lib/kubectl-incluster /opt/legion/bin/kubectl \
-      /opt/legion/lib/kubectl-incluster/fallback.sh /opt/legion/lib/kubectl-incluster/in-cluster.kubeconfig; do \
-      test "$(stat -c '%u:%g' "$path")" = 0:0; test ! -w "$path"; \
-    done; \
-    kubectl version --client; /usr/local/bin/kubectl version --client; \
+    kubectl="$(command -v kubectl)"; test "$kubectl" = /usr/local/bin/kubectl; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \
     git="$(command -v git)"; echo "git: $git"; test "$git" = /opt/legion/bin/git; /usr/bin/git --version; \
@@ -1213,7 +1317,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     npm="$(command -v npm)"; echo "npm: $npm"; test "$npm" = /usr/local/bin/npm; \
     bazel="$(command -v bazel)"; echo "bazel: $bazel"; test "$bazel" = /usr/local/bin/bazel; \
     test "$(readlink /usr/local/bin/bazel)" = bazelisk; \
-    bazel_files="$(find /usr/local/bin/bazelisk /opt/bazelisk /home/legion/.bazeliskrc \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    bazel_files="$(find /usr/local/bin/bazelisk /opt/bazelisk /home/legion/.bazeliskrc /etc/bazel.bazelrc \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     echo "bazelisk and Bazel files not root's alone: ${bazel_files:-none}"; test -z "$bazel_files"; \
     bazel_version="$(cd /tmp && USE_BAZEL_VERSION="$BAZEL_VERSION" HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 bazel --version)"; \
     echo "bazel --version: $bazel_version"; test "$bazel_version" = "bazel ${BAZEL_VERSION}"; \
@@ -1221,7 +1325,15 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
     rm /tmp/dispatch-help; \
+    DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
+      /opt/legion/pi-dispatch/bin/dispatch --help > /tmp/dispatch-help; \
+    first="$(sed -n 1p /tmp/dispatch-help)"; echo "pi-dispatch dispatch: $first"; \
+    case "$first" in "Usage: dispatch "*) ;; *) exit 1 ;; esac; \
+    rm /tmp/dispatch-help; \
     agent_secrets="$(command -v agent-secrets)"; test "$agent_secrets" = /opt/legion/bin/agent-secrets; \
+    harness="$(command -v legion-harness)"; test "$harness" = /opt/legion/bin/legion-harness; \
+    "$harness" run --help >/dev/null; \
+    toolwrap="$(command -v legion-toolwrap)"; echo "legion-toolwrap: $toolwrap"; test "$toolwrap" = /opt/legion/bin/legion-toolwrap; \
     version="$(legion version)"; echo "$version"; \
     expected="legion (devel) commit ${LEGION_REVISION}"; \
     if [ -n "${PI_LEGION_VERSION:-}" ] && [ -n "${PI_ENVOY_VERSION:-}" ]; then \
@@ -1240,6 +1352,14 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
+RUN --network=none set -eu; \
+    test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
+    test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
+    test -x /opt/legion/codex/bin/codex-code-mode-host; \
+    test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
+    DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
+      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null
 USER root
 RUN python3 - <<'PY'
 import os
@@ -1298,6 +1418,7 @@ for directory, dirs, files in os.walk("/", followlinks=False, onerror=walk_error
                     overlap = (overlap + chunk[-tail:])[-tail:]
             elif magic == b"PK\x03\x04":
                 source.seek(0)
+                # Malformed ZIPs in the Go SDK are fixtures, not usable browser archives.
                 try:
                     archive = zipfile.ZipFile(source)
                 except zipfile.BadZipFile:

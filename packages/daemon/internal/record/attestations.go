@@ -2,12 +2,9 @@ package record
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -62,10 +59,14 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
-	return p.plannedAttestedInputs(task, position)
+	return p.stepAttestationInputs(task, position, true)
 }
 
 func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
+	return p.stepAttestationInputs(task, position, false)
+}
+
+func (p *StoredPlan) stepAttestationInputs(task string, position int, skipEndedUnmerged bool) []string {
 	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
 	if !ok || !AttestingStep(step) {
 		return nil
@@ -76,7 +77,18 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 		}
 		return []string{task}
 	}
-	return p.ImplementationInputs(task)
+	inputs := p.ImplementationInputs(task)
+	if !skipEndedUnmerged {
+		return inputs
+	}
+	inputs = slices.DeleteFunc(inputs, func(id string) bool {
+		input, ok := p.TaskOf(id)
+		return ok && input.EndedUnmerged
+	})
+	if len(inputs) == 0 {
+		return nil
+	}
+	return inputs
 }
 
 func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
@@ -103,122 +115,98 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	return attesters
 }
 
+func (p *StoredPlan) RequiresMergedNeed(task, need string) bool {
+	if !p.TaskMerges(need) {
+		return false
+	}
+	input, _ := p.TaskOf(need)
+	return !input.CarriedUnmerged() && core.RequiresMergedNeed(true, p.Implements(need), p.attestsOtherInputs(task))
+}
+
+func (p *StoredPlan) attestsOtherInputs(task string) bool {
+	return p.TaskAttestations && !p.Implements(task) && slices.ContainsFunc(p.Steps[task], AttestingStep)
+}
+
+func (p *StoredPlan) TaskDelivered(task PlanTask) bool {
+	return core.TaskDelivered(p.TaskMerges(task.Task), settledAtMerge(task))
+}
+
+func settledAtMerge(task PlanTask) bool {
+	return task.State == TaskDone && task.Place.Kind == PlaceMerge
+}
+
+func (p *StoredPlan) WaitsForDelivery(task, need string) bool {
+	return core.WaitsForDelivery(task, need, func(id string) []string {
+		row, _ := p.TaskOf(id)
+		return row.Needs
+	}, func(id string) bool {
+		row, ok := p.TaskOf(id)
+		return ok && p.RequiresMergedNeed(id, need) &&
+			(slices.Contains(row.Needs, need) || slices.Contains(p.ImplementationInputs(id), need))
+	})
+}
+
+func (p *StoredPlan) WaitsAtMergeGate(task PlanTask) bool {
+	return task.State == TaskRunning && p.atMergeGate(task) && p.TaskMerges(task.Task)
+}
+
+func (p *StoredPlan) atMergeGate(task PlanTask) bool {
+	return task.StepWait == StepWaitAttestation && task.Place.Kind == PlaceStep &&
+		task.Place.Position == len(p.Steps[task.Task])
+}
+
+func (p *StoredPlan) ReadyToAttest(need PlanTask) bool {
+	return p.taskInputFacts(need).ReadyToAttest()
+}
+
+func (p *StoredPlan) taskInputFacts(need PlanTask) core.TaskInput {
+	return core.TaskInput{
+		PassedHead: need.PassedHead, JoinedHead: need.JoinedHead,
+		Merges:         p.TaskMerges(need.Task),
+		SettledAtMerge: settledAtMerge(need),
+		Running:        need.State == TaskRunning,
+		StepsPassed:    need.State.StepsPassed(),
+		AtMergeGate:    p.atMergeGate(need),
+		AtRetroOrMerge: need.Place.Kind == PlaceRetro || need.Place.Kind == PlaceMerge,
+	}
+}
+
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil, false
 	}
+	return p.joinInputs(row)
+}
+
+func (p *StoredPlan) joinInputs(row PlanTask) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
-	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
+	skip := func(id string) bool {
 		need, ok := p.TaskOf(id)
-		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
-			return nil, false
-		}
-		inputs[id] = need.PassedHead
-		if slices.Contains(row.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
-			inputs["work:"+id] = need.JoinedHead
-		}
+		return ok && need.CarriedUnmerged()
 	}
-	return inputs, true
-}
-
-func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
-	row, ok := p.TaskOf(task)
-	if !ok {
-		return nil, false
-	}
-	var inputs map[string]string
-	if p.Implements(task) {
-		inputs = maps.Clone(row.JoinedInputs)
-		if inputs == nil {
-			inputs = map[string]string{}
-		}
-		for key := range inputs {
-			if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, headReadPrefix) || strings.HasPrefix(key, readInputsPrefix) {
-				delete(inputs, key)
+	direct := slices.DeleteFunc(slices.Clone(row.Needs), skip)
+	inherited := slices.DeleteFunc(p.ImplementationInputs(row.Task), skip)
+	ready := core.ResolveJoinInputs(direct, inherited, p.attestsOtherInputs(row.Task),
+		func(id string) (core.TaskInput, bool) {
+			need, ok := p.TaskOf(id)
+			if !ok {
+				return core.TaskInput{}, false
 			}
-		}
-	} else {
-		var ready bool
-		inputs, ready = p.JoinInputs(task)
-		if !ready {
-			return nil, false
-		}
-	}
-	for _, id := range p.AttestedInputs(task, position) {
-		input, _ := p.TaskOf(id)
-		if input.PassedHead == "" || id != task && !input.State.StepsPassed() {
-			return nil, false
-		}
-		inputs[id] = input.PassedHead
-	}
-	return inputs, true
-}
-
-const (
-	headReadPrefix   = "head:"
-	readInputsPrefix = "read:"
-)
-
-func HeadReadKey(task string) string { return headReadPrefix + task }
-
-func ReadInputsKey(task string) string { return readInputsPrefix + task }
-
-func ReadComparedKey(task string) string { return readInputsPrefix + task + ".compared" }
-
-func ReadInputsDigest(inputs map[string]string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(ReadComparedValue(inputs))))
-}
-
-func ReadComparedValue(inputs map[string]string) string {
-	encoded, _ := json.Marshal(inputs)
-	return string(encoded)
-}
-
-func ReadCompared(joined map[string]string, task string) (map[string]string, bool) {
-	digest, ok := joined[ReadInputsKey(task)]
-	if !ok {
-		return nil, false
-	}
-	if value, ok := joined[ReadComparedKey(task)]; ok {
-		var inputs map[string]string
-		if err := json.Unmarshal([]byte(value), &inputs); err == nil && ReadInputsDigest(inputs) == digest {
-			return inputs, true
-		}
-	}
-	found := make(map[string]string, len(joined))
-	for key, head := range joined {
-		if !strings.HasPrefix(key, headReadPrefix) && !strings.HasPrefix(key, readInputsPrefix) {
-			found[key] = head
-		}
-	}
-	if ReadInputsDigest(found) == digest {
-		return found, true
-	}
-	return nil, false
-}
-
-func ReadAnswered(answer map[string]string, task string, compared map[string]string) map[string]string {
-	joined := make(map[string]string, len(answer)+2)
-	maps.Copy(joined, answer)
-	joined[ReadInputsKey(task)] = ReadInputsDigest(compared)
-	joined[ReadComparedKey(task)] = ReadComparedValue(compared)
-	return joined
-}
-
-func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string]string, bool) {
-	inputs, ready := p.JoinInputs(task)
+			facts := p.taskInputFacts(need)
+			facts.Implements = p.Implements(id)
+			return facts, true
+		},
+		func(key string) string { return row.JoinedInputs[key] },
+		func(key, head string) { inputs[key] = head })
 	if !ready {
 		return nil, false
 	}
-	maps.Copy(inputs, p.NeededAttestationHeads(task, evidence))
 	return inputs, true
 }
 
-func (p *StoredPlan) ReadStands(task PlanTask, evidence []Attestation) bool {
-	inputs, ready := p.ReadInputs(task.Task, evidence)
-	return ready && task.JoinedHead != "" && task.JoinedInputs[HeadReadKey(task.Task)] == task.JoinedHead &&
-		task.JoinedInputs[ReadInputsKey(task.Task)] == ReadInputsDigest(inputs)
+func (t PlanTask) CarriedUnmerged() bool {
+	return t.EndedUnmerged && t.State.StepsPassed()
 }
 
 type Attestation struct {
@@ -236,39 +224,6 @@ type Attestation struct {
 	ReadHead        string
 	Verdict         string
 	Report          string
-}
-
-func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
-	heads := map[string]string{}
-	inputs := p.ImplementationInputs(task)
-	for _, a := range evidence {
-		if !slices.Contains(inputs, a.Task) || p.reads(a.Attester, task) {
-			continue
-		}
-		input, ok := p.TaskOf(a.Task)
-		if !ok || !p.CurrentAttestationPass(a, input.PassedHead) {
-			continue
-		}
-		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead
-	}
-	return heads
-}
-
-func (p *StoredPlan) reads(from, to string) bool {
-	seen := map[string]bool{}
-	var visit func(string) bool
-	visit = func(id string) bool {
-		if id == to {
-			return true
-		}
-		if seen[id] {
-			return false
-		}
-		seen[id] = true
-		row, ok := p.TaskOf(id)
-		return ok && slices.ContainsFunc(row.Needs, visit)
-	}
-	return visit(from)
 }
 
 func (s *Postgres) SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error {
@@ -337,7 +292,7 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	err := tx.QueryRow(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report,
 			task_block_id, attester_block_id, step_id)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, target.block_id, attester.block_id,
-			coalesce((select r.record->>'id' from step_starts r
+			coalesce((select r.record->>'id' from retained_runs r
 				where r.issue = $1 and r.generation <= $2 and (r.task, r.kind, r.place, r.entry) = ($4,'step',$5,$6)
 					and (r.block_id = attester.block_id or r.block_id = '' and r.entry > 0)
 					and r.role = step.role and ($12 = '' or r.record->>'id' = $12)
@@ -345,7 +300,7 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 		from (values ($1::text, $2::bigint, $3::text, $4::text, $5::int)) as key(issue, generation, task, attester, position)
 		left join plan_tasks target on (target.issue, target.generation, target.task) = (key.issue, key.generation, key.task)
 		left join plan_tasks attester on (attester.issue, attester.generation, attester.task) = (key.issue, key.generation, key.attester)
-		left join plan_steps step on (step.issue, step.generation, step.task, step.position) = (key.issue, key.generation, key.attester, key.position)
+		left join retained_roles step on (step.issue, step.generation, step.task, step.position) = (key.issue, key.generation, key.attester, key.position)
 		on conflict (issue, generation, task, attester, position, task_block_id, attester_block_id) do update set entry = excluded.entry,
 		attempt = excluded.attempt, source_head = excluded.source_head, read_head = excluded.read_head,
 		verdict = excluded.verdict, report = excluded.report, step_id = excluded.step_id
@@ -482,17 +437,4 @@ func scanAttestation(row pgx.CollectableRow, issue string, generation uint64) (A
 func (a *Attestation) appendScanFields(fields []any) []any {
 	return append(fields, &a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt, &a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report,
 		&a.TaskBlockID, &a.AttesterBlockID, &a.Step)
-}
-
-func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskAttestationRead) (bool, error) {
-	var queued bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_attestation_read'
-		and (payload->>'generation')::bigint = $2
-		and payload->>'task' = $3 and (payload->>'attempt')::int = $4
-		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6)`,
-		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry).Scan(&queued)
-	if err != nil {
-		return false, fmt.Errorf("read whether the attestation read of task %s of %s is queued: %w", read.Task, issue, err)
-	}
-	return queued, nil
 }

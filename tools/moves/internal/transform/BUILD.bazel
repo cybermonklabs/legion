@@ -1,4 +1,17 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_PARTS = {
+    "transform_go_extract_test": "TestGoExtractTransform",
+    "transform_typescript_test": "TestRenameTypeScript",
+}
+
+_TEST_TOOLS = [
+    "bun",
+    "carry_typescript",
+    "git",
+    "go_stdlib",
+    "jj",
+]
 
 go_library(
     name = "transform",
@@ -34,6 +47,8 @@ go_test(
     size = "small",  # keep
     srcs = [
         "bazelformat_internal_test.go",
+        "goextract_env_internal_test.go",
+        "goextract_fallback_internal_test.go",
         "goextract_test.go",
         "modpath_test.go",
         "rename_test.go",
@@ -44,18 +59,17 @@ go_test(
         "typescript_internal_test.go",
         "typescript_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_PARTS.values()),
+    ],  # keep
     data = glob(["testdata/modpath/**"]) + ["//tools/moves/internal/splittest:programs"],  # keep
     deadline = 60,  # keep
     embed = [":transform"],
     env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep
-    package_test_files = False,  # keep
-    tools = [
-        "bun",
-        "carry_typescript",
-        "git",
-        "go_stdlib",
-        "jj",
-    ],  # keep
+    shared_inner = True,  # keep
+    tags = ["cpu:4"],  # keep
+    tools = _TEST_TOOLS,  # keep
     deps = [
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
@@ -67,6 +81,21 @@ go_test(
         "@org_golang_x_mod//modfile",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "transform_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        shared = True,
+        tools = _TEST_TOOLS,
+    )
+    for name, test in _PARTS.items()
+]
 
 # keep
 filegroup(

@@ -35,7 +35,6 @@ go_test(
     ],  # keep
     deadline = 55,  # keep
     embed = [":codesurvival"],
-    package_test_files = False,  # keep
     tags = ["x86_64"],  # keep
     tools = [
         "git",

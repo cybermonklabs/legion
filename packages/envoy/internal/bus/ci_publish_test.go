@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -54,18 +58,78 @@ func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testin
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+type endedBounds struct {
+	mu    sync.Mutex
+	asked []time.Duration
+	ends  []context.CancelCauseFunc
+}
+
+func (b *endedBounds) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	bounded, end := context.WithCancelCause(ctx)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.asked = append(b.asked, d)
+	b.ends = append(b.ends, end)
+	return bounded, func() { end(nil) }
+}
+
+func (b *endedBounds) endCI() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if i := slices.Index(b.asked, ciPublishBound); i >= 0 {
+		b.ends[i](context.DeadlineExceeded)
+	}
+}
+
+func (b *endedBounds) timeouts() []time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.asked)
+}
+
+type noStreamPauses struct {
+	*clocktest.Fake
+	asked chan time.Duration
+}
+
+func (p noStreamPauses) Sleep(ctx context.Context, d time.Duration) error {
+	p.asked <- d
+	return p.Fake.Sleep(ctx, d)
+}
+
 func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
 	client, counted := ciCountedClient(t)
-	began := time.Now()
-	_, err := client.PublishCI(context.Background(), ciTestEnvelope)
-	took, sent := time.Since(began), counted.messages()
+	bounds := &endedBounds{}
+	client.publishAcknowledgementClock = bounds
+	pauses := noStreamPauses{Fake: clocktest.New(time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)), asked: make(chan time.Duration)}
+	ctx, stop := context.WithCancel(context.WithValue(context.WithValue(context.Background(), firstReadLimitKey{}, time.Hour), noStreamClockKey{}, pauses))
+	defer stop()
+	published := make(chan error, 1)
+	go func() {
+		_, err := client.PublishCI(ctx, ciTestEnvelope)
+		published <- err
+	}()
+	paused := func(after int) time.Duration {
+		t.Helper()
+		pause := testwait.Receive(t, fmt.Sprintf("the publish to pause after send %d", after), pauses.asked)
+		requireDrawnRedialWait(t, after, pause)
+		if pause > 0 {
+			pauses.AwaitArmed(t, fmt.Sprintf("the pause after send %d", after), 1)
+		}
+		return pause
+	}
+	pauses.Advance(paused(1))
+	pauses.Advance(paused(2))
+	paused(3)
+	bounds.endCI()
+
+	err := testwait.Receive(t, "the publish to end once its CI bound had ended in the pause after its third send", published)
 	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
 		t.Fatalf("a CI publish no stream takes = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
 	}
-	if took > ciPublishBound+500*time.Millisecond || len(sent) < 2 || len(sent) > 5 {
-		t.Fatalf("the publish took %s and %d sends, want at most %s and two to five sends", took, len(sent), ciPublishBound)
+	if asked, sent := bounds.timeouts(), counted.messages(); !slices.Contains(asked, ciPublishBound) || len(sent) != 3 {
+		t.Fatalf("the publish asked its acknowledgement clock for %v and made %d sends (%v), want ciPublishBound (%s) among them and three sends", asked, len(sent), sent, ciPublishBound)
 	}
 }
 

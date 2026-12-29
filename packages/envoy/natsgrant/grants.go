@@ -1,8 +1,12 @@
 package natsgrant
 
-import "strings"
+import (
+	"strings"
 
-func Grants(sessionID string, machineIDs, projects []string) (map[string]Permissions, error) {
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+func Grants(sessionID string, machineIDs, projects []string, daemonAccount, generation string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
 	if err != nil {
 		return nil, err
@@ -17,6 +21,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"Daemon()":            Daemon(),
 		"Measure()":           Measure(),
 		"IntakeReceiver()":    IntakeReceiver(),
+		"BrokerWake()":        BrokerWake(),
 		"JSRead()":            JSRead(),
 		"StepDown()":          StepDown(),
 		"OSSVFind()":          OSSVFind(),
@@ -26,12 +31,44 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
 		"CaptureRead()":       CaptureRead(),
+		"AuditRead()":         AuditRead(),
+		"AuditDrill()":        AuditDrill(),
+		"AuditDrillControl()": AuditDrillControl(),
 		"HoldProbe()":         HoldProbe(),
+		"HoldCensus()":        HoldCensus(),
+		"HeldDaemon()":        HeldDaemon(),
+		"HeldSession()":       HeldSession(),
+		"HeldAPI(Measure())":  HeldAPI(Measure()),
+		"HeldAPI(JSRead())":   HeldAPI(JSRead()),
+		"HeldAPI(StepDown())": HeldAPI(StepDown()),
+
+		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
+		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
+		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["ProofFrontier("+list+")"] = frontier
-	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
-		grants["Operator("+string(phase)+")"] = Operator(phase)
+	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
+	if err != nil {
+		return nil, err
+	}
+	grants["WithinProjects(Daemon(), "+list+", "+daemonAccount+")"] = scoped
+	for _, project := range projects {
+		rows, err := DaemonConsumers(project)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			connection := row.Name + "/" + generation
+			grant, err := DaemonGenerationGrant(projects, daemonAccount, connection)
+			if err != nil {
+				return nil, err
+			}
+			grants["DaemonGenerationGrant("+list+", "+daemonAccount+", "+connection+")"] = grant
+		}
+	}
+	for _, phase := range OperatorPhases() {
+		grants[operatorBuilder(phase)] = Operator(phase)
 	}
 	for _, id := range machineIDs {
 		edge, err := Edge(id, projects)

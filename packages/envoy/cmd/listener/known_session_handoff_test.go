@@ -32,10 +32,10 @@ func putLegionAgent(t *testing.T, agents *legionagents.Store, entry legionagents
 	}
 }
 
-func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
+func stateAnswering(t *testing.T, agents *legionagents.Store, project string, answering bool) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	if _, err := agents.PutProject(ctx, "infra", legionagents.Project{
+	if _, err := agents.PutProject(ctx, project, legionagents.Project{
 		Answering: answering, UpdatedAt: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	}); err != nil {
 		t.Fatalf("state that the project's answering is %t: %v", answering, err)
@@ -49,7 +49,7 @@ func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry, op
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
 	putLegionAgent(t, agents, entry)
-	stateAnswering(t, agents, true)
+	stateAnswering(t, agents, "infra", true)
 	wrapped := newLegionAgentRegistry(agents)
 	d.legionAgents = wrapped
 	d.handoff = &legionHandoff{client: d.client, registry: d.registry, sessions: d.sessions, agents: wrapped, logger: logging.New("known-session-handoff")}
@@ -104,7 +104,7 @@ func TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon(t *test
 	requireHandoffs(1, "the send that opted out")
 	requireStored(1, "the send that opted out")
 
-	stateAnswering(t, agents, false)
+	stateAnswering(t, agents, "infra", false)
 	notAnswering := rig.send(t, agent, nil)
 	notAnswering.requireAnswer(t, "a send to the stopped Legion agent of a project that said answering: false", sessionStateStopped, session.Gone)
 	requireHandoffs(1, "the send to a project that does not answer")
@@ -174,7 +174,7 @@ func TestADispatchSendMarkedWithAStoppedRoleIsHandedToItsDaemon(t *testing.T) {
 		t.Fatalf("the stream holds %d messages on %s, want none: the send was handed off", held, subject)
 	}
 
-	stateAnswering(t, agents, false)
+	stateAnswering(t, agents, "infra", false)
 	refused := sendMarkedByDispatch(t, rig.mux, principal, agent, role, "are you back?")
 	if refused.status != http.StatusNotFound || !strings.Contains(refused.raw, "nothing was kept, because the send names no source_session") {
 		t.Fatalf("control: the same send once the project does not answer: status %d, body %s; want 404 saying nothing was kept because the send names no source_session",

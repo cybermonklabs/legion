@@ -21,7 +21,7 @@ import (
 
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
-	commitID            = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	commitID            = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 	operationID         = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
@@ -43,35 +43,21 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
 		return err
 	}
 	local, origin := rows.local, rows.origin
-	var revision string
 	var setAside []string
+	if local.conflict && local.hasDeletedSide() && origin.tracked && !origin.present && !workspace.TaskCopy {
+		if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
+			return err
+		}
+	}
+	if len(setAside) == 0 {
+		if err := workspaceBookmarkRefusal(workspace, rows); err != nil {
+			return err
+		}
+	}
+	var revision string
 	switch {
-	case local.conflict:
-		if local.hasDeletedSide() && origin.tracked && !origin.present && !workspace.TaskCopy {
-			if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
-				return err
-			}
-		}
-		if len(setAside) == 0 {
-			return conflictRefusal(workspace, local, origin)
-		}
-	case local.present:
+	case local.present && !local.conflict:
 		revision = local.added[0]
-	case origin.conflict:
-		return fmt.Errorf("Remote bookmark %s is conflicted %s, which concurrent fetches leave; workspace %s was not created. Provision again: the next provisioning's fetch sets the row to origin's branch as it is then",
-			remote, origin.sides(), workspace.Dir)
-	case origin.present && origin.tracked:
-		refusal := fmt.Sprintf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
-			"Restore it: %s. "+
-			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
-			workspace.Bookmark, cloneDir, remote, origin.added[0], workspace.Dir,
-			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", jjrevset.Origin(workspace.Bookmark)),
-			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)))
-		if !workspace.TaskCopy {
-			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
-				workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
-		}
-		return errors.New(refusal)
 	case origin.present:
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(workspace.Bookmark)); err != nil {
 			return err
@@ -166,6 +152,34 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 	return commits, nil
 }
 
+func workspaceBookmarkRefusal(workspace Workspace, rows bookmarkRows) error {
+	local, origin := rows.local, rows.origin
+	remote := workspace.Bookmark + "@origin"
+	switch {
+	case local.conflict:
+		return conflictRefusal(workspace, local, origin)
+	case local.present:
+		return nil
+	case origin.conflict:
+		return fmt.Errorf("Remote bookmark %s is conflicted %s, which concurrent fetches leave; workspace %s was not created. Provision again: the next provisioning's fetch sets the row to origin's branch as it is then",
+			remote, origin.sides(), workspace.Dir)
+	case origin.present && origin.tracked:
+		refusal := fmt.Sprintf("Bookmark %s was deleted in the shared clone %s and the deletion never pushed, while %s is tracked at %s; workspace %s was not created. "+
+			"Restore it: %s. "+
+			"Cancel the deletion, and the next provisioning adopts origin's branch: %s",
+			workspace.Bookmark, workspace.Clone, remote, origin.added[0], workspace.Dir,
+			wayOut(workspace.Clone, "bookmark", "set", jjString(workspace.Bookmark), "-r", jjrevset.Origin(workspace.Bookmark)),
+			wayOut(workspace.Clone, "bookmark", "forget", exactName(workspace.Bookmark)))
+		if !workspace.TaskCopy {
+			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
+				workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
+		}
+		return errors.New(refusal)
+	default:
+		return nil
+	}
+}
+
 func conflictRefusal(workspace Workspace, local, origin bookmarkRow) error {
 	keep, commit := "its added commit", byCommitID(local.added[0])
 	if len(local.added) > 1 {
@@ -248,23 +262,56 @@ type bookmarkRows struct {
 	local, origin bookmarkRow
 }
 
-const bookmarkRowTemplate = `if(remote, remote, "local") ++ "|" ++ if(present, "1", "0") ++ "|" ++ if(conflict, "1", "0") ++ "|" ++ if(tracked, "1", "0") ++ "|" ++ added_targets.filter(|c| c).map(|c| c.commit_id()).join(",") ++ "|" ++ removed_targets.filter(|c| c).map(|c| c.commit_id()).join(",") ++ "\n"`
+// bookmarkRowTemplates print one row per side of a bookmark, its added and removed targets the
+// present commits alone. From jj 0.48 on (jj-vcs/jj#7722) `added_targets` and `removed_targets` are
+// `List<Option<Commit>>` and hold an absent entry for a deleted side, whose `commit_id()` jj prints
+// as `<Error: No value set to Option<Commit>>`, so the first template drops each absent entry
+// (`filter(|c| c)`) and a deleted side shows as one target fewer (hasDeletedSide). A jj before
+// 0.48, which the daemon still runs from its PATH (minimumJJ), lists only present commits and
+// refuses that filter as a type error (bookmarkTemplateRefusal); the second template is the one it
+// reads, and prints the same rows there.
+var bookmarkRowTemplates = [2]string{
+	`if(remote, remote, "local") ++ "|" ++ if(present, "1", "0") ++ "|" ++ if(conflict, "1", "0") ++ "|" ++ if(tracked, "1", "0") ++ "|" ++ added_targets.filter(|c| c).map(|c| c.commit_id()).join(",") ++ "|" ++ removed_targets.filter(|c| c).map(|c| c.commit_id()).join(",") ++ "\n"`,
+	`if(remote, remote, "local") ++ "|" ++ if(present, "1", "0") ++ "|" ++ if(conflict, "1", "0") ++ "|" ++ if(tracked, "1", "0") ++ "|" ++ added_targets.map(|c| c.commit_id()).join(",") ++ "|" ++ removed_targets.map(|c| c.commit_id()).join(",") ++ "\n"`,
+}
+
+// bookmarkTemplateRefusal is what a jj before 0.48 prints for the first of bookmarkRowTemplates.
+const bookmarkTemplateRefusal = "Expected expression of type `Boolean`, but actual type is `Commit`"
+
+// listBookmarkRows runs list with the first of bookmarkRowTemplates, and with the second where jj
+// refuses the first's filter as a type error. list answers the rows jj printed, and its error
+// carries jj's stderr.
+func listBookmarkRows(list func(template string) (string, error)) (string, error) {
+	printed, err := list(bookmarkRowTemplates[0])
+	if err != nil && strings.Contains(err.Error(), bookmarkTemplateRefusal) {
+		return list(bookmarkRowTemplates[1])
+	}
+	return printed, err
+}
 
 func readBookmark(ctx context.Context, run Runner, workspace Workspace, name string) (bookmarkRows, error) {
-	list, err := onClone(workspace.Clone, "bookmark", "list", "--all-remotes", exactName(name), "-T", bookmarkRowTemplate)
+	var listed []string
+	printed, err := listBookmarkRows(func(template string) (string, error) {
+		list, err := onClone(workspace.Clone, "bookmark", "list", "--all-remotes", exactName(name), "-T", template)
+		if err != nil {
+			return "", err
+		}
+		listed = list
+		result, err := runCommand(ctx, run, list, nil, workspace.Clone)
+		if err != nil {
+			return "", runFailure(list, result, err)
+		}
+		if result.ExitCode != 0 {
+			return "", fmt.Errorf("Bookmark %s could not be resolved; workspace %s was not created: %w", name, workspace.Dir, commandFailure(list, result))
+		}
+		return result.Stdout, nil
+	})
 	if err != nil {
 		return bookmarkRows{}, err
 	}
-	result, err := runCommand(ctx, run, list, nil, workspace.Clone)
-	if err != nil {
-		return bookmarkRows{}, runFailure(list, result, err)
-	}
-	if result.ExitCode != 0 {
-		return bookmarkRows{}, fmt.Errorf("Bookmark %s could not be resolved; workspace %s was not created: %w", name, workspace.Dir, commandFailure(list, result))
-	}
-	rows, bad, ok := parseBookmarkRows(result.Stdout)
+	rows, bad, ok := parseBookmarkRows(printed)
 	if !ok {
-		return bookmarkRows{}, fmt.Errorf("Bookmark %s's row %q is not the shape %s prints; workspace %s was not created", name, bad, strings.Join(list, " "), workspace.Dir)
+		return bookmarkRows{}, fmt.Errorf("Bookmark %s's row %q is not the shape %s prints; workspace %s was not created", name, bad, strings.Join(listed, " "), workspace.Dir)
 	}
 	return rows, nil
 }

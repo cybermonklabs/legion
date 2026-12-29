@@ -37,7 +37,7 @@ if [ "$base_build_given" = 1 ] || [ "$head_test_given" = 1 ]; then
       ;;
     none) no_base=1 ;;
     unset)
-      echo "differential.sh: the change base's state is unset: Bazel's client environment held no LEGION_BASE_SHA and no CI_COMPARISON_KIND=none (bazel/change_base.bzl); CI's legs export one (.github/scripts/ci-leg.sh), and a run outside CI names its base with LEGION_BASE_SHA=<commit> bazel test <target>" >&2
+      echo "differential.sh: the change base's state is unset: set LEGION_BASE_SHA=<commit> or CI_COMPARISON_KIND=none before bazel test (bazel/change_base.bzl)" >&2
       exit 2
       ;;
     *)
@@ -97,7 +97,7 @@ build() {
     cp "$pmdoc/differential_test.go" "$tree/"
     if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi
   fi
-  (cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)
+  (cd "$tree" && GOWORK=off go test -tags testhooks -c -o "$out/$1.test" .)
 }
 if [ "$built" = 1 ]; then
   if [ "$no_base" = 0 ]; then cp "$base_build/pmdoc.test" "$out/base.test"; fi

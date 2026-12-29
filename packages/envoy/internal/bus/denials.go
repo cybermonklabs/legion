@@ -34,10 +34,25 @@ func unloggedPublishRefusals(record func(*nats.Conn, error)) nats.Option {
 	}
 }
 
-// RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
-// (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an
-// error that carries its text, as ErrPublishDenied does (deniedPublishError). A refusal whose
-// subject does not unquote is none.
+func refusedSubscriptions() nats.Option {
+	return func(o *nats.Options) error {
+		o.PermissionErrOnSubscribe = true
+		logged := o.AsyncErrorCB
+		o.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
+			if refusal, ok := readSubscriptionRefusal(err); ok {
+				if refusal.taken {
+					_ = nc.ForceReconnect()
+				}
+				return
+			}
+			if logged != nil {
+				logged(nc, sub, err)
+			}
+		}
+		return nil
+	}
+}
+
 func RefusedPublishSubject(err error) (string, bool) {
 	match := publishRefusal.FindStringSubmatch(err.Error())
 	if match == nil {
@@ -218,8 +233,19 @@ func (c *Client) clearPublishDenials() {
 	clear(c.deniedPublishes)
 }
 
+type publishDenied struct {
+	subject   string
+	violation error
+}
+
+func (e *publishDenied) Error() string {
+	return fmt.Sprintf("bus: %v to %q: %v", ErrPublishDenied, e.subject, e.violation)
+}
+
+func (e *publishDenied) Unwrap() []error { return []error{ErrPublishDenied, e.violation} }
+
 func deniedPublishError(subject string, violation error) error {
-	return fmt.Errorf("bus: %w to %q: %w", ErrPublishDenied, subject, violation)
+	return &publishDenied{subject: subject, violation: violation}
 }
 
 var (

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,13 +23,17 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 	stateDir := t.TempDir()
 	const (
 		planted    = "Plant 7f3a: give each review to another model family."
-		header     = "# Plan guidance of this deployment (s1)"
 		deployment = "Deployment rule 7f3a."
 	)
 	if err := config.WritePlanGuidance([]byte(planted+"\n"), stateDir, "s1"); err != nil {
 		t.Fatalf("WritePlanGuidance: %v", err)
 	}
 	guidance := config.PlanGuidanceCopy(stateDir)
+	data, err := os.ReadFile(guidance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guidanceText := strings.TrimRight(string(data), "\n")
 	if err := config.WriteDeploymentInstructions([]byte(deployment+"\n"), stateDir, "s1"); err != nil {
 		t.Fatalf("WriteDeploymentInstructions: %v", err)
 	}
@@ -80,7 +85,7 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 				if guided {
 					want = 1
 				}
-				for _, phrase := range []string{header, planted} {
+				for _, phrase := range []string{guidanceText, planted} {
 					if held := strings.Count(text, phrase); held != want {
 						t.Errorf("the prompt holds %q %d times, want %d: once in an owner's prompt of a deployment that sets the guidance, and nowhere else", phrase, held, want)
 					}
@@ -90,7 +95,8 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 				}
 				addressing := spec.Prompt.Addressing
 				addressingEnds := strings.Index(text, addressing) + len(addressing)
-				guidanceStarts, guidanceEnds := strings.Index(text, header), strings.Index(text, planted)+len(planted)
+				guidanceStarts := strings.Index(text, guidanceText)
+				guidanceEnds := guidanceStarts + len(guidanceText)
 				deploymentStarts := strings.Index(text, deployment)
 				if addressing == "" || strings.Count(text, addressing) != 1 || addressingEnds > guidanceStarts || guidanceEnds > deploymentStarts {
 					t.Errorf("the guidance is not between the launch's addressing and the deployment's instructions: the addressing (held %d times) ends at byte %d, the guidance runs from %d to %d, the deployment's instructions start at %d",

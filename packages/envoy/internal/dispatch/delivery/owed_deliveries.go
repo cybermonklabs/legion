@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,23 +60,28 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	return time.UnixMilli(envelope.IssuedAt)
 }
 
-func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) bool {
+const headRowHandBackLine = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
+
+func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) deliverEnd {
 	if ctx.Err() != nil {
-		return true
+		return deliverHandBack
 	}
 	handBack := "dispatch delivery: the timeline row was not stored; handing the envelope back"
+	refused := false
 	switch {
 	case errors.Is(cause, errMergedHeadCINotKept):
 		handBack = mergedHeadHandBackLine
 	case errors.Is(cause, ErrHeadNotStored):
-		handBack = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
+		handBack = headRowHandBackLine
+	default:
+		refused = errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
+			errors.Is(cause, errUnclassifiedPullRequest)
 	}
 	_, limited := githubapp.AsRateLimit(cause)
-	refused := errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled)
 	if !limited && !refused && in.notStoredHandBack(msg, cause,
 		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
-		handBack) {
-		return true
+		handBack) == deliverHandBack {
+		return deliverHandBack
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
 	defer cancel()
@@ -87,17 +93,17 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 		if state.DataException() || state.IntegrityConstraintViolation() || delivered >= 2*in.tuning.headWriteMaxDeliveries {
 			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost",
 				"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err, "cause", shown)
-			return false
+			return deliverGiveUp
 		}
 		in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; handing it back",
 			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err)
-		return true
+		return deliverHandBack
 	}
 	if saved {
 		in.tuning.log.Info("dispatch delivery: saved an envelope for reconcile",
 			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "error", shown)
 	}
-	return false
+	return deliverAcknowledge
 }
 
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {
@@ -228,7 +234,7 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 	case "pr":
 		writer := pullRequestWriter{
 			pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
-			clock: r.clock, log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
+			clock: r.clock, deadlines: clock.Real(), log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
 		}
 		applied := settings
 		if !timeline {

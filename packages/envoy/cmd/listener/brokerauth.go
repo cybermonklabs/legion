@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -78,6 +79,9 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 	if config.BrokerURL == "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
 			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL, EnvProofOrigins)
+	}
+	if cipherclient.ProxiedLocalhost(config.BrokerURL) {
+		return listenerBrokerConfig{}, fmt.Errorf("%s %w", EnvBrokerURL, cipherclient.ErrProxiedLocalhost)
 	}
 	if config.AccountTokenFile != "" && config.GoogleAudience != "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s and %s are two identities to call %s as; set one",
@@ -212,12 +216,12 @@ func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStr
 	})
 }
 
-func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
+func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
 	verifier := b.verifier.Load()
 	if verifier == nil {
-		return ciphertoken.Caller{}, errBrokerTokensStarting
+		return ciphertoken.Verified{}, errBrokerTokensStarting
 	}
-	return verifier.Verify(r.Context(), r)
+	return verifier.VerifyHeld(r.Context(), r)
 }
 
 func (b *brokerTokens) registerGauges(met *metrics.Registry) {
@@ -283,6 +287,7 @@ func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
 		return s.kv.CreateWithin(ctx, key, nil)
 	})
+	err = s.kv.ExpectedEmptyRefusal(key, err)
 	if bus.IsCASConflict(err) {
 		return true, nil
 	}
@@ -367,13 +372,31 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	return caller, ok
 }
 
+type brokerTokenExpiresKey struct{}
+
+func withBrokerTokenExpires(ctx context.Context, expires time.Time) context.Context {
+	return context.WithValue(ctx, brokerTokenExpiresKey{}, expires)
+}
+
+func brokerTokenExpires(r *http.Request) (time.Time, bool) {
+	expires, ok := r.Context().Value(brokerTokenExpiresKey{}).(time.Time)
+	return expires, ok
+}
+
 func daemonCaller(r *http.Request) bool {
+	return provedDaemonProject(r) != ""
+}
+
+func provedDaemonProject(r *http.Request) string {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {
-		return false
+		return ""
 	}
 	project := caller.Projects[0]
-	return project != "" && caller.Session == ciphertoken.LegionDaemonSessionPrefix+project
+	if project == "" || caller.Session != ciphertoken.LegionDaemonSessionPrefix+project {
+		return ""
+	}
+	return project
 }
 
 func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -80,7 +81,8 @@ const markWriteText = "issue: each field replaces the stored " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
 	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
-	"an issue mark's actor naming a session other than the one the credential proved 403 " +
+	"an issue mark's actor naming a session other than the one the credential proved, or one a " +
+	"secrets-broker token proved last for another person, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
 func v2TokenIDs() *idRoute { return &idRoute{Reason: "a personal agent token id"} }
@@ -104,9 +106,8 @@ type meV2 struct {
 }
 
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	r, viewer, resolved, err := s.requestViewerOf(r)
@@ -131,7 +132,12 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, me.SignInRequired = s.signInRequired(r)
+	_, required, err := s.signInRequired(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	me.SignInRequired = required
 	WriteJSON(w, http.StatusOK, me)
 }
 
@@ -205,11 +211,6 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
 	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
-	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first displaymodel.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
-		answers.Total = first.Total
-	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -277,7 +278,9 @@ type (
 	}
 )
 
-func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
+var _ routing.SessionAddressing = agentMarkV2Input{}
+
+func (agentMarkV2Input) SessionsAddressed(r *http.Request) []string {
 	return []string{r.PathValue("id")}
 }
 
@@ -287,7 +290,9 @@ type marksPatchV2Input struct {
 	Set    *markSetV2          `json:"set"`
 }
 
-func (body marksPatchV2Input) sessionsAddressed(*http.Request) []string {
+var _ routing.SessionAddressing = marksPatchV2Input{}
+
+func (body marksPatchV2Input) SessionsAddressed(*http.Request) []string {
 	var sessions []string
 	for _, item := range body.Items {
 		if item.Kind == "agent" {
@@ -876,7 +881,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	switch input := write.arm.(type) {
 	case issueMarkV2Input:
 		dismissals.issues = append(dismissals.issues, write.id)
-		acting, ok := actSessionFromBody(w, r, actor, input.Actor)
+		acting, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 		if !ok {
 			return nil, false
 		}

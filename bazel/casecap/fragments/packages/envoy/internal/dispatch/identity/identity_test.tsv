@@ -18,7 +18,6 @@
 ["TestDomainMembershipEndsTheSessionWhenTheRefreshedAccountNoLongerQualifies"]	300
 ["TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart"]	300
 ["TestDomainMembershipKeepsAMemberOfTheDomain"]	300
-["TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatAccount"]	300
 ["TestEachRuleReadsOnlyItsOwnClaims"]	300
 ["TestEachRulesBootLineNamesNoCredentialOfTheIssuer"]	300
 ["TestForgetAllDropsEveryEntry"]	300

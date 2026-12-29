@@ -302,10 +302,10 @@ func TestSummarizeLive(t *testing.T) {
 	if got.Frames != 6 || got.OrderViolations != 1 {
 		t.Fatalf("frames %d order violations %d, want 6 and 1", got.Frames, got.OrderViolations)
 	}
-	if want := (stat{N: 4, P50: 110, P90: 110, P99: 110, Max: 120}); got.FrameMsFromCreatedAt != want {
+	if want := (stat{N: 4, P50: 110, P90: 110, P95: 110, P99: 110, Max: 120}); got.FrameMsFromCreatedAt != want {
 		t.Errorf("created-to-delivery summary %+v, want %+v", got.FrameMsFromCreatedAt, want)
 	}
-	if want := (stat{N: 1, P50: 50, P90: 50, P99: 50, Max: 50}); got.FrameMsFromWriteResponse != want {
+	if want := (stat{N: 1, P50: 50, P90: 50, P95: 50, P99: 50, Max: 50}); got.FrameMsFromWriteResponse != want {
 		t.Errorf("response-to-delivery summary %+v, want %+v", got.FrameMsFromWriteResponse, want)
 	}
 }

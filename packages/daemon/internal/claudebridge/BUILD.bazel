@@ -41,6 +41,7 @@ go_test(
         "claudeout_test.go",
         "model_calls_test.go",
         "native_identity_test.go",
+        "orders_test.go",
         "outcome_test.go",
         "phase_completion_status_test.go",
         "turnoutcome_tail_test.go",
@@ -48,6 +49,7 @@ go_test(
         "turnoutcome_tls_timeout_test.go",
         "wallhold_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claudebridge/claudebridge_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":claudebridge"],
     tags = ["x86_64"],  # keep
@@ -65,5 +67,4 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claudebridge/claudebridge_test.tsv",
 )

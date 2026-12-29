@@ -1,0 +1,160 @@
+"""Route mixed pull requests and check their exact test lists against the native selection."""
+
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import sys
+
+
+WEB = 'packages/dispatch'
+ENVOY = 'packages/envoy'
+INFRA = ENVOY + '/infra'
+SCRIPTS = ENVOY + '/scripts'
+PROGRAMS = ENVOY + '/cmd'
+CLIENT = 'packages/envoy-client'
+HOLD = INFRA + '/writerhold'
+API = ENVOY + '/internal/dispatch/api'
+BUS = ENVOY + '/internal/bus'
+TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
+PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'other'}
+
+
+def inside(package, root):
+    return package == root or package.startswith(root + '/')
+
+
+def plan(packages):
+    def touches(root):
+        return any(inside(package, root) for package in packages)
+
+    dispatch = PROGRAMS + '/dispatch' in packages
+    if WEB in packages and not touches(ENVOY):
+        if any(not inside(package, WEB) for package in packages):
+            return ['layout', 'web', 'other']
+        return ['layout', 'other']
+    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
+    mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
+    infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
+    mixed_listener = PROGRAMS + '/listener' in packages and CLIENT in packages and infra_subpackage
+    if not (WEB in packages or SCRIPTS in packages or mixed_scripts or mixed_listener or
+            (dispatch and ('' in packages or touches(INFRA) or API in packages))):
+        return []
+    parts = []
+    if WEB in packages:
+        parts.extend(['layout', 'web'])
+    if SCRIPTS in packages:
+        parts.append('scripts')
+    if infra_subpackage:
+        parts.append('infra')
+    if touches(HOLD) and any(inside(package, INFRA) and not inside(package, HOLD) for package in packages):
+        parts.append('writer')
+    if CLIENT in packages:
+        parts.append('client')
+    if '' in packages or 'scripts' in packages or (dispatch and touches('packages/daemon')):
+        parts.append('tools')
+        if plugins:
+            parts.append('plugins')
+    server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
+    if server or mixed_listener or ('tools' in parts and touches(PROGRAMS)):
+        parts.append('programs')
+    if API in packages and packages.intersection({SCRIPTS, BUS, TELEMETRY}):
+        parts.append('api')
+    if server and BUS in packages and TELEMETRY in packages:
+        parts.append('events')
+    if server and ENVOY in packages:
+        parts.append('vets')
+    return parts + ['other'] if parts else []
+
+
+def assign(label, parts):
+    package = label[2:].partition(':')[0]
+    if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
+                                               '//packages/dispatch:e2e_multiprocess_dashboard_')):
+        return 'layout'
+    if 'vets' in parts and label.startswith(('//packages/envoy:go_vet_', '//packages/envoy:code_rules_vet')):
+        return 'vets'
+    if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
+        return 'events'
+    for name, root in [('web', WEB), ('scripts', SCRIPTS), ('writer', HOLD), ('infra', INFRA),
+                       ('client', CLIENT), ('programs', PROGRAMS), ('api', API)]:
+        if name in parts and inside(package, root):
+            return name
+    if 'tools' in parts and not inside(package, ENVOY):
+        if 'plugins' in parts and inside(package, 'packages'):
+            return 'plugins'
+        return 'tools'
+    return 'other'
+
+
+def divide(labels, parts):
+    if not set(parts) <= PARTS or len(set(parts)) != len(parts) or 'other' not in parts:
+        sys.exit('Expected distinct parts and a part for the remaining tests.')
+    if len(set(labels)) != len(labels):
+        sys.exit('Duplicate target in the required selection.')
+    buckets = {name: [] for name in parts}
+    for label in labels:
+        match = re.fullmatch(r'//([a-zA-Z0-9_./+-]*):([^\s:*]+)', label)
+        if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or
+                any(segment in ('', '.', '..') for segment in match[1].split('/') if match[1])):
+            sys.exit(f'Expected an explicit test label, got {label!r}.')
+        buckets[assign(label, parts)].append(label)
+    return buckets
+
+
+def planned_parts(base, head):
+    selector = runpy.run_path(str(Path(__file__).with_name('ci-required.py')))
+    _, packages, modules, _, _ = selector['owners'](base, head)
+    return plan(packages | modules)
+
+
+def receipt(name, labels):
+    return {'part': name, 'labels': labels, 'head': os.environ['TESTED_SHA'],
+            'base': os.environ['LEGION_BASE_SHA'], 'run': os.environ['GITHUB_RUN_ID'],
+            'attempt': os.environ['GITHUB_RUN_ATTEMPT']}
+
+
+def check(parts, directory):
+    expected = {f"bazel-bep-part-{os.environ['GITHUB_RUN_ATTEMPT']}-{name}": name for name in parts}
+    if {path.name for path in directory.iterdir()} != expected.keys():
+        sys.exit(f'Expected exactly these test artifacts: {sorted(expected)}')
+    for folder, name in expected.items():
+        artifact = directory / folder
+        labels = parts[name]
+        if json.loads((artifact / 'part.json').read_bytes()) != receipt(name, labels):
+            sys.exit(f'{name}: different tests, merge, base or run attempt.')
+        if labels:
+            output = directory.parent / (folder + '.txt')
+            output.write_text(''.join(label + '\n' for label in labels))
+            print(folder)
+
+
+def main():
+    command, *args = sys.argv[1:]
+    if command == 'plan':
+        parts = planned_parts(*args)
+        if parts:
+            print(json.dumps(parts, separators=(',', ':')))
+        return
+    selected = Path(os.environ['RUNNER_TEMP']) / 'affected-targets.txt'
+    labels = selected.read_text().splitlines()
+    planned = planned_parts(os.environ['LEGION_BASE_SHA'], os.environ['TESTED_SHA'])
+    if json.loads(os.environ['LEGION_PACKAGE_PARTS']) != planned:
+        sys.exit('The planned package parts do not match the tested merge.')
+    parts = divide(labels, planned)
+    if command == 'take':
+        name = os.environ['LEGION_PACKAGE_PART']
+        chunk = parts[name]
+        selected.write_text(''.join(label + '\n' for label in chunk))
+        Path(os.environ['BEP_DIR']).mkdir(exist_ok=True)
+        (Path(os.environ['BEP_DIR']) / 'part.json').write_text(json.dumps(receipt(name, chunk)) + '\n')
+        print(f'{name}: {len(chunk)} of {len(labels)} required tests')
+    elif command == 'check':
+        check(parts, selected.parent / 'package-results')
+    else:
+        sys.exit('Expected plan, take or check.')
+
+
+if __name__ == '__main__':
+    main()

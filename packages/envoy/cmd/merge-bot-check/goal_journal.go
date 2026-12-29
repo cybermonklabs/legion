@@ -199,6 +199,9 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		case s.SHA != land.Evidence.Run.HeadSHA:
 			weekUnknown("its staging run %d ran at %s, not at the staging's commit %s", run, land.Evidence.Run.HeadSHA, s.SHA)
 			continue
+		case land.Evidence.Run.Event != stagingEvent:
+			weekUnknown("its staging run %d has event %q, not %s", run, land.Evidence.Run.Event, stagingEvent)
+			continue
 		}
 		if !landing.partial {
 			switch {
@@ -225,18 +228,23 @@ func goalCheckLandings(r *goalRecord, out *result) {
 
 func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mergebot.BaseRun, out *result) {
 	e := land.Evidence
-	verdict := runVerdictJob(e.Jobs)
-	switch {
-	case unrecognizedCILayout(e, verdict):
-		out.unread("landed commit %s evidence job %s is not the only job and has no %s verdict", land.Commit, mergebot.CICheck, mergebot.CIOKCheck)
+	ci, err := goalCIJob(e)
+	if err != nil {
+		out.unread("landed commit %s evidence: %v", land.Commit, err)
 		return
-	case verdict == mergebot.CICheck:
+	}
+	if ci != nil {
+		file := e.FailedTargets[strconv.FormatInt(ci.ID, 10)]
 		if knownFailedCI(e) {
-			out.fail("landed commit %s despite failed one-job CI run %d", land.Commit, e.Run.ID)
+			kind := "one-job CI"
+			if len(e.Jobs) > 1 {
+				kind = "staging CI"
+			}
+			out.fail("landed commit %s despite failed %s run %d", land.Commit, kind, e.Run.ID)
 			if e.BazelReadError != "" {
 				out.summary = append(out.summary, e.BazelReadError)
 			}
-			if file := e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)]; file != nil {
+			if file != nil {
 				for _, target := range file.Targets {
 					out.summary = append(out.summary, fmt.Sprintf("staging CI run %d: %s %s", e.Run.ID, target.Label, target.Status))
 				}
@@ -251,7 +259,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			}
 			return
 		}
-		failed, err := goalCIFailure(e)
+		failed, err := goalCIFailure(e.Run, ci)
 		if err != nil {
 			out.unread("landed commit %s evidence: %v", land.Commit, err)
 			return
@@ -259,13 +267,12 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 		if !failed {
 			return
 		}
-		file := e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)]
 		if file == nil || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
-			out.unread("landed commit %s evidence job %s has no readable failed Bazel test", land.Commit, verdict)
+			out.unread("landed commit %s evidence job %s has no readable failed Bazel test", land.Commit, ci.Name)
 			return
 		}
 		for _, target := range file.Targets {
-			out.unread("landed commit %s evidence job %s failed target %s without the input key needed to judge whether the failure was new", land.Commit, verdict, target.Label)
+			out.unread("landed commit %s evidence job %s failed target %s without the input key needed to judge whether the failure was new", land.Commit, ci.Name, target.Label)
 		}
 		return
 	}

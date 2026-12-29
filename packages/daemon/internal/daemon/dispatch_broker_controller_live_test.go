@@ -25,7 +25,14 @@ import (
 
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
-	r := newDispatchBrokerRig(t, 15*time.Minute)
+	r := prepareDaemonTemplateAlongside(t, func() *dispatchBrokerRig {
+		return newDispatchBrokerRigWith(t, 15*time.Minute, func(r *dispatchBrokerRig) {
+			r.createProject(rigP, "The controller's project")
+			r.createProject(rigQ, "The other project")
+			r.pIssue = r.createIssue(rigP, "Initial controller can set P0", "")
+			r.pDaemon = r.createIssue(rigP, "Replacement controller can set P0", "")
+		})
+	})
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
 	project, err := claim.ProjectToken(rigP)
@@ -48,7 +55,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Cleanup(st.Close)
 		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 		w, err := openWorkflow(ctx, cfg, st, stateTestRun, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
+			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil, func() {})
 		if err != nil {
 			t.Fatalf("open the workflow: %v", err)
 		}

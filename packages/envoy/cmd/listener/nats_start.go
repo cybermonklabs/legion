@@ -63,8 +63,8 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 	return line
 }
 
-func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
-	client, err := connectListenerBus(cfg, edge, instance, start)
+func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int), options ...bus.ConnectOption) (*bus.Client, error) {
+	client, err := connectListenerBus(cfg, edge, instance, start, options...)
 	if err != nil {
 		lines.Print(startFailureLine(err, start, environment))
 		exit(1)
@@ -73,7 +73,17 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 }
 
 func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, append(edge.connectOptions(), start.options()...)...)
+	options := append(append(edge.connectOptions(), start.options()...), sessionPullExpiresOptions()...)
+	delivery, err := connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, options...)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.NoSessionConsumerGrant {
+		delivery.noConsumerGrant = true
+		logger.Info("the NATS user holds no session-consumer grant, so this listener makes none of the calls the setting names (deploy/README.md)",
+			slog.String("setting", bus.NoSessionConsumerGrantEnvVar))
+	}
+	return delivery, nil
 }
 
 func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health)) http.Handler {

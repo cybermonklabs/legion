@@ -26,18 +26,30 @@ func routeStatusPredicate(parameter int) string {
 			else '` + model.RouteNoHolder + `' end) = ` + roster + `->>'status')`
 }
 
-func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, routeStatus string, known *routeRoster) (*routeRoster, []byte, bool) {
-	var roster routeRoster
-	if known != nil {
-		roster = *known
-	} else if routeStatus != model.RouteUnknown {
-		var err error
-		if roster, err = s.readRouteRoster(r.Context()); err != nil || !roster.answered {
-			return nil, nil, true
+func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, routeStatus string, read listingText, arguments []any) (routeRoster, []byte, bool) {
+	roster, rosterErr := s.readListingRoster(r.Context(), routeStatus)
+	if !listingRosterJudges(roster, rosterErr, routeStatus) {
+		needed := r.Context().Err() != nil
+		if !needed {
+			if err := s.deps.Store.Pool.QueryRow(r.Context(), read.needsRoster, arguments...).Scan(&needed); err != nil {
+				s.writeHandlerError(w, r, err)
+				return routeRoster{}, nil, false
+			}
 		}
-	} else {
-		roster = s.routeRosterOrUnknown(r.Context())
+		if needed {
+			s.admitListingRoster(w, r, roster, rosterErr, routeStatus)
+			return routeRoster{}, nil, false
+		}
 	}
+	argument, err := routeStatusArgumentOf(roster, routeStatus)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return routeRoster{}, nil, false
+	}
+	return roster, argument, true
+}
+
+func routeStatusArgumentOf(roster routeRoster, routeStatus string) ([]byte, error) {
 	argument := routeStatusArgument{Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}}
 	if roster.answered {
 		reachable := make([]string, 0, len(roster.sessions)+len(roster.holders))
@@ -56,12 +68,7 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 			}
 		}
 	}
-	encoded, err := json.Marshal(argument)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, nil, false
-	}
-	return &roster, encoded, true
+	return json.Marshal(argument)
 }
 
 func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {

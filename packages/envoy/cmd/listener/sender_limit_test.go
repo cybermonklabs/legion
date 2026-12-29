@@ -272,9 +272,7 @@ func (rig *senderLimitRig) live(t *testing.T, sessionID string, capabilities []s
 
 func (rig *senderLimitRig) recorded(t *testing.T, sessionID string, capabilities []string) {
 	t.Helper()
-	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities}, nil); err != nil {
-		t.Fatalf("record %s: %v", sessionID, err)
-	}
+	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities})
 	rig.record(t, sessionID)
 }
 
@@ -1224,7 +1222,7 @@ func TestSenderLimitCost(t *testing.T) {
 		frozen.requireCount(t, sender, false)
 	})
 
-	t.Run("role send answered 403 by a later holder after a forward the stream stored costs one", func(t *testing.T) {
+	t.Run("role send a later holder cannot take after a forward the stream stored answers 503 maybe_stored and costs one", func(t *testing.T) {
 		moved := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		moved.deps.clock = heldToTheGiveUp(t)
 		moved.limit(4, 1)
@@ -1240,7 +1238,11 @@ func TestSenderLimitCost(t *testing.T) {
 		if stored := moved.storedOn(t, contracts.LegacyAgentSubject(first)); stored != 1 {
 			t.Fatalf("the stream holds %d forwards for %s, want the one whose acknowledgement was lost", stored, first)
 		}
-		answer.requireStatus(t, "the steer the next holder cannot take", http.StatusForbidden)
+		answer.requireStatus(t, "the steer the next holder cannot take", http.StatusServiceUnavailable)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(answer.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("the steer the next holder cannot take answered %s (%v), want code %q: the first holder's subject holds it", answer.raw, err, listenerwire.CodeMaybeStored)
+		}
 		answer.requireNamed(t, "the steer the stream stored for the first holder", sender)
 		moved.requireCount(t, sender, false)
 	})

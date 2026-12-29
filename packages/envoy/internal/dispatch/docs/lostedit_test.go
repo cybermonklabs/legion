@@ -217,7 +217,7 @@ func TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess(t *testing.T) {
 			if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
 				t.Fatalf("snapshot a surviving edit: %v", err)
 			}
-			if err := edit.ledger.commit(context.Background()); err != nil {
+			if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 				t.Fatalf("commit a surviving edit: %v", err)
 			}
 			edit.ledger.publish()
@@ -247,7 +247,7 @@ func TestADeletingOperationIsNeverReportedLost(t *testing.T) {
 	if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
 		t.Fatalf("snapshot a deleting edit met by the same deletion: %v", err)
 	}
-	if err := edit.ledger.commit(context.Background()); err != nil {
+	if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	edit.ledger.publish()
@@ -269,7 +269,7 @@ func TestAnEditReportsTextTheRoomLostBetweenTheVersionAndThePublish(t *testing.T
 	if !version.Wrote {
 		t.Fatal("snapshot wrote no version, so there is no second window to test")
 	}
-	if err := edit.ledger.commit(context.Background()); err != nil {
+	if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
 	edit.browserWrites(t, withoutTopLevelBlock("Alpha paragraph."))
@@ -300,7 +300,7 @@ func TestAnUncontendedEditPublishesAnEmptyLossVerdict(t *testing.T) {
 	if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
-	if err := edit.ledger.commit(context.Background()); err != nil {
+	if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
 	edit.ledger.publish()
@@ -370,7 +370,7 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 			if _, err := service.NamedVersion(joined, artifactID, "Accepted suggestion", human); err != nil {
 				t.Fatalf("named version: %v", err)
 			}
-			if err := ledger.commit(context.Background()); err != nil {
+			if err := ledger.writes.Commit(context.Background()); err != nil {
 				t.Fatalf("commit: %v", err)
 			}
 			deleteTheParagraph()
@@ -471,7 +471,7 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	edit := startEditInFlight(t, service, artifactID, model.EditOp{
 		Op: "replace", Find: "Alpha paragraph.", With: "Alpha paragraph edited.",
 	})
-	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
+	heavy := model.Actor{Kind: "user", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 	if _, err := service.MarkQuote(edit.ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-heavy", By: heavy}, "Bravo", nil); !errors.Is(err, ErrDocumentTooLarge) {
 		t.Fatalf("the heavy mark answered %v, want the growth refusal that abandons the fork", err)
 	}
@@ -572,7 +572,7 @@ func TestAnEditThatInsertsNothingStillReachesAVerdict(t *testing.T) {
 			if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
 				t.Fatalf("snapshot: %v", err)
 			}
-			if err := edit.ledger.commit(context.Background()); err != nil {
+			if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 				t.Fatalf("commit: %v", err)
 			}
 			edit.ledger.publish()

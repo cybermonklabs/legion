@@ -33,6 +33,7 @@ go_test(
         "registration_pacing_test.go",
         "registration_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/cipher/cipher_test.tsv",
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
     embed = [":cipher"],
     services = ["postgres"],
@@ -49,5 +50,4 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/cipher/cipher_test.tsv",
 )

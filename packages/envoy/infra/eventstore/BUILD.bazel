@@ -17,7 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/reader",
     ],
 )
 
@@ -30,8 +30,8 @@ go_test(
         "ensemble_test.go",
         "eventstore_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
-    package_test_files = False,  # keep
     deps = [
         ":eventstore",
         "//packages/envoy/infra/core",
@@ -42,7 +42,6 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
 )
 
 # keep
@@ -51,6 +50,7 @@ go_tagged_test(
     size = "medium",
     timeout = "moderate",
     of = "eventstore_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
     data = [
         "//bazel/clickhouse",
         "//bazel/clickhouse:wget",
@@ -61,7 +61,5 @@ go_tagged_test(
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
-    package_test_files = False,
     tag = "clickhouselive",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
 )

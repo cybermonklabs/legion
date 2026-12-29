@@ -103,21 +103,26 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
     const input = join(scratch, "documents.json");
     const output = join(scratch, "renderings.json");
     writeFileSync(input, JSON.stringify(documents));
-    const run = Bun.spawn(["go", "test", "-count=1", "-run", "^TestRenderBlocks$", "."], {
-      cwd: pmdoc,
-      env: {
-        ...process.env,
-        GOFLAGS: "-p=2",
-        GOMAXPROCS: "2",
-        PMDOC_RENDER_BLOCKS_IN: input,
-        PMDOC_RENDER_BLOCKS_OUT: output,
-      },
-      stdout: "pipe",
-      stderr: "inherit",
-    });
+    const run = Bun.spawn(
+      ["go", "test", "-tags", "testhooks", "-count=1", "-run", "^TestRenderBlocks$", "."],
+      {
+        cwd: pmdoc,
+        env: {
+          ...process.env,
+          GOFLAGS: "-p=2",
+          GOMAXPROCS: "2",
+          PMDOC_RENDER_BLOCKS_IN: input,
+          PMDOC_RENDER_BLOCKS_OUT: output,
+        },
+        stdout: "pipe",
+        stderr: "inherit",
+      }
+    );
     const [log, status] = await Promise.all([new Response(run.stdout).text(), run.exited]);
     if (status !== 0)
-      throw new Error(`go test -run '^TestRenderBlocks$' in ${pmdoc} exited ${status}:\n${log}`);
+      throw new Error(
+        `go test -tags testhooks -run '^TestRenderBlocks$' in ${pmdoc} exited ${status}:\n${log}`
+      );
     const results: { markdown: string; error?: string }[] = JSON.parse(
       readFileSync(output, "utf8")
     );

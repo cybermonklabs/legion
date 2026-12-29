@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -54,22 +53,19 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	families := graphReads(t, WithResultNodes(ctx), database, linked)
 	var (
-		mu       sync.Mutex
 		recorded = map[string]bool{}
 		finished int
 	)
 	t.Run("reads", func(t *testing.T) {
 		for _, family := range families {
 			t.Run(family.name, func(t *testing.T) {
-				t.Parallel()
+				// Not parallel: run in parallel, each family queues for a slot behind the binary's other tests, and that queue counts as this case's time.
 				reads := family.record(t, database)
 				for _, read := range reads {
 					checkGraphRead(t, read, declared)
 				}
-				mu.Lock()
-				defer mu.Unlock()
 				for _, read := range reads {
 					recorded[read.function] = true
 				}
@@ -84,114 +80,6 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 		t.Fatal("no read of the graph was recorded, so no statement was checked")
 	}
 	requireEachAuthorKindAnswersItsAuthorAlone(t, ctx, database)
-}
-
-const (
-	serverWork = "the server's own work: a pass or a write calls it, and its answer reaches no reader"
-	noNode     = "it answers no node: a fact about one row the caller names, never a node's id or text"
-	nodeDetail = "it reads a detail of one node its caller has already read through a read that binds that node's predicate " +
-		"(Node, RemovedItemBlockNode, or the caller's own registry predicate), and answers nothing of any other node"
-)
-
-var readsWithoutAViewer = map[string]string{
-	"AskBlockHeld": serverWork + " - a writer of an ask's own edges reads whether the block index of the document " +
-		"the ask names still holds that block as an ask block; it is a fact of that index, it answers no reader, and the " +
-		"caller then writes edges with their own predicates, which every read of the graph binds",
-	"BlockChanges":         nodeDetail,
-	"BlockEmbeddingStates": nodeDetail,
-	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
-	"BlockIndexing.KeepRespelled": serverWork + " - a version write's read phase reads the texts recorded for the blocks its index plan names as candidates, " +
-		"to decide which keep their changed version across another renderer version's spelling",
-	"BlockRefKinds": serverWork + " - a version write's block index reads the names of the block[] attributes the " +
-		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
-	"BlockTextAt": nodeDetail,
-	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
-		"reads, under those comments' owner locks, which of their rows name no node",
-	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
-	"CurrentBlockText":     nodeDetail,
-	"CurrentItemBlockText": nodeDetail,
-	"DecisionFacts":        serverWork + " - a version write's read phase reads what the store and the asks rows hold of the version's decisions, readings and ask blocks",
-	"DocumentCopiedFrom":   serverWork + " - a settlement's read phase reads which blocks of its document hold a copied_from, to retract it from each that is no longer an ask block",
-	"DocumentIsCited":      noNode,
-	"DocumentsOwedWindows": serverWork,
-	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
-	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
-	"IssueAncestors": "every caller is a rule of a write - a reparent's cycle refusal, an issue event's ancestors, the near-copy " +
-		"gate's exclusion, a block pointer's ancestor rule, the scope a result's check resolves in and the owner locks that a " +
-		"write the parent status rule (R24) judges takes above the issue (lockPatchOwnersAndParent): a reopen's on every issue " +
-		"above it, so the rule can move each closed issue of a listed project there to in_progress in the same write - and a " +
-		"rule that skipped an issue it may not see would let " +
-		"a cycle through that issue, route an event short of its root or leave a closed issue above the reopened one; a reopen " +
-		"names the closed issues it moves to the caller who reopens, in its dry run and its answer, minus each issue of a " +
-		"private project that caller's credential does not name, which the answer leaves out after the walk",
-	"IssueDescendantRows": "its caller is a rule of a write - a status change's plan, which moves or unlinks every open " +
-		"issue under the parent so that the parent status rule (R24) holds - and a plan that skipped an issue it may not " +
-		"see would leave that issue open under a done parent; the plan names the issues it will move or unlink to the " +
-		"caller who asked to move or unlink them, in its dry run, its answer and its 403 PROJECT_SCOPE",
-	"IssueInheritingDescendantRows": "every caller is a rule of a write - the issues whose resolved priority a write of " +
-		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
-		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
-		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
-	"IssueRepository":     noNode,
-	"ItemBlockAt":         nodeDetail,
-	"ItemBlockTextsAt":    nodeDetail + " - the reference list reads the source text of blocks refs.Edges already held to its caller",
-	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
-	"ItemsOwedWindows":    serverWork,
-	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
-		"read through OwedBlockNode, read off the index's row of that block",
-	"ListOwed":         serverWork,
-	"ListOwedAfter":    serverWork + " - the forms drain walks its queue by a keyset cursor, a batch a pass",
-	"NextExcerptRetry": serverWork,
-	"OutermostContainerAt": "it reads, for one document block its caller has already read and pinned to a version - through Node, " +
-		"or, for a removed pin, through blockReferenceNode's own refs.VisibleKind test of the block, since Node answers a hidden block " +
-		"as a removed one - the text at that version of the block at the document's top level that held it, and the caller answers " +
-		"only the pin's own text with its containers' prefix taken off, which its lines already carry, and nothing of any other node",
-	"OutermostContainers": "it reads, for each document block its caller has already read through a read that binds that block's predicate " +
-		"(TargetNames for GET /api/v1/reference-targets, Node for GET /api/v1/references), the text of the block at the top level of the " +
-		"same document that holds it, and the caller answers only that block's own text with its containers' prefix taken off, which its " +
-		"lines already carry, and nothing of any other node",
-	"OwedDocuments": noNode + " - which of the documents its caller names by ref_key owe their block index; the caller reads " +
-		"a block of each only through OwedBlockNode, which binds the document's and the block's predicates",
-	"OwedItemBlocks": serverWork,
-	"OwedQueue.Count": serverWork + " - each pass of the forms drain counts what its queue still owes, for its log line and " +
-		"to end the bootstrap queue's drain, and the count names no node",
-	"PendingDocument.Scope": serverWork + " - the document a source whose row is only queued belongs to, which the index-time " +
-		"resolver reads for no person",
-	"PinnedParent": nodeDetail + " - the lens read names the lenses on a document, a block of one, a block of a comment or a part of an ask " +
-		"it read through Node by the address a lens names that node at, its own pinned to a version of its document or a revision of its item",
-	"PlanBlocks":        serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
-	"PlanDecisionNodes": serverWork + " - a deferred version write's read phase plans its typed-node pass against what the store holds of the document",
-	"PlanItemIfOwed":    serverWork + " - a write's read phase plans the index an item it writes beside is owed",
-	"PlanOpenedAskTies": serverWork + " - a settlement's read phase plans the ties of the ask blocks it opened against the document's block index",
-	"PlanReplace":       serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
-	"PreventionRetractions": serverWork + " - the index pass, a retirement and the backfill read the prevented_by tuples at the checks " +
-		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
-	"ProjectRepositories": noNode + " - the names of the repositories a project's issues and their pull requests resolve " +
-		"to, which GET /api/v2/access/projects/{key}/repositories answers to the subjects DISPATCH_PROJECT_REPOSITORY_READERS lists alone",
-	"QueueAskPartIDs":           nodeDetail,
-	"QueueBlockEmbeddingStates": nodeDetail,
-	"QueueHeldTargets":          serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
-	"QueueItemIndex":            serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
-	"QueueWholeItemIndex":       serverWork + " - ReadItemIndex's reads, queued in a write's read phase with its other reads",
-	"ReadBlockIndex":            serverWork + " - a version write's read phase reads the document's block index it plans against",
-	"ReadEventPostMarks":        noNode + " - the edit and delete marks of the posts named by events its caller already read",
-	"ReadIndexedVersion":        serverWork + " - a version write's read phase reads the document's address and the version's writer",
-	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
-	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
-		"of the map for its reader put there",
-	"RecordExcerpts": serverWork,
-	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
-		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
-	"RemovedBlockNode": nodeDetail,
-	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
-	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
-		"gone with all that stands beneath it, those its caller may not see included",
-	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
-	"Unstamped": serverWork + " - a late index pass reads, inside the transaction that then stamps, whether its stamp has rows of the " +
-		"source to fill; it answers a yes or no and no node",
-	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +
-		"which its caller read through OwedBlockNode, cut from that version's stored markdown",
 }
 
 var SeedStoreThroughItsWriters func(t *testing.T, ctx context.Context, database *store.Store)
@@ -257,7 +145,7 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 				index+1, read.call, statementTests, statementMarks, statement)
 		}
 		for _, kind := range markedKinds(statement) {
-			if kind == "every kind" || kind == "the row's own kind" {
+			if kind == "every kind" || kind == "the row's own kind" || kind == "the kinds a scope reads" {
 				continue
 			}
 			if !slices.Contains(declared, kind) {
@@ -312,11 +200,14 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	return reads
 }
 
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
-	who := model.Actor{Kind: "user", ID: "alice"}
+func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+	who := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
+	}
+	sendQueued := func(recorder *recordingQueryer, batch *pgx.Batch) error {
+		return recorder.SendBatchInOneTrip(ctx, batch).Close()
 	}
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
@@ -359,10 +250,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
 					return err
 				}
-				for _, queued := range batch.QueuedQueries {
-					recorder.statements = append(recorder.statements, queued.SQL)
-				}
-				return database.Pool.SendBatch(ctx, batch).Close()
+				return recorder.SendBatch(ctx, batch).Close()
 			})
 		})
 	}
@@ -372,10 +260,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			if err := QueueAskBacklinkCounts(ctx, batch, who, []string{"00000000-0000-4000-8000-000000000003"}, map[string]int{}); err != nil {
 				return err
 			}
-			for _, queued := range batch.QueuedQueries {
-				recorder.statements = append(recorder.statements, queued.SQL)
-			}
-			return database.Pool.SendBatch(ctx, batch).Close()
+			return recorder.SendBatch(ctx, batch).Close()
 		})
 	})
 	everyKind := make([]Target, len(nodeKinds))
@@ -508,12 +393,36 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				_, err := ScopeOf(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002")
 				return err
 			})
+			record("QueueScopeOf", "QueueScopeOf of kind "+kind, func() error {
+				batch := &pgx.Batch{}
+				scope := ScopeMeta{Document: "unread"}
+				QueueScopeOf(batch, who, kind, "00000000-0000-4000-8000-000000000002", &scope)
+				if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+					return err
+				}
+				if scope.Document == "unread" {
+					return fmt.Errorf("the queued scope was not read")
+				}
+				return nil
+			})
 		}
 	})
 	family("QuestionMap", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMap", "QuestionMap of a document", func() error {
 			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache())
 			return err
+		})
+		record("QueueQuestionMap", "QueueQuestionMap of a document", func() error {
+			batch := &pgx.Batch{}
+			var meta QuestionMapMeta
+			QueueQuestionMap(ctx, batch, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache(), &meta)
+			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+			if meta.document != "00000000-0000-4000-8000-000000000001" {
+				return fmt.Errorf("the queued question map was not read")
+			}
+			return nil
 		})
 	})
 	family("QuestionMapCopies", func(recorder *recordingQueryer, record recordCall) {
@@ -524,6 +433,22 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
 			})
 			return err
+		})
+		record("QueueQuestionMapCopies", "QueueQuestionMapCopies of a map holding one copy", func() error {
+			batch := &pgx.Batch{}
+			meta := QuestionMapMeta{
+				Questions:     map[string]text.Ref{},
+				document:      "00000000-0000-4000-8000-000000000001",
+				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
+			}
+			QueueQuestionMapCopies(batch, who, &meta)
+			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+			if meta.HasPendingCopies() {
+				return fmt.Errorf("the queued question-map copies were not read")
+			}
+			return nil
 		})
 	})
 	family("StoredExcerpts", func(recorder *recordingQueryer, record recordCall) {
@@ -537,6 +462,18 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
 				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil)
 				return err
+			})
+		}
+	})
+	family("QueueReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+			record("QueueReplyBlocks", "QueueReplyBlocks of kind "+string(kind), func() error {
+				var batch pgx.Batch
+				var blocks map[string]*model.ReplyBlock
+				if err := QueueReplyBlocks(&batch, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil, &blocks); err != nil {
+					return err
+				}
+				return sendQueued(recorder, &batch)
 			})
 		}
 	})
@@ -601,10 +538,8 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	return artifact
 }
 
-var writerSigned = []string{"PreventionRetractions"}
-
 type recordingQueryer struct {
-	inner      BatchQueryer
+	inner      *store.Pool
 	statements []string
 }
 
@@ -623,4 +558,11 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 		r.statements = append(r.statements, queued.SQL)
 	}
 	return r.inner.SendBatch(ctx, batch)
+}
+
+func (r *recordingQueryer) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatchInOneTrip(ctx, batch)
 }

@@ -28,8 +28,7 @@
 #     (https://cybermonklabs.github.io, never https://CyberMonkLabs.github.io).
 #
 # Run from anywhere: .github/scripts/repo-paths.sh [key]
-# CI runs its tests as //.github/scripts:repo_paths_test, in a test leg of ci.yaml; the workflows
-# and the docs build read it for the paths above instead of carrying them as literals.
+# The release workflows and the docs build use these derived paths rather than literals.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -46,6 +45,7 @@ name=${repository#*/}
 
 keys=(
   worker_image
+  dist_image
   envoy_image
   frontdoor_tailscale_image
   plugin_download_url
@@ -57,6 +57,7 @@ keys=(
 # shellcheck disable=SC2016 # the literal ${VERSION} is Pulumi's placeholder, substituted by Pulumi
 values=(
   "ghcr.io/${repository}-worker"
+  "ghcr.io/${repository}-dist"
   "ghcr.io/${repository}/envoy"
   "ghcr.io/${repository}/frontdoor-tailscale"
   "https://github.com/${repository}/releases/download/envoy-infra-v"'${VERSION}'

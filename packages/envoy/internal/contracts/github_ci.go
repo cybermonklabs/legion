@@ -3,7 +3,6 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,8 +143,6 @@ func githubCIReceiptSubject(owner, repo string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+GitHubCIReceiptKind)
 }
 
-var receiptHead = regexp.MustCompile(CommitIDPattern)
-
 func (r GitHubCIReceipt) validate(subject string) error {
 	owner, repo, split := strings.Cut(r.Repository.FullName, "/")
 	_, kind := githubCICopyActions[r.Kind]
@@ -157,7 +154,7 @@ func (r GitHubCIReceipt) validate(subject string) error {
 	if !split || owner == "" || repo == "" || strings.Contains(repo, "/") || !matchesTopic {
 		return fmt.Errorf("GitHub CI receipt does not name the subject's repository")
 	}
-	if !kind || !receiptHead.MatchString(r.HeadSHA) || r.DeliveryGUID == "" || r.RawSequence == 0 {
+	if !kind || !ValidCommitID(r.HeadSHA) || r.DeliveryGUID == "" || r.RawSequence == 0 {
 		return fmt.Errorf("GitHub CI receipt lacks kind, head, delivery or raw sequence")
 	}
 	if r.RawStream != "" && r.RawStream != cievidence.CopiesStream {
@@ -241,7 +238,15 @@ func DecodeGitHubCICopyReference(subject string, envelope Envelope) (GitHubCIRec
 		reference.validate(githubCIReceiptSubject(owner, repo)) == nil
 }
 
-var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind}
+const GithubReadinessKind = "readiness"
+
+// GithubBodyKind is the kind of the subject notifications.github.<owner>.<repo>.body, on which the
+// listener publishes one copy of each delivery's envelope that carries GitHub's body
+// (GithubEnvelopes), for the readers of the whole body. Like every named-only kind, no wildcard
+// topic takes it.
+const GithubBodyKind = "body"
+
+var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
 
 // GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
 // only by naming it (githubKindsNamedOnly).
@@ -255,19 +260,22 @@ func IsGithubCIKindSubject(subject string) bool {
 	return ok && more && kind == GithubCIKind
 }
 
-// IsGithubNamedOnlySubject reports whether subject is under a kind of GitHub's lane a subscriber
-// gets only by naming it, notifications.github.<owner>.<repo>.ci.> or …stream.>: any subject under
-// the kind, a CI delivery's copy or another. The subject index asks it of every subject it matches,
-// so it allocates nothing.
+// IsGithubNamedOnlySubject reports whether subject belongs to a kind a subscriber
+// receives only by naming it. The subject index uses this without allocating.
 func IsGithubNamedOnlySubject(subject string) bool {
 	kind, more, ok := githubKindToken(subject)
-	return ok && more && GithubKindNamedOnly(kind)
+	return ok && (more || kind == GithubReadinessKind || kind == GithubBodyKind) && GithubKindNamedOnly(kind)
 }
 
-// NamesGithubNamedOnlyKind reports whether topic, a session's topic, names a kind a subscriber
-// gets only by naming it, literally: notifications.github.<owner>.<repo>.ci or …stream, with any
-// tokens after it. A topic that reaches such a subject only through a wildcard at or before the
-// kind token does not (GithubSessionTopics).
+// IsGithubBodySubject reports whether subject is a repository's body subject,
+// notifications.github.<owner>.<repo>.body.
+func IsGithubBodySubject(subject string) bool {
+	kind, more, ok := githubKindToken(subject)
+	return ok && !more && kind == GithubBodyKind
+}
+
+// NamesGithubNamedOnlyKind reports whether a topic names the CI, Event Streams, readiness or body
+// kind literally instead of matching it through a wildcard.
 func NamesGithubNamedOnlyKind(topic string) bool {
 	kind, _, ok := githubKindToken(topic)
 	return ok && GithubKindNamedOnly(kind)

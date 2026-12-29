@@ -3,28 +3,23 @@ package bus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
-// StreamConfig is the notification stream as this binary creates it (streamCfg), before a
-// deployment's replica count and byte limit: a test that makes the stream itself takes it, so its
-// copy stores exactly the subjects, and keeps messages for exactly the retention, the deployed
-// stream does. Each call returns fresh values.
 func StreamConfig() nats.StreamConfig {
 	cfg := *streamCfg
 	cfg.Subjects = slices.Clone(streamCfg.Subjects)
 	return cfg
 }
 
-// NotificationStreamState is what one STREAM.INFO reads of the notification stream (Stream): the
-// first sequence it still holds and the last it stored, with their publish times, its epoch, and
-// the server's clock when it answered.
 type NotificationStreamState struct {
 	FirstSeq, LastSeq   uint64
 	FirstTime, LastTime time.Time
@@ -33,14 +28,49 @@ type NotificationStreamState struct {
 	MaxAge              time.Duration
 }
 
-// StreamEpoch is the canonical epoch of a stream created at created: microseconds since the Unix
-// epoch, truncated once here. NATS reports created in nanoseconds and Postgres keeps microseconds,
-// so the epoch is carried as this integer everywhere after (bigint columns, a repair payload's
-// boundary_epoch, a replay's id), never as a time.
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
+
+// StreamEpochFromLeader asks the leader of stream for its epoch, StreamEpoch of its creation
+// time, or 0 where the stream does not exist. A replica that is behind can still hold a stream
+// that was deleted and created again, and nats-server lets it answer STREAM.INFO while its group
+// has no leader, with the old creation time. So only the leader's answer gives an epoch.
+func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) (int64, error) {
+	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+	if err != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+	}
+	epoch, err := streamEpochAnswer(stream, reply.Data)
+	eventline.APIError("StreamEpochFromLeader", "STREAM.INFO", err)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return 0, nil
+	}
+	return epoch, err
+}
+
+func streamEpochAnswer(stream string, data []byte) (int64, error) {
+	var answer struct {
+		Created time.Time              `json:"created"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *jetstream.APIError    `json:"error"`
+	}
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+	}
+	if answer.Error != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
+	}
+	if err := answeredByLeader(answer.Cluster); err != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+	}
+	if epoch := StreamEpoch(answer.Created); epoch > 0 {
+		return epoch, nil
+	}
+	return 0, fmt.Errorf("bus: the info of %s has no valid creation time", stream)
+}
 
 func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, lastSeq uint64, maxAge time.Duration, err error) {
 	info, err := c.JS().StreamInfo(Stream, nats.Context(ctx))
+	eventline.APIError("Client.NotificationStreamProgress", "STREAM.INFO", err)
 	if err != nil {
 		return "", 0, 0, err
 	}
@@ -49,6 +79,7 @@ func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, las
 
 func (c *Client) DeliveryDurableProgress(ctx context.Context) (bound bool, floor uint64, pending, ackPending int, err error) {
 	info, err := c.JS().ConsumerInfo(Stream, DispatchDeliveryDurable, nats.Context(ctx))
+	eventline.APIError("Client.DeliveryDurableProgress", "CONSUMER.INFO", err)
 	if err != nil {
 		return false, 0, 0, 0, err
 	}
@@ -60,12 +91,13 @@ func (c *Client) DeliveryDurableProgress(ctx context.Context) (bound bool, floor
 	return info.PushBound, floor, int(info.NumPending), info.NumAckPending, nil
 }
 
-// NotificationStreamInfo reads the notification stream's state with one STREAM.INFO, within ctx's
-// bound, on a subject Dispatch's grant holds ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS).
 func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStreamState, error) {
 	return c.CIStreamInfo(ctx, Stream)
 }
 
+// CIStreamInfo reads stream's state with one STREAM.INFO, within ctx's bound. A stream the hub lacks
+// that the topology Job or envoy-infra buckets create makes answers MissingStore's error, which names
+// that maker; the session listener's stream keeps the server's answer.
 func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
@@ -89,6 +121,10 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("Client.CIStreamInfo", "STREAM.INFO", int(response.Error.ErrorCode))
+		if response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound && MissingStoreRepair(stream) != RepairSessionListener {
+			return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, MissingStore(stream, c.operatorMade, false, response.Error))
+		}
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)
 	}
 	return NotificationStreamState{
@@ -98,11 +134,6 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 	}, nil
 }
 
-// FirstStoredAfter reads, for each of filters, the first message the notification stream holds
-// under it at a sequence above seq, with one STREAM.MSG.GET each (next_by_subj, from seq + 1, on
-// $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS, which Dispatch's grant holds), each within ctx's
-// bound, and answers the earliest publish time among them; found is false where the stream holds
-// none under any filter above seq.
 func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {
 	for _, filter := range filters {
 		request, err := json.Marshal(struct {
@@ -126,6 +157,9 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		if err := json.Unmarshal(reply.Data, &response); err != nil {
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
 		}
+		if response.Error != nil {
+			eventline.APIErrorCode("Client.FirstStoredAfter", "STREAM.MSG.GET", int(response.Error.ErrorCode))
+		}
 		switch {
 		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
 		case response.Error != nil:
@@ -137,39 +171,4 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 	}
 	return published, found, nil
-}
-
-// NotificationSequenceMissing asks the stream leader for exactly seq. Only
-// JetStream's MessageNotFound response is evidence of absence, not an
-// independent check of the broker's storage health.
-func (c *Client) NotificationSequenceMissing(ctx context.Context, seq uint64) (bool, error) {
-	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
-	request = append(request, `,"no_hdr":true}`...)
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+Stream, request)
-	if err != nil {
-		return false, fmt.Errorf("bus: read notification sequence %d: %w", seq, err)
-	}
-	var response struct {
-		Type    string `json:"type"`
-		Message *struct {
-			Sequence uint64 `json:"seq"`
-		} `json:"message"`
-		Error *jetstream.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return false, fmt.Errorf("bus: decode notification sequence %d: %w", seq, err)
-	}
-	if response.Type != "io.nats.jetstream.api.v1.stream_msg_get_response" {
-		return false, fmt.Errorf("bus: unexpected response type %q for notification sequence %d", response.Type, seq)
-	}
-	if response.Error != nil {
-		if response.Message == nil && response.Error.Code == 404 && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
-			return true, nil
-		}
-		return false, fmt.Errorf("bus: read notification sequence %d: %w", seq, response.Error)
-	}
-	if response.Message == nil || response.Message.Sequence != seq {
-		return false, fmt.Errorf("bus: response did not name requested notification sequence %d", seq)
-	}
-	return false, nil
 }

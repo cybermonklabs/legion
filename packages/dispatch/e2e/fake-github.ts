@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { hashedId, pullRequestIdOf } from "./fake-github-ids";
 import {
   accessToken,
   addHold,
@@ -95,15 +96,20 @@ function listedPulls(
     base: {
       ref: "main",
       repo: {
+        id: repositoryIdOf(baseName),
         name: baseName.split("/")[1] ?? baseName,
         url: `https://api.github.com/repos/${baseName}`,
       },
     },
     head: {
       ref: `topic-${number}`,
-      repo: { name: own.split("/")[1] ?? own, url: `https://api.github.com/repos/${own}` },
+      repo: {
+        id: repositoryIdOf(own),
+        name: own.split("/")[1] ?? own,
+        url: `https://api.github.com/repos/${own}`,
+      },
     },
-    id: number,
+    id: pullIdOf(baseName, number),
     number,
     url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
   }));
@@ -125,19 +131,22 @@ function pageOf<T>(items: readonly T[], url: URL): T[] {
 }
 
 function pullResponse(fullName: string, number: number, pull: FakePull) {
+  const baseName = pull.base_repo ?? fullName;
+  const headName = pull.head_repo ?? fullName;
   return {
     base: {
       ref: pull.base_ref ?? "main",
-      repo: { archived: false, full_name: pull.base_repo ?? fullName },
+      repo: { archived: false, full_name: baseName, id: repositoryIdOf(baseName) },
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
       ref: pull.head_ref ?? `branch-${number}`,
-      repo: { full_name: pull.head_repo ?? fullName },
+      repo: { full_name: headName, id: repositoryIdOf(headName) },
       sha: pull.head_sha,
     },
     html_url: `https://github.com/${fullName}/pull/${number}`,
+    id: pullIdOf(baseName, number),
     labels: (pull.labels ?? []).map((name) => ({ name })),
     merged: pull.merged ?? false,
     merge_commit_sha: pull.merge_commit_sha ?? null,
@@ -148,6 +157,20 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
     updated_at: pull.updated_at ?? "2026-01-01T00:00:00Z",
     user: { login: pull.author ?? "octocat" },
   };
+}
+
+function pullCommitsOf(number: string, pull: FakePull) {
+  const messages = pull.messages ?? [];
+  return messages.map((message, index) => ({
+    commit: {
+      author: { date: pull.created_at ?? "2026-01-01T00:00:00Z" },
+      message,
+    },
+    sha:
+      index === messages.length - 1
+        ? pull.head_sha
+        : `${Number(number).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
+  }));
 }
 
 type CommitPull = number | string;
@@ -191,10 +214,16 @@ interface FakeRepo {
   readonly parent?: string;
 }
 
-function databaseIdOf(fullName: string, repo: FakeRepo): number {
-  if (repo.database_id !== undefined) return repo.database_id;
-  const digest = createHash("sha256").update(fullName).digest();
-  return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
+function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
+  return repo?.database_id ?? hashedId(fullName);
+}
+
+function repositoryIdOf(fullName: string): number {
+  return databaseIdOf(fullName, repos.get(fullName));
+}
+
+function pullIdOf(baseName: string, number: number): number {
+  return pullRequestIdOf(repositoryIdOf(baseName), number);
 }
 
 function nodeIdOf(fullName: string, repo: FakeRepo): string {
@@ -836,7 +865,11 @@ const fake = {
         repositories: Object.fromEntries(
           [...repos].map(([fullName, repo]) => [
             fullName,
-            { database_id: databaseIdOf(fullName, repo), node_id: nodeIdOf(fullName, repo) },
+            {
+              app_readable: repo.installation_missing !== true,
+              database_id: databaseIdOf(fullName, repo),
+              node_id: nodeIdOf(fullName, repo),
+            },
           ])
         ),
         snippets: readsOf(snippetReads),
@@ -984,7 +1017,11 @@ const fake = {
       return Response.json({
         repositories: [...repos]
           .filter(([, repo]) => repo.installation_id === installationId)
-          .map(([fullName]) => ({ full_name: fullName })),
+          .map(([fullName, repo]) => ({
+            full_name: fullName,
+            id: databaseIdOf(fullName, repo),
+            node_id: nodeIdOf(fullName, repo),
+          })),
       });
     }
 
@@ -1065,18 +1102,7 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      return Response.json(
-        pageOf(
-          (seeded.messages ?? []).map((message, index) => ({
-            commit: {
-              author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
-              message,
-            },
-            sha: `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
-          })),
-          url
-        )
-      );
+      return Response.json(pageOf(pullCommitsOf(pullCommits[3] ?? "", seeded), url));
     }
 
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
@@ -1218,8 +1244,15 @@ const fake = {
       }
       const commits = repo.branch_commits?.[base] ?? [];
       const held = commits.indexOf(head);
+      const compared =
+        held === -1
+          ? Object.entries(repo.pulls ?? {}).find(([, pull]) => pull.head_sha === head)
+          : undefined;
+      const ahead = compared === undefined ? [] : pullCommitsOf(...compared);
       return Response.json({
+        commits: pageOf(ahead, url),
         status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",
+        total_commits: ahead.length,
       });
     }
 

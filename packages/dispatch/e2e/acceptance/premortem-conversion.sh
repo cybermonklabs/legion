@@ -8,7 +8,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
          STORE_DSN=postgres://…/premortem?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] premortem-conversion.sh
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] premortem-conversion.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; STORE_DSN names
        the database the server at DISPATCH_URL serves, which the command writes and psql reads)
 USAGE
@@ -27,7 +27,7 @@ readonly base="${DISPATCH_URL%/}"
 readonly project="$PROJECT"
 readonly database_url="$STORE_DSN"
 # shellcheck disable=SC2031 # the TMPDIR lib.sh's `cli` exports is its own; this one is the caller's
-server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/envoy-dispatch}"
+server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/dispatchd-test}"
 [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
 readonly server_bin
 [[ -x "$server_bin" ]] || {

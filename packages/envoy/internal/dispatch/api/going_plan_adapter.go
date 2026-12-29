@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
@@ -23,7 +24,11 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		body []byte
 		plan *goingplan.Plan
 	)
+	defer store.ReportDeadline(ctx, a.s.log(), goingCallTime, "the plan of a command run")
 	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+		if err := store.AllowIdle(ctx, tx, goingCallTime); err != nil {
+			return 0, err
+		}
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return 0, refused
@@ -90,7 +95,8 @@ func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	Plan *goingplan.Plan `json:"plan,omitempty"`
+	Plan     *goingplan.Plan `json:"plan,omitempty"`
+	Undoable bool            `json:"undoable"`
 }
 
 func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -140,5 +146,13 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
-	return goingRunWithPlan{Run: run, Plan: plan}, true
+	undoable := false
+	if plan != nil && goingrun.Ended(run.State) {
+		undoable, err = goingplan.UndoOf(ctx, pool, id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return goingRunWithPlan{}, false
+		}
+	}
+	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
 }

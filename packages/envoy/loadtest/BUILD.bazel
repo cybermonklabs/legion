@@ -1,11 +1,21 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:build_tags bazel
+# gazelle:build_tags testhooks
 # gazelle:exclude loopseed_db_test.go
 # gazelle:exclude replay_seed_db_test.go
 # gazelle:exclude seed_db_fixture_test.go
+
+# keep
+DISPATCH_DB = [
+    "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
+    "TestTheReadLimitsPreflightPassesOnARealDispatch",
+]
+
+# keep
+LISTSEED_DB = ["TestTheListSeedWritesTheSizesItIsAsked"]
 
 # gazelle:exclude accept_test.go
 # gazelle:exclude recovery_test.go
@@ -24,12 +34,16 @@ go_library(
     name = "loadtest_lib",
     srcs = [
         "accept.go",
+        "accesslog.go",
+        "accesslog_issuelist.go",
+        "accesslog_v1forms.go",
         "api.go",
         "backlog.go",
         "cgroup.go",
         "cgrouptables.go",
         "cloudsqlcpu.go",
         "codepaths.go",
+        "conditionalreads.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -40,6 +54,8 @@ go_library(
         "events.go",
         "guard.go",
         "hold_check.go",
+        "issuelist.go",
+        "listener_census.go",
         "live.go",
         "lockprobe.go",
         "locksampler.go",
@@ -66,10 +82,16 @@ go_library(
         "pgstats.go",
         "pgwire.go",
         "plandocs.go",
+        "probe.go",
+        "process_cpus_linux.go",
+        "process_cpus_other.go",
         "proxy.go",
+        "read_limits_verdict.go",
+        "readers.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",
+        "refs_census.go",
         "relay.go",
         "replay_anchor.go",
         "replay_bundle.go",
@@ -91,23 +113,36 @@ go_library(
         "restart.go",
         "restartreport.go",
         "rooms.go",
+        "rosterfront.go",
+        "route_seed_ids.go",
+        "routecost.go",
         "routes.go",
         "run.go",
         "sample.go",
         "schedule.go",
         "seed.go",
+        "seed_asks.go",
+        "seed_asks_census.go",
+        "seed_asks_plan.go",
+        "seed_asks_refs.go",
+        "seed_asks_verify.go",
         "seed_polls.go",
         "seed_polls_check.go",
         "seed_polls_write.go",
         "seedfinish.go",
+        "seedissuelists.go",
+        "seedlists.go",
+        "seedtokens.go",
         "server_latency.go",
         "sessions.go",
         "sse.go",
         "stepcheck.go",
         "stubembed.go",
         "tables.go",
+        "tokens.go",
         "util.go",
         "vmsample.go",
+        "wholeread.go",
         "xactsampler.go",
     ],
     embedsrcs = [
@@ -118,24 +153,35 @@ go_library(
         "routes-2026-10-26-1719Z.txt",
         "vm/sample.sh",
         "open-docs-2026-11-30.json",
+        "testdata/rosterfront/sessions.json",
     ],
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
+        "//packages/envoy/consumernames",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",
+        "//packages/envoy/relaywire",
+        "//packages/envoy/roleresolution",
+        "//packages/envoy/testnatsstream",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_pprof//profile",
         "@com_github_gorilla_websocket//:websocket",
@@ -150,7 +196,16 @@ go_library(
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
         "@org_golang_x_sync//errgroup",
-    ],
+        "@org_golang_x_time//rate",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # gazelle:exclude polls_mix_test.go
@@ -219,15 +274,37 @@ go_test(
     deps = ["//packages/envoy/internal/dispatch/model"],
 )
 
+V2_FORMS_JUDGE = [
+    "TestTheV2FormsJudgeJudgesEachGroupsFormsOverTheirGroupsSpan",
+    "TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone",
+]
+
+TENTH_CORPUS = [
+    "TestTheIssueListSeedReadsBackItsCorpus",
+    "TestTheV2TenfoldCountsCountWhatTheFormsKeepOnTenth",
+    "TestTheV1TenfoldCountsCountWhatTheFormsList",
+]
+
 go_test(
     name = "loadtest_test",
     size = "small",
     srcs = [
+        "accesslog_issuelist_test.go",
+        "accesslog_test.go",
+        "accesslog_v1forms_test.go",
         "cloudsqlcpu_test.go",
+        "conditionalreads_test.go",
         "durable_probe_test.go",
         "events_test.go",
+        "fixture_json_test.go",
+        "guard_personal_linux_test.go",
+        "guard_personal_other_test.go",
         "guard_test.go",
+        "heaponly_test.go",
         "hold_check_test.go",
+        "issuelist_test.go",
+        "listener_census_test.go",
+        "lists_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
@@ -237,60 +314,218 @@ go_test(
         "opendocs_monitoring_test.go",
         "opendocs_series_test.go",
         "pgpoll_test.go",
+        "probe_test.go",
+        "read_limits_mix_test.go",
+        "read_limits_preflight_test.go",
+        "read_limits_verdict_test.go",
+        "readers_test.go",
+        "refs_census_test.go",
+        "replay_anchor_hooks_test.go",
         "replay_bundle_requests_test.go",
+        "replay_check_test.go",
+        "replay_record_linux_test.go",
         "replay_request_sizes_test.go",
+        "rosterfront_test.go",
+        "route_counts_test.go",
+        "routecost_test.go",
         "run_test.go",
+        "seed_asks_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
+        "wholeread_test.go",
     ],
     args = [
         "-test.skip",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "asks-census-2026-12-03.json",  # keep
         "cluster/manifests/oidc-issuer.yaml",  # keep
+        "job/issue-list-job.yaml",  # keep
+        "job/issue-list-run.sh",  # keep
+        "listener-census-2026-12-03.json",  # keep
         "open-docs-2026-11-30.json",  # keep
+        "read-limits.sh",  # keep
+        "routes-2026-10-26-1719Z.txt",  # keep
+        "routes-INFRA-7293.txt",  # keep
+        "routes-INFRA-7548.txt",  # keep
+        "routes-INFRA-7548-v1-tenfold.counts.sql",  # keep
+        "routes-INFRA-7548-v1-tenfold.txt",  # keep
+        "routes-INFRA-7548-v2-priority-gate.txt",  # keep
+        "routes-INFRA-7548-v2-tenfold.counts.sql",  # keep
+        "routes-INFRA-7548-v2-tenfold.txt",  # keep
+        "routes-conditional.txt",  # keep
         "routes-polls.txt",  # keep
+        "routes-read-limits.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
+        "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
+        ":common_scripts",  # keep
+        "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
     embed = [":loadtest_lib"],
     env = {
-        "ENVOY_TEST_BINARIES": json.encode({
-            "command": "envoy-listener",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-            }],
-        }),
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "envoy-listener",
+                "binaries": [
+                    {
+                        "flags": [],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                    },
+                    {
+                        "flags": [
+                            "-ldflags",
+                            "-X main.identityGiveUpBuild=none",
+                        ],
+                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                    },
+                ],
+            },
+            {
+                "command": "envoy-dispatch",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                }],
+            },
+        ]),
     },  # keep
+    services = ["postgres_dispatch"],
     deps = [
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/loadtest/listenerclient",
+        "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testopen",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testopen",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# keep
+go_test_part(
+    name = "loadtest_listseed_db_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(LISTSEED_DB),
     ],
+    env = {},
 )
 
 # keep
 go_test_part(
     name = "loadtest_postgres_test",
+    size = "small",
     of = "loadtest_test",
     args = [
         "-test.run",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_v2_forms_judge_groups_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([V2_FORMS_JUDGE[0]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_v2_forms_judge_last_minutes_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([V2_FORMS_JUDGE[1]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_seed_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([TENTH_CORPUS[0]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_counts_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([TENTH_CORPUS[1]]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_tenth_v1_counts_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored([TENTH_CORPUS[2]]),
+    ],
 )
 
 # keep
@@ -308,6 +543,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testpg/testdb",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
@@ -342,6 +578,17 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     deps = ["@com_github_google_pprof//profile"],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_dispatch_db_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(DISPATCH_DB),
+    ],
+    services = ["postgres_dispatch"],
 )
 
 # gazelle:exclude ref_seed_cases_test.go
@@ -436,22 +683,28 @@ go_test(
     data = ["routes-spec-loop-2026-11-03.txt"],  # keep
     embed = [":loadtest_lib"],
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/relaywire",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
 # keep
-harness_test(
+tool_harness_test(
     name = "stack_test",
     size = "small",
     src = "stack.test.sh",
     data = [
+        "run-step.sh",
         "testdata/build-record-before-migrate-step.json",
         "testdata/build-record-migrate-step.json",
         ":common_scripts",
+    ],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+        "jq",
     ],
 )
 
@@ -501,6 +754,7 @@ tool_harness_test(
         "open-docs-2026-11-30.json",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
+        "//scripts/e2e/lib:target_go",
     ],
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
@@ -508,7 +762,11 @@ tool_harness_test(
     shard_count = 7,
     tags = ["x86_64"],
     tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
         "helm",
+        "jq",
         "tar",
     ],
 )
@@ -537,6 +795,24 @@ tool_harness_test(
     shard_count = 4,
     tags = ["x86_64"],
     tools = ["tar"],
+)
+
+# keep
+tool_harness_test(
+    name = "lists_run_test",
+    size = "small",
+    src = "job/lists-run.test.sh",
+    data = [
+        "common.sh",
+        "job/lists-run.sh",
+        "routes-INFRA-7293.txt",
+    ],
+    deadline = 60,
+    parts = "--parts",
+    tools = [
+        "jq",
+        "tar",
+    ],
 )
 
 # gazelle:exclude pacing_test.go
@@ -585,6 +861,7 @@ go_test(
         "cgroup_report_cases_test.go",
         "cgroup_test.go",
         "curves_test.go",
+        "fixture_json_test.go",
     ],
     embed = [":loadtest_lib"],
 )

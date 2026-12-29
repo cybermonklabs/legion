@@ -45,7 +45,7 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../api/types";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
@@ -171,8 +171,14 @@ function readFailure(): ApiError {
   return new ApiError(500, { code: "INTERNAL", error: "read failed" });
 }
 
-function advancesRefusal(): ApiError {
-  return new ApiError(409, { code: "ADVANCES_REVISION", error: "the priorities moved meanwhile" });
+function refusedBeforeItsKey(): ApiError {
+  return new ApiError(
+    403,
+    { code: "FORBIDDEN", error: "this credential may not write issues" },
+    undefined,
+    undefined,
+    true
+  );
 }
 
 function keysFrom2(count: number): string[] {
@@ -2046,8 +2052,7 @@ test.each(PAGED_LISTS)(
 // If this test fails because it is brittle, delete it.
 test("Referenced by's control is in the page's ink, opens the list and reads the count", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -2087,8 +2092,7 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
 
 test("in Details, Referenced by's Retry keeps the focus while the read it sent is out, and a second press sends none", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
     options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
@@ -2187,8 +2191,7 @@ test("in Details, Referenced by's Retry, pressed after the list's first read fai
 
 function referencedByDetails() {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const listKey = ["references", "to", buildDispatchReference({ key: "CORE-1", kind: "issue" })];
   let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
   const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
@@ -2349,43 +2352,6 @@ test("in Details, a refresh that fails over the list Referenced by holds keeps t
   }
 });
 
-test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus to References' heading", async () => {
-  const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
-  const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
-    options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
-  );
-  const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  const stopBlurring = emulateChromiumFocusFixup();
-
-  try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(undefined) })
-    );
-    const list = await screen.findByRole("region", { name: "Referenced by" });
-    const retry = await within(list).findByRole("button", { name: "Retry" });
-    drawIssue(getIssue, queryClient, { ...issue, referenced_by_count: 0 });
-    await screen.findByText(referencedByControlName(0));
-
-    getReferences.mockResolvedValue(NOTHING_REFERENCES);
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
-    await within(list).findByText("Nothing references this yet.");
-    expect(retry, "the list answered, but its Retry is still drawn").not.toBeInTheDocument();
-    await settleFocus();
-    expect(
-      document.activeElement,
-      "Retry's read answered at a count of 0, and the focus fell to the page's body rather than to References' heading"
-    ).toBe(screen.getByRole("button", { name: MARGIN_SECTION_NAMES.references }));
-  } finally {
-    stopBlurring();
-    unmount();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
 test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
@@ -2427,8 +2393,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
 // If this test fails because it is brittle, delete it.
 test("closing References or Details takes an open Referenced by list, and its read, off the page", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -2484,7 +2449,7 @@ test("closing References or Details takes an open Referenced by list, and its re
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], referenced_by_count: 3 });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
   const waiter = buildDispatchReference({ key: "CORE-12", kind: "issue" });
   const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
@@ -2757,7 +2722,7 @@ const orphan: IssueDetails = {
 test("removing the last label draws Add, whose Labels the row's control now answers", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
   const full: IssueDetails = {
     ...issue,
@@ -2822,7 +2787,7 @@ test("removing the last label draws Add, whose Labels the row's control now answ
     ).toBeInTheDocument();
   } finally {
     view.unmount();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     priorities.mockRestore();
     restore();
   }
@@ -3133,10 +3098,13 @@ test("the last priority removed by a write that may have been made hands the foc
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
   getIssue.mockResolvedValue(advancingEvals(4));
   patchIssue
-    .mockRejectedValueOnce(
-      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-    )
-    .mockRejectedValueOnce(advancesRefusal());
+    .mockImplementationOnce((_key, _input, bounds) => {
+      bounds.sent?.({ method: "PATCH", path: "/api/v1/issues/CORE-1" });
+      return Promise.reject(
+        new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+      );
+    })
+    .mockRejectedValueOnce(refusedBeforeItsKey());
   const { queryClient, unmount } = renderDetails();
   try {
     const trigger = await waitFor(advancesRowTrigger);
@@ -3935,7 +3903,7 @@ function expectPageFailure(row: HTMLElement, alert: HTMLElement): void {
   expect(
     within(row).getByRole("button", { name: CONTROL_LABELS.retry }),
     "Retry is not drawn as the page's control"
-  ).toHaveClass(pageHeaderControl);
+  ).toHaveAttribute("data-palette", "page");
 }
 
 // If this test fails because it is brittle, delete it.
@@ -4532,7 +4500,7 @@ function labelsKey(): boolean | undefined {
 test("on an issue with no label, the Add menu's Labels and the key l reach the labels control", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
   const view = renderWithKeys(issue);
 
   try {
@@ -4558,7 +4526,7 @@ test("on an issue with no label, the Add menu's Labels and the key l reach the l
     );
   } finally {
     view.unmount();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -4567,7 +4535,7 @@ test("on an issue with no label, the Add menu's Labels and the key l reach the l
 test("while the labels are saving, the key l is off, and on again once the save lands", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
   const labelled: IssueDetails = { ...issue, labels: ["bug"] };
   const saving = Promise.withResolvers<Issue>();
   patchIssue.mockImplementationOnce(() => saving.promise);
@@ -4608,7 +4576,7 @@ test("while the labels are saving, the key l is off, and on again once the save 
     expect(labelsKey(), "l is not on again once the labels' save has landed").toBe(true);
   } finally {
     view.unmount();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -5183,6 +5151,9 @@ test("the refused route's Retry keeps the focus while the save is out and refuse
         retry,
         "Retry does not refuse a press while the route it sent again is out"
       ).toHaveAttribute("aria-disabled", "true")
+    );
+    expect(retry, "Retry does not say why it takes no press").toHaveAccessibleDescription(
+      ANSWER_LINES.saving_field
     );
     expect(document.activeElement, "Retry lost the focus once it refused a press").toBe(retry);
     await user.keyboard("{Enter}");
@@ -6188,14 +6159,6 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       before: { issue: { ...issue, blocked_by: ["CORE-2"] } },
       focused: async () =>
         within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
-    },
-  ],
-  [
-    "Referenced by's control, the last reference taken away",
-    {
-      after: { issue: { ...issue, referenced_by_count: 0 } },
-      before: { issue: { ...issue, referenced_by_count: 3 } },
-      focused: () => screen.findByRole("button", { name: referencedByControlName(undefined) }),
     },
   ],
   [

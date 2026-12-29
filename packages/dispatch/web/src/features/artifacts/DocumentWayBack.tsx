@@ -26,6 +26,9 @@ export const CLOSED_ISSUE_RENAME_REFUSAL = "This issue is closed. Reopen it to c
 export const CLOSED_ISSUE_DELETE_REFUSAL =
   "This issue is closed. Reopen it to delete this document.";
 
+export const CLOSED_ISSUE_NAME_VERSION_REFUSAL =
+  "This issue is closed. Reopen it to name a version.";
+
 const REMOVAL_IS_PERMANENT =
   "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back.";
 

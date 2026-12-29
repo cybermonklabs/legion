@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -63,28 +63,75 @@ function toolbar(): DocumentToolbar {
   };
 }
 
-test("Name version says it is busy while the version is named", () => {
+function namingHeader() {
   const artifact = document({ primary: true });
-  const header = (isNamingVersion: boolean) => (
-    <MemoryRouter>
-      <ArtifactHeader
-        artifact={artifact}
-        highlight={false}
-        showVersionPicker={false}
-        toolbar={{ ...toolbar(), isNamingVersion }}
-        version={undefined}
-      >
-        {null}
-      </ArtifactHeader>
-    </MemoryRouter>
+  const client = new QueryClient();
+  const requestNamedVersion = mock(() => {});
+  const header = (state: { isClosed?: boolean; isNamingVersion?: boolean }) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ArtifactHeader
+          artifact={artifact}
+          highlight={false}
+          isClosed={state.isClosed}
+          showVersionPicker={false}
+          toolbar={{
+            ...toolbar(),
+            isNamingVersion: state.isNamingVersion ?? false,
+            requestNamedVersion,
+          }}
+          version={undefined}
+        >
+          {null}
+        </ArtifactHeader>
+      </MemoryRouter>
+    </QueryClientProvider>
   );
-  const view = render(header(false));
+  return { header, requestNamedVersion };
+}
+
+test("Name version says it is busy while the version is named, and a press then asks for no other name", async () => {
+  const user = userEvent.setup();
+  const { header, requestNamedVersion } = namingHeader();
+  const view = render(header({}));
   try {
     const opener = screen.getByRole("button", { name: "Name version" });
-    view.rerender(header(true));
+    await user.click(opener);
+    expect(requestNamedVersion).toHaveBeenCalledTimes(1);
+
+    view.rerender(header({ isNamingVersion: true }));
     expect(opener.textContent).toBe("Naming…");
     expect(opener).toHaveAccessibleName("Naming…");
     expect(opener).toHaveAttribute("aria-disabled", "true");
+    expect(opener).toHaveFocus();
+    await user.click(opener);
+    await user.keyboard("{Enter}");
+    expect(requestNamedVersion).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a closed issue Name version takes the focus and says why it is refused, and a press opens no dialog", async () => {
+  const user = userEvent.setup();
+  const { header, requestNamedVersion } = namingHeader();
+  const view = render(header({ isClosed: true }));
+  try {
+    const opener = screen.getByRole("button", { name: "Name version" });
+    act(() => opener.focus());
+    expect(opener).toHaveFocus();
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+    expect(opener).toHaveAccessibleDescription(
+      "This issue is closed. Reopen it to name a version."
+    );
+    expect(opener).toHaveAttribute("title", "This issue is closed. Reopen it to name a version.");
+
+    await user.keyboard("{Enter}");
+    await user.click(opener);
+    expect(
+      requestNamedVersion,
+      "a refused press asked for the naming dialog"
+    ).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
@@ -745,6 +792,45 @@ test("a correction that lands with the focus still in its form gives the focus b
     expect(await screen.findByRole("heading", { name: "Launch notes" })).not.toBeNull();
     expect(screen.queryByRole("form", { name: "Correct title" })).toBeNull();
     expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    renameArtifact.mockRestore();
+  }
+});
+
+test("the title form's Cancel keeps the focus and closes nothing while the correction is out", async () => {
+  const user = userEvent.setup();
+  let stored = document();
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve([stored])
+  );
+  const held = heldAnswers();
+  const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
+    held.answer(() => {
+      stored = { ...stored, name: input.name };
+      return stored;
+    })
+  );
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    await user.click(screen.getByRole("button", { name: "Correct title" }));
+    await saveTitle(user, "Launch notes");
+    await waitFor(() => expect(renameArtifact).toHaveBeenCalledTimes(1));
+
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    await user.click(cancel);
+    await user.keyboard("{Enter}");
+    expect(cancel).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Launch notes");
+
+    await held.give();
+    expect(await screen.findByRole("heading", { name: "Launch notes" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
+    expect(renameArtifact).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

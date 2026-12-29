@@ -12,6 +12,7 @@ type MyReplyRow struct {
 	AskType          string                 `json:"ask_type,omitempty" enum:"question,decision,approval"`
 	Ref              string                 `json:"ref"`
 	Issue            *model.OpenAskIssue    `json:"issue,omitempty"`
+	IssueStatus      *string                `json:"issue_status,omitempty"`
 	Document         *model.OpenAskDocument `json:"document,omitempty"`
 	ApprovalGate     []ApprovalGateLine     `json:"approval_gate,omitempty"`
 	Priority         *int                   `json:"priority,omitempty"`
@@ -34,6 +35,7 @@ type MyReplyRow struct {
 	Session          *model.MyReplySession  `json:"session,omitempty"`
 	DismissedAt      *time.Time             `json:"dismissed_at,omitempty"`
 	Version          *int64                 `json:"version,omitempty"`
+	model.NamedDocument
 }
 
 type MyReplyReply struct {
@@ -45,6 +47,7 @@ type MyReplyReply struct {
 	CreatedAt     time.Time    `json:"created_at"`
 	DeletedAt     *time.Time   `json:"deleted_at,omitempty"`
 	DeletedBy     *model.Actor `json:"deleted_by,omitempty"`
+	model.NamedDocument
 }
 
 type MyRepliesResponse struct {

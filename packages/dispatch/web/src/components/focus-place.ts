@@ -47,6 +47,25 @@ export function firstFocusableIn(
   return undefined;
 }
 
+// An element can leave the page before the box around it does. The box then holds it no more, so its
+// place is followed from box to box.
+export function removalOf(
+  element: Node,
+  records: readonly MutationRecord[]
+): MutationRecord | undefined {
+  let left = element;
+  let removal: MutationRecord | undefined;
+  for (const record of records) {
+    for (const removed of record.removedNodes) {
+      if (!removed.contains(element) && !removed.contains(left)) continue;
+      left = record.target;
+      removal = record;
+      break;
+    }
+  }
+  return removal;
+}
+
 export function focusOnMount(element: HTMLElement | null): void {
   element?.focus();
 }
@@ -269,8 +288,8 @@ export function useFocusPlace(
   };
 }
 
-function handOffHeldControl(control: Element, place: RegionPlace): void {
-  if (!control.isConnected && place.region.matches(SELECTION_BAR)) return;
+function handOffHeldControl(control: Element, place: RegionPlace): boolean {
+  if (!control.isConnected && place.region.matches(SELECTION_BAR)) return false;
   const press = armed;
   if (
     press !== null &&
@@ -300,7 +319,9 @@ function handOffHeldControl(control: Element, place: RegionPlace): void {
         { once: true }
       );
     }
+    return landing !== null;
   }
+  return false;
 }
 
 const DIALOG = `[role="dialog"], [${PANEL_ATTRIBUTE}]`;
@@ -645,7 +666,7 @@ function inSight(element: Element, boxes: Iterable<Element>): boolean {
   return meets(boxOf(element), sightOf(boxes));
 }
 
-export const CLIPPING_OVERFLOW: Record<string, true> = {
+const CLIPPING_OVERFLOW: Record<string, true> = {
   auto: true,
   clip: true,
   hidden: true,
@@ -767,6 +788,26 @@ export function focusedOutOfSight(): boolean {
 
 const HELD = '[aria-disabled="true"], :disabled';
 
+const NATIVE_INTERACTIVE = [
+  "a[href]",
+  "audio[controls]",
+  "button",
+  "details",
+  "embed",
+  "iframe",
+  "img[usemap]",
+  'input:not([type="hidden"])',
+  "label",
+  "select",
+  "textarea",
+  "video[controls]",
+].join(", ");
+
+function nativePressTarget(target: Element): Element {
+  const nearest = target.closest(NATIVE_INTERACTIVE);
+  return nearest instanceof HTMLLabelElement ? (nearest.control ?? target) : target;
+}
+
 function isPress(event: Event): event is Event & { readonly target: Element } {
   const { target } = event;
   if (!(target instanceof Element)) return false;
@@ -819,11 +860,12 @@ interface ArmedPress {
   readonly keepers: Keepers;
   readonly keepRedraw: (target: HTMLElement) => void;
   readonly redraw: HTMLElement | null;
+  readonly resolveHeldLoss: (control: Element) => HeldControlLoss;
   readonly holds: (pressed: Element) => boolean;
   left: Element | null;
   note: { readonly element: Element; readonly region: Element | null } | null;
   readonly regionAtArm: Element | null;
-  readonly roots: ReadonlySet<Element>;
+  readonly roots: ReadonlyMap<Element, (() => readonly Element[]) | undefined>;
   sight: Sight | null;
   takenFrom: Element | null;
   readonly wrote: () => void;
@@ -840,18 +882,21 @@ interface Keepers {
 
 let armed: ArmedPress | null = null;
 
+function pressedControl(target: Element): Element {
+  return target.matches(ROW_CONTROL) ? target : (target.closest(ROW_CONTROL) ?? target);
+}
+
 export function armHandOff(
   pressed: Element,
   root?: Element,
   rows?: () => readonly Element[]
 ): void {
-  const control = pressed.matches(ROW_CONTROL)
-    ? pressed
-    : (pressed.closest(ROW_CONTROL) ?? pressed);
+  const target = nativePressTarget(pressed);
+  const control = pressedControl(target);
   const before = armed;
   if (
     before !== null &&
-    (before.control === control || before.holds(pressed) || before.blankInBar(pressed))
+    (before.control === control || before.holds(target) || before.blankInBar(target))
   ) {
     if (root !== undefined) before.addRoot(root, rows);
     return;
@@ -874,6 +919,36 @@ export function armHeldControl(control: Element, fromDialog?: HTMLElement): void
       handleOfPress.set(armed, handle);
     }
   }
+  if (armed?.control === control) armed.watchControl();
+}
+
+/**
+ * Arms the press of an action its control accepts. A press the reader left on that control ends
+ * first, so the action has a press of its own, which the earlier writes can neither keep nor end.
+ */
+export function armAcceptedHandOff(
+  control: Element,
+  root?: Element,
+  rows?: () => readonly Element[]
+): void {
+  const left = armed;
+  if (
+    left !== null &&
+    left.control === pressedControl(nativePressTarget(control)) &&
+    leftPress(left)
+  ) {
+    left.end();
+    armed = armPress(left.control, {});
+    for (const [surrounding, rowsOf] of left.roots) {
+      if (surrounding.contains(left.control)) armed.addRoot(surrounding, rowsOf);
+    }
+  }
+  armHandOff(control, root, rows);
+}
+
+/** Arms an accepted action and watches its control for removal or disablement. */
+export function armAcceptedPress(control: Element): void {
+  armAcceptedHandOff(control);
   if (armed?.control === control) armed.watchControl();
 }
 
@@ -963,7 +1038,14 @@ export function pressWriteOut(press: WritePress): () => void {
 
 export function pressLive(press: WritePress): boolean {
   const held = pressOf(press);
-  return held !== null && held === armed;
+  return held !== null && held === armed && !leftPress(held);
+}
+
+type HeldControlLoss = "unhandled" | "handled" | "pending" | "yielded";
+
+/** Resolves the active watcher's exact control loss; a claimed owner may still be settling. */
+export function resolveHeldControlLoss(control: Element): HeldControlLoss {
+  return armed?.resolveHeldLoss(control) ?? "unhandled";
 }
 
 function sightOfFocused(element: HTMLElement): Sight {
@@ -983,26 +1065,52 @@ function watchHeldControl(pressed: Element) {
   let active = false;
   let place: RegionPlace | null = null;
   let readOwner: FocusLossReader | null = null;
+  let loss: { result: HeldControlLoss } | null = null;
+
+  const resolve = (lost: Element): HeldControlLoss => {
+    if (!active || lost !== control) return "unhandled";
+    if (loss !== null) return loss.result;
+    const lostPlace = place;
+    if (lostPlace === null || (control.isConnected && !control.matches(":disabled"))) {
+      return "unhandled";
+    }
+    if (document.activeElement === control && control.isConnected) return "unhandled";
+    const owner = readOwner;
+    const resolved: { result: HeldControlLoss } = { result: "pending" };
+    loss = resolved;
+    place = null;
+    readOwner = null;
+    if (!focusOnDocument() || !causedByReader(control)) {
+      resolved.result = "unhandled";
+    } else if (owner?.() === true) {
+      resolved.result = focusOnDocument() ? "pending" : "handled";
+    } else if (outOfSight(control)) {
+      resolved.result = "yielded";
+    } else {
+      resolved.result = handOffHeldControl(control, lostPlace) ? "handled" : "unhandled";
+    }
+    return resolved.result;
+  };
 
   const read = () => {
     if (!active) return false;
     if (document.activeElement === control && control.isConnected) {
-      if (control.matches(":disabled")) return place !== null;
+      if (control.matches(":disabled")) return place !== null || loss?.result === "pending";
       const region =
         control.closest<HTMLElement>(PRESS_REGION) ??
         control.closest("main") ??
         control.closest<HTMLElement>(SIDE_LANDMARK);
       place = regionPlaceOf(region, control);
       readOwner = focusLossOwnerOf(control);
+      loss = null;
       return false;
     }
-    const lostPlace = place;
-    const owner = readOwner;
+    if (!control.isConnected || control.matches(":disabled")) {
+      return resolve(control) === "pending";
+    }
     place = null;
     readOwner = null;
-    if (lostPlace !== null && (!control.isConnected || control.matches(":disabled"))) {
-      if (!(owner?.() ?? false)) handOffHeldControl(control, lostPlace);
-    }
+    loss = null;
     return false;
   };
   const onFocusOut = (event: globalThis.FocusEvent) => {
@@ -1021,13 +1129,16 @@ function watchHeldControl(pressed: Element) {
       active = false;
       place = null;
       readOwner = null;
+      loss = null;
       document.removeEventListener("focusout", onFocusOut, true);
     },
     read,
+    resolve,
     follow(landing: Element) {
       control = landing;
       place = null;
       readOwner = null;
+      loss = null;
       read();
     },
     readSight(watched: Sight) {
@@ -1084,6 +1195,19 @@ function keepThroughRedraw(onSettled: () => void) {
   };
 }
 
+/** Ends the live press before the app goes to another page, whose drawing takes its control away. */
+export function endPressOnLeaving(): void {
+  armed?.end();
+}
+
+let pressedPath = "";
+
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    if (window.location.pathname !== pressedPath) armed?.end();
+  });
+}
+
 function armPress(
   control: Element,
   {
@@ -1098,7 +1222,7 @@ function armPress(
 ): ArmedPress {
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
-  const roots = new Set<Element>();
+  const roots = new Map<Element, (() => readonly Element[]) | undefined>();
   const heldAtArm = new Set<Element>();
   let markedList: Element | null = null;
   let namedRows: readonly Element[] = [];
@@ -1107,8 +1231,8 @@ function armPress(
   const addRoot = (added: Element, rowsOfBar?: () => readonly Element[]) => {
     if (roots.has(added)) return;
     let covered = false;
-    for (const each of roots) covered ||= each.contains(added);
-    roots.add(added);
+    for (const each of roots.keys()) covered ||= each.contains(added);
+    roots.set(added, rowsOfBar);
     if (!covered) for (const held of added.querySelectorAll(HELD)) heldAtArm.add(held);
     if (markedList !== null || !added.matches(SELECTION_BAR)) return;
     markedRows = barSelections.get(added) ?? markedRows;
@@ -1124,7 +1248,7 @@ function armPress(
     const held = heldControl(pressed);
     if (held === null) return false;
     if (!heldAtArm.has(held)) {
-      for (const each of roots) {
+      for (const each of roots.keys()) {
         if (each.contains(held)) return true;
       }
     }
@@ -1215,7 +1339,7 @@ function armPress(
   };
   const blankInBar = (pressed: Element): boolean => {
     if (!writeOut() || pastBound) return false;
-    for (const each of roots) {
+    for (const each of roots.keys()) {
       if (each.matches(SELECTION_BAR) && each.contains(pressed)) {
         const hit = pressed.closest(ROW_CONTROL);
         return hit === null || !each.contains(hit);
@@ -1223,13 +1347,9 @@ function armPress(
     }
     return false;
   };
-  const onPointer = ({ target }: PointerEvent) => {
-    if (
-      !(
-        target instanceof Element &&
-        (control.contains(target) || holds(target) || blankInBar(target))
-      )
-    ) {
+  const onPointer = (event: PointerEvent) => {
+    const target = event.target instanceof Element ? nativePressTarget(event.target) : null;
+    if (target === null || !(control.contains(target) || holds(target) || blankInBar(target))) {
       end();
     } else if (control.contains(target) || blankInBar(target)) {
       pointed = null;
@@ -1267,8 +1387,9 @@ function armPress(
       relatedTarget instanceof Element &&
       relatedTarget.isConnected &&
       !relatedTarget.matches(":disabled") &&
-      causedByReader(relatedTarget) &&
-      !causedByReader(target) &&
+      !leftPress(press) &&
+      ownsElement(press, relatedTarget) &&
+      !ownsElement(press, target) &&
       !holds(target)
     ) {
       press.left = target;
@@ -1337,6 +1458,7 @@ function armPress(
     get redraw() {
       return redraw.target;
     },
+    resolveHeldLoss: held.resolve,
     holds,
     left: null,
     note: null,
@@ -1391,6 +1513,7 @@ function armPress(
   document.addEventListener("keydown", onKey, true);
   document.addEventListener("keyup", onKeyUp, true);
   document.addEventListener("focusin", onFocus, true);
+  pressedPath = window.location.pathname;
   const focused = document.activeElement;
   if (focused !== null && focused !== document.body) noteFocused(focused);
   read();
@@ -1412,7 +1535,7 @@ function pressPlaces(element: Element): Element[] {
 
 function madeInPlace(press: ArmedPress, place: Element): boolean {
   if (place.contains(press.control)) return true;
-  for (const root of press.roots) {
+  for (const root of press.roots.keys()) {
     if (place.contains(root)) return true;
   }
   return false;

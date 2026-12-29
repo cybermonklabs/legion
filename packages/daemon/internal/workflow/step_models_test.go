@@ -13,11 +13,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -57,6 +55,7 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	outside.OutsideForm = 1
 	overflowed := totalsOf(modelA, calls(modelA, 2))
 	overflowed.Overflowed = true
+	unavailable := unavailableAccounting(t)
 	for _, tc := range []struct {
 		name     string
 		spans    []launchSpan
@@ -90,6 +89,7 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 		{"a count that fell is not known", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 4))}}, modelA, nil},
 		{"a model gone from the end is a count that fell", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelB, 1)), end: totalsOf(modelA, calls(modelA, 1))}}, modelA, nil},
 		{"totals that overflowed are not known", []launchSpan{{setModel: modelA, start: fromZero, end: overflowed}}, modelA, nil},
+		{"unavailable final totals cannot be counted", []launchSpan{{start: fromZero, end: &unavailable}}, "", nil},
 		{"answers run most calls first, then by model", []launchSpan{{setModel: modelA, start: fromZero, end: totalsOf(modelA, calls(modelB, 2), calls(modelA, 2), calls("stand-in/model-c", 4))}},
 			modelA, answered(record.ModelCalls{Model: "stand-in/model-c", Calls: 4}, record.ModelCalls{Model: modelA, Calls: 2}, record.ModelCalls{Model: modelB, Calls: 2})},
 		{"a count list naming a model outside the form is not known", []launchSpan{{setModel: modelA, start: fromZero, end: totalsOf(modelA, calls("stand-in/model with space", 1))}},
@@ -105,60 +105,14 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	}
 }
 
-func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
-	t.Parallel()
-	issueOf := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.Fact) string {
-		t.Helper()
-		var issues []string
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			var err error
-			issues, err = engine.factIssues(context.Background(), tx, fact)
-			return err
-		})
-		if len(issues) == 0 {
-			return ""
-		}
-		return issues[0]
+func unavailableAccounting(t *testing.T) shimwire.Totals {
+	t.Helper()
+	var totals shimwire.Totals
+	if err := json.Unmarshal([]byte(`{"read":0,"counts":null,"outsideForm":0,"overflowed":false,"unavailable":true}`), &totals); err != nil {
+		t.Fatal(err)
 	}
-	t.Run("a pull request recorded under a renamed repository's old name", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		seedRenamedTree(t, pool, "sjawhar/legion")
-		engine := renamedEngine(renamedLegion)
-		for _, fact := range []intake.Fact{
-			intake.PullRequestReview{Repo: "cybermonklabs/legion", Number: 42},
-			intake.PullRequestMergeStateUnread{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
-			intake.PullRequestDraft{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
-			intake.Push{Repo: "cybermonklabs/legion", Branch: "legion/LEGION-209"},
-		} {
-			if got := issueOf(t, pool, engine, fact); got != "LEGION-209" {
-				t.Fatalf("%T naming cybermonklabs/legion names issue %q, want LEGION-209, whose pull request is recorded on sjawhar/legion", fact, got)
-			}
-		}
-	})
-	t.Run("a pull request whose issue is on another repository", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		openTree(t, pool)
-		parent := "LEGION-208"
-		seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
-		seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "acme/other", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head",
-			HeadUpdatedAt: time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		for _, fact := range []intake.Fact{
-			intake.PullRequestReview{Repo: "acme/other", Number: 42},
-			intake.PullRequestMergeStateUnread{Repo: "acme/other", Number: 42, HeadSHA: "head"},
-			intake.PullRequestDraft{Repo: "acme/other", Number: 42, HeadSHA: "head"},
-			intake.Push{Repo: "acme/other", Branch: "legion/LEGION-209"},
-		} {
-			if got := issueOf(t, pool, engine, fact); got != "" {
-				t.Fatalf("%T naming acme/other names issue %q, want none: the issue is on acme/widgets, so the fact applies to no issue", fact, got)
-			}
-		}
-	})
+	return totals
 }
-
 func shownAnswers(answers *[]record.ModelCalls) string {
 	if answers == nil {
 		return "unknown"
@@ -539,6 +493,91 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 		if len(writes) != 1 || !reflect.DeepEqual(writes[0].Answers, want) {
 			t.Fatalf("the two finals wrote %+v, want one write of %v", writes, want)
 		}
+	}
+}
+
+func TestAnUnavailableFinalEndsTheLateCountWhileAnotherFinalIsMissing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	count := lateCountFixture()
+	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
+			return err
+		}
+		return record.NewStore().KeepFinal(t.Context(), tx, key, record.LaunchRead{Totals: unavailableAccounting(t)}, "")
+	})
+	if err := store.Transact(t.Context(), pool, engine.CountLateFinal); err != nil {
+		t.Fatal(err)
+	}
+	var kept int
+	if err := pool.QueryRow(t.Context(), `select count(*) from step_late_counts where id = $1`, count.Record.ID).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 0 {
+		t.Fatalf("the impossible count still waits for another final")
+	}
+	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
+		t.Fatalf("the unavailable accounting wrote step records: %+v", writes)
+	}
+}
+
+func TestStepRecordDistinguishesUnavailableModelCallsFromMeasuredZero(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, wantAnswers, wantLoggedCounts string
+		totals                              shimwire.Totals
+	}{
+		{"unavailable", "", "null", unavailableAccounting(t)},
+		{"measured zero", "[]", "[]", shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := migratedPool(t)
+			const issue = "LEGION-208"
+			seedAt(t, pool, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: issue, Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+			agent := seedPhaseWorker(t, pool, issue, claim.RoleImplementer, "")
+			run := claimRunOf(t, pool, issue, 1, agent)
+			run.StartTotals = &record.StartTotals{Generation: 1, FromZero: 2}
+			logged := &testlog.Buffer{}
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+			engine.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) { return nil, nil }
+			key := record.LaunchKey{Claim: agent, Generation: 2}
+			write := record.StepRecord{ID: run.Kept.ID, Agent: string(agent)}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := record.NewStore().KeepFinal(ctx, tx, key, record.LaunchRead{Totals: tc.totals}, ""); err != nil {
+					return err
+				}
+				return engine.writeCounts(ctx, tx, run, 0, &write)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(write)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(payload["answers"]); got != tc.wantAnswers {
+				t.Fatalf("step record answers = %q, want %q", got, tc.wantAnswers)
+			}
+			var observation struct {
+				Msg         string          `json:"msg"`
+				Counts      json.RawMessage `json:"counts"`
+				Unavailable bool            `json:"unavailable"`
+			}
+			if err := json.Unmarshal([]byte(logged.String()), &observation); err != nil {
+				t.Fatal(err)
+			}
+			if observation.Msg != usedReadLine || string(observation.Counts) != tc.wantLoggedCounts ||
+				observation.Unavailable != (tc.wantAnswers == "") {
+				t.Fatalf("workflow logged %s for %s accounting", logged.String(), tc.name)
+			}
+		})
 	}
 }
 

@@ -23,45 +23,72 @@ pool_row() {
       ;;
   esac
 }
-if row az; then
+if matrix az; then
   each pool_row holds refused
   passed "(az) the pool project's own cluster holding envoy-operator exits 1, and a pool project whose clusters cannot be listed reads UNKNOWN"
 fi
 
-scope_row() {
-  base_world
+fleet_facts() {
+  local abac="legacy ABAC is on, so the cluster authorizes requests by its ABAC policies beside RBAC, which no review here sees"
+  local scopes="projects/$project/locations"
   case "$1" in
-    present)
-      jq -n --arg p "$project" '[{name: "projects/\($p)/locations/global/scopes/team-a", uid: "uid-team-a"}]' >"$world/scopes.json"
-      run
-      want_status 2 "a fleet scope"
-      want_line "UNKNOWN $fleet_step: the fleet holds the scope projects/$project/locations/global/scopes/team-a, whose namespaces and RBAC role bindings reach every member cluster bound to it, which this check does not analyse" \
-        "a fleet scope"
+    scope | second-page)
+      [ -e "$world/scopes.json" ] || echo '[]' >"$world/scopes.json"
+      if [ "$1" = scope ]; then
+        edit "$world/scopes.json" '. + [{name: $n, uid: "uid-team-a"}]' --arg n "$scopes/global/scopes/team-a"
+        wants "UNKNOWN $fleet_step: the fleet holds the scope $scopes/global/scopes/team-a, whose namespaces and RBAC role bindings reach every member cluster bound to it, which this check does not analyse"
+      else
+        edit "$world/scopes.json" '. + [{name: $n}]' --arg n "$scopes/us-east1/scopes/team-b"
+        wants_start "UNKNOWN $fleet_step: the fleet holds the scope $scopes/us-east1/scopes/team-b,"
+      fi
       ;;
-    second-page)
-      jq -n --arg p "$project" '[{name: "projects/\($p)/locations/global/scopes/team-a"}, {name: "projects/\($p)/locations/us-east1/scopes/team-b"}]' \
-        >"$world/scopes.json"
-      run
-      want_status 2 "a fleet scope on the listing's second page"
-      want_text "UNKNOWN $fleet_step: the fleet holds the scope projects/$project/locations/us-east1/scopes/team-b," "a fleet scope on the listing's second page"
-      ;;
-    refused)
+    refused-scopes)
       : >"$world/refuse-scopes"
-      run
-      want_status 2 "a refused scope listing"
-      want_text "UNKNOWN $fleet_step: the GKE Hub API refused the listing of projects/$project/locations/-/scopes (it needs gkehub.scopes.list there)" "a refused scope listing"
+      wants_start "UNKNOWN $fleet_step: the GKE Hub API refused the listing of projects/$project/locations/-/scopes (it needs gkehub.scopes.list there)"
       ;;
-    none)
-      run
-      want_status 0 "a fleet with no scope"
-      want_text "PASS $fleet_step: 1 membership(s) listed, every location reached" "a fleet with no scope"
-      want_text ", and the fleet holds no scope" "a fleet with no scope"
+    not-gke)
+      edge_member
+      wants "$edge_unread"
+      ;;
+    operator-abac)
+      edit "$world/clusters.json" 'map(if .name == "operator-cluster" then . + {legacyAbac: {enabled: true}} else . end)'
+      wants "UNKNOWN live: RBAC on operator-cluster: $abac"
+      ;;
+    operator-standard)
+      edit "$world/clusters.json" 'map(if .name == "operator-cluster" then del(.autopilot) else . end)'
+      wants "UNKNOWN live: RBAC on operator-cluster: the cluster is GKE Standard, not Autopilot, so a privileged or hostPath pod on the operator's node can read the kubelet's credentials and the operator's ServiceAccount token there, a node escape no RBAC review here sees"
+      ;;
+    other-identity)
+      need_cluster other-cluster
+      edit "$world/clusters.json" 'map(if .name == "other-cluster" then . + {identityServiceConfig: {enabled: true}} else . end)'
+      wants "UNKNOWN live: Workload Identity on $project/us-east1/other-cluster: the identity service for GKE is on, so the cluster takes users and groups from an outside identity provider, whose members this check cannot list"
+      ;;
+    member-abac)
+      need_cluster grade-cluster
+      edit "$world/fleet.json" '.memberships |= map(if .id == "grade" then . + {settings: {legacyAbac: {enabled: true}}} else . end)'
+      wants "UNKNOWN $grade_step: $abac"
       ;;
   esac
 }
-if row bm; then
-  each scope_row present second-page refused none
-  passed "(bm) a fleet scope, on the listing's first page or its second, or a refused scope listing reads UNKNOWN; a fleet with none says so"
+if row bm by bp; then
+  shared 2 "a scope, a cluster or a setting that the audit cannot judge" fleet_facts scope second-page not-gke operator-abac other-identity
+  passed "(bm) a fleet scope, on the listing's first page or its second, reads UNKNOWN"
+  passed "(by) a fleet member that is no GKE cluster reads UNKNOWN unless --rbac-only-member names it"
+  passed "(bp) legacy ABAC on the operator's cluster, or the identity service on another of the project, reads UNKNOWN"
+fi
+
+if row bm bp bz; then
+  shared 2 "a refused scope listing, a setting of a fleet member, or the operator's cluster on GKE Standard" fleet_facts refused-scopes operator-standard member-abac
+  passed "(bm) a refused scope listing reads UNKNOWN"
+  passed "(bp) legacy ABAC on a GKE fleet member reads UNKNOWN"
+  passed "(bz) the operator's cluster on GKE Standard reads UNKNOWN naming the node escape"
+
+  base_world
+  run
+  want_status 0 "a fleet with no scope"
+  want_text "PASS $fleet_step: 1 membership(s) listed, every location reached" "a fleet with no scope"
+  want_text ", and the fleet holds no scope" "a fleet with no scope"
+  passed "(bm) a fleet with no scope says so"
 fi
 
 fleet_none_row() {
@@ -88,59 +115,18 @@ fleet_none_row() {
       ;;
   esac
 }
-if row bx; then
+if matrix bx; then
   each fleet_none_row empty member bad
   passed "(bx) --fleet none passes an empty membership listing and finds a listed membership; --fleet takes none alone"
 fi
 
-rbac_only_row() {
+if row by; then
   base_world
   edge_member
-  case "$1" in
-    unnamed)
-      run
-      want_status 2 "a non-GKE member not named RBAC-only"
-      want_line "UNKNOWN live: Workload Identity on fleet member edge: it is no GKE cluster, so its own cloud's authorizers and token issuer may grant beside the RBAC read here; --rbac-only-member edge says it has none" \
-        "a non-GKE member not named RBAC-only"
-      ;;
-    named)
-      run --rbac-only-member edge
-      want_status 0 "a non-GKE member named RBAC-only"
-      want_text "PASS live: Workload Identity on fleet member edge: " "a non-GKE member named RBAC-only"
-      ;;
-  esac
-}
-if row by; then
-  each rbac_only_row unnamed named
-  passed "(by) a fleet member that is no GKE cluster reads UNKNOWN unless --rbac-only-member names it"
-fi
-
-settings_row() {
-  local want
-  base_world
-  case "$1" in
-    operator-abac)
-      edit "$world/clusters.json" 'map(if .name == "operator-cluster" then . + {legacyAbac: {enabled: true}} else . end)'
-      want="UNKNOWN live: RBAC on operator-cluster: legacy ABAC is on, so the cluster authorizes requests by its ABAC policies beside RBAC, which no review here sees"
-      ;;
-    other-identity)
-      add_cluster other-cluster us-east1
-      edit "$world/clusters.json" 'map(if .name == "other-cluster" then . + {identityServiceConfig: {enabled: true}} else . end)'
-      want="UNKNOWN live: Workload Identity on $project/us-east1/other-cluster: the identity service for GKE is on, so the cluster takes users and groups from an outside identity provider, whose members this check cannot list"
-      ;;
-    member-abac)
-      grade_member
-      edit "$world/fleet.json" '.memberships |= map(if .id == "grade" then . + {settings: {legacyAbac: {enabled: true}}} else . end)'
-      want="UNKNOWN $grade_step: legacy ABAC is on, so the cluster authorizes requests by its ABAC policies beside RBAC, which no review here sees"
-      ;;
-  esac
-  run
-  want_status 2 "a cluster setting outside RBAC ($1)"
-  want_line "$want" "a cluster setting outside RBAC ($1)"
-}
-if row bp; then
-  each settings_row operator-abac other-identity member-abac
-  passed "(bp) legacy ABAC or the identity service on the operator's cluster, another of the project, or a GKE fleet member reads UNKNOWN"
+  run --rbac-only-member edge
+  want_status 0 "a non-GKE member named RBAC-only"
+  want_text "PASS live: Workload Identity on fleet member edge: " "a non-GKE member named RBAC-only"
+  passed "(by) a fleet member that is no GKE cluster and that --rbac-only-member names passes"
 fi
 
 if row bt; then
@@ -153,14 +139,4 @@ if row bt; then
   want_line "FINDING system:serviceaccount:apps:deployer: impersonate users dev@example.com cluster-wide on cluster example-grade/us-east1/grade-cluster" \
     "apps/deployer may impersonate dev@example.com by name on the fleet member"
   passed "(bt) who may impersonate, by name, a holder of a fleet member project's GKE IAM permissions on that member exits 1 naming the user"
-fi
-
-if row bz; then
-  base_world
-  edit "$world/clusters.json" 'map(if .name == "operator-cluster" then del(.autopilot) else . end)'
-  run
-  want_status 2 "the operator's cluster on GKE Standard"
-  want_line "UNKNOWN live: RBAC on operator-cluster: the cluster is GKE Standard, not Autopilot, so a privileged or hostPath pod on the operator's node can read the kubelet's credentials and the operator's ServiceAccount token there, a node escape no RBAC review here sees" \
-    "the operator's cluster on GKE Standard"
-  passed "(bz) the operator's cluster on GKE Standard reads UNKNOWN naming the node escape"
 fi

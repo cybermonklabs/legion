@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -13,8 +14,9 @@ import type {
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useNavigationState } from "../../lib/page-address";
@@ -25,8 +27,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -44,7 +44,6 @@ import {
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -152,13 +151,17 @@ function BroadcastRecipientRow({
         />
       ) : latest === undefined || stranded ? (
         <div className="mt-3">
-          <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            {...heldPress(retrying, () => retry.mutate(latest?.delivery ?? delivery))}
-            type="button"
-          >
-            Retry
-          </button>
+          <div className="flex">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                retry.mutate(latest?.delivery ?? delivery);
+              }}
+              pending={retrying}
+            >
+              Retry
+            </Button>
+          </div>
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
             {strandedRetryGuidance(latest?.delivery ?? delivery, latest?.createdAt)}
           </p>
@@ -174,7 +177,7 @@ function BroadcastRecipientRow({
             <MarkdownBody
               taskComments={WHOLE_TEXT}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
               wholeText

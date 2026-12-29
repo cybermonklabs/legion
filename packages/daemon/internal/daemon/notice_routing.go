@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -40,33 +41,13 @@ type markedNotice struct {
 
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
+const noticeBehindRecheck = time.Second
+
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
-var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
-
-// Leaving admitted differs from other ways a reminder goes stale: the same run can become overdue again.
-type designGateReminderLeftAdmitted struct{ generation uint64 }
-
-func (designGateReminderLeftAdmitted) Error() string {
-	return "the design-gate reminder's root left admitted"
-}
-
-func (r *outbox) dropDesignGateReminder(ctx context.Context, row record.OutboxRow, generation uint64) {
-	err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.DropDesignGateReminder(ctx, tx, row, generation)
-	})
-	if errors.Is(err, record.ErrOutboxLeaseLost) {
-		return
-	}
-	if err != nil {
-		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
-		return
-	}
-	r.log.Info("outbox design-gate reminder finished without publishing: its root left admitted",
-		"row", row.ID, "issue", row.Issue, "generation", generation)
-}
+var errGoalCheckEnded = errors.New("the goal-check notice's opening no longer stands")
 
 type changesSuperseded struct{ approved int }
 
@@ -100,12 +81,14 @@ type noticeRoute struct {
 	project string
 	root    record.Issue
 	issues  map[string]record.Issue
+	coming  map[claim.Token]bool
 }
 
 type treeSnapshot struct {
 	noticeRoute
 	earlier   []record.OutboxRow
 	phaseRead *closeWaitRead
+	goalPlan  record.PlanVersion
 }
 
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
@@ -144,24 +127,28 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
 			return err
 		}
+		if payload.GoalCheck != nil {
+			goal, err := r.records.GoalCheckOf(ctx, tx, row.Issue)
+			if err != nil {
+				return err
+			}
+			if goal == nil || goal.Opening != payload.GoalCheck.Opening {
+				return errGoalCheckEnded
+			}
+		}
 		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
 		}
-		if payload.Kind == record.DesignGateOverdueNotice {
-			if issue.Key != tree.root.Key || issue.TreeRun() != payload.TreeGeneration {
-				return errDesignGateReminderObsolete
+		if payload.GoalCheck != nil {
+			if tree.root.Key != row.Issue {
+				return errGoalCheckEnded
 			}
-			if issue.Phase != phase.Admitted {
-				return designGateReminderLeftAdmitted{generation: payload.TreeGeneration}
-			}
-			gates, err := r.records.GatesOf(ctx, tx, issue.Key)
+			plans, err := r.records.PlanVersionsInUse(ctx, tx, []string{row.Issue})
 			if err != nil {
 				return err
 			}
-			if len(gates) != 0 {
-				return errDesignGateReminderObsolete
-			}
+			tree.goalPlan = plans[row.Issue]
 		}
 		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
 			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
@@ -191,6 +178,26 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
 	}
 	return issue, tree, recomposed, nil
+}
+
+func (r *outbox) goalCheckPlanLink(ctx context.Context, issue string, plan record.PlanVersion) string {
+	if plan.ArtifactID == "" {
+		return ""
+	}
+	byID := fmt.Sprintf("`dispatch doc-read --issue %s --artifact %s --version %d`", issue, plan.ArtifactID, plan.Version)
+	if r.dispatch == nil {
+		return byID
+	}
+	metadata, err := r.dispatch.Approval(ctx, plan.ArtifactID)
+	if err == nil && (metadata.IssueKey != issue || metadata.Slug == "") {
+		err = fmt.Errorf("the plan document is on %q with slug %q", metadata.IssueKey, metadata.Slug)
+	}
+	if err != nil {
+		r.log.Warn("outbox goal-check notice names its plan by id: Dispatch did not give the plan document's slug on its issue",
+			"issue", issue, "artifact", plan.ArtifactID, "version", plan.Version, "error", err)
+		return byID
+	}
+	return fmt.Sprintf("%s@v%d", dispatch.DocumentRef(issue, false, metadata.Slug), plan.Version)
 }
 
 func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, routes map[string]noticeRoute) (record.Issue, noticeRoute, error) {
@@ -223,6 +230,9 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	if route.root, ok = route.issues[recorded.Tree]; !ok {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: the root %s of %s is not recorded", errNoticeUnroutable, recorded.Tree, key)
 	}
+	if route.coming, err = r.architectsComing(ctx, tx, route.project, route.issues); err != nil {
+		return record.Issue{}, noticeRoute{}, err
+	}
 	routes[recorded.Tree] = route
 	return route.issues[key], route, nil
 }
@@ -251,23 +261,44 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 	return 0, time.Time{}, false
 }
 
-func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.Kind == record.CoreObligationOwnerNotice {
-		ownerProject, ok := notice.Claim.Project()
-		_, _, valid := notice.Claim.Cut()
-		if !ok || !valid || ownerProject != project {
-			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
+func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) error {
+	if earlier, due, held := earlierNoticeFor(tree, architect, runs); earlier != 0 {
+		if held {
+			estimate := r.catchUps.estimate(earlier)
+			if !estimate.After(r.now()) {
+				estimate = r.now().Add(parkedWakeBound)
+			}
+			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
+				architect, row.ID, earlier))
 		}
-		return notice.Claim, nil
+		if soon := r.now().UTC().Add(noticeBehindRecheck); due.Before(soon) {
+			return wait.Routine(wait.Until(soon, fmt.Sprintf("%s's notice row %d waits behind its row %d, which is due now",
+				architect, row.ID, earlier)))
+		}
+		return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
+			architect, row.ID, earlier, due.Format(time.RFC3339)))
 	}
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
+	return nil
+}
+
+func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
+		notice.Kind == record.RefreshHeldNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
 }
 
+func activeNoticeArchitect(tree map[string]record.Issue, runs func(claim.Token) bool) func(claim.Token) bool {
+	return func(token claim.Token) bool {
+		key, _ := token.IssueKey()
+		ancestor, ok := tree[key]
+		return ok && record.InWorkflow(ancestor) && runs(token)
+	}
+}
+
 func holdsRole(held supervise.ClaimView) bool {
-	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
+	return supervise.HoldsRole(held.State) && !held.Stopping
 }
 
 func (r *outbox) supervisedClaim(token claim.Token) supervise.ClaimView {
@@ -309,8 +340,30 @@ func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 	return r.supervisedClaim(token).State
 }
 
-func (r *outbox) holdsItsRole(token claim.Token) bool {
-	return holdsRole(r.supervisedClaim(token))
+func (r *outbox) commentReviews() bool {
+	return r.supervisor != nil && r.supervisor.deps.CommentReviews
+}
+
+func (r *outbox) architectsComing(ctx context.Context, tx pgx.Tx, project string, tree map[string]record.Issue) (map[claim.Token]bool, error) {
+	return record.StartsComing(ctx, r.records, tx, project, tree, func(token claim.Token) bool {
+		held := r.supervisedClaim(token)
+		return record.SessionEnded(held.State, held.Session)
+	})
+}
+
+func (r *outbox) ownerRuns(coming map[claim.Token]bool) func(claim.Token) bool {
+	return func(token claim.Token) bool {
+		held := r.supervisedClaim(token)
+		return record.WalkHolds(holdsRole(held), held.State, held.Session, coming[token] || held.ProjectReleased())
+	}
+}
+
+func (r *outbox) liveOwnerRuns(ctx context.Context, tx pgx.Tx, project string, tree map[string]record.Issue) (func(claim.Token) bool, error) {
+	coming, err := r.architectsComing(ctx, tx, project, tree)
+	if err != nil {
+		return nil, err
+	}
+	return r.ownerRuns(coming), nil
 }
 
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
@@ -318,7 +371,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 		return "its tree lingers or has closed"
 	}
 	if record.ClaimEnded(state) {
-		return "its claim has failed, retired, or is not supervised"
+		return "its claim has failed or is not supervised"
 	}
 	return ""
 }
@@ -338,8 +391,7 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 			if err != nil {
 				return err
 			}
-			run.Claim = nil
-			_, coming = workflow.ArchitectStartPending(issue, 0, run)
+			coming = run.StartQueued()
 			return nil
 		})
 		if err != nil {
@@ -351,5 +403,5 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 }
 
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
-	return lingers && !holdsRole(held)
+	return lingers && (!holdsRole(held) || supervise.RunsNothingState(held.State) && !held.ProjectReleased())
 }

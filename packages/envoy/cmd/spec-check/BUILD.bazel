@@ -126,7 +126,6 @@ go_test(
             "path": "$(rlocationpath :spec-check)",
         }],
     })},  # keep
-    package_test_files = False,  # keep
     shards = 3,
     tags = ["x86_64"],  # keep
     tools = [
@@ -207,7 +206,6 @@ go_test_part(
     data = [],
     deadline = 55,
     env = {},
-    package_test_files = False,
     tags = ["x86_64"],
     tools = [],
 )
@@ -236,8 +234,8 @@ harness_test(
     data = [
         ":spec-check",
         "//:dispatch_spec",
+        "//tests/models:manifest.json",
     ],
-    tags = ["x86_64"],
 )
 
 # gazelle:exclude cifiles_test.go
@@ -245,7 +243,6 @@ harness_test(
 go_test(
     name = "spec-check_scanner_test",
     srcs = ["cifiles_test.go"],
-    embed = [":spec-check_lib"],
-    package_test_files = False,
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_scanner_test.tsv",
+    embed = [":spec-check_lib"],
 )

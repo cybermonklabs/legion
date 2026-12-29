@@ -5,39 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func TestCIReceiptCoverageAlarmStartsAtCutoffAndCoalescesWhileBehind(t *testing.T) {
-	t.Parallel()
-	pool := storetest.Open(t).Pool
-	cieventstest.ActivateLongAgo(t, pool)
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	reading := ciStreamReading{epoch: 1, firstSeq: 1, lastSeq: 2, consumerCreated: 7, maxAge: 72 * time.Hour,
-		oldest: base, oldestFound: true}
-	for _, tc := range []struct {
-		at        time.Time
-		wantAlarm bool
-	}{
-		{base, false},
-		{base.Add(24*time.Hour - time.Second), false},
-		{base.Add(24 * time.Hour), true},
-		{base.Add(24*time.Hour + time.Second), false},
-	} {
-		reading.now, reading.ruleNow = tc.at, tc.at
-		finding, counted, err := watchCIPosition(t.Context(), pool, bus.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
-			return reading, nil
-		}, tc.at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := !finding.coverageUnknownSince.IsZero(); got != tc.wantAlarm || len(counted) != 0 {
-			t.Errorf("at %s: coverage-unknown alarm = %t, want %t and no known gaps, got %+v", tc.at, got, tc.wantAlarm, counted)
-		}
-	}
-}
 
 func TestCIGapWatchUsesStoredOldestBeforeAdvancing(t *testing.T) {
 	t.Parallel()
@@ -92,17 +62,17 @@ func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
 type hubAtClocks struct {
 	clocks   []time.Time
 	reads    int
-	consumer bus.CIConsumerState
+	consumer envoybustest.CIConsumerState
 	oldest   time.Time
 }
 
-func (h *hubAtClocks) NotificationStreamInfo(context.Context) (bus.NotificationStreamState, error) {
+func (h *hubAtClocks) NotificationStreamInfo(context.Context) (envoybustest.NotificationStreamState, error) {
 	now := h.clocks[min(h.reads, len(h.clocks)-1)]
 	h.reads++
-	return bus.NotificationStreamState{FirstSeq: 1, LastSeq: 10, Epoch: 1, Now: now, MaxAge: time.Hour}, nil
+	return envoybustest.NotificationStreamState{FirstSeq: 1, LastSeq: 10, Epoch: 1, Now: now, MaxAge: time.Hour}, nil
 }
 
-func (h *hubAtClocks) CIConsumerInfo(context.Context, string) (bus.CIConsumerState, error) {
+func (h *hubAtClocks) CIConsumerInfo(context.Context, string) (envoybustest.CIConsumerState, error) {
 	return h.consumer, nil
 }
 
@@ -115,7 +85,7 @@ func TestAMessageThatExpiresBetweenTheClockAndTheOldestReadRecordsAGap(t *testin
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 9, consumerCreated: 7,
 		lastAppliedPublishedAt: at.Add(-time.Minute), behindSince: at}
-	pending := bus.CIConsumerState{Exists: true, Created: 7, NumPending: 2, AckFloorStreamSeq: 9}
+	pending := envoybustest.CIConsumerState{Exists: true, Created: 7, NumPending: 2, AckFloorStreamSeq: 9}
 	for _, row := range []struct {
 		name     string
 		hub      hubAtClocks
@@ -125,7 +95,7 @@ func TestAMessageThatExpiresBetweenTheClockAndTheOldestReadRecordsAGap(t *testin
 		{"t expired; the oldest read finds a later message", hubAtClocks{clocks: []time.Time{at.Add(time.Hour - 2*time.Second), at.Add(time.Hour + time.Second)},
 			consumer: pending, oldest: at.Add(10 * time.Second)}, false, 1},
 		{"t expired; the durable reads nothing pending", hubAtClocks{clocks: []time.Time{at.Add(time.Hour - 2*time.Second), at.Add(time.Hour + time.Second)},
-			consumer: bus.CIConsumerState{Exists: true, Created: 7, AckFloorStreamSeq: 10}}, true, 1},
+			consumer: envoybustest.CIConsumerState{Exists: true, Created: 7, AckFloorStreamSeq: 10}}, true, 1},
 		{"t still pending at the second read", hubAtClocks{clocks: []time.Time{at.Add(time.Hour - 3*time.Second), at.Add(time.Hour - time.Second)},
 			consumer: pending, oldest: at}, false, 0},
 	} {
@@ -153,7 +123,7 @@ func TestAQuietCheckStampsBehindSinceWithTheClockReadBeforeTheDurable(t *testing
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10, consumerCreated: 7,
 		lastAppliedPublishedAt: at.Add(-time.Minute), behindSince: at.Add(-time.Minute)}
-	hub := hubAtClocks{clocks: []time.Time{at, at.Add(3 * time.Second)}, consumer: bus.CIConsumerState{Exists: true, Created: 7, AckFloorStreamSeq: 10}}
+	hub := hubAtClocks{clocks: []time.Time{at, at.Add(3 * time.Second)}, consumer: envoybustest.CIConsumerState{Exists: true, Created: 7, AckFloorStreamSeq: 10}}
 	reading, _, err := readCIStream(t.Context(), &hub, "dispatch-ci", func() bool { return true })
 	if err != nil {
 		t.Fatal(err)

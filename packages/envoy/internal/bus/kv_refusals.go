@@ -8,6 +8,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
@@ -59,7 +61,7 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 	firstCtx := caller
 	if callerDeadline, ok := caller.Deadline(); ok {
 		var cancelFirst context.CancelFunc
-		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-noStreamMargin))
+		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-NoStreamMargin))
 		defer cancelFirst()
 	}
 	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
@@ -73,7 +75,7 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 		deadline := kv.noStreamDeadlineFrom(caller, started)
 		span, cancelSpan := context.WithDeadline(caller, deadline)
 		defer cancelSpan()
-		retrySends, cancelRetries := context.WithDeadline(caller, deadline.Add(-noStreamMargin))
+		retrySends, cancelRetries := context.WithDeadline(caller, deadline.Add(-NoStreamMargin))
 		defer cancelRetries()
 		return sentAgainOn(kv, span, value, err, func() (T, error) {
 			if retrySends.Err() == nil {
@@ -123,6 +125,7 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 		return streamGone(ctx, kv.owner,
 			func() error {
 				_, err := kv.streams.Stream(ctx, stream)
+				eventline.APIError("sentAgainOn", "STREAM.INFO", err)
 				return err
 			},
 			func(readCtx context.Context) (bool, error) {
@@ -135,6 +138,7 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 						}
 					}
 					if err := lister.Err(); err != nil {
+						eventline.APIError("sentAgainOn", "STREAM.NAMES", err)
 						return false, err
 					}
 					return found, nil

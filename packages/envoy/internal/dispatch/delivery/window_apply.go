@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,14 +56,50 @@ func streamSeqOf(ctx context.Context) uint64 {
 }
 
 type windowSource struct {
-	repo   string
-	p      map[string]string
-	fields map[string]json.RawMessage
-	owes   string
-	number int
+	repo            string
+	p               map[string]string
+	fields          map[string]json.RawMessage
+	owes            string
+	number          int
+	readinessStatus *windowReadinessStatus
+	readinessPolicy *windowReadinessPolicy
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
+	readinessTopic := strings.HasSuffix(envelope.Topic, "."+contracts.GithubReadinessKind)
+	if (payload["kind"] == "policy" || envelope.GithubEvent == "repository_ruleset") && !readinessTopic {
+		return windowSource{}, nil
+	}
+	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
+		event := "status"
+		if payload["kind"] == "readiness_check_run" {
+			event = "check_run"
+		}
+		if !readinessTopic || (envelope.GithubEvent != "" && envelope.GithubEvent != event) {
+			return windowSource{}, nil
+		}
+		repo, _, ok := windowSubjectOf(repos, envelope.Topic)
+		if !ok {
+			return windowSource{}, nil
+		}
+		s := windowReadinessStatus{SHA: payload["sha"], Context: payload["context"], State: payload["state"]}
+		if event == "check_run" {
+			s.Run, _ = strconv.ParseInt(payload["run"], 10, 64)
+			s.App, _ = strconv.ParseInt(payload["app"], 10, 64)
+			s.Conclusion = payload["conclusion"]
+			s.Rerequested = payload["action"] == "rerequested"
+			if s.Run <= 0 || s.App <= 0 {
+				return windowSource{repo: repo}, errWindowMalformed
+			}
+		}
+		if s.SHA == "" || s.Context == "" || s.State == "" || !strings.EqualFold(payload["repo"], repo) {
+			return windowSource{repo: repo}, errWindowMalformed
+		}
+		if at := envelopeTime(payload["created_at"]); at != nil {
+			s.At = *at
+		}
+		return windowSource{repo: repo, readinessStatus: &s}, nil
+	}
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
 	}
@@ -84,6 +121,9 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if !ok {
 			return windowSource{}, nil
 		}
+		if body.Event == "repository_ruleset" && payload["kind"] == "policy" {
+			return windowPayloadSource(repos, payload, fields), nil
+		}
 		if body.Event == "push" {
 			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/"),
 				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
@@ -95,6 +135,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{repo: repo, owes: windowRepairMarker, number: number}, nil
 	}
 	var p map[string]string
+	var policy *windowReadinessPolicy
 	switch body.Event {
 	case "pull_request":
 		event, err := githubbody.PullRequestOf(body)
@@ -114,6 +155,22 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return malformed(err)
 		}
 		p = windowPushFields(event)
+	case "repository_ruleset":
+		var event struct {
+			Action     string `json:"action"`
+			Repository struct {
+				FullName string `json:"full_name"`
+			} `json:"repository"`
+			Ruleset githubapp.BranchRulesetSnapshot `json:"repository_ruleset"`
+		}
+		if err := json.Unmarshal(body.Raw, &event); err != nil || event.Ruleset.ID <= 0 {
+			return malformed(errors.New("a ruleset delivery names no ruleset"))
+		}
+		if event.Ruleset.Target != "branch" {
+			return windowSource{}, nil
+		}
+		p = map[string]string{"kind": "policy", "repo": event.Repository.FullName, "action": event.Action}
+		policy = &windowReadinessPolicy{Action: event.Action, BranchRulesetSnapshot: event.Ruleset}
 	default:
 		return windowPayloadSource(repos, payload, fields), nil
 	}
@@ -121,7 +178,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if !ok {
 		return windowSource{}, nil
 	}
-	return windowSource{repo: repo, p: p}, nil
+	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
@@ -135,7 +192,7 @@ func windowPayloadSource(repos []string, payload map[string]string, fields map[s
 	return windowSource{repo: repo, p: payload, fields: fields}
 }
 
-var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true}
+var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true, "policy": true}
 
 func windowSubjectOf(repos []string, subject string) (string, int, bool) {
 	tokens := strings.Split(subject, ".")
@@ -210,7 +267,9 @@ func windowReviewFields(event githubbody.ReviewEvent) map[string]string {
 		"kind": "review", "action": event.Action, "repo": event.Repository.FullName,
 		"number": strconv.FormatInt(event.PullRequest.Number, 10), "author": review.User.Login, "state": review.State,
 		"review_id": strconv.FormatInt(review.ID, 10), "submitted_at": windowTime(review.SubmittedAt),
-		"commit_id": review.CommitID, "head_sha": event.PullRequest.Head.SHA,
+		"review_node_id":        review.NodeID,
+		"review_author_node_id": review.User.NodeID,
+		"commit_id":             review.CommitID, "head_sha": event.PullRequest.Head.SHA,
 	}
 }
 
@@ -270,7 +329,8 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	}
 	source, err := windowSourceOf(in.windowRepos, envelope, payload, fields)
 	if errors.Is(err, errWindowMalformed) {
-		return in.parkWindowSource(ctx, source, windowRepairMalformed, err)
+		_, err = in.parkWindowSource(ctx, source, windowRepairMalformed, err)
+		return err
 	}
 	if source.repo == "" {
 		return nil
@@ -281,7 +341,8 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
 	err = applyWindowSource(ctx, in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
 	if errors.Is(err, errWindowMalformed) {
-		return in.parkWindowSource(ctx, source, windowRepairMalformed, err)
+		_, err = in.parkWindowSource(ctx, source, windowRepairMalformed, err)
+		return err
 	}
 	return err
 }
@@ -324,7 +385,7 @@ func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
 func (e *windowBaseMoveOwed) Unwrap() error { return e.err }
 
 func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
 	}
@@ -352,8 +413,14 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 }
 
 func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	if source.owes != "" {
-		return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
+	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
+		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
+			return err
+		}
+		if source.owes != "" {
+			return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
+		}
+		return nil
 	}
 	repos := []string{source.repo}
 	formerBase, err := windowFormerBase(ctx, tx, repos, source.p)
@@ -364,9 +431,18 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 		return err
 	}
 	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
-	journal, err := windowJournal(ctx, tx, ci, log, e, formerBase, queueAt)
+	created, err := lockChecksFacts(ctx, tx, e)
 	if err != nil {
 		return err
+	}
+	if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
+		return err
+	}
+	var journal []windowEvent
+	if !created {
+		if journal, err = windowJournal(ctx, tx, ci, log, e, formerBase, queueAt); err != nil {
+			return err
+		}
 	}
 	for _, event := range journal {
 		if err := writeWindowEvent(ctx, tx, source.repo, event); err != nil {
@@ -376,7 +452,24 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if err := oweWindowMergeable(ctx, tx, e); err != nil {
 		return err
 	}
-	return oweWindowOverdue(ctx, tx, e)
+	return oweWindowOverdue(ctx, tx, e, created)
+}
+
+func lockChecksFacts(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, error) {
+	number, err := strconv.Atoi(e.p["number"])
+	if e.p["kind"] != "checks" || err != nil || number <= 0 || e.p["sha"] == "" {
+		return false, nil
+	}
+	err = tx.QueryRow(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+		values ($1, $2, $3, $4, clock_timestamp())
+		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false
+		returning true`,
+		e.repo, number, e.p["sha"], windowNames(mergewindow.UnreadState)).Scan(new(bool))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
@@ -398,7 +491,7 @@ func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error 
 	return err
 }
 
-func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
+func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created bool) error {
 	var head string
 	switch e.p["kind"] {
 	case "review":
@@ -415,11 +508,11 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
 	_, err = tx.Exec(ctx, `
 		insert into merge_window_repairs (repo, number, reason, owed_at)
 		select $1, $2, $4, clock_timestamp()
-		where not exists (select from pull_request_window_facts f where f.repo = $1 and f.number = $2 and f.head_sha = $3)
+		where ($6 or not exists (select from pull_request_window_facts f where f.repo = $1 and f.number = $2 and f.head_sha = $3))
 			and not exists (select from pull_request_heads h where lower(h.repo) = lower($1) and h.number = $2
 				and (h.state <> 'open' or h.head_sha = $3 or ($5 and h.head_before_sha = $3)))
 		on conflict (repo, number) do nothing`,
-		e.repo, number, head, windowRepairHeadMoved, e.p["kind"] == "checks")
+		e.repo, number, head, windowRepairHeadMoved, e.p["kind"] == "checks", created)
 	return err
 }
 
@@ -442,23 +535,23 @@ func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
 	return err
 }
 
-func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, reason string, cause error) error {
+func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, reason string, cause error) (alreadyRecorded bool, err error) {
 	if source.repo == "" {
 		in.windowLog().Error("dispatch delivery: a merge window event names no repository of the window; acknowledged with nothing recorded", "error", cause)
-		return nil
+		return false, nil
 	}
 	baseRef := ""
 	var owed *windowBaseMoveOwed
 	if errors.As(cause, &owed) {
 		baseRef = owed.ref
 	}
-	err := parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, cause, baseRef)
+	alreadyRecorded, err = parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, cause, baseRef)
 	if err != nil {
-		return fmt.Errorf("%w: park the event: %w", errWindowNotRecorded, errors.Join(cause, err))
+		return false, fmt.Errorf("%w: park the event: %w", errWindowNotRecorded, errors.Join(cause, err))
 	}
 	in.windowLog().Error("dispatch delivery: parked a merge window event; the repair pass reads what it names",
 		"repo", source.repo, "number", source.number, "base_ref", baseRef, "reason", reason, "error", cause)
-	return nil
+	return alreadyRecorded, nil
 }
 
 func (in *Intake) windowLog() *slog.Logger {
@@ -468,14 +561,14 @@ func (in *Intake) windowLog() *slog.Logger {
 	return in.tuning.log
 }
 
-func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) error {
-	tx, err := pool.Begin(ctx)
+func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if claimed, err := claimEffect(ctx, tx, effectMergeWindow); err != nil || !claimed {
-		return err
+		return err == nil, err
 	}
 	if number > 0 && reason != windowRepairMalformed {
 		err = oweWindowRepair(ctx, tx, repo, number, reason)
@@ -483,19 +576,19 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 		err = recordWindowGap(ctx, tx, repo, fmt.Sprintf("a %s event of %s#%d was parked: %v", reason, repo, number, cause))
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if baseRef != "" {
 		if _, err := tx.Exec(ctx, `
 			insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
 			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := recordWindowPosition(ctx, tx, repo); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	return false, tx.Commit(ctx)
 }
 
 func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) error {
@@ -505,25 +598,29 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 
 const windowParkWait = 5 * time.Second
 
-func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err error) bool {
+func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err error) deliverEnd {
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if !spent {
 		in.tuning.log.Warn("dispatch delivery: the merge window's write of an event did not commit; handing the envelope back",
 			"subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries, "error", err)
-		return true
+		return deliverHandBack
 	}
-	in.parkPastCap(ctx, msg.Subject, err)
-	return false
+	if in.parkPastCap(ctx, msg.Subject, err) {
+		return deliverAcknowledge
+	}
+	return deliverGiveUp
 }
 
-func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) {
+func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) (alreadyRecorded bool) {
 	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowParkWait)
 	defer cancel()
 	repo, number, _ := windowSubjectOf(in.windowRepos, subject)
-	if parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause); parkErr != nil {
+	alreadyRecorded, parkErr := in.parkWindowSource(parkCtx, windowSource{repo: repo, number: number}, windowRepairNotApplied, cause)
+	if parkErr != nil && !errors.Is(parkErr, duty.ErrFenced) {
 		in.windowLog().Error("dispatch delivery: a merge window event past its deliveries could not be parked; acknowledged, the slow reconcile reads it",
 			"subject", subject, "error", parkErr)
 	}
+	return alreadyRecorded
 }
 
 func (in *Intake) windowUndecodable(ctx context.Context, subject string, cause error) bool {

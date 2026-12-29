@@ -48,12 +48,12 @@ func pushHeads(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{84, "closed", "main", "topic-84"},
 		{85, "open", "main", "other"},
 	} {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		if err := UpsertPullRequestHead(ctx, pool, nil, withReadInputs(PullRequestHead{
 			Repo: "acme/widgets", Number: row.number, HeadSHA: fmt.Sprintf("%040d", row.number), HeadRef: row.head,
 			BaseRef: row.base, State: row.state, AttributionSource: string(sourceNone), AttributionComplete: true,
 			Title: "the work", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", row.number),
 			EventAt: &eventAt, CheckedAt: &read,
-		}); err != nil {
+		})); err != nil {
 			t.Fatalf("store the %s row #%d: %v", row.state, row.number, err)
 		}
 	}
@@ -135,11 +135,12 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 
 	read := time.Now()
 	eventAt := time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(PullRequestHead{
 		Repo: "acme/widgets", Number: 81, HeadSHA: fmt.Sprintf("%040d", 81), HeadRef: "topic", BaseRef: "main",
 		State: "merged", AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
 		URL: "https://github.com/acme/widgets/pull/81", EventAt: &eventAt, CheckedAt: &read, FromEvent: true,
-	}); err != nil {
+		MergeCommitSHA: fmt.Sprintf("%040d", 8181),
+	})); err != nil {
 		t.Fatalf("the closed event's write: %v", err)
 	}
 	if got := unreadHeadNumbers(t, ctx, pool); len(got) != 0 {

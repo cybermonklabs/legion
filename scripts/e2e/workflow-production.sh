@@ -48,8 +48,6 @@ profile_agent="$omp_home/.omp/profiles/$profile/agent"
 repo="sjawhar/legion-smoke"
 deployment_tag="legion-e2ewp"
 deployment_label="the workflow production proof (scripts/e2e/workflow-production.sh), $operation"
-pg_container="legion-e2ewp-pg-$$"
-nats_container="legion-e2ewp-nats-$$"
 proof_name="workflow production $operation"
 [ "$operation" = controls ] || proof_name+=" rehearsal"
 release_variable=WORKFLOW_PRODUCTION_RELEASE_TREE
@@ -330,7 +328,7 @@ operations() {
   {
     for file in "$profile_agent"/sessions/*/*.jsonl "$profile_agent"/sessions/*.jsonl; do
       [ -f "$file" ] || continue
-      session=$(jq -R -r 'fromjson? | select(.type == "session") | .id // empty' "$file" | head -n1)
+      session=$(jq -R -r 'fromjson? | objects | select(.type == "session") | .id // empty' "$file" | head -n1)
       jq -R -s -c --arg session "${session:-$(basename "$file" .jsonl)}" '
         [split("\n")[] | fromjson? | objects | .message? // empty] as $m
         | [$m[] | select(.role == "assistant") | .content[]? | select(.type == "toolCall" and .name == "legion"
@@ -354,12 +352,7 @@ project_issues() {
     jq -e 'select((.issues | type) == "array" and .total == (.issues | length)) | .issues'
 }
 scratch_psql() {
-  local -a args=(-X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted")
-  if command -v docker >/dev/null; then
-    docker exec -i "$pg_container" psql "${args[@]}" -U legion -d "$1"
-  else
-    psql "${args[@]}" "$pg_url/$1?sslmode=disable"
-  fi
+  psql -X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted" "$(pg_dsn "$1")"
 }
 
 subset_receipts() {
@@ -381,6 +374,7 @@ SQL
 subset_agent_bindings() {
   scratch_psql legion <<'SQL'
 begin read only;
+select case when to_regclass('retained_roles') is null then 'plan_steps' else 'retained_roles' end as roles \gset
 select coalesce(json_agg(binding order by task, step), '[]'::json)
 from (
   select c.operation, c.issue, c.tree, c.generation, t.block_id as block, s.task,
@@ -388,7 +382,7 @@ from (
   from task_claims c
   join plan_tasks t on t.issue = c.issue and t.generation = c.generation
     and t.block_id = any(c.block_ids)
-  join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
+  join :"roles" s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
   where c.issue = :'issue' and c.state = 'taken'
 ) binding;
 commit;
@@ -501,8 +495,20 @@ take_in_release_refusal() {
   sessions=$(architect_sessions "$issue_enclosing") || { rest; return 1; }
   while IFS= read -r session; do
     [ -n "$session" ] || continue
-    response=$(grep -F "method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/$issue_adopted " "$evidence/logs/dispatch.log" |
-      grep -F "caller=$session " | grep -F 'status=403 ' | grep -F 'credential=shared-token') || continue
+    response=$(bun -e '
+      const [parser, log, issue, session] = process.argv.slice(-4);
+      const { dispatchRequestLine, requestNumber } = await import(parser);
+      for (const line of (await Bun.file(log).text()).split("\n")) {
+        const request = dispatchRequestLine(line);
+        if (request?.method === "PATCH" && request.route === "/api/v1/issues/{key}" &&
+            request.path === `/api/v1/issues/${issue}` && request.caller === session &&
+            requestNumber(request.status) === 403 && request.credential === "shared-token") {
+          console.log(line);
+          process.exit(0);
+        }
+      }
+      process.exit(1);
+    ' "$root/scripts/e2e/lib/dispatch-request-line.ts" "$evidence/logs/dispatch.log" "$issue_adopted" "$session") || continue
     jq -cn --arg session "$session" --arg response "${response%%$'\n'*}" '{session: $session, response: $response}'
     return
   done <<<"$sessions"
@@ -693,7 +699,7 @@ composed_controls() {
     access-bypass 'subset access: an unauthorized contributor started the task'
 }
 controls_mode() {
-  local control assertion controls dsn status control_evidence receipt log tool row checked_host
+  local control assertion controls status control_evidence receipt log tool row checked_host
   local -a rows
   begin prerequisites
   [ -d "$release" ] || fail "$release_variable names $release, which is no directory"
@@ -710,17 +716,10 @@ controls_mode() {
   note "the identity control reads the capture that WORKFLOW_PRODUCTION_IDENTITY_CAPTURE names"
   pass
   begin postgres
-  if [ -n "${LEGION_TEST_PG_DSN:-}" ]; then
-    require_loopback_env checked_host LEGION_TEST_PG_DSN 'the controls create and drop their own databases' ||
-      fail "$checked_host"
-    dsn=$LEGION_TEST_PG_DSN
-  else
-    command -v docker >/dev/null || command -v legion-testpg >/dev/null ||
-      fail "the controls need an isolated LEGION_TEST_PG_DSN, Docker or legion-testpg"
-    (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
-    start_postgres
-    dsn="$pg_url/postgres?sslmode=disable"
-  fi
+  [ -n "${LEGION_TEST_PG_DSN:-}" ] ||
+    fail "LEGION_TEST_PG_DSN is unset, so there is no PostgreSQL to run the controls against: set it to an isolated loopback server whose role can create and drop databases. A process of a Legion role drops the variable (drop_role_environment), so run the controls in a build Job"
+  require_loopback_env checked_host LEGION_TEST_PG_DSN 'the controls create and drop their own databases' ||
+    fail "$checked_host"
   pass
   for row in "${rows[@]}"; do
     IFS=$'\t' read -r control assertion <<<"$row"
@@ -734,7 +733,7 @@ controls_mode() {
       bun "$root/scripts/e2e/workflow-production-judge.ts" --identity-control \
         --capture "${WORKFLOW_PRODUCTION_IDENTITY_CAPTURE:-}" >"$receipt" 2>"$log" || status=$?
     else
-      (cd "$release" && unset GOWORK && LEGION_TEST_PG_DSN=$dsn bash scripts/e2e/composed-workflows.sh --control "$control" \
+      (cd "$release" && unset GOWORK && bash scripts/e2e/composed-workflows.sh --control "$control" \
         --evidence-dir "$control_evidence") >"$log" 2>&1 || status=$?
     fi
     outcome[control-$control]=fail

@@ -13,11 +13,11 @@ from unittest.mock import patch
 
 from dispatch_read import SEARCH_USER_AGENT
 from quality_judge_test import PROMPT, SET_MODEL
-from quality_run import MODES, RunRefused, read_saved_run
+from quality_run import MODES, RunRefused, read_saved_run, write_saved_run
 from quality_run_test import SearchHandler, write_rows
-from quality_score_test import FixtureReads
+from quality_score_test import FixtureReads, answer, request
 from quality_set import REFERENCE_SET_ISSUE
-from quality_set_test import ISSUE, agent, context, data, header
+from quality_set_test import ISSUE, ITEM, agent, context, data, header, person, sourced
 from score_set import main
 
 CUT = "2026-11-23T21:57:00+01:00"
@@ -55,9 +55,10 @@ class OutcomeTest(unittest.TestCase):
         })
         bearer = self.directory / "bearer"
         bearer.write_text("stand-in-token\n", encoding="utf-8")
+        missing = self.directory / "missing-gateway-token"
         for gateway_env, message in (
             ({"ANTHROPIC_BASE_URL": "https://example.invalid"},
-             "set the gateway key environment variable PARCEL_KEY"),
+             f"--gateway-token-file: cannot read bearer file {missing}"),
         ):
             env = dict(gateway_env, DISPATCH_URL="https://example.invalid",
                        DISPATCH_TOKEN_FILE=str(bearer))
@@ -66,12 +67,50 @@ class OutcomeTest(unittest.TestCase):
                   patch("score_set.run_set", side_effect=RunRefused("unexpected search")) as search,
                   patch("score_set.write_artifact") as write):
                 out, err = self.invoke(["production", "--set-issue", ISSUE, "--model-under-test", "none",
-                                        "--gateway-key-env", "PARCEL_KEY"], expected=1)
+                                        "--gateway-token-file", str(missing)], expected=1)
                 search.assert_not_called()
                 write.assert_not_called()
                 self.assertEqual(out, "")
                 self.assertEqual(err, message + "\n")
 
+
+    def test_v3_outcome_counts_held_out_failures_without_showing_request_details(self):
+        qid = "P003"
+        row = person(qid)
+        self.assertTrue(row["held_out"])
+        self.client.routes[self.artifacts] = [
+            {"kind": "file", "slug": f"set-v{version}-jsonl-gz", "versions": [{"number": 1}]}
+            for version in (1, 3)
+        ] + [{"kind": "doc", "name": "judge-prompt.md", "id": "rubric"}]
+        self.client.routes.update({
+            f"{self.artifacts}/set-v1-jsonl-gz/versions/1": data(row),
+            f"{self.artifacts}/set-v3-jsonl-gz/versions/1": data(sourced(row), meta=header(3)),
+            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
+            f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
+            "/api/v1/issues/ACME-1": {
+                "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"},
+        })
+        baseline = self.directory / "baseline.gz"
+        write_rows(baseline, {**baseline_row(qid, "full"), "status": 503},
+                   baseline_row(qid, "full_rerun", ITEM), baseline_row(qid, "keywords_only", ITEM))
+        full, keywords = self.directory / "full.gz", self.directory / "keywords.gz"
+        hidden = "synthetic private request wording"
+        write_saved_run(full, {"mode": "full", "set_version": 3},
+                        [answer(qid, requests=[request(status=503) | {"error": hidden}])])
+        write_saved_run(keywords, {"mode": "keywords_only", "set_version": 3}, [answer(qid, ITEM)])
+        with (patch("score_set.ReadOnlyDispatch", return_value=self.client),
+              patch("score_set.write_artifact") as upload):
+            out, err = self.invoke(["outcome", "--set-issue", ISSUE, "--baseline", str(baseline),
+                                    "--later-full", str(full), "--later-keywords", str(keywords),
+                                    "--cache", str(self.directory / "cache"), "--model-under-test", "none",
+                                    "--no-judge"])
+        self.assertEqual(err, "")
+        self.assertIn("Baseline full_rerun used, held-out: 1", out)
+        self.assertIn("later failed queries, held-out: 1", out)
+        self.assertIn("nDCG@10: baseline 1.00 (n=1), later 0.00 (n=1)", out)
+        self.assertNotIn(qid, out + err)
+        self.assertNotIn(hidden, out + err)
+        upload.assert_not_called()
 
     def test_production_paces_search_modes_and_publishes_each_report_once(self):
         good = "issue:ACME-1"
@@ -95,7 +134,8 @@ class OutcomeTest(unittest.TestCase):
         server = HTTPServer(("127.0.0.1", 0), SearchHandler)
         self.addCleanup(server.server_close)
         server.requests = []
-        server.answers = [(200, {"results": [{"kind": "issue", "id": "ACME-1"}]}) for _ in MODES]
+        server.answers = [(200, {"results": [{"kind": "issue", "id": "ACME-1"}], "rerank_fallback": "timed_out"})
+                          for _ in MODES]
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
         thread.start()
         self.addCleanup(thread.join)
@@ -109,7 +149,7 @@ class OutcomeTest(unittest.TestCase):
         def record_pause(seconds):
             waits.append((seconds, len(server.requests)))
 
-        def upload(issue, name, path, *, omit_env, token=None):
+        def upload(issue, name, path, *, token=None):
             self.assertEqual(issue, ISSUE)
             saved = read_saved_run(path)
             self.assertEqual(name, names[saved.mode])
@@ -138,3 +178,7 @@ class OutcomeTest(unittest.TestCase):
             self.assertEqual(written[name].header["pace_s"], 1.0)
             self.assertIn(f"production-{mode}: ", out)
         self.assertIn("nDCG@10: baseline 1.00 (n=1), later 1.00 (n=1)", out)
+        full, keywords = out.split("Mode: keywords_only")
+        self.assertIn("  baseline: degraded 0, rerank_fallback 0\n", full)
+        self.assertIn("  later: degraded 0, rerank_fallback 1\n", full)
+        self.assertIn("  later: degraded 0, rerank_fallback 0\n", keywords)

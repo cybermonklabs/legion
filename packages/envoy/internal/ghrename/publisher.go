@@ -2,17 +2,14 @@ package ghrename
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// Bus is what the publisher publishes through. *bus.Client satisfies it. It is declared here, and
-// not imported from internal/bus, so that this package stays free of the bus and of everything the
-// bus pulls in: a rename is a fact about subjects, and the one thing it needs of a bus is that it
-// takes an envelope. Publish serves cistore.Publisher (the CI summary loop), and PublishEachWithin
-// and MaxPayload serve webhook.Publisher (the webhook handlers), so one *Publisher satisfies both.
 type Bus interface {
 	Publish(contracts.Envelope) error
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
@@ -20,47 +17,16 @@ type Bus interface {
 	PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error)
 }
 
-// Publisher publishes each GitHub envelope a second time under the former name of the repository
-// its topic names. Publishing builds one.
 type Publisher struct {
 	bus     Bus
 	renames Renames
 	logger  *logging.Logger
 }
 
-// Publishing wraps bus so every GitHub envelope is published a second time under the former name of
-// the repository its topic names, which is what keeps a session that subscribed before the rename
-// hearing about the repository (see this package's doc comment).
-//
-// The copy differs from the envelope it copies in its Topic and in nothing else: the same EventID,
-// DedupeKey, SourceEventID, IssuedAt and payload. A client dedupes the two pushes by event_id and
-// the Legion daemon folds them into one fact by the same id, so a session subscribed to both names
-// sees one event; a copy carrying an id of its own would show that session the event twice.
-//
-// The envelope is published as it was given first, and its copy after it. The envelope's own topic
-// is the one a reader of the current name waits on, so it never waits behind a copy, and the order
-// the handler hands envelopes over in is kept: contracts.GithubEnvelopes gives the most specific
-// copy of a mention first, this publisher puts each copy straight after the envelope it copies, and
-// so a mention's three topics go out as six in a defined order, every name still most specific
-// first.
-//
-// renames may be the zero value, which a caller that configures no rename passes; it publishes no
-// copy.
 func Publishing(bus Bus, renames Renames, logger *logging.Logger) *Publisher {
 	return &Publisher{bus: bus, renames: renames, logger: logger}
 }
 
-// Publish publishes item, then its copy under the former name. It is cistore.Publisher.
-//
-// A copy that fails to publish fails the publish that carried it, and its error is the one
-// returned, rather than being logged and dropped. On the webhook path the handler then answers
-// non-2xx, GitHub redelivers, and the original is refused as a duplicate of a message id the
-// stream already holds, so the redelivery costs one publish and adds only the copy. On the CI
-// settlement path the record's claim is released and the next pass settles it again under a fresh
-// EventID, so a subscriber of the current name can see one settlement card a second time. A
-// repeated card is cosmetic; swallowing the copy's error would leave the subscriber of the former
-// name waiting for a settlement that never arrives, which is the defect this package exists to
-// remove.
 func (p *Publisher) Publish(item contracts.Envelope) error {
 	if err := p.bus.Publish(item); err != nil {
 		return err
@@ -73,13 +39,6 @@ func (p *Publisher) Publish(item contracts.Envelope) error {
 	return p.bus.Publish(item)
 }
 
-// PublishEachWithin publishes item, then its copy under the former name, each within ctx, and
-// calls published, when it is not nil, once for each of the two as it is published, with that
-// topic and the stream's own acknowledgement for it: the copy is a message of its own under its
-// own Nats-Msg-Id, so the stream can hold one and not the other. It is webhook.Publisher.
-//
-// A copy that fails to publish fails the publish, and its error is the one returned, after the
-// envelope's own topic was reported published: see Publish for why that failure is not swallowed.
 func (p *Publisher) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
 	if err := p.bus.PublishEachWithin(ctx, item, published); err != nil {
 		return err
@@ -92,9 +51,50 @@ func (p *Publisher) PublishEachWithin(ctx context.Context, item contracts.Envelo
 	return p.bus.PublishEachWithin(ctx, item, published)
 }
 
-// MaxPayload is the bus's: a copy under a former name differs from its envelope in its topic
-// alone, a few bytes that contracts.GithubBodyHeadroom covers, so the one limit weighs both. It is
-// webhook.Publisher's.
+// heldBus is a Bus that answers the envelope the stream holds for each publish (bus.Client).
+type heldBus interface {
+	PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error)
+}
+
+// PublishHeldWithin publishes item as PublishEachWithin does and answers the envelope the stream
+// holds for it under the current name: the one an earlier publish stored where the stream already
+// held item's id. A bus that cannot read what the stream holds answers item.
+func (p *Publisher) PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error) {
+	held := item
+	if bus, ok := p.bus.(heldBus); ok {
+		var err error
+		if held, err = bus.PublishHeldWithin(ctx, item, published); err != nil {
+			return contracts.Envelope{}, err
+		}
+	} else if err := p.bus.PublishEachWithin(ctx, item, published); err != nil {
+		return contracts.Envelope{}, err
+	}
+	former, ok := p.formerTopic(item.Topic)
+	if !ok {
+		return held, nil
+	}
+	item.Topic = former
+	return held, p.bus.PublishEachWithin(ctx, item, published)
+}
+
+// holdsBus is a Bus that can tell whether the stream holds an envelope (bus.Client).
+type holdsBus interface {
+	HoldsWithin(ctx context.Context, item contracts.Envelope, since, until time.Time) (bool, error)
+}
+
+var errNoStreamRead = errors.New("ghrename: the bus cannot read what the stream holds")
+
+// HoldsWithin reports whether the stream holds item on its subject, under the current name alone,
+// among the messages stored there from since through until. It sends nothing. A bus that cannot
+// read what the stream holds answers an error.
+func (p *Publisher) HoldsWithin(ctx context.Context, item contracts.Envelope, since, until time.Time) (bool, error) {
+	bus, ok := p.bus.(holdsBus)
+	if !ok {
+		return false, errNoStreamRead
+	}
+	return bus.HoldsWithin(ctx, item, since, until)
+}
+
 func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
 	return p.bus.MaxPayload(ctx)
 }
@@ -111,7 +111,13 @@ func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.
 	return sequence, err
 }
 
+// formerTopic is the subject under the repository's former name that a copy of topic also goes to.
+// A repository's body subject has none: its readers take one body copy for each delivery, on the
+// current name alone.
 func (p *Publisher) formerTopic(topic string) (string, bool) {
+	if contracts.IsGithubBodySubject(topic) {
+		return "", false
+	}
 	former, pair, named := p.renames.rewrite(topic)
 	if !named {
 		return "", false

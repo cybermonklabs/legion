@@ -386,7 +386,12 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 
 var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
-	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
+	{route: "GET /api/v1/issues", reads: func(*asOfWorld) []asOfRead {
+		return []asOfRead{
+			{target: "/api/v1/issues?project=" + asOfProject},
+			{target: "/api/v1/issues?advances=" + asOfKeptPriority},
+		}
+	}},
 	{route: "GET /api/v1/issues/resolve", reads: asOfOne(func(*asOfWorld) string {
 		return "/api/v1/issues/resolve?" + url.Values{"ref": {asOfExternalRef}}.Encode()
 	})},
@@ -669,8 +674,7 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
-func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
-	t.Parallel()
+func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []apiRoute) {
 	rig := newAsOfRig(t)
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	world.seedHiddenComment(t, rig.handler, rig.database)
@@ -681,17 +685,14 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			brokerTestPerson, asOfOtherPerson, brokerTestPerson)
 	}
-	mux, ok := rig.handler.(*http.ServeMux)
-	if !ok {
-		t.Fatalf("the rig's handler is %T, want the *http.ServeMux register mounted", rig.handler)
-	}
+	rows := getRowsOf(table)
 	rig.settle(t)
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]asOfAnswer{}
 	for rowIndex, row := range asOfEqualityRows {
 		for readIndex, read := range row.reads(world) {
-			if _, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
+			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
 				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.route, read.target, pattern)
 			}
 			for callerIndex, caller := range callers {
@@ -838,7 +839,7 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 }
 
 func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfAnswer) string {
-	needsPerson := slices.Contains(declared(route).OAuthScopes, model.ScopePerson)
+	needsPerson := slices.Contains(callerRuleScopes(declared(route).Caller), model.ScopePerson)
 	if needsPerson && !caller.person {
 		var refusal refusalAnswer
 		_ = json.Unmarshal(answer.body, &refusal)
@@ -932,7 +933,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, c.cut))
 	}
 	absent := absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := asof.ValidAbsent(c.route, absent); err != nil {
+	if err := asof.ValidAbsent(c.route, declaredAbsent(c.route), absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	thenDoc, thenErr := decodeAsOfBody(then.body)

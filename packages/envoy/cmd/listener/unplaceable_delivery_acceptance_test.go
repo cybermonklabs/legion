@@ -233,7 +233,7 @@ func watchHarnessAcks(t *testing.T) *ackWatch {
 
 func startUnplaceableDelivery(t *testing.T, harness listenerDeliveryHarness, cfg listenerDeliveryHandlerConfig, target string) unplaceableDeliveryRun {
 	t.Helper()
-	if cfg.clock == nil {
+	if cfg.clock == harness.clock {
 		cfg.clock = heldToTheGiveUp(t)
 	}
 	return startDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target)

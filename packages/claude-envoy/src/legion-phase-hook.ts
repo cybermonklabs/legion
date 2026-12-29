@@ -71,7 +71,8 @@ const hookArguments = z.object({
 export function phaseHookToolDefinition() {
   return {
     name: PHASE_HOOK_TOOL_NAME,
-    description: PHASE_HOOK_REFUSAL,
+    description:
+      "Only Claude Code's lifecycle hooks should call this tool. Use `mcp__legion__legion` for workflow operations.",
     inputSchema: z.toJSONSchema(hookArguments),
   }
 }
@@ -263,7 +264,7 @@ export function writePhaseStallRecord(
 }
 
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
-  const limits = stallLimits(deps.env, deps.log, configuredValue(deps.env["LEGION_ROLE"]))
+  const limits = stallLimits(deps.env, deps.log)
   const restored = readPhaseStallRecord(deps.stateFile, deps.log)
   let entry: PhaseStallEntry = restored.entry ?? { state: "active", count: 0, reported: false }
   let recreatedNoticeSent = restored.recreatedNoticeSent

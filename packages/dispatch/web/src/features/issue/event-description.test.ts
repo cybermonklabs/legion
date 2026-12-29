@@ -15,7 +15,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const ASK_SOURCE = { id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
+const ASK_SOURCE = { document: undefined, id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
 
 function commentEvent(type: "comment.reopened" | "comment.edited"): DispatchEvent {
   return {
@@ -148,6 +148,72 @@ test("both event views name the closed pull request and why Dispatch closed it",
     };
     expect(eventDescription(closed)).toEqual(["Closed pull request ", link, `: ${reason}`]);
     expect(activityDescription(closed)).toEqual(["closed pull request ", link, `: ${reason}`]);
+  }
+});
+
+test("both event views name the stopped issue and its write, and claim no stop of this issue", () => {
+  for (const [cause, issueView, activityView] of [
+    [
+      "backlog",
+      "Stop notice: CORE-0 moved to backlog, icebox or triage",
+      "moved CORE-0 to backlog, icebox or triage; its stop notice reached this issue",
+    ],
+    [
+      "label_removed",
+      "Stop notice: legion label removed from CORE-0",
+      "removed the legion label from CORE-0; its stop notice reached this issue",
+    ],
+    [
+      "cancelled",
+      "Stop notice: CORE-0 closed as cancelled",
+      "closed CORE-0 as cancelled; its stop notice reached this issue",
+    ],
+  ] as const) {
+    const stopped: DispatchEvent = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-28T00:00:00Z",
+      id: 9,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { by: "CORE-0", by_seq: 14, cause },
+      seq: 9,
+      type: "issue.stopped",
+    };
+    expect(eventDescription(stopped)).toEqual([issueView]);
+    expect(activityDescription(stopped)).toEqual([activityView]);
+  }
+});
+
+test("both event views tell of a stop without the issue that the reader may not know", () => {
+  for (const [cause, issueView, activityView] of [
+    [
+      "backlog",
+      "Stop notice: an issue moved to backlog, icebox or triage",
+      "moved an issue to backlog, icebox or triage; its stop notice reached this issue",
+    ],
+    [
+      "label_removed",
+      "Stop notice: legion label removed from an issue",
+      "removed the legion label from an issue; its stop notice reached this issue",
+    ],
+    [
+      "cancelled",
+      "Stop notice: an issue closed as cancelled",
+      "closed an issue as cancelled; its stop notice reached this issue",
+    ],
+  ] as const) {
+    const stopped: DispatchEvent = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-28T00:00:00Z",
+      id: 9,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { cause },
+      seq: 9,
+      type: "issue.stopped",
+    };
+    expect(eventDescription(stopped)).toEqual([issueView]);
+    expect(activityDescription(stopped)).toEqual([activityView]);
   }
 });
 
@@ -305,7 +371,7 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
   expect(eventDescription(post("message.created", {}))).toEqual([
     {
       prose: "Ship it on Friday.",
-      source: { id: "post-1", issue: "CORE-1", kind: "message" },
+      source: { document: undefined, id: "post-1", issue: "CORE-1", kind: "message" },
       taskComments: WHOLE_TEXT,
       tree: undefined,
     },
@@ -523,6 +589,24 @@ test("eventDescription names the phase and version of a recorded handoff", () =>
   expect(eventDescription(event)).toEqual(["Recorded the implement handoff, version 2"]);
 });
 
+test.each([
+  ["issue history", eventDescription, "Run report accepted"],
+  ["activity", activityDescription, "submitted a run report"],
+] as const)("a run report acceptance has a sentence in %s", (_surface, describe, sentence) => {
+  const event: Extract<DispatchEvent, { type: "workflow.report.accepted" }> = {
+    actor: { id: "session-1", kind: "session" },
+    created_at: "2026-10-26T00:00:00Z",
+    id: 7,
+    issue_key: "OPS-52",
+    notify: false,
+    payload: { run: "run-1", receipt: "receipt-1" },
+    seq: 7,
+    type: "workflow.report.accepted",
+  };
+
+  expect(describe(event)).toEqual([sentence]);
+});
+
 test("eventDescription and the activity line name a person's spec edit by its versions", () => {
   const event: Extract<DispatchEvent, { type: "artifact.human_edited" }> = {
     actor: { id: "person@example.com", kind: "user" },
@@ -667,7 +751,7 @@ test.each([
   expect(eventDescription(event)).toEqual(expected);
 });
 
-test("the issue log keeps the session an unsubscribe or a follower names", () => {
+test("the issue log keeps the session a follower names", () => {
   const sessionEvent = (type: string) =>
     ({
       actor: { id: "alice", kind: "user" },
@@ -681,7 +765,6 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
     }) as DispatchEvent;
   const agent = { sessionId: "session-two", storedTitle: undefined };
 
-  expect(eventDescription(sessionEvent("subscription.removed"))).toEqual(["Unsubscribed ", agent]);
   expect(eventDescription(sessionEvent("ask.follower_added"))).toEqual([agent, " follows an ask"]);
   expect(eventDescription(sessionEvent("thread.follower_added"))).toEqual([
     agent,

@@ -54,7 +54,6 @@ type RunAnswer struct {
 
 const (
 	ActProvision     = "provision"
-	ActRemove        = "remove"
 	ActRemoveIssue   = "remove-issue"
 	ActState         = "state"
 	ActPrepareReview = "prepare-review"
@@ -126,6 +125,13 @@ type FindSessionAnswer struct {
 	Error    string        `json:"error,omitempty"`
 }
 
+type VerifyCodexThreadRequest struct {
+	Root       string `json:"root"`
+	Generation uint64 `json:"generation"`
+	Session    string `json:"session"`
+	Transcript string `json:"transcript"`
+}
+
 type CarrySessionRequest struct {
 	Dir      string    `json:"dir"`
 	Name     string    `json:"name"`
@@ -147,12 +153,13 @@ const (
 )
 
 type ActLine struct {
-	Kind      string      `json:"kind"`
-	Text      string      `json:"text,omitempty"`
-	Workspace WorkspaceAt `json:"workspace,omitempty"`
-	Reason    string      `json:"reason,omitempty"`
-	Path      string      `json:"path,omitempty"`
-	Error     string      `json:"error,omitempty"`
+	Kind        string      `json:"kind"`
+	Text        string      `json:"text,omitempty"`
+	Workspace   WorkspaceAt `json:"workspace,omitempty"`
+	Reason      string      `json:"reason,omitempty"`
+	Path        string      `json:"path,omitempty"`
+	Error       string      `json:"error,omitempty"`
+	MissingHead string      `json:"missing_head,omitempty"`
 }
 
 type ActReply struct {

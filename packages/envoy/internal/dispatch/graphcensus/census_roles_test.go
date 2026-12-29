@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // censusRoleHolder is the session that holds every role this file's outbox resolves.
@@ -34,20 +32,20 @@ const censusRoleHolder = "ses_census_role_holder"
 // the liveness the outbox reads and the stamp it judges stand on one clock, the stand-in's. Its
 // users take that moment once from the wall clock as they build it (newCensusRoles), and no
 // verdict compares it with another clock.
-type censusRoles struct{ roles.Windows }
+type censusRoles struct{ roleresolution.Windows }
 
 // newCensusRoles is a censusRoles at the moment at: its windows judge its holder's record at that
 // moment, and the record is stamped at it.
 func newCensusRoles(at time.Time) censusRoles {
-	return censusRoles{roles.Windows{Now: func() time.Time { return at }}}
+	return censusRoles{roleresolution.Windows{Now: func() time.Time { return at }}}
 }
 
-func (censusRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: censusRoleHolder}, nil
+func (censusRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: censusRoleHolder}, nil
 }
 
-func (holders censusRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
+func (holders censusRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
 }
 
 func (censusRoles) LastSeen(string) int64 { return 0 }
@@ -57,7 +55,7 @@ func (censusRoles) LastSeen(string) int64 { return 0 }
 // once its sends are answered, not the sends.
 type censusStream struct{}
 
-func (censusStream) WindowUntil(func() time.Time) bus.Sender { return censusStream{} }
+func (censusStream) WindowUntil(func() time.Time) envoybustest.Sender { return censusStream{} }
 
 func (censusStream) Connected() bool { return true }
 
@@ -69,7 +67,7 @@ func (censusStream) PublishStoredAsync(string, contracts.Envelope, string) <-cha
 	return acknowledged()
 }
 
-func (censusStream) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (censusStream) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
 	return acknowledged()
 }
 
@@ -367,12 +365,14 @@ func (w addressingWrites) answerNamingRole(t *testing.T, key, role string, by mo
 // of the store (the outbox's deliveredGraph).
 type roleCensusRig struct {
 	addressingWrites
-	stop func()
+	stop    func()
+	commits *pgx.Conn
 }
 
 func newRoleCensusRig(t *testing.T) *roleCensusRig {
 	t.Helper()
 	writes := newAddressingWrites(t)
+	commits := watchOutboxCommits(t, writes.database)
 	holders := newCensusRoles(time.Now())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -383,7 +383,7 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 		}).Run(ctx)
 		close(done)
 	}()
-	rig := &roleCensusRig{addressingWrites: writes}
+	rig := &roleCensusRig{addressingWrites: writes, commits: commits}
 	stopped := false
 	rig.stop = func() {
 		if stopped {
@@ -403,14 +403,48 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 // of events the outbox has not published yet.
 func (rig *roleCensusRig) published(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "the outbox to publish every event the log holds (the count of unpublished events last read)", func() (int, bool) {
+	ctx := testwait.Context(t)
+	for {
 		var unpublished int
-		if err := rig.database.Pool.QueryRow(context.Background(),
+		if err := rig.database.Pool.QueryRow(ctx,
 			`select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
 			t.Fatalf("count the events the outbox has not published: %v", err)
 		}
-		return unpublished, unpublished == 0
-	})
+		if unpublished == 0 {
+			return
+		}
+		if _, err := rig.commits.WaitForNotification(ctx); err != nil {
+			t.Fatalf("wait for the outbox to publish every event: %d still unpublished: %v", unpublished, err)
+		}
+	}
+}
+
+// PostgreSQL sends these notifications at commit. They wake the test to read
+// the actual outbox result; an acknowledgement from censusStream is too early.
+func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		create or replace function census_outbox_commit() returns trigger language plpgsql as $$
+		begin
+			perform pg_notify('census_outbox_commit', '');
+			return null;
+		end;
+		$$;
+		create or replace trigger census_outbox_commit after update of published_at on events
+			for each statement execute function census_outbox_commit();
+	`); err != nil {
+		t.Fatalf("watch the outbox's database writes: %v", err)
+	}
+	conn, err := database.Pool.Listener(ctx)
+	if err != nil {
+		t.Fatalf("open the outbox commit listener: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(ctx) })
+	if _, err := conn.Exec(ctx, `listen census_outbox_commit`); err != nil {
+		t.Fatalf("listen for outbox commits: %v", err)
+	}
+	return conn
 }
 
 // The store census holds the people and agents of the store to every role a row addresses now and
@@ -445,6 +479,7 @@ func (rig *roleCensusRig) published(t *testing.T) {
 // comment's own node is written by the backfill (Backfill), the one writer of a comment this
 // package reaches, so that the census's comment kind agrees as well.
 func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
+	t.Parallel()
 	const (
 		routedFirst = "census-route-first"
 		routedNow   = "census-route-now"

@@ -74,7 +74,7 @@ function renderSection(
   );
 }
 
-test("renders every pending credential request, linking a secret row to its broker page and a machine row to /credentials/machine", async () => {
+test("renders every pending credential request, linking a secret row to its broker page in a new tab and a machine row to /credentials/machine", async () => {
   const machineRow: CredentialPendingRow = {
     dispatch_scopes: null,
     identifiers: ["worker-7.example.com"],
@@ -97,13 +97,17 @@ test("renders every pending credential request, linking a secret row to its brok
   expect(screen.getByText("Machine login")).toBeDefined();
   expect(screen.getByText("ANTHROPIC_API_KEY")).toBeDefined();
   expect(screen.getByText("worker-7.example.com")).toBeDefined();
-  const secret = screen.getByRole("link", { name: /Secret request.*ANTHROPIC_API_KEY/s });
+  const secret = screen.getByRole("link", {
+    name: /Secret request.*ANTHROPIC_API_KEY.*\(opens in a new tab\)$/s,
+  });
   expect(secret).toHaveAttribute("href", "https://secrets.example.com/approve/req-1");
-  expect(secret.getAttribute("target")).toBeNull();
+  expect(secret).toHaveAttribute("target", "_blank");
+  expect(secret).toHaveAttribute("rel", "noopener noreferrer");
   const machine = await screen.findByRole("link", {
     name: /Machine login.*worker-7\.example\.com/s,
   });
   expect(machine).toHaveAttribute("href", "/credentials/machine");
+  expect(machine.getAttribute("target")).toBeNull();
   expect(screen.getAllByText("No session named.")).toHaveLength(2);
 });
 
@@ -299,6 +303,7 @@ test("Dismiss keeps the focus while the dismissal runs", async () => {
     const button = screen.getByRole("button", { name });
     await pressHeld(user, button, { name, sent: () => dismiss.mock.calls.length });
     expect(button).toHaveTextContent("Dismissing…");
+    expect(button).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () => answer.resolve());
     cleanup();
@@ -375,6 +380,7 @@ test("Dismiss stays held and keeps the focus after its dismissal lands, until th
 
     await act(async () => reread.resolve());
     await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    expect(button).not.toHaveAttribute("aria-busy");
     expect(button).toHaveFocus();
   } finally {
     dismiss.mockRestore();

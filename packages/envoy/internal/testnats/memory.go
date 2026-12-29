@@ -9,24 +9,15 @@ const memoryRoot = "/dev/shm"
 func StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 	t.Helper()
 	requireMemoryFilesystem(t, memoryRoot)
-	server := startIn(t, memoryRoot, "", []string{"-js"}, nil)
+	parent := memoryDirectoryOrDisk(t)
+	server := startIn(t, parent, "", []string{"-js"})
+	if parent != "" {
+		t.Cleanup(func() { reportFullMemory(t, []*Server{server}) })
+	}
 	return server, server.URL()
 }
 
-func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
-	t.Helper()
-	requireMemoryFilesystem(t, memoryRoot)
-	cluster := noFileStoreLimit.startCluster(t, memoryRoot, n, "")
-	cluster.awaitInitial(t)
-	return cluster
-}
-
-func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
-	t.Helper()
-	l.require(t)
-	requireMemoryFilesystem(t, memoryRoot)
-	return l.startClusterWithCallout(t, memoryRoot, n, keys, static...)
-}
+const memoryStoreRoom = 16 << 20
 
 func requireMemoryFilesystem(t testing.TB, path string) {
 	t.Helper()

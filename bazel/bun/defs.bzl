@@ -32,16 +32,14 @@ their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
-absolute paths before the runner copies anything. A test that needs tar for the copy or to
-extract the install archive declares it too.
+absolute paths before the runner copies anything. The macros declare tar when the runner stages
+a copy with exclusions (including case-cap files) or extracts the install archive.
 A test with `services` (bazel/go/services.bzl) is built by
 bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
 service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
 the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
-runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
-(//bazel/postgres:server_bun), whose verifier is stored at the 4,096 SCRAM iterations Bun's SQL
-client requires; the postgres, postgres_pg_stat and postgres_commit_ts services, at one iteration,
-are refused.
+runs in the sandbox under block-network. PostgreSQL services use SCRAM password authentication
+with PostgreSQL's supported password-hashing defaults.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
 files the copy holds (runner.sh --git-index): `<name>_tracked`, a tracked_paths list of the main
@@ -82,24 +80,12 @@ _MANIFESTS = {
     "packages/pi-shared": "//packages/pi-shared:package.json",
     "packages/proof-editor": "//packages/proof-editor:package.json",
     "packages/test-fixtures": "//packages/test-fixtures:package.json",
+    "plugins/pi-dispatch": "//plugins/pi-dispatch:package.json",
 }
 
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
 API_GENERATED = "//packages/contracts:api_generated"
-
-def same_test_script(package, want):
-    """A `before` for each lane of a package whose `test` script is several `bun run`s, each a
-    target of its BUILD file: it holds the script of package (its directory from the root) to want,
-    the commands those targets run between them, so a command the script gains fails every lane
-    rather than running in no target. The target holds the package's package.json."""
-    return """
-got=$(jq -r .scripts.test {package}/package.json)
-if [ "$got" != '{want}' ]; then
-  echo "{package}/package.json's test script is '$got', and {package}/BUILD.bazel's lanes run '{want}': write the lanes from the script again" >&2
-  exit 1
-fi
-""".format(package = package, want = want)
 
 def _tracked_paths_impl(ctx):
     """The list of the main repository's source files among srcs and their runfiles, one path from
@@ -236,7 +222,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
 
-    if not checkout and "tar" not in tools and (store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
+    if not checkout and "tar" not in tools and (junit or store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
     if junit:
         for key in ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET"]:
@@ -254,6 +240,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     if not install:
         tags.append("bun-no-install")
     run_directory = (directory if directory != None else native.package_name()) or "."
+
     # The manifest of the directory the command runs in, where it is one of the install's.
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
     install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS
@@ -274,9 +261,6 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
     if checkout and (tools or services):
         fail("%s: a run in the checkout runs outside the sandbox with the job's own programs, so it takes no tools and no services" % name)
-    for service in ["postgres", "postgres_pg_stat", "postgres_commit_ts"]:
-        if service in services:
-            fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
     if git_index != None:
         tracked = name + "_tracked"
         _tracked_paths(
@@ -419,7 +403,7 @@ def bun_test(
         fails with the check's status when the check fails. The check joins data.
       services: the servers the target starts for its tests (bazel/go/services.bzl); none by
         default. Its tests read each server's URL from the variables the service gives, and no
-        job's; with postgres, the role that URL names is set at 4,096 SCRAM iterations first.
+        job's.
       tools: names of bazel/tools/defs.bzl's TOOLS the tests run (a binary they read from a
         variable or PATH): each is a declared input, which with-tools.sh resolves before the run.
       images: the oci_load targets (bazel/images) of the containers the tests start, with the tag
@@ -449,6 +433,7 @@ def bun_script_test(
         overlay = None,
         tools = [],
         images = [],
+        git_index = None,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -457,9 +442,9 @@ def bun_script_test(
       data: every file the step reads.
       script: the package.json script; the target's name when None.
       bun_args: arguments after the script's name.
-      command: the step's own command, in place of `bun run <script>`: `bun x tsc ...` for a step
-        that is no script of a manifest, `bash <script>` for one of several commands. A first
-        word `bun` runs the pinned Bun.
+      command: the step's own command, in place of `bun run <script>`: `bun x --no-install tsgo ...`
+        for a step that is no script of a manifest, `bash <script>` for one of several commands. A
+        first word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
@@ -470,28 +455,25 @@ def bun_script_test(
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
-      images: the oci_load targets (bazel/images) of the containers the step starts, with the tag
-        requires-docker, as bun_test's.
+      images: the registered Docker image loaders of the containers the step starts, with the
+        tag requires-docker, as in bun_test.
+      git_index: index the declared source files in the copy for a script that runs git ls-files.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
-
-def _bun_build_memory_2700(_os, _inputs_size):
-    return {"cpu": 1, "memory": 2700}
 
 def _bun_build_memory_5600(_os, _inputs_size):
     return {"cpu": 1, "memory": 5600}
 
 _BUN_BUILD_MEMORY = {
     2300: _bun_build_memory_2300,
-    2700: _bun_build_memory_2700,
     5600: _bun_build_memory_5600,
 }
 

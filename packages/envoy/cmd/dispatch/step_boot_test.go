@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,6 +40,9 @@ func holdServingRegistry(t *testing.T, db *store.Store) func() {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
 	if err := processes.LockRegistry(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +63,13 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
+	metrics := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
+	for _, outcome := range []string{"written", "dropped", "failed", "abandoned"} {
+		sample := accesslog.LinesMetric + `{outcome="` + outcome + `"} 0`
+		if !strings.Contains(metrics, sample+"\n") {
+			t.Errorf("the first scrape while prerequisites are missing has no zero sample %s:\n%s", sample, metrics)
+		}
+	}
 	requireStartingRoutes(t, p)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("processes registered before prerequisites: %d", n)
@@ -222,8 +233,7 @@ func timeDDLCommands(t *testing.T, db *store.Store) bool {
 }
 
 var releaseWriteTables = []string{
-	"schema_migrations", "release_pass_receipts", "document_search_backfill", "session_titles_backfill",
-	"issue_sessions_fill", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
+	"schema_migrations", "release_pass_receipts", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
 }
 
 func installDDLWitness(t *testing.T, db *store.Store) func() {
@@ -277,9 +287,21 @@ func postgresTableStats(t *testing.T, db *store.Store, expr string, tables []str
 		from pg_stat_user_tables where schemaname = 'public' and ($1::text[] is null or relname = any($1))`, tables)
 }
 
-func waitForPostgresStats(t *testing.T) {
+func nameServerConnections(t *testing.T, env map[string]string) {
 	t.Helper()
-	testwait.Receive(t, "idle Postgres statistics to flush", time.After(10*time.Second))
+	env["DATABASE_URL"] = releaseDSN(t, env["DATABASE_URL"], "application_name", "server-under-test")
+}
+
+func endServerConnectionsToReportStats(t *testing.T, db *store.Store) {
+	t.Helper()
+	ended := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid) filter (where pg_terminate_backend(pid)), '{}')
+		from pg_stat_activity where datname = current_database() and application_name <> ''`)
+	if len(ended) == 0 {
+		t.Fatal("no named connection of the server to end, so nothing reports what it read and wrote")
+	}
+	testwait.Eventually(t, "each ended connection to report its statistics and go", func() bool {
+		return migrateRead[int](t, db, `select count(*) from pg_stat_activity where pid = any($1)`, ended) == 0
+	})
 }
 
 func assertTableStatsUnchanged(t *testing.T, before, after map[string]int64) {
@@ -355,7 +377,7 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it orders its counter read behind a ten-second sleep for the Dispatch backends' idle statistics flush (waitForPostgresStats), which load could delay past the read, and holds /readyz to requireReadyz's one second.
+//nolint:paralleltest // it holds a ten-second window in which the ready server must do no release work, then holds /readyz to requireReadyz's one second; load could slow the server's loops so fewer of them run inside the window, or break that bound.
 func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -371,11 +393,13 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	}
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
+	nameServerConnections(t, env)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
-	waitForPostgresStats(t)
+	testwait.Receive(t, "ten seconds of a ready server", time.After(10*time.Second))
 	requireReadyz(t, p.url(""), time.Second)
+	endServerConnectionsToReportStats(t, db)
 	before.tableStats["dashboard_builds"]++
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
 	assertNoDDL()
@@ -447,9 +471,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			output := p.Output.String()
 			listening := strings.Index(output, p.listeningLine())
 			for _, line := range []string{
-				`msg="dispatch: filled document_search for the documents stored before this release"`,
-				`msg="dispatch: filled session_titles for the events stored before this release"`,
-				`msg="dispatch: filled issue_sessions"`,
+				`msg="dispatch: filled artifact_version_counts for the artifacts stored before this release"`,
 				`msg="dispatch: published dashboard assets"`,
 			} {
 				if at := strings.Index(output, line); at < 0 || at >= listening {
@@ -494,6 +516,43 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		}
 		waitReadyz(t, p)
 	})
+}
+
+func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `delete from release_pass_receipts where pass <> all($1::text[])`, []string{
+		readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair,
+	})
+	seedReleaseFill(t, db, 1)
+	const doc = "00000000-0000-0000-0000-000000000001"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, doc, task)
+	migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, $2)`, doc, task)
+	const stored = `
+		select jsonb_object_agg(v.number, f.task_run_starts)::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`
+	const none = `{"1": null, "2": null}`
+
+	p := stepProcess(t, db, env)
+	p.WaitForOutput(t, p.listeningLine())
+	readyz := testwait.Until(t, "/readyz to answer ready or to name a release pass", func() (readyzObservation, bool) {
+		got := readReadyz(t, p.url(""), 2*time.Second)
+		return got, got.Ready || slices.ContainsFunc(got.Missing, func(missing string) bool { return strings.HasPrefix(missing, "pass ") })
+	})
+	if !readyz.Ready {
+		t.Errorf("/readyz with task run starts owed = %+v, want ready", readyz)
+	}
+	if got := migrateRead[string](t, db, stored, doc); got != none {
+		t.Errorf("task run starts by version once the server is ready = %s, want none stored", got)
+	}
+	releaseResult(t, env, 0, "", "migrate")
+	if got := migrateRead[string](t, db, stored, doc); got != none {
+		t.Errorf("task run starts by version after migrate = %s, want none stored", got)
+	}
 }
 
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
@@ -551,8 +610,10 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
-	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassVersionCountsFill, bID); err != nil {
-		t.Fatal(err)
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill} {
+		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	unlock := holdServingRegistry(t, db)

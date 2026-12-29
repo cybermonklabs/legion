@@ -11,6 +11,8 @@ import {
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   type ModAppendOrigin,
   type ModCallArguments,
@@ -76,6 +78,7 @@ function harness(options: HarnessOptions = {}): Harness {
   const publisher = new AgentStreamPublisher({
     now,
     publish: (_subject, payload) => published.push(JSON.parse(payload) as AgentStreamFrame),
+    transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
     isPane: options.isPane === true,
@@ -1675,7 +1678,7 @@ test.each(["ordinary", "recovered"] as const)(
       feed(commandEcho("help", "", "row-terminal-before"))
       const printed = session.runCommand("cost", "", "/cost")
       try {
-        const token = await requested.promise
+        const token = await settled("the command request reaching the fake link", requested.promise)
         jest.useFakeTimers()
         jest.advanceTimersByTime(3_001)
         feed(commandEcho("config", "", "row-terminal-panel"))
@@ -1690,7 +1693,10 @@ test.each(["ordinary", "recovered"] as const)(
           },
         })
         if (!early) {
-          await resultRead.promise
+          await settledInRealTime(
+            "the product's read of the native result's text",
+            resultRead.promise,
+          )
           feed({ kind: "command-complete", token })
           output()
         }

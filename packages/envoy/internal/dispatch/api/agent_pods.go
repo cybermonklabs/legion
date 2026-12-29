@@ -20,38 +20,23 @@ type PodReader interface {
 	Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error)
 }
 
-// agentPodRow is what the Agents page shows of the pod one session runs in. A null figure is one
-// its source did not give; a null read time is a source not read yet, or one the deployment does
-// not read.
 type agentPodRow struct {
-	SessionID string `json:"session_id"`
-	Pod       string `json:"pod"`
-	State     string `json:"state" enum:"running,restarting,killed_for_memory,evicted,pending,ended,unknown"`
-	// Restarts is the restarts of the pod's containers.
-	Restarts *int64 `json:"restarts"`
-	// CPUCores is the cores the pod's containers used over the last five minutes, and
-	// CPULimitCores the sum of their limits.
-	CPUCores      *float64 `json:"cpu_cores"`
-	CPULimitCores *float64 `json:"cpu_limit_cores"`
-	// MemoryBytes is the memory the pod's containers hold that the kernel cannot evict, and
-	// MemoryLimitBytes the sum of their limits.
+	SessionID        string   `json:"session_id"`
+	Pod              string   `json:"pod"`
+	State            string   `json:"state" enum:"running,restarting,killed_for_memory,evicted,pending,ended,unknown"`
+	Restarts         *int64   `json:"restarts"`
+	CPUCores         *float64 `json:"cpu_cores"`
+	CPULimitCores    *float64 `json:"cpu_limit_cores"`
 	MemoryBytes      *float64 `json:"memory_bytes"`
 	MemoryLimitBytes *float64 `json:"memory_limit_bytes"`
-	// DiskBytes is what the pod's claims hold, and DiskLimitBytes their size.
-	DiskBytes      *float64 `json:"disk_bytes"`
-	DiskLimitBytes *float64 `json:"disk_limit_bytes"`
-	// MeasuredAt is when Cloud Monitoring's series were read.
-	MeasuredAt *string `json:"measured_at"`
-	// LastTurnAt is the session's newest model call in the model gateway's calls of the last
-	// seven days, null for none; TurnsReadAt is when those were read.
-	LastTurnAt  *string `json:"last_turn_at"`
-	TurnsReadAt *string `json:"turns_read_at"`
-	// SpendUSD is the session's model spend as the spend table holds it by root session, 0 for
-	// none; SpendReadAt is when that was read.
-	SpendUSD    *float64 `json:"spend_usd"`
-	SpendReadAt *string  `json:"spend_read_at"`
-	// LogsURL opens the pod's logs in Cloud Logging.
-	LogsURL *string `json:"logs_url"`
+	DiskBytes        *float64 `json:"disk_bytes"`
+	DiskLimitBytes   *float64 `json:"disk_limit_bytes"`
+	MeasuredAt       *string  `json:"measured_at"`
+	LastTurnAt       *string  `json:"last_turn_at"`
+	TurnsReadAt      *string  `json:"turns_read_at"`
+	SpendUSD         *float64 `json:"spend_usd"`
+	SpendReadAt      *string  `json:"spend_read_at"`
+	LogsURL          *string  `json:"logs_url"`
 }
 
 type agentPodsQuery struct {
@@ -60,9 +45,6 @@ type agentPodsQuery struct {
 }
 
 func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[agentPodsQuery](r)
 	if err := checkAgentStatesQuery(agentStatesQuery{pageQuery: query.pageQuery, ID: query.ID}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -92,7 +74,6 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A failed ownership lookup cannot reveal whether an otherwise hidden session was listed.
 	if visibility.bindingErr != nil && len(visibility.seen) > 0 {
 		message := podSeriesUnavailable
 		if errors.Is(visibility.bindingErr, podview.ErrNoLocations) {
@@ -162,11 +143,19 @@ var agentPodsDescription = "The pod of each named session that runs in one, for 
 	"of its containers counted in the last hour), evicted (an eviction counted in the last hour), pending, ended or unknown " +
 	"(no phase in Cloud Monitoring); restarts; cpu_cores and cpu_limit_cores, memory_bytes and memory_limit_bytes, and " +
 	"disk_bytes and disk_limit_bytes, the pod's use against its limits from Kubernetes' metrics in Cloud Monitoring, " +
-	"read at measured_at and kept at most a minute; last_turn_at, the session's newest model call in the model gateway's " +
+	"except that each disk figure is null unless the kubelet gives it for every claim it sums, a claim it names in " +
+	"neither reading being in neither sum, a named volume with more than one claim has neither figure, and disk_bytes is null " +
+	"where the kubelet reads a claim's use as 0, as it reads every raw block claim, " +
+	"except where DISPATCH_POD_VIEW_DISK_VOLUME names a volume with one such claim, kube-state-metrics names one uid for the pod " +
+	"and DISPATCH_POD_VIEW_GUEST_DISK_USED has a reading of that uid: then the guest's latest reading is disk_bytes, and " +
+	"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL's latest reading of that uid, where it has one, disk_limit_bytes in place of the claim's size, " +
+	"all read at measured_at and kept at most a minute; last_turn_at, the session's newest model call in the model gateway's " +
 	"calls of the last seven days, read at turns_read_at; spend_usd, the session's model spend by root session in the " +
 	"spend table, read at spend_read_at; and logs_url, the pod's logs in Cloud Logging. A null figure is one its source " +
 	"did not give. The spend and the last calls are BigQuery reads that run in the background, at most hourly for the " +
 	"spend and every five minutes for the calls, so a session named for the first time has null read times until that " +
 	"read ends. An unconfigured deployment returns no items. A failed binding read, including a configured pod view " +
 	"with no locations, returns 503 POD_VIEW_UNAVAILABLE only if the caller can already see a requested session. " +
-	"A failed series read for a visible, bound pod also returns this refusal."
+	"A failed series read for a visible, bound pod also returns this refusal, except a failed or slow read of the guest's " +
+	"disk: a failed read of its used bytes leaves disk_bytes null, and of its total leaves disk_limit_bytes the claim's " +
+	"size, or null where the kubelet gives none."
