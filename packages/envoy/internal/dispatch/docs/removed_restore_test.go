@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,7 +57,7 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Owner: &owner, Proven: true,
 		Act: &model.ActorAct{Session: "ses-scoped", SessionProven: true, Scopes: model.Scopes}}
 	versionEvents := map[string]int64{}
-	dropAs := func(id string, authors *model.Actor, kept ...string) {
+	dropAs := func(id string, authors *model.Actor, kept ...string) int {
 		t.Helper()
 		number := latestVersionNumber(t, issue.service, issue.spec) + 1
 		issue.replace(issue.spec, spec(kept...))
@@ -71,9 +72,10 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 				"artifact_id": issue.spec, "name": "spec.md", "version": map[string]any{"number": number},
 			}}, nil
 		})
+		return number
 	}
 	dropAs("q-person", &carol, "q-scoped", "q-agent", "q-marked")
-	dropAs("q-scoped", &scoped, "q-agent", "q-marked")
+	scopedVersion := dropAs("q-scoped", &scoped, "q-agent", "q-marked")
 	dropAs("q-agent", nil, "q-marked")
 	issue.replaceAsPerson(issue.spec, spec())
 	marked := heldRemovalsOf(t, issue, asked["q-marked"])
@@ -158,13 +160,39 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 		if len(declined) != 2 || declined["q-person"].Person != "carol" || declined["q-scoped"].Person != "dave" {
 			t.Fatalf("the restore declined %+v, want q-person to carol and q-scoped to dave", result.Declined)
 		}
+		if declined["q-scoped"].Version != scopedVersion {
+			t.Errorf("the restore declined q-scoped at version %d, want its removing version %d", declined["q-scoped"].Version, scopedVersion)
+		}
 		if result.Removed != 2 || result.Left != 0 || result.Readings != 0 || result.Decisions != 0 || !result.Retired {
 			t.Fatalf("the conversion did %+v, want both sections citing q-person deleted, none left, no reading or decision, the document retired", result)
 		}
 		versions = latestVersionNumber(t, issue.service, issue.spec)
 	}
 
+	tx, err := issue.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin reading the person-removed asks' nodes: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	nodeAnswers, err := askNodeAnswers(ctx, tx, []string{asked["q-person"], asked["q-scoped"], asked["q-marked"]})
+	if err != nil {
+		t.Fatalf("read the person-removed answers from their nodes: %v", err)
+	}
 	for id, person := range map[string]string{"q-person": "carol", "q-scoped": "dave", "q-marked": "alice"} {
+		node, named := nodeAnswers[asked[id]]
+		if !named || !node.Named {
+			t.Fatalf("ask %s names no graph node after the restore", id)
+		}
+		var read model.Ask
+		node.ApplyTo(&read)
+		if want := "The answer to " + id + "."; read.State != asks.StateAnswered || read.Answer == nil ||
+			read.Answer.User != "alice" || read.Answer.Text == nil || *read.Answer.Text != want {
+			answer, err := json.Marshal(read.Answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Errorf("ask %s's node reads state %q answer %s after the restore, want %q by alice", id, read.State, answer, want)
+		}
 		held := heldRemovalsOf(t, issue, asked[id])
 		if len(held) != 1 || !held[0].Asserted || held[0].ToKind != graphstore.KindPerson || held[0].ToID != person {
 			t.Errorf("ask %s holds the removals %+v, want one asserted to %s", id, held, person)

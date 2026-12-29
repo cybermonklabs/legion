@@ -322,24 +322,29 @@ func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 		t.Errorf("the conversion wrote versions %v, want its reported versions %v", written, wantVersions)
 	}
 	rows, err := issue.database.Pool.Query(context.Background(), `
-		select payload->>'artifact_id', (payload->'version'->>'number')::int, actor->>'id'
+		select payload->>'artifact_id', (payload->'version'->>'number')::int, coalesce(issue_key, ''), actor
 		from events where id > $1 and type = 'artifact.version'
 	`, beforeEvent)
 	if err != nil {
 		t.Fatalf("read the conversion's version events: %v", err)
 	}
 	announced := map[string]int{}
+	wantActor := model.Actor{Kind: "system", ID: "dispatch-decisions-step"}
 	count := 0
 	for rows.Next() {
-		var document, actor string
+		var document, issueKey string
+		var actor model.Actor
 		var number int
-		if err := rows.Scan(&document, &number, &actor); err != nil {
+		if err := rows.Scan(&document, &number, &issueKey, &actor); err != nil {
 			t.Fatal(err)
 		}
 		count++
 		announced[document] = number
-		if actor != DecisionStepActor.ID {
-			t.Errorf("version %d of %s names actor %s, want %s", number, document, actor, DecisionStepActor.ID)
+		if issueKey != "DOC-1" {
+			t.Errorf("version %d of %s names issue %q, want DOC-1", number, document, issueKey)
+		}
+		if !reflect.DeepEqual(actor, wantActor) {
+			t.Errorf("version %d of %s names actor %+v, want %+v", number, document, actor, wantActor)
 		}
 	}
 	rows.Close()
@@ -798,6 +803,7 @@ func TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled(t *tes
 // If this test fails because it is brittle, delete it.
 func TestTheRestoreGivesACollidingAskAFreshBlockIDInEachShape(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	const callouts = ":::callout{#q-left kind=\"note\" title=\"\"}\nThe readings name their database.\n:::\n\n" +
 		":::callout{#q-doc kind=\"note\" title=\"\"}\nA moved block keeps a line.\n:::\n"
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-left urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n")
@@ -821,6 +827,15 @@ func TestTheRestoreGivesACollidingAskAFreshBlockIDInEachShape(t *testing.T) {
 	if leftBlock == "q-left" || movedBlock == "q-doc" || leftDocument != issue.spec || movedDocument != issue.spec {
 		t.Fatalf("the rows name %s of %s and %s of %s, want fresh ids in the spec %s", leftBlock, leftDocument, movedBlock, movedDocument, issue.spec)
 	}
+	tx, err := issue.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin reading the restored asks' nodes: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	nodeAnswers, err := askNodeAnswers(ctx, tx, []string{left, moved})
+	if err != nil {
+		t.Fatalf("read the restored answers from their nodes: %v", err)
+	}
 	for ask, want := range map[string]string{left: "The test database.", moved: "The census names each move."} {
 		var user, text string
 		if err := issue.database.Pool.QueryRow(context.Background(), `select answer->>'user', answer->>'text' from asks where id = $1`, ask).Scan(&user, &text); err != nil {
@@ -828,6 +843,20 @@ func TestTheRestoreGivesACollidingAskAFreshBlockIDInEachShape(t *testing.T) {
 		}
 		if user != "alice" || text != want {
 			t.Errorf("ask %s holds answer %q by %q after the restore, want %q by alice", ask, text, user, want)
+		}
+		node, named := nodeAnswers[ask]
+		if !named || !node.Named {
+			t.Fatalf("ask %s names no graph node after the restore", ask)
+		}
+		var read model.Ask
+		node.ApplyTo(&read)
+		if read.State != asks.StateAnswered || read.Answer == nil || read.Answer.User != "alice" ||
+			read.Answer.Text == nil || *read.Answer.Text != want {
+			answer, err := json.Marshal(read.Answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Errorf("ask %s's node reads state %q answer %s after the restore, want %q by alice", ask, read.State, answer, want)
 		}
 	}
 	spec := issue.latest(issue.spec)
