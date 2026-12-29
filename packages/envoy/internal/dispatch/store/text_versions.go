@@ -237,6 +237,8 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 	}
 }
 
+const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)`
+
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a
 // transaction whose start it cannot read. Its parameter is the privilege on public.events that
@@ -269,7 +271,7 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
   left join pg_roles u on u.oid = a.usesysid
   left join in_transaction x on x.pid = a.pid
  where a.datname = current_database() and a.pid <> pg_backend_pid()
-   and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
+   and ` + ClientBackend + `
    and case when u.oid is null then true
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))

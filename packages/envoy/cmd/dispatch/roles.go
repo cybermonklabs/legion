@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 type jobID int
@@ -78,6 +80,8 @@ const (
 	jobDeliveryIntakes
 	jobLegionIntake
 	jobSearchCoverageCounts
+	jobSearchUpkeep
+	jobSearchUpkeepRecount
 	jobSuggestionOutcomeSweep
 	jobCheckStates
 	jobLegionFacts
@@ -122,7 +126,7 @@ var jobs = [...]struct {
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
-	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil, nil},
+	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
@@ -160,6 +164,8 @@ var jobs = [...]struct {
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
 	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
+	jobSearchUpkeep:                   {"search upkeep", workerRole, upkeep.LeaseCallers(), []string{upkeep.HoldName}},
+	jobSearchUpkeepRecount:            {"search upkeep recount", workerRole, nil, nil},
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
 	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
@@ -186,6 +192,8 @@ func leaseCallersOf(set roles.Set) []string {
 type bootLeases struct {
 	jobs            [len(jobs)]*store.LeasePool
 	keywordFill     *store.RawLeasePool
+	embeddingQueue  *store.RawLeasePool
+	upkeep          *store.RawLeasePool
 	pushSender      *store.RawLeasePool
 	deliveryIntakes delivery.IntakeLeases
 	legionIntake    delivery.DurableLeases
@@ -202,6 +210,10 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 		switch jobID(id) {
 		case jobKeywordFill:
 			leases.keywordFill, err = callers.ForAll(job.callers...)
+		case jobEmbeddingQueue:
+			leases.embeddingQueue, err = callers.ForAll(job.callers...)
+		case jobSearchUpkeep:
+			leases.upkeep, err = callers.ForAll(job.callers...)
 		case jobPushSender:
 			leases.pushSender, err = callers.ForAll(job.callers...)
 		case jobDeliveryIntakes:
