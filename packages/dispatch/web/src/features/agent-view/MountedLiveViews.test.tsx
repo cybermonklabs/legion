@@ -944,9 +944,7 @@ async function openChild(session: string): Promise<HTMLElement> {
 }
 
 async function settleAll(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 200);
-  await act(async () => promise);
+  for (let turn = 0; turn < 3; turn += 1) await act(async () => {});
 }
 
 async function oneView(): Promise<HTMLElement> {
