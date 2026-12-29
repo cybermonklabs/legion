@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,16 +46,7 @@ func searchItemsTheLimitEnds(t *testing.T, most int, comments ...string) *Store 
 	seedSearchItemsProject(t, database)
 	seedSearchItemsIssue(t, database, 1, "The comments' issue")
 	drainSearchItems(t, database)
-	seedSearchItemsExec(t, database, "the limit", fmt.Sprintf(`
-		create function limit_ends_a_batch() returns trigger language plpgsql as $$
-		begin
-			if (select count(*) from written where text like 'slow%%') > %d then
-				raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
-			end if;
-			return null;
-		end $$;
-		create trigger limit_ends_a_batch after insert on search_items
-			referencing new table as written for each statement execute function limit_ends_a_batch()`, most))
+	seedSearchItemsExec(t, database, "the limit", searchtest.LimitEndsABatch(most))
 	seedSearchItemsExec(t, database, "the comments", `insert into comments (issue_key, author, body)
 		select 'SRCH-1', $1, body from unnest($2::text[]) with ordinality as c (body, n) order by n`, searchItemsAlice, comments)
 	return database
@@ -181,18 +173,28 @@ func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 // Two processes drain one queue, and the second waits for the search items lock while the limit ends
 // the first one's batch of the row that cannot be written. The first moves the row before it lets
 // the lock go, so the second takes the rows behind it. The test holds that lock until both wait for
-// it, and PostgreSQL gives it to them in the order they came. A move reaches the row 100 ms after it
-// starts.
+// it, and PostgreSQL gives it to them in the order they came. A trigger refuses any move whose
+// session no longer holds the search items lock, without depending on either process's speed.
 //
-// Negative control: in those 100 ms of a move after the batch's transaction, the second process's
-// batch takes the row that cannot be written, and that process writes neither row behind it.
+// Negative controls: a move after the transaction, or a lock taken inside the rolled-back savepoint,
+// reaches the trigger without the lock and fails instead of moving the row.
 func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := searchItemsTheLimitEnds(t, 0, "slow", "first", "second")
-	seedSearchItemsExec(t, database, "the slow move", `
-		create function slow_queue_move() returns trigger language plpgsql as 'begin perform pg_sleep(0.1); return null; end';
-		create trigger slow_queue_move before update on search_items_queue for each statement execute function slow_queue_move()`)
+	seedSearchItemsExec(t, database, "the move's lock check", `
+		create function require_queue_move_lock() returns trigger language plpgsql as $$
+		begin
+			if not exists (select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'
+				and database = (select oid from pg_database where datname = current_database())
+				and classid = hashtext('dispatch-search-items')::oid and objid = 0 and objsubid = 2
+				and mode = 'ExclusiveLock' and granted) then
+				raise exception 'the queue move no longer holds the search items lock';
+			end if;
+			return null;
+		end $$;
+		create trigger require_queue_move_lock before update on search_items_queue
+			for each statement execute function require_queue_move_lock()`)
 	slow := searchItemsComment(t, database, "slow")
 	type drain struct {
 		rows int
@@ -335,5 +337,58 @@ func TestAWaitForTheSearchItemsLockIsNoPartOfABatchsTime(t *testing.T) {
 	}
 	if size := worker.searchItemsQueueRows.Load(); size != 16 {
 		t.Errorf("after a batch of 8 rows that waited a minute for the lock the next asks for %d, want 16", size)
+	}
+}
+
+// A caller-owned transaction, such as the seed's, must serialize its drain with every other writer
+// and keep the lock after the drain returns, until the caller commits or rolls back.
+//
+// Negative control: an exported drain that delegates without locking answers while the holder still
+// owns the lock, and its transaction holds no search items lock afterward.
+func TestACallerOwnedSearchItemsBatchHoldsTheLockUntilItsTransactionEnds(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	seedSearchItemsProject(t, database)
+	seedSearchItemsIssue(t, database, 1, "The caller's issue")
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if err := lockSearchItems(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	caller, pid := singleConnection(t, database)
+	tx, err := caller.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	type answer struct {
+		batch SearchItemsBatch
+		err   error
+	}
+	ended := make(chan answer, 1)
+	go func() {
+		batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, 1)
+		ended <- answer{batch, err}
+	}()
+	if early, answered := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, ended); answered {
+		t.Fatalf("the caller-owned batch answered %+v while another transaction held the search items lock", early)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the caller-owned batch", ended); got.err != nil || got.batch.Taken != 1 {
+		t.Fatalf("the caller-owned batch answered %+v, want its one row", got)
+	}
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select from pg_locks
+		where pid = pg_backend_pid() and locktype = 'advisory'
+		  and database = (select oid from pg_database where datname = current_database())
+		  and classid = hashtext('dispatch-search-items')::oid and objid = 0 and objsubid = 2
+		  and mode = 'ExclusiveLock' and granted)`).Scan(&held); err != nil || !held {
+		t.Fatalf("the caller's still-open transaction holds the search items lock: %t (%v), want true", held, err)
 	}
 }
