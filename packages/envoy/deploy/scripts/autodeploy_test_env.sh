@@ -223,6 +223,34 @@ if [[ "$output" != *"DISPATCH_PORT to 'not-a-port'"*"not deploying new-image"* |
   fail 'deployer did not refuse DISPATCH_PORT=not-a-port before its backup'
 fi
 printf 'PASS: %s\n' 'DISPATCH_PORT=not-a-port is refused before the backup'
+mkdir -m 0755 "$root/nats-token-dir" "$root/empty-token-dir" "$root/absolute-link-dir"
+printf 'a.b.c\n' >"$root/absolute-link-dir/token.1"
+chmod 0644 "$root/absolute-link-dir/token.1"
+ln -s "$root/absolute-link-dir/token.1" "$root/absolute-link-dir/token"
+printf 'a.b.c\n' >"$root/nats-token-dir/token"
+chmod 0644 "$root/nats-token-dir/token"
+token_canary='pasted.token.TOKEN-DIR-CANARY'
+while IFS='|' read -r value why; do
+  fresh_env
+  with_line DISPATCH_NATS_TOKEN_DIR "DISPATCH_NATS_TOKEN_DIR=$value"
+  if output=$(deploy_once); then
+    fail "deployer deployed with a DISPATCH_NATS_TOKEN_DIR that $why"
+  fi
+  if [[ "$output" != *"DISPATCH_NATS_TOKEN_DIR"*"$why"*"not deploying new-image"* ||
+    "$output" == *"$value"* || "$output" == *CANARY* || -s "$log" ]] || grep -q '^pg_dump ' "$argv"; then
+    fail "deployer did not refuse a DISPATCH_NATS_TOKEN_DIR that $why by its name alone, before its backup"
+  fi
+  printf 'PASS: %s\n' "a DISPATCH_NATS_TOKEN_DIR that $why is refused before the backup, without its value"
+done <<EOF
+$token_canary|is not an existing directory
+$root/no-such-directory|is not an existing directory
+$root/empty-token-dir|holds no token, or a token link that leads to nothing
+$root/absolute-link-dir|holds a link with an absolute target
+EOF
+fresh_env
+with_line DISPATCH_NATS_TOKEN_DIR "DISPATCH_NATS_TOKEN_DIR=$root/nats-token-dir"
+good_deploy "DISPATCH_NATS_TOKEN_DIR=$root/nats-token-dir"
+printf 'PASS: %s\n' 'a DISPATCH_NATS_TOKEN_DIR that holds its token deploys'
 }
 
 group_env_writer_1() {
@@ -306,7 +334,7 @@ poll_sleep=
 deadline=$((SECONDS + 30))
 while ((SECONDS < deadline)); do
   for pid in "$job" $(pgrep -P "$job" || true); do
-    poll_sleep=$(pgrep -P "$pid" -x sleep) && break 2
+    poll_sleep=$(pgrep -P "$pid" -x sleep | sort -un) && [[ -n "$poll_sleep" ]] && break 2
   done
   sleep 0.1
 done
@@ -314,7 +342,7 @@ if [[ -z "$poll_sleep" ]]; then
   tree=()
   descendants() {
     local pid=$1 child
-    for child in $(pgrep -P "$pid" || true); do
+    for child in $(pgrep -P "$pid" | sort -un || true); do
       descendants "$child"
       tree+=("$child")
     done
@@ -339,7 +367,7 @@ if [[ -z "$poll_sleep" ]]; then
   ((${#alive[@]} == 0)) || left=" (and the give-up left process(es) ${alive[*]} running)"
   fail "UNKNOWN: the deployer reached no poll within 30 s, so its stop was not judged$left; its output: $(<"$root/poll.out")"
 fi
-deployer=$(ps -o ppid= -p "$poll_sleep" | tr -d ' ')
+deployer=$(ps -o ppid= -p "$poll_sleep" | sort -un | tr -d ' ')
 kill -TERM "$deployer"
 stopped=false
 termed=$SECONDS

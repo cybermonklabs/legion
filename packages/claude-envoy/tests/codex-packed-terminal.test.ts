@@ -32,10 +32,11 @@ let npmLink = ""
 
 beforeAll(async () => {
   const out = join(scratch, "codex-envoy")
-  const build = await run(
-    [process.execPath, join(packageRoot, "scripts", "build.ts"), "--codex-out", out],
-    scratch,
-  )
+  const args = [process.execPath, join(packageRoot, "scripts", "build.ts"), "--codex-out", out]
+  if (process.env["BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT"]) {
+    args.push("--dist", join(packageRoot, "dist"))
+  }
+  const build = await run(args, scratch)
   expect({ exitCode: build.exitCode, stderr: build.stderr }).toEqual({ exitCode: 0, stderr: "" })
   const packed = join(scratch, "packed")
   await mkdir(packed)

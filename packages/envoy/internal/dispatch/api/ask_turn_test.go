@@ -297,18 +297,20 @@ func TestCommentTurnRequiresAnAskReply(t *testing.T) {
 
 func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
-	return oneConnectionHandlerOn(t, deps, deps.Store.Pool.Config())
+	_, handler, pid := oneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+	return handler, pid
 }
 
-func oneConnectionHandlerOn(t *testing.T, deps Deps, config *pgxpool.Config) (http.Handler, uint32) {
+func oneConnectionServerOn(t *testing.T, deps Deps, config *pgxpool.Config) (*server, http.Handler, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStoreOn(t, config)
 	callDeps := deps
 	callDeps.Store = callStore
 	callDeps.Notices = nil
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
-	return mux, pid
+	served := register(mux, t.Context(), callDeps)
+	testcleanup.Add(t, served.background().Wait)
+	return served, mux, pid
 }
 
 // A comment's created_at is when its insert ran (migration 0065's default), after the reply took

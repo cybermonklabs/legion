@@ -55,11 +55,12 @@ func (s *Postgres) StageDispatchRecovery(ctx context.Context, tx pgx.Tx, generat
 		if reading.Seq == 0 || prior.seq >= reading.Seq && prior.claim >= reading.ClaimSeq {
 			continue
 		}
-		batch.Queue(`insert into dispatch_recovery_rows as staged (generation, key, seq, status, parent, blockers, labels, rank, claimed_by, claim_seq)
-			select id, $2, $3, $4, $5, coalesce($6, '{}'::text[]), coalesce($7, '{}'::text[]), $8, $9, $10
+		batch.Queue(`insert into dispatch_recovery_rows as staged (generation, key, seq, status, cancelled_close_seq, parent, blockers, labels, rank, claimed_by, claim_seq)
+			select id, $2, $3, $4, $11, $5, coalesce($6, '{}'::text[]), coalesce($7, '{}'::text[]), $8, $9, $10
 			from dispatch_recovery_generations where id = $1 and state = 'preparing'
 			on conflict (generation, key) do update set seq = greatest(staged.seq, excluded.seq),
 				status = case when excluded.seq > staged.seq then excluded.status else staged.status end,
+				cancelled_close_seq = case when excluded.seq > staged.seq then excluded.cancelled_close_seq else staged.cancelled_close_seq end,
 				parent = case when excluded.seq > staged.seq then excluded.parent else staged.parent end,
 				blockers = case when excluded.seq > staged.seq then excluded.blockers else staged.blockers end,
 				labels = case when excluded.seq > staged.seq then excluded.labels else staged.labels end,
@@ -67,7 +68,8 @@ func (s *Postgres) StageDispatchRecovery(ctx context.Context, tx pgx.Tx, generat
 				claimed_by = case when excluded.claim_seq > staged.claim_seq then excluded.claimed_by else staged.claimed_by end,
 				claim_seq = greatest(staged.claim_seq, excluded.claim_seq)`,
 			generation, reading.Key, reading.Seq, reading.Status.Value, ParentOf(reading.Parent.Value),
-			reading.Blockers.Value, reading.Labels.Value, reading.Rank.Value, reading.ClaimedBy, reading.ClaimSeq).Exec(func(tag pgconn.CommandTag) error {
+			reading.Blockers.Value, reading.Labels.Value, reading.Rank.Value, reading.ClaimedBy, reading.ClaimSeq,
+			reading.CancelledCloseSeq).Exec(func(tag pgconn.CommandTag) error {
 			if tag.RowsAffected() != 1 {
 				return fmt.Errorf("Dispatch recovery generation %d no longer takes staging writes", generation)
 			}

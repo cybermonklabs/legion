@@ -1,0 +1,17 @@
+# nats-intake-receiver-in-clients: the declaration places the intake receiver in CLIENTS, beside every client that could forge its deliveries.
+# package: ./natslayout/
+# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays
+# must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -511,7 +511,7 @@
+ 		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
+ 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
+ 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+-		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
++		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, ClientsAccount),
+ 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
+ 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
+ 	)

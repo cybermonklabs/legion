@@ -1,4 +1,4 @@
-"""Link the owner compatibility driver with the pinned merge order, even on a shallow checkout."""
+"""An order of the API contract entries for the daemon proofs' driver, on a shallow checkout too: those of owner_order.txt, then the others by id."""
 
 def _owner_order_impl(rctx):
     api = rctx.path(Label("//packages/daemon/internal/api:BUILD.bazel")).dirname

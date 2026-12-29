@@ -46,7 +46,9 @@ func (c PackRefsConfig) validate() error {
 	return nil
 }
 
-var packLaunch = func(cfg PackRefsConfig) (argv, env []string, err error) {
+type packLauncher func(cfg PackRefsConfig) (argv, env []string, err error)
+
+func packLaunch(cfg PackRefsConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)

@@ -129,13 +129,16 @@ func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
 			clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
 			start := clock.now()
 			var mu sync.Mutex
-			expires, trades, refusals := start.Add(life), 0, 0
+			expires, leaseEnds, trades, refusals := start.Add(life), start.Add(lease), 0, 0
 			mux := http.NewServeMux()
 			mux.HandleFunc("POST /v1/enrollments/enrollment-1/renew", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
-				lapsed := !clock.now().Before(expires)
+				now := clock.now()
+				lapsed := !now.Before(expires) || !now.Before(leaseEnds)
 				if lapsed {
 					refusals++
+				} else {
+					leaseEnds = now.Add(lease)
 				}
 				mu.Unlock()
 				if lapsed {
@@ -247,6 +250,9 @@ func TestANewSignInIsTradedWhereTheLastOneCouldNotBe(t *testing.T) {
 	defer mu.Unlock()
 	if renewals["enrollment-2"] == 0 {
 		t.Fatalf("the renewer never renewed the new sign-in's enrollment (renewals %v, log %q)", renewals, log.String())
+	}
+	if renewals["enrollment-1"] != 3 {
+		t.Fatalf("the renewer renewed the first sign-in's enrollment %d times; want 3, none after the record named the new sign-in's (log %q)", renewals["enrollment-1"], log.String())
 	}
 	if tradesFor["enrollment-1"] != 1 {
 		t.Fatalf("the first sign-in was traded %d times; want once, the try that found no sign-in client (log %q)", tradesFor["enrollment-1"], log.String())
@@ -409,6 +415,76 @@ func TestARenewerStopsByWhatTheBrokerSaysOnceUseIsOld(t *testing.T) {
 			}
 			if !strings.Contains(log.String(), row.wantStop) {
 				t.Fatalf("the log %q; want %q", log.String(), row.wantStop)
+			}
+		})
+	}
+}
+
+func TestARenewerStopsAfterRecentUseDespiteALateRenewalStamp(t *testing.T) {
+	t.Parallel()
+	const lease = 6 * time.Second
+	for _, row := range []struct {
+		name       string
+		stampDelay time.Duration
+		wantExpiry time.Duration
+	}{
+		{name: "no delay", wantExpiry: 11 * time.Second},
+		{name: "a late stamp", stampDelay: 3500 * time.Millisecond, wantExpiry: 14500 * time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 1, 0, time.UTC)}
+			used := clock.now().Add(-time.Second)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			var mu sync.Mutex
+			expires, renewals := used.Add(lease), 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/enrollments/enrollment-1/renew", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				at := clock.now()
+				if !at.Before(used.Add(lease)) {
+					t.Errorf("renewal decided at %s, %s after the last use; want none once the %s lease of use is old", at, at.Sub(used), lease)
+					cancel()
+				}
+				renewals++
+				if renewals == 3 {
+					clock.mu.Lock()
+					clock.at = clock.at.Add(row.stampDelay)
+					clock.mu.Unlock()
+				}
+				if !clock.now().Before(expires) {
+					t.Errorf("renewal stamped at %s after the prior lease ended at %s; want a still-live enrollment", clock.now(), expires)
+					cancel()
+					notLive(w, r)
+					return
+				}
+				expires = clock.now().Add(lease)
+				writeJSON(w, map[string]any{"lease_expires_at": expires})
+			})
+			mux.HandleFunc("GET /v1/enrollments/self", func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				writeJSON(w, map[string]any{"enrollment_id": "enrollment-1", "kind": "session", "lease_expires_at": expires, "grants": []map[string]any{}})
+			})
+			renewer, log := unitRenewer(t, clock, mux)
+			renewer.bounds = clocktest.New(clock.now())
+			renewer.broker.http.Timeout = 0
+			holdLock(t, renewer)
+			if err := os.Chtimes(renewer.renewal.path(renewalUsedFile), used, used); err != nil {
+				t.Fatal(err)
+			}
+			if code := runSignInRenewer(ctx, renewer); code != 0 {
+				t.Fatalf("run = %d, want 0 (log %q)", code, log.String())
+			}
+			mu.Lock()
+			gotExpiry, gotRenewals := expires, renewals
+			mu.Unlock()
+			if want := used.Add(row.wantExpiry); !gotExpiry.Equal(want) || gotRenewals != 3 {
+				t.Fatalf("%d renewals left the lease ending %s; want three renewals for recent use and a final expiry of %s (log %q)", gotRenewals, gotExpiry, want, log.String())
+			}
+			if !strings.Contains(log.String(), "stopped: nothing has used it") {
+				t.Fatalf("the log %q; want the idle stop", log.String())
 			}
 		})
 	}

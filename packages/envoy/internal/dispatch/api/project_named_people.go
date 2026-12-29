@@ -20,24 +20,27 @@ func restrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
 	return viewer, carried && !viewer.Open
 }
 
-const projectNamedPeopleSQL = `
+var projectNamedPeopleSQL = projectNamedPeopleQuery("$1", "$2", "$3")
+
+func projectNamedPeopleQuery(project, person, candidates string) string {
+	return `
 with project_issues as (
-	select key, assignee from public.issues where project_key = $1
+	select key, assignee from public.issues where project_key = ` + project + `
 ), project_documents as (
 	select a.id, a.issue_key, a.created_by
 	from project_issues i join public.artifacts a on a.issue_key = i.key
 	union all
 	select id, issue_key, created_by from public.artifacts
-	where project_key = $1 and issue_key is null and session_id is null
+	where project_key = ` + project + ` and issue_key is null and session_id is null
 ), project_asks as (
 	select a.id, a.asked_of, a.asked_of_by, ` + inboxsql.AskedOfPersonExpression + ` as waiting_on_person
 	from project_issues i join public.asks a on a.issue_key = i.key
-	join public.projects p on p.key = $1
+	join public.projects p on p.key = ` + project + `
 	union all
 	select a.id, a.asked_of, a.asked_of_by, ` + inboxsql.AskedOfPersonExpression + `
 	from project_documents d join public.asks a on a.artifact_id = d.id
 	left join project_issues i on i.key = a.issue_key
-	join public.projects p on p.key = $1
+	join public.projects p on p.key = ` + project + `
 ), item_events as (
 	select e.actor, e.type, e.payload->>'assignee' as assignee, e.payload->>'asked_of' as asked_of,
 		e.payload->>'asked_of_by' as asked_of_by
@@ -53,9 +56,9 @@ with project_issues as (
 	select credit.author from project_documents a join public.artifact_versions v on v.artifact_id = a.id
 	cross join lateral jsonb_array_elements(nullif(v.authors, 'null'::jsonb)) as credit(author)
 ), named(email) as (
-	select $2::text where $2 <> ''
+	select ` + person + `::text where ` + person + ` <> ''
 	union all
-	select owner from public.projects where key = $1
+	select owner from public.projects where key = ` + project + `
 	union all
 	select case when actor->>'kind' = 'user' then actor->>'id' else actor->>'owner' end from actors
 	union all
@@ -79,7 +82,8 @@ with project_issues as (
 	join public.item_person_mentions m on m.message_id = p.id where p.deleted_at is null
 )
 select distinct p.email from named join public.people p on p.email = named.email
-where $3::text[] is null or p.email = any($3)`
+where ` + candidates + `::text[] is null or p.email = any(` + candidates + `)`
+}
 
 func projectNamedPeople(ctx context.Context, q queryer, viewer model.Viewer, project string, candidates []string) ([]string, error) {
 	if project != "" && !viewerReads(viewer, project) {

@@ -1,18 +1,19 @@
 // Package embedqueue durably retries the model service's embedding calls for Dispatch's meaning
-// search, on whichever place (Bedrock or Azure AI Foundry) the deployment configures. A write's
-// AFTER INSERT/UPDATE trigger (0073-0077, and 0140's on a new version of an issue's spec) upserts a
-// pending row into embeddings with the latest text and a hash of it in the same transaction as the
-// write, and announces it on dispatch_embeddings (0151); this package's scan loop, woken by that
-// announcement, embeds whatever that enqueue left pending, with the same claim-then-retry shape as
-// the event outbox
-// (internal/dispatch/outbox): a write never fails because the embedder did, since the model
-// service is never called inside the enqueueing transaction. A text with nothing to embed
-// (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
-// (coverage.go) adds what no trigger saw - items written before the triggers existed or with them
-// off - and, once the configured embedder has answered, drops vectors another model or place
-// made, so the server keeps meaning search's coverage itself. Every server process runs both, but
-// only a process whose embedder has the one active identity (active.go) embeds or drops anything,
-// so two processes configured with different embedders do not undo each other's work.
+// search, on whichever place (Bedrock or Azure AI Foundry) the deployment configures. Two writers
+// upsert a pending row into embeddings with the latest text and a hash of it, and announce it on
+// WakeChannel: an issue's AFTER INSERT/UPDATE triggers, in the same transaction as the write
+// (issues_embeddings_enqueue on an insert or a title update, and
+// artifact_versions_issue_embeddings_enqueue on a new version of its spec, through
+// embeddings_enqueue), and the block-index tick's window arm, which writes the windows of each
+// document, comment, message and ask in a transaction of its own (refs.WriteDocumentWindows,
+// refs.WriteItemWindows, through embeddings_enqueue_window). This package's scan loop, woken by
+// that announcement, embeds whatever they left pending, with the same claim-then-retry shape as
+// the event outbox (internal/dispatch/outbox): a write never fails because the embedder did,
+// since the model service is never called inside the enqueueing transaction. A text with nothing
+// to embed (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
+// (coverage.go) adds the issues no trigger saw - issues written before the triggers existed or
+// with them off - and, once the configured embedder has answered, drops vectors another model or
+// place made, so the server keeps meaning search's coverage itself.
 package embedqueue
 
 import (
@@ -35,9 +36,9 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// WakeChannel is the Postgres notification channel embeddings_enqueue announces on each time it
-// writes a row (migration 0151): the channel whose pglisten.Hub wake the server passes as
-// Deps.Wake.
+// WakeChannel is the Postgres notification channel embeddings_enqueue and
+// embeddings_enqueue_window announce on each time they write a row (both defined by migration
+// 20261109120000): the channel whose pglisten.Hub wake the server passes as Deps.Wake.
 const WakeChannel = "dispatch_embeddings"
 
 const (
@@ -70,13 +71,7 @@ const (
 type Deps struct {
 	Store    *store.Store
 	Embedder embed.Embedder
-	// Wake is signalled when a write may have left a row pending: in the server, the shared
-	// pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue notifies each time it
-	// writes a row (0151) and which the hub also signals after every successful LISTEN, so a row
-	// written while the listener had no connection is scanned once it has one again. Run's scan
-	// loop does not wait for it to start: it scans at start whatever the listener's state. Nil
-	// leaves the loop with its start, its own due times and the coverage pass's rows.
-	Wake <-chan struct{}
+	Wake     <-chan struct{}
 	// Clock is the time the queue's own timers, waits and stamps run on: the scan loop's one
 	// timer and its gap (duty.WokenLoop.Clock), the floor a scan pass holds its due time to
 	// (scanPass), the pauses between batches and after a throttle (scan), the pace's limiter and its
@@ -846,11 +841,16 @@ func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, li
 		return rows.Err()
 	}
 	if err := boundOnPool(ctx, deps, commitStatementTimeout, read, `
+		with locked as materialized (
+			select e.kind, e.id, v.embedding
+			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+lockedInKeyOrder+`
+		)
 		update embeddings e
-		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
+		set embedding = locked.embedding::vector, embedded_hash = e.content_hash, model = $5,
 		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		from locked where e.kind = locked.kind and e.id = locked.id
 		returning e.kind
 	`, kinds, ids, hashes, literals, deps.Embedder.Identity()); err != nil {
 		return 0, fmt.Errorf("commit embeddings: %w", err)
@@ -906,13 +906,18 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		deads[i] = dead
 	}
 	_, err := deps.Store.Pool.Exec(ctx, `
+		with locked as materialized (
+			select e.kind, e.id, v.attempts, v.confirmed_failures, v.next_attempt_at, v.dead
+			from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
+			  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+lockedInKeyOrder+`
+		)
 		update embeddings e
-		set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
-		    next_attempt_at = v.next_attempt_at, dead = v.dead,
-		    dead_model = case when v.dead then $8::text end
-		from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
-		  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		set attempt_count = locked.attempts, confirmed_failures = locked.confirmed_failures,
+		    next_attempt_at = locked.next_attempt_at, dead = locked.dead,
+		    dead_model = case when locked.dead then $8::text end
+		from locked where e.kind = locked.kind and e.id = locked.id
 	`, kinds, ids, hashes, attempts, confirmedFailures, nextAttempts, deads, deps.Embedder.Identity())
 	if err != nil {
 		slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows), "error", err)

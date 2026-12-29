@@ -5,12 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type documentSearchTriggerFixture struct {
@@ -168,5 +170,50 @@ func TestABinaryVersionLeavesTheDocumentsRowAsItWas(t *testing.T) {
 	after := requireDocumentSearchRow(t, fixture.database, fixture.document, 2, triggerWord, "")
 	if !after.createdAt.Equal(before.createdAt) || !slices.Equal(after.lexemes, before.lexemes) {
 		t.Fatalf("document_search moved from %+v to %+v on a version with no markdown", before, after)
+	}
+}
+
+// The weighted keyword statement is what a search at a cut and the related-item check build on
+// (searchQueryBody over searchKeywordLegsSQL): it reads a document's words from document_search,
+// which main's statement does not, so equal answers say that the triggers keep each document's
+// latest version there and no older one.
+func TestTheRowsTheTriggersKeepAnswerWhatMainsStatementDoes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "KEEP", "Range survey", "The herd crosses the plateau in spring.")
+	notes := uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
+	uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nZebra sightings in the north.\n")
+	uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nZebra sightings on the plateau.\n")
+	atlas := uploadIssueDocument(t, handler, issue.Key, "atlas.md", "# Atlas\n\nOryx ranges of the plateau.\n")
+	uploadIssueDocument(t, handler, issue.Key, "atlas.md", "# Atlas\n\nZebra ranges of the plateau.\n")
+	requireDocumentSearchRow(t, database, notes.ID, 3, "plateau", "quagga")
+	requireDocumentSearchRow(t, database, atlas.ID, 2, "zebra", "oryx")
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
+		t.Fatalf("analyze the database: %v", err)
+	}
+
+	weighted := searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam)
+	for _, word := range []string{"zebra", "plateau", "quagga"} {
+		t.Run(word, func(t *testing.T) {
+			subject := searchParameters{text: word, project: "KEEP", limit: searchDefaultLimit, viewer: everyProjectViewer}
+			arguments := searchQueryArguments(ctx, subject)
+			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
+			got := readStatementAnswer(t, ctx, database, weighted, arguments, nil).uncapped
+			if !slices.Equal(got, want) {
+				t.Fatalf("search for %q answered\n%v\nwant main's rows\n%v", word, got, want)
+			}
+			answer := strings.Join(want, "\n")
+			switch word {
+			case "quagga":
+				if strings.Contains(answer, notes.ID) {
+					t.Fatalf("search for %q named the field notes, whose first version alone holds it:\n%v", word, want)
+				}
+			default:
+				if !strings.Contains(answer, notes.ID) || !strings.Contains(answer, atlas.ID) {
+					t.Fatalf("search for %q named neither document, so the comparison decided nothing:\n%v", word, want)
+				}
+			}
+		})
 	}
 }

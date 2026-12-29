@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When the daemon reads an open record and GitHub reports a close that happened while it was
-  down, the read applies the close as its webhook would. GitHub's close time decides whether
-  the close came before the issue's run or repeats one already applied.
-time: 2026-12-12T06:16:30Z
-custom:
-    Issue: INFRA-6777

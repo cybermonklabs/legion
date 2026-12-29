@@ -1,0 +1,17 @@
+# nats-verify-residual-skips-answers: capture-residual skips the answers an identity that holds a $JS.API or $JS.ACK publish can aim.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/residual-aimed-answer
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -516,11 +516,6 @@
+ 						j.residual(a.Name, part, meet, &o, "")
+ 					}
+ 				}
+-				if slices.ContainsFunc(o.grant.Publish, func(allow string) bool {
+-					return natsgrant.SubjectsOverlap(allow, jsAPI+">") || natsgrant.SubjectsOverlap(allow, jsAck+">")
+-				}) {
+-					j.residual(a.Name, part, part, &o, reviewed.RouteReply)
+-				}
+ 			}
+ 			for _, x := range j.arrivals {
+ 				if x.Account == a.Name {

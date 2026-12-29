@@ -13,8 +13,9 @@ import (
 
 const ReconnectRecheck = reconnectRecheck
 
+const LeaderReadTry = leaderReadTry
+
 const (
-	PublishBound         = publishBound
 	ConnectRetryWait     = connectRetryWait
 	RecoveryFirstBackoff = recoveryFirstBackoff
 	RecoveryMaxBackoff   = recoveryMaxBackoff
@@ -70,6 +71,10 @@ func (c *Client) ReconnectWorkDone() bool {
 var RequestOutcomeForTest = requestOutcome
 
 var ExpectedStreamMismatch = expectedStreamMismatch
+
+var UnreadableCount = unreadableCount
+
+const UnreadableSubjectLine = unreadableSubjectLine
 
 func WithBeforeRequestFlush(before func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeRequestFlush = before })

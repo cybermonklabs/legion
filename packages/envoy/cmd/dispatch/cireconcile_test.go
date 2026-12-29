@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -33,7 +35,7 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	listener := makeCIStateBucket(t, natsURL)
 	t.Cleanup(listener.StopWatch)
 	client := connectDispatchPublisher(t, natsURL, natsURL)
-	window, settler := ciRecordReaders(client)
+	window, settler := ciRecordReaders(client, cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	for _, row := range []struct {
 		name                    string
 		storedOwner, storedRepo string
@@ -44,7 +46,7 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			sha := fmt.Sprintf("%040s", row.number)
-			if err := listener.Record(testnats.Context(t), contracts.CIObservation{
+			if _, err := listener.Record(testnats.Context(t), contracts.CIObservation{
 				Owner: row.storedOwner, Repo: row.storedRepo, Number: row.number, SHA: sha, CheckName: "acme-unit",
 				CheckRunID: 901, URL: "https://github.com/" + row.storedOwner + "/" + row.storedRepo + "/runs/901",
 				Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339),
@@ -115,7 +117,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	if err := listener.Record(ctx, contracts.CIObservation{
+	if _, err := listener.Record(ctx, contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: "7", SHA: sha, CheckName: "ci-ok", CheckRunID: 901,
 		URL: "https://github.com/acme/widgets/runs/901", Status: "completed", Conclusion: "success", ObservedAt: completedAt,
 	}); err != nil {
@@ -164,7 +166,7 @@ func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *
 	const windowApp = 4242
 	app := &auth.AppConfig{ID: windowApp, ClientID: "Iv1.cireconcile", PEM: pemText}
 	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp,
-		time.Minute, &registeredInstance{}, nil, newCIVerifyWatch())
+		time.Minute, &registeredInstance{}, nil, nil, newCIVerifyWatch(), clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconciler: %v, %v", reconciler, err)
 	}
@@ -187,7 +189,8 @@ func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *
 		}
 		own := run(100, row.app, "failure", completed)
 		foreign := run(101, "15368", "success", completed.Add(time.Minute))
-		if _, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{own, foreign}); err != nil {
+		head := contracts.CIHead{Owner: ciReconcileOwner, Repo: ciReconcileName, Number: number, SHA: ciReconcileHeadSHA}
+		if _, err := writer.RecordHeadRuns(t.Context(), head, []contracts.CIObservation{own, foreign}); err != nil {
 			t.Fatalf("record App %s's %s run beside another App's newer run: %v", row.app, row.name, err)
 		}
 		entry, err := bucket.Get(cistore.Key(ciReconcileOwner, ciReconcileName, number, ciReconcileHeadSHA))

@@ -24,8 +24,8 @@ func TestARoleRunReadsTheOwnerStepItsHeldTaskCarries(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
 	})
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: token, Project: issue.Project, Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateIdle}))
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: token, Project: issue.Project, Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleArchitect, Generation: issue.Generation, State: supervise.StateIdle})))
 	run := supervise.OwnerStepRun{Task: "default", Kind: "step", Place: 5, Starts: 1}
 	must(t, st.PutDelivery(ctx, token, supervise.Delivery{ID: "outbox:7", Task: "Accept " + issue.Key + ".", Phase: phase.Accepting,
 		Generation: issue.Generation, QueuedAt: time.Now().UTC(), MinPluginContract: 1, OwnerStep: &run}))

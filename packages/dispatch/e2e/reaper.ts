@@ -40,10 +40,10 @@ async function reap(
 
   let killed = 0;
   let leftAlone = 0;
-  for (const [key, { group, start }] of entries) {
+  for (const [key, { group, start, reapGroupAfterLeaderExit }] of entries) {
     if (group === undefined) continue;
     const seen = machine.stat(group);
-    if (start === undefined || seen === undefined || seen.start !== start) {
+    if (start === undefined || (seen ? seen.start !== start : !reapGroupAfterLeaderExit)) {
       leftAlone += 1;
       notes.push(
         start === undefined

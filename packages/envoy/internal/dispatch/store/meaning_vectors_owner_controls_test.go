@@ -21,7 +21,7 @@ func TestMeaningVectorEachOwnerProjectTrigger(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			db := openLabelTestStore(t)
+			db := openProjectMoveTestStore(t)
 			ctx := context.Background()
 			exec := func(statement string, args ...any) {
 				t.Helper()

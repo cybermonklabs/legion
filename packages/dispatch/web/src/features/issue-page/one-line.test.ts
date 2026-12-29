@@ -29,7 +29,7 @@ import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
 import { type LineNames, oneLineCut, referenceStandIns, useIssueNames } from "./one-line";
-import { NODE_TYPE_NAMES } from "./page-words";
+import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
 
 const widthOf = (text: string) => text.length * 7;
@@ -336,6 +336,36 @@ test("a plain line's names are kept while a registry poll names the deleted post
   } finally {
     names.unmount();
   }
+});
+
+test("a plain line draws a name the page still reads as its kind, and one it read as none as written", () => {
+  const block = "dispatch://KEY-1/spec#b-r1";
+  const issue = "dispatch://KEY-9";
+  const linesOf = (answered: Parameters<typeof publishedNames>[1]) => {
+    const names = renderHook(() => useIssueNames("KEY-1"), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(
+            ReferenceNamesProvider,
+            null,
+            createElement(Publisher, { published: publishedNames(new Map(), answered) }),
+            children
+          )
+        ),
+    });
+    try {
+      return [block, issue].map((reference) => line(names.result.current, reference));
+    } finally {
+      names.unmount();
+    }
+  };
+  expect(linesOf({ asked: [block, issue] })).toEqual([`See ${PRESET_NAMES.spec}.`, "See KEY-9."]);
+  expect(linesOf({ gone: new Set([block]), unnamed: new Set([issue]) })).toEqual([
+    `See ${block}.`,
+    `See ${issue}.`,
+  ]);
 });
 
 const CITED = "dispatch://CORE-1/comment/c-1";

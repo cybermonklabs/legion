@@ -112,3 +112,54 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 		})
 	}
 }
+
+func TestTheWorkerDiedNoticeTellsRepeatedDeathsFromFailedLaunches(t *testing.T) {
+	t.Parallel()
+	root := "LEGION-208"
+	liveRoot := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
+		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
+	limits := supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}
+	for _, tc := range []struct {
+		name   string
+		failed intake.ClaimFailed
+		want   record.NoticeFailure
+	}{
+		{
+			name: "repeated deaths",
+			failed: intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Reason: "the process died three times", Death: "the pod was evicted",
+				Cause: supervise.CauseDied, Budgets: supervise.Budgets{Deaths: 3}, Limits: limits},
+			want: record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: "the process died three times",
+				LaunchFailures: record.FailureBudget{Limit: 3}, Deaths: record.FailureBudget{Count: 3, Limit: 3},
+				PromptFailures: record.FailureBudget{Limit: 5}, PromptRetires: record.FailureBudget{Limit: 2}, Death: "the pod was evicted"},
+		},
+		{
+			name: "failed launches",
+			failed: intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Reason: "the launcher refused three launches", StartFailure: "the pod's launcher refused the start",
+				Cause: supervise.CauseLaunchRefused, Budgets: supervise.Budgets{LaunchFailures: 3}, Limits: limits},
+			want: record.NoticeFailure{Cause: string(supervise.CauseLaunchRefused), Detail: "the launcher refused three launches",
+				LaunchFailures: record.FailureBudget{Count: 3, Limit: 3}, Deaths: record.FailureBudget{Limit: 3},
+				PromptFailures: record.FailureBudget{Limit: 5}, PromptRetires: record.FailureBudget{Limit: 2}, StartFailure: "the pod's launcher refused the start"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedAt(t, pool, liveRoot, phase.Implementing)
+			seedAt(t, pool, child, phase.Testing)
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "failed-"+string(tc.failed.Cause), tc.failed,
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("ApplyFact the child architect's failed claim: %v", err)
+			}
+			rows := noticeRows(t, pool)
+			if len(rows) != 1 {
+				t.Fatalf("notice rows = %+v, want one worker-died", rows)
+			}
+			died, ok := rows[0].(record.Notice)
+			if !ok || died.Kind != "worker-died" || died.Failure == nil || !reflect.DeepEqual(*died.Failure, tc.want) {
+				t.Fatalf("the notice = %+v, want a worker-died whose failure is %+v", rows[0], tc.want)
+			}
+		})
+	}
+}

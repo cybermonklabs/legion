@@ -67,7 +67,7 @@ func TestDispatchRecoveryPublishesWholeGenerationsAndRollsBackOnlyPublishedRows(
 		must(t, r.StageDispatchRecovery(ctx, tx, id, []DispatchReading{{Key: abandoned, Seq: 11, Status: Carry("done")}}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		wayBack, err := migrations.WayBack(20261226002759)
+		wayBack, err := migrations.WayBack(20261229130633)
 		must(t, err)
 		_, err = tx.Exec(ctx, wayBack)
 		must(t, err)
@@ -110,10 +110,10 @@ func TestDispatchRecoveryKeepsTheKeyAndParentIndexPaths(t *testing.T) {
 			arg         any
 			want        []string
 		}{
-			{"keys", fmt.Sprintf(dispatchIssueWithoutMerges, `select unnest($1::text[])
+			{"keys", fmt.Sprintf(dispatchIssueSelect, `select unnest($1::text[])
 				union select unnest(judged.blockers) from dispatch_mirror_rows($1) judged`) + ` where i.project is not null order by i.key`,
 				[]string{"LEGION-1000"}, []string{"dispatch_issues_pkey", "dispatch_recovery_rows_key"}},
-			{"parents", fmt.Sprintf(dispatchIssueWithoutMerges, dispatchKeysUnderParents) + ` where i.parent = any($1) order by i.key`,
+			{"parents", fmt.Sprintf(dispatchIssueSelect, dispatchKeysUnderParents) + ` where i.parent = any($1) order by i.key`,
 				[]string{"PARENT-1000"}, []string{"dispatch_issues_parent", "dispatch_recovery_rows_parent"}},
 			{"child existence", hasDispatchChildrenSQL, "PARENT-1000", []string{"dispatch_issues_parent", "dispatch_recovery_rows_parent"}},
 		} {

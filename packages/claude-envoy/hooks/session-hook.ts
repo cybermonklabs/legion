@@ -8,7 +8,11 @@ import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first"
-import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import {
+  registeredCodexSession,
+  sessionDirectory,
+  writeAtomically,
+} from "@legion/envoy-client/dispatch-session-directory"
 import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
@@ -83,14 +87,16 @@ const OpenAsksInput = z.object({
 })
 const DispatchFirstInput = z.object({
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
+  session_id: z.string().optional(),
   cwd: z.string().optional(),
 })
-const AnswersInput = z.object({ session_id: z.string().min(1), ...DispatchFirstInput.shape })
+const AnswersInput = DispatchFirstInput.extend({ session_id: z.string().min(1) })
 
 const ANSWERS_BY_MS = SESSION_ANSWERS_DEADLINE_MS
 const ANSWERS_LEAST_WAIT_MS = 150
 const ANSWERS_SETTLE_MS = 50
 const { host: HOST, mode, modeArguments } = parseHookArguments(process.argv.slice(2))
+const podSession = HOST === "codex" ? registeredCodexSession(process.env) : undefined
 
 const REFRESH_READ_MS = 12_000
 const ANSWERS_TIMING_FILE = "ENVOY_ANSWERS_TIMING_FILE"
@@ -219,13 +225,14 @@ async function openAsks(raw: unknown): Promise<void> {
     { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
     input.cwd ?? process.cwd(),
   )
+  const session = podSession ?? input.session_id
   const { dispatch, warnings, missing } = await sessionDispatchSettings(chosen, process.env, {
     cwd: directory,
-    session: input.session_id,
+    session,
   })
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (dispatch.enabled) {
-    const read = await openAsksRead(dispatch, input.session_id, directory)
+    const read = await openAsksRead(dispatch, session, directory)
     process.stdout.write(
       "snapshot" in read
         ? `Dispatch authored-ask summary:\n${formatOpenAsksSummary(read.snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: read.asOf })}\n`
@@ -248,7 +255,11 @@ async function dispatchFirst(raw: unknown): Promise<void> {
     input.cwd ?? process.cwd(),
   )
   const chosen = sessionConfigFile(HOST, process.env)
-  if (!(await sessionDispatchSettings(chosen, process.env, { cwd: directory })).dispatch.enabled) {
+  const { dispatch } = await sessionDispatchSettings(chosen, process.env, {
+    cwd: directory,
+    session: input.session_id,
+  })
+  if (!dispatch.enabled) {
     return
   }
   const pluginRoot = configuredValue(process.env["CLAUDE_PLUGIN_ROOT"])
@@ -283,7 +294,8 @@ async function stopOpenAsks(text: string): Promise<void> {
     if (input.stop_hook_active === true) return
     const thresholdSeconds = staleAskThresholdSeconds(process.env)
     if (thresholdSeconds === 0) return
-    const stateDirectory = sessionDirectory(process.env, input.session_id)
+    const session = podSession ?? input.session_id
+    const stateDirectory = sessionDirectory(process.env, session)
     if (updateAnsweredMarked(stateDirectory)) return
     const directory = claudeProjectDirectory(
       { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
@@ -292,7 +304,7 @@ async function stopOpenAsks(text: string): Promise<void> {
     const { dispatch } = await sessionDispatchSettings(
       sessionConfigFile(HOST, process.env),
       process.env,
-      { cwd: directory, session: input.session_id },
+      { cwd: directory, session },
     )
     if (!dispatch.enabled) {
       if (dispatch.error !== null) {
@@ -302,7 +314,7 @@ async function stopOpenAsks(text: string): Promise<void> {
       }
       return
     }
-    const read = await openAsksRead(dispatch, input.session_id, directory)
+    const read = await openAsksRead(dispatch, session, directory)
     if ("reason" in read) {
       process.stderr.write(
         `envoy: the turn-end stale-ask check sent no reminder — ${read.reason}\n`,
@@ -486,16 +498,12 @@ async function answers(text: string): Promise<never> {
   let printed: number | null = null
   try {
     const input = AnswersInput.parse(JSON.parse(text))
+    const session = podSession ?? input.session_id
     const directory = claudeProjectDirectory(
       { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
       input.cwd ?? process.cwd(),
     )
-    const { text: message, notice } = await answersMessage(
-      input.session_id,
-      directory,
-      startedAt,
-      by,
-    )
+    const { text: message, notice } = await answersMessage(session, directory, startedAt, by)
     if (notice !== undefined) process.stderr.write(`envoy: ${notice}\n`)
     if (message !== undefined) {
       await Bun.write(
@@ -510,7 +518,7 @@ async function answers(text: string): Promise<never> {
     }
     printed = performance.now()
     await Promise.race([
-      sessionAnswersSettled(input.session_id),
+      sessionAnswersSettled(session),
       Bun.sleep(armedWait("settle", by + ANSWERS_SETTLE_MS)),
     ])
   } catch (error) {
@@ -545,7 +553,7 @@ async function answersRefresh(session: string, cwd: string): Promise<void> {
     if (takeReaderLock(lock)) {
       try {
         const file = sessionConfigFile(HOST, process.env)
-        const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd })) ?? null
+        const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd, session })) ?? null
         const { dispatch } = await sessionDispatchSettings(file, process.env, { cwd, session })
         const [read, openAsksRead] = await Promise.all([
           readSessionAnswers({

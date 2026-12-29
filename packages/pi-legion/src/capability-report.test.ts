@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   jest,
+  mock,
   setSystemTime,
   test,
 } from "bun:test";
@@ -475,13 +476,14 @@ describe("mcp", () => {
       fake.calls.push("disconnectAll");
     },
   });
-  const configured = async () => ({
-    configs: { alpha: { command: "alpha" }, beta: { url: "http://beta" } },
+  const configuredAs = (configs: Record<string, unknown>) => async () => ({
+    configs,
     sources: {
       alpha: { path: path.join(workspace, ".omp", "mcp.json") },
       beta: { path: path.join(workspace, ".mcp.json") },
     },
   });
+  const configured = configuredAs({ alpha: { command: "alpha" }, beta: { url: "http://beta" } });
 
   test("passes with no server configured, connecting nothing", async () => {
     const rows = await measure(fakeHost());
@@ -540,6 +542,83 @@ describe("mcp", () => {
     expect(rows.mcp).toEqual({
       ok: false,
       detail: "not connected: alpha (handshake refused), beta (status unknown)",
+    });
+  });
+
+  test("a lazy server that is not connected and has no recorded error gives an ok row that names it lazy", async () => {
+    const fake: FakeManager = { statuses: { alpha: "connected", beta: "disconnected" }, calls: [] };
+    const both = await measure(
+      fakeHost({
+        loadMCPConfigs: configuredAs({
+          alpha: { command: "alpha", lazy: true },
+          beta: { url: "http://beta", lazy: true },
+        }),
+        discoverMCPServers: async () => ({ manager: manager(fake), errors: [] }),
+      })
+    );
+    expect(both.mcp).toEqual({
+      ok: true,
+      detail: "connected: alpha (.omp/mcp.json); lazy: beta (.mcp.json)",
+    });
+    expect(fake.calls).toEqual(["wait", "disconnectAll"]);
+
+    const alone = await measure(
+      fakeHost({
+        loadMCPConfigs: configuredAs({ beta: { url: "http://beta", lazy: true } }),
+        discoverMCPServers: async () => ({
+          manager: manager({ statuses: { beta: "disconnected" }, calls: [] }),
+          errors: [],
+        }),
+      })
+    );
+    expect(alone.mcp).toEqual({ ok: true, detail: "lazy: beta (.mcp.json)" });
+  });
+
+  test("a lazy server with a recorded error fails the row, beside a lazy one with none", async () => {
+    const fake: FakeManager = {
+      statuses: { alpha: "disconnected", beta: "disconnected" },
+      calls: [],
+    };
+    const rows = await measure(
+      fakeHost({
+        loadMCPConfigs: configuredAs({
+          alpha: { command: "alpha", lazy: true },
+          beta: { type: "stdio", command: "", lazy: true },
+        }),
+        discoverMCPServers: async () => ({
+          manager: manager(fake),
+          errors: [
+            { path: "mcp:beta", error: 'Server "beta": stdio server requires "command" field' },
+          ],
+        }),
+      })
+    );
+    expect(rows.mcp).toEqual({
+      ok: false,
+      detail:
+        'not connected: beta (Server "beta": stdio server requires "command" field); lazy: alpha (.omp/mcp.json)',
+    });
+  });
+
+  test("a server that is not lazy and not connected fails the row, beside a lazy one", async () => {
+    const fake: FakeManager = {
+      statuses: { alpha: "connected", beta: "disconnected", gamma: "disconnected" },
+      calls: [],
+    };
+    const rows = await measure(
+      fakeHost({
+        loadMCPConfigs: configuredAs({
+          alpha: { command: "alpha" },
+          beta: { url: "http://beta", lazy: true },
+          gamma: { command: "gamma", lazy: false },
+        }),
+        discoverMCPServers: async () => ({ manager: manager(fake), errors: [] }),
+      })
+    );
+    expect(rows.mcp).toEqual({
+      ok: false,
+      detail:
+        "not connected: gamma (status disconnected); connected: alpha (.omp/mcp.json); lazy: beta (.mcp.json)",
     });
   });
 
@@ -1130,6 +1209,27 @@ describe("github", () => {
     };
     const rows = await measure(fakeHost({ run: wrapper }), { cwd: repo });
     expect(rows.github).toEqual({ ok: true, detail: "gh viewer login: legion-implementer[bot]" });
+  });
+});
+
+describe("the production host", () => {
+  test("combines skill settings, cwd and disabled extensions in loadSkills options", async () => {
+    const settings = { layer: "merged" };
+    const loadSkills = mock(async (_options: unknown) => ({ skills: [] }));
+    mock.module("@oh-my-pi/pi-coding-agent/config/settings", () => ({ settings }));
+    mock.module("@oh-my-pi/pi-coding-agent/extensibility/settings", () => ({
+      cfgDisabledExtensions: { get: (from: unknown) => (from === settings ? ["off"] : []) },
+      cfgSkills: {
+        get: (from: unknown) => (from === settings ? { enableSkillCommands: true } : {}),
+      },
+    }));
+    mock.module("@oh-my-pi/pi-coding-agent/extensibility/skills", () => ({ loadSkills }));
+    await ompCapabilityHost().loadSkills(workspace);
+    expect(loadSkills).toHaveBeenCalledWith({
+      enableSkillCommands: true,
+      cwd: workspace,
+      disabledExtensions: ["off"],
+    });
   });
 });
 

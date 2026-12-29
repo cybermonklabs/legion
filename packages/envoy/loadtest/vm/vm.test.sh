@@ -157,6 +157,11 @@ dir=$FAKE_DIR/docker/$target
 verb=${1:-}
 shift || true
 case $verb in
+  image)
+    [ "${1:-}" = inspect ] || exit 2
+    printf '%s\n' "${FAKE_DISPATCH_COMMIT:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
+    exit 0
+    ;;
   rm)
     name=${!#}
     [ -f "$dir/$name.main" ] || exit 1
@@ -322,6 +327,17 @@ printf '%s %s\n' "${PGPASSFILE:-none}" "$([ -f "${PGPASSFILE:-}" ] && stat -c %a
 db=$FAKE_DIR/db
 [ -d "$db" ] || mkdir -p "$db"
 
+if [[ $sql == 'select coalesce(json_agg(version order by version)'* ]]; then
+  if [ -f "$FAKE_DIR/ledger-error" ]; then echo 'ledger read failed' >&2; exit 1; fi
+  cat -- "$FAKE_DIR/ledger.json"
+  case " $* " in
+    *'/dispatch_seed?sslmode=require '*) ;;
+    *) echo 'ledger read did not select the seed template' >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+if [[ $sql == 'select count(*) from public.loadtest_loop_ids' ]]; then echo 891; exit 0; fi
+if [[ $sql == 'select count(*) from public.issues where project_key in '* ]]; then echo 1000; exit 0; fi
 if [[ $sql =~ ^select\ 1\ from\ pg_database\ where\ datname\ =\ \'([A-Za-z0-9_]+)\'$ ]]; then
   [ -e "$db/${BASH_REMATCH[1]}" ] && printf '1\n'
 elif [[ $sql =~ ^drop\ database\ if\ exists\ ([A-Za-z0-9_]+)(\ with\ \(force\))?$ ]]; then
@@ -379,9 +395,8 @@ flag() {
 # only once the command in front of it has returned, while wait returns at once on a trapped
 # signal, so a TERM runs the trap at once rather than after the nap. vm.sh's stops count on that,
 # as they do of the real programs: stub_embed_stop and tunnel_kill TERM theirs over ssh and what
-# follows each polls on the fake clock, which waits out no nap, and a step waits for its sampler
-# and its collector to end. nap_pid is global and starts empty because a TERM can come before the
-# first nap does.
+# follows each polls on the fake clock, and a step waits for its sampler and its collector to end.
+# nap_pid is global and starts empty because a TERM can come before the first nap does.
 nap_pid=""
 nap() { "$REAL_SLEEP" 0.2 & nap_pid=$!; wait "$nap_pid"; }
 # Every credential file this loadgen was given, as it was at the moment loadgen read it: the
@@ -513,14 +528,15 @@ esac
 exit 0
 EOF
 
-printf '#!%s\n' "$BASH" >"$bin/sleep"
+printf '#!%s\nREAL_SLEEP=%s\n' "$BASH" "$REAL_SLEEP" >"$bin/sleep"
 cat >>"$bin/sleep" <<'EOF'
-# The fake sleep: it records the wait and returns at once, so a poll's naps cost the test no
-# wall clock. No order a case reads rests on a wait of vm.sh's: the driver reads nothing of
-# Dispatch, so every wait it makes is for something of its own to end.
+# The fake sleep: it records the wait and naps a tenth of a second in its place. vm.sh bounds a poll
+# by the naps it took, so a fake that returned at once would end a poll before a busy machine had
+# started what it polls for. No order a case reads rests on a wait of vm.sh's: the driver reads
+# nothing of Dispatch, so every wait it makes is for something of its own to end.
 set -u
 printf 'sleep\t%s\n' "$*" >>"$FAKE_DIR/actions.log"
-exit 0
+exec "$REAL_SLEEP" 0.1
 EOF
 
 cat >"$bin/pprof-tunnel" <<EOF
@@ -647,6 +663,25 @@ printf 'fixturebuckets\t%s\t%s\n' "${FAKE_SSH_TARGET:-local}" "$*" >>"$FAKE_DIR/
 exit 0
 EOF
 
+cat >"$bin/git" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" != -C ] || shift 2
+case ${1:-} in
+  ls-tree)
+    case "${*: -1}" in
+      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:packages/envoy/internal/dispatch/store/migrations)
+        printf '%s\n' 0114_old.up.sql 20261101182501_document_search_backfill.up.sql 20261206095644_priority_members_order_fill.up.sql 20261225111033_new.up.sql
+        ;;
+      bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:packages/envoy/internal/dispatch/store/migrations)
+        printf '%s\n' 0001_old.up.sql 0114_old.up.sql
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  *) exit 2 ;;
+esac
+EOF
+
 chmod +x "$bin"/*
 export PATH="$bin:$PATH"
 
@@ -717,6 +752,7 @@ write_fixtures() {
   jq -n --arg u "$oslogin_user" '{posixAccounts: [{username: $u, uid: 1000}]}' >"$fake/loginprofile.json"
   printf '{"ok": true, "nats": true, "schema_version": 1337}\n' >"$fake/healthz"
   printf '6060\n' >"$fake/pprof-port"
+  printf '[114,20261101182501,20261206095644,20261225111033]\n' >"$fake/ledger.json"
 }
 
 reset_fake() {
@@ -816,6 +852,62 @@ grep -q '^| dispatch env DISPATCH_AGENT_TOKEN | set | set | yes |$' "$tmp/out" |
 grep -q 'dispatch-secret\|listener-secret\|embed-secret\|pg-secret' "$tmp/out" &&
   fail "check printed a credential in its table"
 pass "check prints expected beside found for the containers, the instance, the run-time limit, the endpoints and the production addresses, and prints no credential"
+
+seeded_run
+for ledger in '[114,20261206095644,20261225111033]' '[114]'; do
+  printf '%s\n' "$ledger" >"$fake/ledger.json"
+  : >"$fake/actions.log"
+  run_vm reset --config "$config"
+  ((RC != 0)) || fail 'reset accepted a seed missing a held creator'
+  grep -qF 20261101182501 "$tmp/out" && grep -qi 'seed again' "$tmp/out" ||
+    fail 'reset refusal did not name the creator and advise seeding again'
+  ! grep -qE 'docker.*rm -f|drop database|create database' "$fake/actions.log" ||
+    fail 'reset stopped a container or changed a database before the seed refusal'
+done
+: >"$fake/ledger-error"
+: >"$fake/actions.log"
+run_vm reset --config "$config"
+((RC != 0)) || fail 'reset accepted an unreadable template ledger'
+! grep -qE 'docker.*rm -f|drop database|create database' "$fake/actions.log" ||
+  fail 'reset changed the deployment after a ledger read failed'
+rm -- "$fake/ledger-error"
+printf '[114,20261101182501,20261206095644,20261225111033]\n' >"$fake/ledger.json"
+: >"$fake/actions.log"
+FAKE_DISPATCH_COMMIT=unknown run_vm reset --config "$config"
+((RC != 0)) || fail 'reset accepted an image with no known revision'
+! grep -qE 'docker.*(rm -f|pull|run)|drop database|create database' "$fake/actions.log" ||
+  fail 'unknown image revision changed the deployment'
+: >"$fake/actions.log"
+run_vm reset --config "$config"
+((RC == 0)) || fail 'reset refused a current baseline seed'
+ledger_at=$(line_at '^psql.*select coalesce(json_agg(version order by version)')
+stop_at=$(line_at '^docker.*rm -f dispatch$')
+[[ -n "$ledger_at" && -n "$stop_at" ]] && ((ledger_at < stop_at)) ||
+  fail 'reset did not check the template ledger before stopping Dispatch'
+printf '[1,114]\n' >"$fake/ledger.json"
+FAKE_DISPATCH_COMMIT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb run_vm reset --config "$config"
+((RC == 0)) || fail 'reset refused matching old build and old seed'
+rm -- "$(run_dir)/seed.json"
+printf '{"proposals":[{"key":"LOOP-1"}]}\n' >"$remote/work/loopseed.seed.json"
+jq -n '{projects:["LGA"],issues:[range(1000)|{key:"LGA-\(. + 1)",route:"session:test"}]}' >"$remote/work/seed.json"
+: >"$fake/actions.log"
+run_vm seed --config "$config"
+((RC != 0)) || fail 'seed adopted a template missing a creator'
+[ ! -f "$(run_dir)/seed.json" ] || fail 'refused adoption recorded seed completion'
+! grep -qE 'docker.*rm -f|drop database|loadgen.*seed' "$fake/actions.log" ||
+  fail 'refused adoption changed the deployment'
+: >"$fake/actions.log"
+FAKE_DISPATCH_COMMIT=unknown run_vm seed --config "$config"
+((RC != 0)) || fail 'seed adopted a template with no known image revision'
+[ ! -f "$(run_dir)/seed.json" ] || fail 'unknown image revision recorded adoption'
+! grep -qE 'docker.*(rm -f|pull|run)|drop database|create database' "$fake/actions.log" ||
+  fail 'unknown image revision changed the deployment during adoption'
+printf '[114,20261101182501,20261206095644,20261225111033]\n' >"$fake/ledger.json"
+run_vm seed --config "$config"
+((RC == 0)) || fail 'seed refused adoption of a compatible template'
+jq -e '.adopted and .evidence.loop_ids == 891' "$(run_dir)/seed.json" >/dev/null ||
+  fail 'compatible adoption did not preserve its seed proof'
+pass "reset and adoption read the template ledger before destructive work, accept current seeds and accept matching old builds"
 
 }
 
@@ -1069,6 +1161,19 @@ done
 ! grep -rqF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)" ||
   fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
 pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
+
+rm -- "$fake/db/dispatch_seed" "$(run_dir)/seed.json"
+: >"$fake/loadgen.log"
+while IFS=$'\t' read -r revision want; do
+  FAKE_DISPATCH_COMMIT=$revision run_vm seed --config "$config"
+  ((RC != 0)) || fail "seed took an image whose revision label is '$revision'"
+  grep -qF -- "$want" "$tmp/out" || fail "seed's refusal of an image whose revision label is '$revision' does not say '$want': $(tail -3 "$tmp/out")"
+  [ ! -s "$fake/loadgen.log" ] || fail "seed ran loadgen before it refused the image: $(<"$fake/loadgen.log")"
+done <<'EOF'
+unknown	has no full revision label
+cccccccccccccccccccccccccccccccccccccccc	cannot read Dispatch cccccccccccccccccccccccccccccccccccccccc's migrations
+EOF
+pass "seed refuses an image with no revision, or of a commit that this checkout does not hold, before it writes"
 
 [ -d "$run_secrets" ] || fail "the run wrote no credential directory on the load machine before down"
 run_vm down --config "$config"

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,8 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -33,7 +37,12 @@ func listedCopy(projects ...string) *privateProjects {
 
 func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string]any) {
 	t.Helper()
-	kv, err := rig.harness.client.JS().KeyValue(bucket)
+	putFields(t, rig.harness.client.JS(), bucket, key, fields)
+}
+
+func putFields(t *testing.T, js natsgo.JetStreamContext, bucket, key string, fields map[string]any) {
+	t.Helper()
+	kv, err := js.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bucket, err)
 	}
@@ -46,9 +55,9 @@ func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string
 	}
 }
 
-func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...string) {
+func rewriteWithout(t *testing.T, js natsgo.JetStreamContext, bucket, key string, drop ...string) {
 	t.Helper()
-	kv, err := rig.harness.client.JS().KeyValue(bucket)
+	kv, err := js.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bucket, err)
 	}
@@ -63,7 +72,7 @@ func rewriteWithout(t *testing.T, rig *privateRig, bucket, key string, drop ...s
 	for _, name := range drop {
 		delete(fields, name)
 	}
-	rawPut(t, rig, bucket, key, fields)
+	putFields(t, js, bucket, key, fields)
 }
 
 func registerScoped(t *testing.T, known *session.KnownSessions, principal string, projects []string, sessionIDs ...string) {
@@ -139,7 +148,7 @@ func TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded(t *tes
 		return err == nil && entry.BrokerToken
 	})
 	m := &sessionRelays{sessions: rig.deps.sessions, private: private}
-	if got := m.privateWithholds("ses_unrecorded", bus.SessionMessage{Subject: privEvent}); got.action != frameDrop {
+	if got := m.privateWithholds("ses_unrecorded", bus.SessionMessage{Subject: privEvent, Data: nil}); got.action != frameDrop {
 		t.Errorf("after a registration with a token naming INFRA: action %d (%q), want a drop", got.action, got.reason)
 	}
 }
@@ -158,13 +167,13 @@ func TestASessionWhoseScopeNoRegistrationRecordedIsHiddenWhileAPrivateProjectIsU
 			record, recorded := rig.deps.known.Get(privOwner)
 			return recorded && record.ScopeRecorded()
 		})
-		rewriteWithout(t, rig, bus.KnownSessionBucket, privOwner, "scope")
+		rewriteWithout(t, rig.harness.client.JS(), bus.KnownSessionBucket, privOwner, "scope")
 		testwait.Eventually(t, "the copy of the record an earlier build wrote", func() bool {
 			record, recorded := rig.deps.known.Get(privOwner)
 			return recorded && !record.ScopeRecorded()
 		})
 		requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(live, "epoch-1", privTopic)), http.StatusOK, "the live session's registration")
-		rewriteWithout(t, rig, bus.SessionBucket, live, "broker_token", "credential_at")
+		rewriteWithout(t, rig.harness.client.JS(), bus.SessionBucket, live, "broker_token", "credential_at")
 		testwait.Eventually(t, "the copy of the entry an earlier build wrote", func() bool {
 			entry, err := rig.deps.sessions.Get(live)
 			return err == nil && !entry.CredentialRecorded()
@@ -319,7 +328,7 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 		{"the record alone naming PUB (control)", session.SessionEntry{}, record(1_000, "PUB"), true, false},
 		{"a record no registration of this build scoped", session.SessionEntry{}, session.KnownSession{Principal: "p", PrincipalRecorded: true, LastSeen: 1_000}, true, true},
 	} {
-		scopes, held, err := stoppedScopes(rig.deps.known, "ses_stopped", row.entry, row.record, row.recorded)
+		scopes, held, err := stoppedScopes(rig.deps.known, row.entry, row.record, row.recorded)
 		if err != nil || !held {
 			t.Errorf("%s: stoppedScopes answered held %t, %v", row.name, held, err)
 			continue
@@ -328,10 +337,10 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 			t.Errorf("%s: hidden %t, %v; want %t", row.name, hidden, err, row.hidden)
 		}
 	}
-	if _, held, err := stoppedScopes(rig.deps.known, "ses_stopped", session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
+	if _, held, err := stoppedScopes(rig.deps.known, session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
 		t.Errorf("a session neither store holds: held %t, %v; want neither", held, err)
 	}
-	if _, _, err := stoppedScopes(nil, "ses_stopped", entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+	if _, _, err := stoppedScopes(nil, entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		t.Errorf("a store that does not answer: %v, want ErrKnownSessionsUnavailable", err)
 	}
 }
@@ -379,6 +388,163 @@ func TestARoleClaimWritesTheCredentialTheRelayHoldsTheSessionTo(t *testing.T) {
 			}
 			if next := receiveFrames(t, standIn, 1)[0]; next.item.EventID != marker.EventID {
 				t.Errorf("the session's frame after PRIV's is %s, want INFRA's %s", next.item.EventID, marker.EventID)
+			}
+		})
+	}
+}
+
+// TestAFailedReadOfAPrivateIssuesAgentsReadsAsNoAgentToAnOutsider: each fault stops or changes a read
+// of the private issue's agents, as the answer to a caller of its project shows. An outsider's answer
+// stays that of an issue with no agent, and so do the requests it costs the registry.
+func TestAFailedReadOfAPrivateIssuesAgentsReadsAsNoAgentToAnOutsider(t *testing.T) {
+	t.Parallel()
+	architect := func(sessionID, issue string) legionagents.Entry {
+		entry := legionAgentEntry(sessionID, issue, "architect")
+		entry.LegionProject, entry.RoleToken = "priv", legionclaim.RoleToken("priv", issue, "architect")
+		return entry
+	}
+	faulty, sibling := architect("ses_priv_faulty", "PRIV-7"), architect("ses_priv_sibling", "PRIV-7")
+	noAgent := architect("ses_priv_nobody", "PRIV-8")
+	rig := newPrivateRig(t)
+	agents := withLegionAgent(t, rig.deps, faulty)
+	var logs logtest.Buffer
+	rig.deps.handoff.logger = logging.NewWithWriter("test-machine", &logs)
+	putLegionAgent(t, agents, sibling)
+	stateAnswering(t, agents, "priv", true)
+	outsider, insider := rig.namedToken(privIntruder, "INFRA"), rig.namedToken(privOwner, "PRIV")
+	requireStatus(t, rig.subscribe(t, outsider, privIntruder), http.StatusOK, "the INFRA session's registration")
+	requireStatus(t, rig.subscribe(t, insider, privOwner), http.StatusOK, "the PRIV session's registration")
+	rig.makePrivate(t, "PRIV")
+	raw, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+	if err != nil {
+		t.Fatalf("open the legion agent bucket: %v", err)
+	}
+
+	ended := kvwatchtest.StartEndedWatches(t, rig.deps.client.Conn.ConnectedUrl(), bus.LegionAgentBucket)
+	unanswered := testnats.StartUnansweredRelayOn(t, ended, "$JS.API.STREAM.INFO.KV_"+bus.LegionAgentBucket)
+	unread := kvwatchtest.StartUnreadKeys(t, unanswered.URL(), bus.LegionAgentBucket)
+	conn := testnats.Connect(t, unread.URL())
+	t.Cleanup(conn.Close)
+	if err := agents.Reopen(testwait.Context(t), conn); err != nil {
+		t.Fatalf("open the registry through the relays: %v", err)
+	}
+
+	type ask func(t *testing.T, token string, of legionagents.Entry) *httptest.ResponseRecorder
+	get := func(path func(legionagents.Entry) string) ask {
+		return func(t *testing.T, token string, of legionagents.Entry) *httptest.ResponseRecorder {
+			return rig.call(t, http.MethodGet, token, path(of), "")
+		}
+	}
+	byIssue := get(func(of legionagents.Entry) string { return "/v1/legion/agents?issue=" + of.Issue })
+	byRole := get(func(of legionagents.Entry) string { return "/v1/legion/agents/roles/" + of.RoleToken })
+	bySession := get(func(of legionagents.Entry) string { return "/v1/legion/agents/sessions/" + of.SessionID })
+	lookup := get(func(of legionagents.Entry) string { return "/v1/registry/" + of.SessionID })
+	post := func(route, body string, target func(legionagents.Entry) string) ask {
+		return func(t *testing.T, token string, of legionagents.Entry) *httptest.ResponseRecorder {
+			source := privIntruder
+			if token == insider {
+				source = privOwner
+			}
+			return rig.call(t, http.MethodPost, token, route, fmt.Sprintf(body, target(of), source))
+		}
+	}
+	send := post(sendRoute, `{"target_session":%q,"source_session":%q,"message":"for the architect"}`, func(of legionagents.Entry) string { return of.SessionID })
+	publish := post("/v1/messages/publish", `{"topic":%q,"source_session":%q,"source":"agent","message":"for the architect"}`, func(of legionagents.Entry) string { return contracts.RoleTopicPrefix + of.RoleToken })
+
+	routes := []struct {
+		name string
+		ask  ask
+	}{
+		{"the issue read", byIssue}, {"the role read", byRole}, {"the session read", bySession},
+		{"the session lookup", lookup}, {"the send", send}, {"the publish to the role", publish},
+	}
+	requests := func(ask ask, token string, of legionagents.Entry) uint64 {
+		before := conn.Stats().OutMsgs
+		ask(t, token, of)
+		return conn.Stats().OutMsgs - before
+	}
+	outsiders := make([]uint64, len(routes))
+	for i, route := range routes {
+		none := requests(route.ask, outsider, noAgent)
+		if outsiders[i] = requests(route.ask, outsider, sibling); outsiders[i] != none {
+			t.Errorf("%s of an outsider costs the registry %d requests, want the %d of an issue with no agent", route.name, outsiders[i], none)
+		}
+	}
+	for i, route := range routes {
+		if own := requests(route.ask, insider, sibling); own <= outsiders[i] {
+			t.Errorf("%s of a caller of the project costs the registry %d requests and an outsider's %d, so the count shows nothing", route.name, own, outsiders[i])
+		}
+	}
+
+	issueKey, roleKey, sessionKey := "issue.PRIV-7."+faulty.SessionID, "role."+faulty.RoleToken+"."+faulty.SessionID, "session."+faulty.SessionID
+	unreadable := func(t *testing.T, key string) func() bool {
+		var reads atomic.Int64
+		unread.Miss(key, -1)
+		unread.Before(func(read string, _ int) {
+			if read == key {
+				reads.Add(1)
+			}
+		})
+		t.Cleanup(func() { unread.Miss(key, 0) })
+		return func() bool { return reads.Load() > 0 }
+	}
+	undecodable := func(t *testing.T, key string) func() bool {
+		held, err := raw.Get(key)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		if _, err := raw.Put(key, []byte(`{"session_id":`)); err != nil {
+			t.Fatalf("break %s: %v", key, err)
+		}
+		t.Cleanup(func() {
+			if _, err := raw.Put(key, held.Value()); err != nil {
+				t.Errorf("restore %s: %v", key, err)
+			}
+		})
+		return func() bool { return true }
+	}
+	timedOut := func(t *testing.T, _ string) func() bool {
+		unanswered.Arm(1000)
+		t.Cleanup(func() { unanswered.Arm(0) })
+		return func() bool { return true }
+	}
+	for _, row := range []struct {
+		name, key string
+		ask       ask
+		asked     legionagents.Entry
+		fault     func(t *testing.T, key string) func() bool
+		insider   int
+	}{
+		{"the issue read, a record not read", issueKey, byIssue, sibling, unreadable, http.StatusOK},
+		{"the role read, a record not read", roleKey, byRole, sibling, unreadable, http.StatusOK},
+		{"the session read, its role's other record not read", roleKey, bySession, sibling, unreadable, http.StatusOK},
+		{"the issue read, a record that does not decode", issueKey, byIssue, sibling, undecodable, http.StatusInternalServerError},
+		{"the role read, a record that does not decode", roleKey, byRole, sibling, undecodable, http.StatusInternalServerError},
+		{"the session read, its role's other record does not decode", roleKey, bySession, sibling, undecodable, http.StatusInternalServerError},
+		{"the session read, its own record does not decode", sessionKey, bySession, faulty, undecodable, http.StatusInternalServerError},
+		{"the session lookup, the role's other record does not decode", roleKey, lookup, sibling, undecodable, http.StatusNotFound},
+		{"the publish to the role, a record that does not decode", roleKey, publish, sibling, undecodable, http.StatusAccepted},
+		{"the send, the role's other record does not decode", roleKey, send, sibling, undecodable, http.StatusOK},
+		{"the send, the agent's own record does not decode", sessionKey, send, faulty, undecodable, http.StatusNotFound},
+		{"the issue read, no answer", "", byIssue, sibling, timedOut, http.StatusServiceUnavailable},
+		{"the role read, no answer", "", byRole, sibling, timedOut, http.StatusServiceUnavailable},
+		{"the session read, no answer", "", bySession, sibling, timedOut, http.StatusServiceUnavailable},
+		{"the send, no answer to a list", "", send, sibling, timedOut, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			none := row.ask(t, outsider, noAgent)
+			met := row.fault(t, row.key)
+			if own := row.ask(t, insider, row.asked); own.Code != row.insider || !met() {
+				t.Errorf("a caller of the project answers %d %s, want %d and a read that met the fault", own.Code, own.Body.String(), row.insider)
+			}
+			logged := logs.Len()
+			answer := row.ask(t, outsider, row.asked)
+			if warned := strings.Contains(logs.String()[logged:], "registry entry that does not decode"); warned != (row.name == "the send, the agent's own record does not decode") {
+				t.Errorf("an outsider's %s: warned of a record that does not decode: %t, want it of the send alone", row.name, warned)
+			}
+			want := strings.NewReplacer(noAgent.SessionID, row.asked.SessionID, noAgent.RoleToken, row.asked.RoleToken).Replace(none.Body.String())
+			if answer.Code != none.Code || answer.Body.String() != want {
+				t.Errorf("an outsider answers %d %s, want the answer of an issue with no agent, %d %s", answer.Code, answer.Body.String(), none.Code, want)
 			}
 		})
 	}

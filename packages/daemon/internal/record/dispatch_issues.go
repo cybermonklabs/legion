@@ -4,26 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type DispatchIssueRow struct {
-	Key                string
-	Project            string
-	Status             string
-	Blockers           []string
-	Seq                int64
-	ClaimedBy          string
-	ClaimSeq           int64
-	Parent             string
-	Labels             []string
-	Rank               string
-	Merge              *BlockerMerge
-	Accepted           map[string]string
-	AcceptedGeneration uint64
+	Key               string
+	Project           string
+	Status            string
+	Blockers          []string
+	Seq               int64
+	CancelledCloseSeq int64
+	ClaimedBy         string
+	ClaimSeq          int64
+	Parent            string
+	Labels            []string
+	Rank              string
 }
 
 type Carried[T any] struct {
@@ -34,16 +31,18 @@ type Carried[T any] struct {
 func Carry[T any](value T) Carried[T] { return Carried[T]{Value: value, Carried: true} }
 
 type DispatchReading struct {
-	Key, Project string
-	Seq          int64
-	Status       Carried[string]
-	Parent       Carried[string]
-	Blockers     Carried[[]string]
-	Labels       Carried[[]string]
-	Rank         Carried[string]
-	ClaimedBy    string
-	ClaimSeq     int64
-	Applied      bool
+	Key, Project      string
+	Seq               int64
+	Status            Carried[string]
+	CancelledCloseSeq int64
+	Parent            Carried[string]
+	Blockers          Carried[[]string]
+	ClearBlockers     bool
+	Labels            Carried[[]string]
+	Rank              Carried[string]
+	ClaimedBy         string
+	ClaimSeq          int64
+	Applied           bool
 }
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
@@ -108,26 +107,29 @@ func dispatchIssueArgs(reading DispatchReading) ([]any, error) {
 		blockers, reading.Blockers.Carried,
 		labels, reading.Labels.Carried,
 		rank, reading.Rank.Carried,
-		reading.Applied}, nil
+		reading.Applied, reading.ClearBlockers, reading.CancelledCloseSeq}, nil
 }
 
 const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, dispatch_seq,
-			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq)
+			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq, cancelled_close_seq)
 		values ($1, $2, $3::bigint,
 			$4, case when $5 then $3 else 0 end,
 			$6, case when $7 then $3 else 0 end,
 			$8, case when $9 then $3 else 0 end,
 			$10, case when $11 then $3 else 0 end,
 			$12, case when $13 then $3 else 0 end,
-			case when $14 then $3 else 0 end)
+			case when $14 then $3 else 0 end, $16)
 		on conflict (key) do update set project = excluded.project,
 			dispatch_seq = greatest(held.dispatch_seq, excluded.dispatch_seq),
 			status = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then excluded.status else held.status end,
 			status_seq = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then $3 else held.status_seq end,
+			cancelled_close_seq = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then excluded.cancelled_close_seq else held.cancelled_close_seq end,
 			parent = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then excluded.parent else held.parent end,
 			parent_seq = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then $3 else held.parent_seq end,
-			blockers = case when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3) then excluded.blockers else held.blockers end,
-			blockers_seq = case when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3) then $3 else held.blockers_seq end,
+			blockers = case when $15 and held.blockers_seq <= $3 then '{}'
+				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3) then excluded.blockers else held.blockers end,
+			blockers_seq = case when $15 and held.blockers_seq <= $3 then 0
+				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3) then $3 else held.blockers_seq end,
 			labels = case when $11 and (held.labels_seq = 0 or held.labels_seq < $3) then excluded.labels else held.labels end,
 			labels_seq = case when $11 and (held.labels_seq = 0 or held.labels_seq < $3) then $3 else held.labels_seq end,
 			rank = case when $13 and (held.rank_seq = 0 or held.rank_seq < $3) then excluded.rank else held.rank end,
@@ -136,6 +138,7 @@ const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, 
 		where ($5 and (held.status_seq = 0 or held.status_seq < $3))
 			or ($7 and (held.parent_seq = 0 or held.parent_seq < $3))
 			or ($9 and (held.blockers_seq = 0 or held.blockers_seq < $3))
+			or ($15 and held.blockers_seq between 1 and $3)
 			or ($11 and (held.labels_seq = 0 or held.labels_seq < $3))
 			or ($13 and (held.rank_seq = 0 or held.rank_seq < $3))
 			or ($14 and held.applied_seq < $3)`
@@ -233,25 +236,16 @@ func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (st
 }
 
 const dispatchIssueColumns = `select i.key, i.project, i.status, i.blockers, i.dispatch_seq,
-	i.claimed_by, i.claim_seq, coalesce(i.parent, ''), i.labels, i.rank`
+	i.claimed_by, i.claim_seq, coalesce(i.parent, ''), i.labels, i.rank, i.cancelled_close_seq`
 
 const dispatchIssueFrom = ` from dispatch_mirror_rows(array(%s)) i`
 
-const dispatchIssueWithoutMerges = dispatchIssueColumns + `, null::jsonb, null::timestamptz, null::jsonb, 0::bigint` + dispatchIssueFrom
-
-const dispatchIssueWithMerges = dispatchIssueColumns + `, m.evidence, m.read_at,
-	(select jsonb_object_agg(a.blocker, a.kind) from blocker_merge_acceptances a
-		where a.dependent = i.key and a.generation = r.generation),
-	coalesce(r.generation, 0)` + dispatchIssueFrom + `
-	left join issues r on r.key = i.key
-	left join blocker_merge_reads m on m.project = $2 and m.issue = i.key
-		and m.dispatch_seq >= i.dispatch_seq and m.read_at >= $3
-		and (r.project is distinct from $2 or m.evidence->>'localGeneration' = r.generation::text)`
+const dispatchIssueSelect = dispatchIssueColumns + dispatchIssueFrom
 
 func (s *Postgres) DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error) {
 	const keys = `select key from dispatch_issues where project = $1
 		union select key from published_dispatch_recovery_rows where project = $1`
-	query := fmt.Sprintf(dispatchIssueWithoutMerges, keys) + ` where i.project = $1 order by i.key`
+	query := fmt.Sprintf(dispatchIssueSelect, keys) + ` where i.project = $1 order by i.key`
 	mirrored, err := queryDispatchIssues(ctx, tx, query, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the Dispatch mirror of %s: %w", project, err)
@@ -266,8 +260,7 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	const keysWithBlockers = `select unnest($1::text[])
 		union select unnest(judged.blockers) from dispatch_mirror_rows($1) judged`
 	const selection = ` where i.project is not null order by i.key`
-	mirrored, err := s.queryDispatchIssues(ctx, tx, keys, fmt.Sprintf(dispatchIssueWithoutMerges, keysWithBlockers)+selection,
-		fmt.Sprintf(dispatchIssueWithMerges, keysWithBlockers)+selection)
+	mirrored, err := queryDispatchIssues(ctx, tx, fmt.Sprintf(dispatchIssueSelect, keysWithBlockers)+selection, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the Dispatch mirror of %v: %w", keys, err)
 	}
@@ -283,8 +276,7 @@ func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []st
 		return children, nil
 	}
 	const selection = ` where i.parent = any($1) order by i.key`
-	mirrored, err := s.queryDispatchIssues(ctx, tx, parents, fmt.Sprintf(dispatchIssueWithoutMerges, dispatchKeysUnderParents)+selection,
-		fmt.Sprintf(dispatchIssueWithMerges, dispatchKeysUnderParents)+selection)
+	mirrored, err := queryDispatchIssues(ctx, tx, fmt.Sprintf(dispatchIssueSelect, dispatchKeysUnderParents)+selection, parents)
 	if err != nil {
 		return nil, fmt.Errorf("read the Dispatch children of %v: %w", parents, err)
 	}
@@ -309,13 +301,6 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 	return has, nil
 }
 
-func (s *Postgres) queryDispatchIssues(ctx context.Context, tx pgx.Tx, keys []string, plain, withEvidence string) ([]DispatchIssueRow, error) {
-	if !s.BlockerMergesEnabled() {
-		return queryDispatchIssues(ctx, tx, plain, keys)
-	}
-	return queryDispatchIssues(ctx, tx, withEvidence, keys, s.blockerMergeProject, s.blockerMergeNow().Add(-s.blockerMergeMaxAge))
-}
-
 func queryDispatchIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]DispatchIssueRow, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -325,14 +310,9 @@ func queryDispatchIssues(ctx context.Context, tx pgx.Tx, query string, args ...a
 	var mirrored []DispatchIssueRow
 	for rows.Next() {
 		var row DispatchIssueRow
-		var readAt *time.Time
 		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq,
-			&row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank,
-			&row.Merge, &readAt, &row.Accepted, &row.AcceptedGeneration); err != nil {
+			&row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank, &row.CancelledCloseSeq); err != nil {
 			return nil, err
-		}
-		if row.Merge != nil {
-			row.Merge.Issue, row.Merge.ReadAt = row.Key, *readAt
 		}
 		mirrored = append(mirrored, row)
 	}
