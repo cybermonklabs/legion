@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
@@ -128,6 +129,57 @@ func (rig *postRig) requireTold(t *testing.T, end rolesend.End, want string, sec
 		if strings.Contains(strings.ToLower(stored), strings.ToLower(secret)) {
 			t.Errorf("the stored comment and its event hold %q: %s", secret, stored)
 		}
+	}
+}
+
+func TestNoCommentTellsOfAnEventWhileALaterReleaseSendsItsMention(t *testing.T) {
+	t.Parallel()
+	const pair = `
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+		select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1`
+	for _, row := range []struct {
+		name     string
+		arrange  []string
+		comments int
+	}{
+		{"no later release sends the mention", nil, 1},
+		{"a later release sends the mention", []string{pair}, 0},
+		{"the later release's attempt failed", []string{pair, `update comment_deliveries set state = 'failed' where comment_id = $1`}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPostRig(t)
+			post := rig.seed(t, listenerwire.DispatchPostComment)
+			for _, statement := range row.arrange {
+				rig.exec(t, statement, post.ID)
+			}
+			tx, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the end of the event's copy: %v", err)
+			}
+			defer tx.Rollback(t.Context())
+			event, err := rig.server.deps.Events.Append(t.Context(), tx,
+				issueOwner(rig.issue).event("comment.created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{"id": post.ID}))
+			if err != nil {
+				t.Fatalf("append the comment's event: %v", err)
+			}
+			commit, err := rig.server.queueUndelivered(t.Context(), tx,
+				rolesend.End{Role: servedRole, Known: rolesend.TellExpiry(false), EventID: event.ID})
+			if err != nil {
+				t.Fatalf("end the copy of the event: %v", err)
+			}
+			if commit == nil {
+				err = tx.Commit(t.Context())
+			} else {
+				err = commit(t.Context(), func(context.Context, pgx.Tx) error { return nil })
+			}
+			if err != nil {
+				t.Fatalf("commit the end of the copy: %v", err)
+			}
+			if comments := undeliveredComments(t, rig.database); len(comments) != row.comments {
+				t.Errorf("the end left the undelivered comments %q, want %d", comments, row.comments)
+			}
+		})
 	}
 }
 
