@@ -209,7 +209,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await accept(seeded.next, DELIVERY_DATE);
         await expect(pill).toHaveAttribute("data-issue-status", "retro");
         cue("phases");
-        await linger(page, 1.7);
+        await linger(page, 4.2);
       },
     },
   ],
