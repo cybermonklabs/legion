@@ -251,8 +251,9 @@ A loss of the role service's leases together with its keys of suspended roles be
 - The mailbox of a session that this one replaced.
   Mail also waits while that mailbox is not finished, which the read service judges.
 
-- Answers that cannot be decoded.
-  The owner begins no suspend beside one, which the tests of `packages/envoy/marks/markowner` show.
+- Marks and answers that nobody can decode.
+  The owner begins no suspend beside such an answer, which the tests of `packages/envoy/marks/markowner` show.
+  The two searches of `packages/envoy/marks` have such marks.
 
 - A value that a server cannot read.
   For the owner it is a look that brings nothing and a write that is refused, which the model has.

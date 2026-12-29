@@ -3,8 +3,10 @@ package runner
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -68,5 +70,43 @@ func TestTestFaultIsCaughtOnlyWhenItsPatchBreaksANamedTest(t *testing.T) {
 				t.Fatalf("quint test calls matched %q", matches)
 			}
 		})
+	}
+}
+
+// A leg that runs some of the scripted faults runs the test files that declare their tests, and no other: each file costs a
+// compilation of the whole model.
+func TestADividedScriptedPartRunsTheFilesOfItsFaults(t *testing.T) {
+	for _, tc := range []struct {
+		members, files []string
+	}{
+		{[]string{"one"}, []string{"one.qnt"}},
+		{[]string{"one", "two"}, []string{"one.qnt", "two.qnt"}},
+		{nil, []string{"one.qnt", "rest.qnt", "two.qnt"}},
+	} {
+		s, m := quintFixture(t)
+		for _, name := range []string{"one", "two", "rest"} {
+			file(t, s.Root, "model/"+name+".qnt", "module "+name+" {\n  run "+name+"Test = true\n}\n")
+			m.Quint.Tests = append(m.Quint.Tests, name+".qnt")
+		}
+		m.Quint.Tests = m.Quint.Tests[1:]
+		for _, name := range []string{"one", "two"} {
+			m.Faults = append(m.Faults, manifest.Fault{Name: name, Patch: "patches/planted.patch", Violates: "mutex", Tests: []string{name + "Test"}})
+		}
+		m.Leg = manifest.Leg{Name: "scripted", Part: manifest.PartScripted, Members: tc.members}
+		m.Model, m.Stages = m.Leg.Select(m.Model), []string{"test"}
+		var mu sync.Mutex
+		var files []string
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			if c.Args[1] == "test" && !slices.Contains(c.Args, "--match") {
+				mu.Lock()
+				defer mu.Unlock()
+				files = append(files, filepath.Base(c.Args[2]))
+			}
+			return checker.Output{Text: "  1 passing (2ms)\n"}
+		}
+		s.model(t.Context(), m, nil)
+		if slices.Sort(files); !slices.Equal(files, tc.files) {
+			t.Errorf("a part of the faults %q runs %q, want %q", tc.members, files, tc.files)
+		}
 	}
 }

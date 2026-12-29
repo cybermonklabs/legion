@@ -262,6 +262,13 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 	case manifest.PartFaults:
 		return s.stage("faults", func() error { return s.ciFaults(ctx, model, *depth.Simulate) })
 	}
+	if model.Leg.Part == manifest.PartScripted && len(model.Leg.Members) != 0 {
+		files, err := m.DeclaringTests(s.Root)
+		if err != nil {
+			return err
+		}
+		m.Quint.Tests = files
+	}
 	if slices.Contains(model.Stages, "typecheck") {
 		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth) }); err != nil {
 			return err

@@ -2787,7 +2787,8 @@
               "members": [
                 "earlier-mark-replaces-the-owed-one",
                 "another-start-forgets-the-answers",
-                "own-end-counts-as-somebody-elses"
+                "own-end-counts-as-somebody-elses",
+                "complete-forgets-an-open-mark"
               ]
             },
             {
@@ -2796,7 +2797,8 @@
               "members": [
                 "given-up-mark-is-written-again",
                 "start-without-effect-is-left",
-                "report-from-before-the-start-counts"
+                "report-from-before-the-start-counts",
+                "complete-while-the-runtime-is-silent"
               ]
             },
             {
@@ -2806,7 +2808,7 @@
                 "nothing-waits-under-an-owner-that-is-gone",
                 "no-role-mail-under-an-owner-that-is-gone",
                 "owner-that-is-back-waits-for-its-records",
-                "complete-forgets-an-open-mark"
+                "operator-writes-nothing-over-an-end"
               ]
             },
             {
@@ -2845,8 +2847,7 @@
               "members": [
                 "repair-is-noted-after-its-write",
                 "open-mark-replaces-the-one-in-force",
-                "end-by-somebody-else-goes-by-its-age",
-                "complete-while-the-runtime-is-silent"
+                "end-by-somebody-else-goes-by-its-age"
               ]
             },
             {
@@ -2869,8 +2870,7 @@
               "members": [
                 "owner-only-hears-its-reader",
                 "mark-of-a-lost-store-counts",
-                "store-is-not-asked-again",
-                "operator-writes-nothing-over-an-end"
+                "store-is-not-asked-again"
               ]
             },
             {

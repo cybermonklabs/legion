@@ -151,12 +151,12 @@ func (h *hub) wrote() []string {
 func (h *hub) Changes(ctx context.Context, kind string, wait time.Duration) (markstore.Brought, error) {
 	select {
 	case look := <-h.news[kind]:
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		looks := []markstore.Look{look}
 		for len(looks) < 257 && len(h.news[kind]) > 0 {
 			looks = append(looks, <-h.news[kind])
 		}
-		h.mu.Lock()
-		defer h.mu.Unlock()
 		return markstore.Brought{Looks: looks, IsThrough: len(h.news[kind]) == 0 && len(h.behind) == 0}, nil
 	case <-time.After(wait + h.late):
 		h.mu.Lock()
@@ -197,6 +197,10 @@ func (h *hub) Restart(context.Context) error {
 func (h *hub) put(at markstore.Look, data []byte, words string) (uint64, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.puts(at, data, words)
+}
+
+func (h *hub) puts(at markstore.Look, data []byte, words string) (uint64, error) {
 	if h.values[at.Key].Revision != at.Revision {
 		return 0, &markstore.Refused{Op: words, Err: markstore.ErrChanged}
 	}
@@ -539,10 +543,16 @@ func (r *rig) rests() {
 	require.Empty(r, r.record.get().EndID())
 }
 
+// wakes has mail wait for each of sessions. The reader brings all of them in one batch.
 func (r *rig) wakes(sessions ...string) {
 	r.Helper()
+	mark := r.record.get().MarkID
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
 	for _, name := range sessions {
-		r.puts(keyOf(native.MarkKindMail, name), r.encoded(native.Answer{ID: r.record.get().MarkID, State: native.AnswerStateWaits, Since: time.Now()}))
+		key := keyOf(native.MarkKindMail, name)
+		_, err := r.hub.puts(markstore.Look{Key: key, Found: r.values[key]}, r.encoded(native.Answer{ID: mark, State: native.AnswerStateWaits, Since: time.Now()}), key.Kind)
+		require.NoError(r, err)
 	}
 }
 

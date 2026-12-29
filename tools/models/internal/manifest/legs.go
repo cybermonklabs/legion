@@ -237,6 +237,26 @@ func SampleShard(base, total, index, count uint64) (seed, samples uint64, ok boo
 	return base + index*stride, samples, true
 }
 
+// scriptedFiles refuses a test file that no scripted part would run, since each of several runs only the files of its faults.
+func (v validator) scriptedFiles(facts modelFacts, faults set, field string) error {
+	m := Model{Dir: facts.dir, Quint: Quint{Tests: texts(facts.config, "tests")}}
+	for _, f := range facts.faults {
+		if faults[f.name] {
+			m.Faults = append(m.Faults, f.routing())
+		}
+	}
+	declaring, err := m.DeclaringTests("")
+	if err != nil {
+		return v.error("quint.tests", err.Error())
+	}
+	for _, file := range m.Quint.Tests {
+		if !slices.Contains(declaring, file) {
+			return v.error(field, "no scripted part runs "+file+": each runs the files that declare its faults' tests")
+		}
+	}
+	return nil
+}
+
 func (v validator) ciParts(facts modelFacts, d object, items []any, field string) error {
 	if !d.has("simulate") || d.has("exhaustive") || d.has("faults") ||
 		d.has("inductive") && d.obj("inductive").get("faults") != false {
@@ -376,6 +396,11 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		}
 		if !isScriptedWhole && want[PartScripted][f.name] && !assigned[PartScripted][f.name] {
 			return v.error(field, "no scripted part checks "+f.name)
+		}
+	}
+	if !isScriptedWhole {
+		if err := v.scriptedFiles(facts, want[PartScripted], field); err != nil {
+			return err
 		}
 	}
 	sim := d.obj("simulate")
