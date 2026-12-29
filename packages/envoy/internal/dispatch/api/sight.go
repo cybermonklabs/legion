@@ -617,12 +617,12 @@ func (s *server) lostPathRow(r *http.Request) (code apicode.Code, noun string, l
 	route, mounted := mountedRoute(ctx)
 	asked, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !mounted || !carried || !asked.renews || s.nothingRestricted() {
-		return apicode.Code{}, "", false
+		return code, noun, false
 	}
 	read, addressed := s.sightOf(route.ProjectOf)
 	viewer, err := s.requestViewer(ctx)
 	if !addressed || err != nil || access.SeesEveryRow(viewer) {
-		return apicode.Code{}, "", false
+		return code, noun, false
 	}
 	found, sees, err := read(ctx, s.deps.Store.Pool, r, viewer)
 	code, noun = sightNotFound(*route)

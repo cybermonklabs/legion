@@ -5,7 +5,8 @@
 // after a Queue of store.LiftDefaultStatementTimeout or a store.QueueLiftDefaultStatementTimeout,
 // on a connection that holds no transaction (docs' lockRoom and stepConn.lock).
 //
-// The rule reads every non-test Go file of a package under scopeRoots but test support (inScope),
+// The rule reads every non-test Go file of a package under scopeRoots but test support and the
+// files that hold the text of what a migration installs (inScope, generatedSQL),
 // with the lock functions of the server's migrations (LockFunctions). Its sites are the statements
 // package sqltext folds there (each fmt.Sprintf whose format resolves rendered too, and each chain
 // that concatenates a local the rule folds rendered once for each value the local can take) that
@@ -175,7 +176,8 @@ const (
 var HelperSites = map[string][]string{
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
-	"internal/dispatch/api/going.go":                                 {"recordGoingSources"},
+	"internal/dispatch/api/agent_mark_recovery.go":                   {"lockAgentMarkRecoveryKey"},
+	"internal/dispatch/api/going.go":                                 {"lockGoingSources"},
 	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
 	"internal/dispatch/api/inbox_dismiss.go":                         {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":                            {"inboxReadLockThreads", "lockInboxThreads"},
@@ -191,6 +193,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
 	"internal/dispatch/api/system_message.go":                        {"validateUndeliveredMessageSources"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
+	"internal/dispatch/cievents/head_locks.go":                       {"lockHeadRows"},
 	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
 	"internal/dispatch/cievents/lanestart.go":                        {"laneControlLock", "lockLaneControls"},
 	"internal/dispatch/cievents/repair_receipts.go":                  {"lockReceiptObject"},
@@ -199,12 +202,11 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/cievents/suites.go":                           {"lockCheckSuiteRows"},
 	"internal/dispatch/cievents/workflow_runs.go":                    {"lockWorkflowRunRows"},
 	"internal/dispatch/dashboard/dashboard.go":                       {"lockAssets", "lockAssetsShared"},
-	"internal/dispatch/delivery/changes.go":                          {"lockChangesStatement", "queueLockChanges"},
 	"internal/dispatch/delivery/ci_merged_heads.go":                  {"lockMergedHeadCI"},
 	"internal/dispatch/delivery/stored_attribution.go":               {"lockStoredPullRequestHeads"},
 	"internal/dispatch/delivery/deploys.go":                          {"lockDeployProgram"},
-	"internal/dispatch/delivery/groups.go":                           {"lockSessionGroups"},
 	"internal/dispatch/delivery/pull_request_heads.go":               {"lockHeadLinkReadOf"},
+	"internal/dispatch/delivery/store.go":                            {"lockRowsAheadOfDeliveries", "rowsAheadOfDeliveries"},
 	"internal/dispatch/delivery/window_facts.go":                     {"lockWindowBase"},
 	"internal/dispatch/delivery/window_github_readiness_events.go":   {"lockReadinessChecks"},
 	"internal/dispatch/delivery/window_github_readiness_policy.go":   {"lockReadinessPolicy", "lockReadinessPolicyShared"},
@@ -230,8 +232,8 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/legionfacts/feeds.go":                         {"lockCursors"},
 	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"lockStagingStarts"},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"lockStagingPullRequests"},
+	"internal/dispatch/mergewindow/decisions.go":                     {"lockDecisionEvents", "lockDecisionHeads", "lockDecisionRows", "lockFillDecisionHeads"},
 	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},
-	"internal/dispatch/privacyanswer/guard.go":                       {"Restrict"},
 	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
 	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
@@ -239,16 +241,19 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
 	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
+	"internal/dispatch/privacyanswer/guard.go":                       {"Restrict"},
+	"internal/dispatch/store/graph_relationships_locks.go":           {"LockGraphSources", "QueueGraphSourceLocks", "graphSourceLockStatement"},
 	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
 	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
-	"internal/dispatch/store/policy_switch.go":  {"LockRestriction"},
-	"internal/dispatch/store/pool.go":           {"TakeGraphQLSlot"},
-	"internal/dispatch/store/search_items.go":   {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
-	"internal/dispatch/store/session_use.go":    {"firstUseLock", "lockFirstUse", "recordSessionUseIn", "sessionRowLock"},
-	"internal/dispatch/textversions/restore.go": {"lockCursorRow"},
+	"internal/dispatch/store/policy_switch.go":             {"LockRestriction"},
+	"internal/dispatch/store/pool.go":                      {"TakeGraphQLSlot"},
+	"internal/dispatch/store/row_security_copy_refresh.go": {"lockCopiedMessages", "lockCopiedRowSources", "lockCopiedRows"},
+	"internal/dispatch/store/search_items.go":              {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
+	"internal/dispatch/store/session_use.go":               {"firstUseLock", "lockFirstUse", "recordSessionUseIn", "sessionRowLock"},
+	"internal/dispatch/textversions/restore.go":            {"lockCursorRow"},
 }
 
 type exemption struct {
@@ -325,10 +330,12 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
-		"dropMoveEvents":  {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
-		"headIssueBefore": {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
-		"keptHeadRead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
-		"readKeptHead":    {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}}},
+		"dropMoveEvents":            {{"select repo, issue_key, attribution_source, url from pull_request_heads", rowLockReadsItsAnswer}},
+		"followHeadIssue":           {{"with moved as materialized ( select stored.repo, stored.number from delivery_pull_requests stored", lockInsideALargerStatement}},
+		"headIssueBefore":           {{"select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update", rowLockReadsItsAnswer}},
+		"keptHeadRead":              {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"readKeptHead":              {{"select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads", rowLockReadsItsAnswer}},
+		"upsertPullRequestHeadInTx": {{"with moved as materialized ( select stored.repo, stored.number from delivery_pull_requests stored", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/stored_attribution.go": {
 		"lockStoredPullRequests":  {{"select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h", rowLockReadsItsAnswer}},
 		"lockWrittenDeliveryRows": {{"select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr", rowLockReadsItsAnswer}}},
@@ -427,7 +434,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/mergebot/mergebotstore/staging_halves.go": {
 		"consumeStartedHalfTx": {{"select halves,consumed_halves,members from merge_bot_stagings", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergebot/mergebotstore/store.go": {
-		"RecordGroup": {{"select judgement from merge_bot_judgements where repo = $1 for update", rowLockReadsItsAnswer}}},
+		"RecordGroup": {{"select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergewindow/cancel/calls.go": {
 		"recordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}},
 		"RecordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}}},
@@ -496,18 +503,21 @@ var Exemptions = map[string]map[string][]exemption{
 // that waits. The list is sorted, and api's TestTheLockFunctionsAreTheLockWaitsAnalyzersList
 // (internal/dispatch/api/lock_wait_functions_test.go) holds it to the migrations, since nogo gives
 // an analyzer no file but its package's Go files.
-var LockFunctions = []string{"priority_members_lock"}
+var LockFunctions = []string{"dispatch_lock_going_inputs", "dispatch_lock_graph_inputs", "priority_members_lock"}
 
 var scopeRoots = []string{"cmd/dispatch/", "cmd/dispatch-seed/", "internal/dispatch/", "internal/pgmigrate/"}
 
-// generatedTriggers begins the path of each file of the generator that writes the SQL of triggers
-// and of functions into migrations. A lock in that SQL waits inside the statement that calls it.
-// Two of the files, row_security_copy_refresh.go and row_security_live_fill.go, also send SQL from
-// Go, and take their locks through the lock-wait helpers.
-const generatedTriggers = "internal/dispatch/store/row_security_"
+// generatedSQL begins the path of each file that writes the text of triggers and of functions for a
+// migration to install. The server never sends it: a lock there waits inside the statement that calls
+// it.
+var generatedSQL = []string{"internal/dispatch/delivery/item_claim_marks_sql.go", "internal/dispatch/store/row_security_"}
+
+// sentSQL are the files whose path generatedSQL begins and whose statements the server sends itself.
+var sentSQL = []string{"internal/dispatch/store/row_security_copy_refresh.go", "internal/dispatch/store/row_security_live_fill.go"}
 
 func inScope(rel string) bool {
-	if strings.HasPrefix(rel, generatedTriggers) || !slices.ContainsFunc(scopeRoots, func(root string) bool { return strings.HasPrefix(rel, root) }) {
+	generated := !slices.Contains(sentSQL, rel) && slices.ContainsFunc(generatedSQL, func(path string) bool { return strings.HasPrefix(rel, path) })
+	if generated || !slices.ContainsFunc(scopeRoots, func(root string) bool { return strings.HasPrefix(rel, root) }) {
 		return false
 	}
 	for _, directory := range strings.Split(path.Dir(rel), "/") {
