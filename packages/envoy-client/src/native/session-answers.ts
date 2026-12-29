@@ -6,7 +6,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import { firstPage, retryList, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
-import { acknowledge, complete, type ReadCall, takePage } from "./mailbox";
+import { acknowledge, complete, outdateReads, type ReadCall, takePage } from "./mailbox";
 import type { Entry } from "./row";
 import { ingest, movedStore, queueGaps, reapply, restore } from "./session-delivery";
 import { paced, answer as refusalAnswered } from "./session-refusals";
@@ -174,9 +174,11 @@ function listAnswered(
   }
   const follows = takeAnswer(turn.state.follows, attempt.list, result, turn.now, turn.random);
   const isNew = follows.listAnswers !== turn.state.follows.listAnswers;
+  const isLost = follows.due === "whole" && turn.state.follows.due !== "whole";
   settle(turn, "list", call);
   if (!isNew) return;
   update(turn, { follows });
+  if (isLost) update(turn, { mailbox: outdateReads(turn.state.mailbox) });
   fit(turn, "list");
   if (result.status === "stored" && attempt.list.signIn && !turn.state.ready) {
     update(turn, { ready: true });

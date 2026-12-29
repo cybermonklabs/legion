@@ -74,6 +74,10 @@ export function cut(state: Mailbox): Mailbox {
   };
 }
 
+export function outdateReads(state: Mailbox): Mailbox {
+  return { ...state, version: state.version + 1 };
+}
+
 export function reread(state: Mailbox): Mailbox {
   if (state.reading !== "stands") return state;
   return {

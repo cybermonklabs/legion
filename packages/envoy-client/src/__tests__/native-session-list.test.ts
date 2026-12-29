@@ -474,3 +474,46 @@ test("FO4: while the save of the recovered list fails, nothing signs in and no p
     request: { start: true, whole: false, base: { log_id: "l1", list_seq: 12n } },
   });
 });
+
+test.each([
+  { what: "no_list", answer: { status: "no_list" }, isAsked: false },
+  {
+    what: "a lower list",
+    answer: { status: "changed", list: { ...list, list_seq: 12n, topics: [] } },
+    isAsked: true,
+  },
+])(
+  "FO6: a page asked for before $what is not the first one after the whole list",
+  ({ answer, isAsked }) => {
+    const at = { logId: "l1", listSeq: 9_000_000n };
+    const rig = withOptions({ isNew: false, changes: [], savedList: { at, topics: ["T"] } });
+    const high = { ...list, list_seq: 9_000_000n, topics: ["T"] };
+    rig
+      .event({ kind: "up" })
+      .run()
+      .answer("list", { ...STORED, list: high });
+    const early = rig.last("mail").call;
+    rig.event({ kind: "changes", changes: [{ id: "v", topic: "V", kind: "follow" }] }).run();
+    rig.answer("list", answer);
+    saveAll(rig);
+    if (isAsked) {
+      rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
+      rig.answer("list", answer);
+    }
+    const lost = page([copy(1)], 1n, { gaps: [gap()] });
+    const before = rig.given().length;
+    rig
+      .event({ kind: "answer", call: early, answer: { request_id: `${early}`, result: lost } })
+      .run();
+    expect(rig.given()).toHaveLength(before);
+    expect(rig.state.follows.listWasAsked).toBe(true);
+    saveAll(rig);
+    rig.answer("list", { ...STORED, list: { ...high, list_seq: 9_000_001n } });
+    saveAll(rig);
+    expect(rig.last("mail").call).toBeGreaterThan(early);
+    rig.answer("mail", lost);
+    expect(rig.given().at(before)).toMatchObject({ item: { kind: "gap", followsSlept: true } });
+    giveGap(rig, "handled");
+    expect(messages(rig)).toEqual(["m1"]);
+  }
+);
