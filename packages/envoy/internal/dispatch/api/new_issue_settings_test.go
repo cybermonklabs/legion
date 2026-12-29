@@ -61,7 +61,7 @@ func TestNewIssueSettingsRefuseUnavailableDatabase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(tc.method, "/api/v1/settings/new-issue", strings.NewReader(tc.body))
 			request.Header.Set("Content-Type", "application/json")
-			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			if tc.method == http.MethodPut {
 				request = withDecodedV2(request, &v2Request{
 					body: putNewIssueSettingsInput{Label: "intake", Session: ""}, bodyRead: true,
@@ -91,7 +91,7 @@ func TestSettingsWriteHandlersUseDecodedBody(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPut, "/api/v2/settings/test", strings.NewReader("not JSON"))
 			request.Header.Set("Content-Type", "application/json")
 			request.SetPathValue("key", "CORE")
-			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			request = withDecodedV2(request, &v2Request{
 				body: tc.body, bodyRead: true,
 				members: map[string]json.RawMessage{"label": []byte(`"intake"`), "session": []byte(`""`)},
@@ -260,7 +260,7 @@ func TestNewIssueSettingsWritesLogTheActor(t *testing.T) {
 			if tc.method == http.MethodPut {
 				body["label"], body["session"] = "private-label", ""
 			}
-			before := len(logged.String())
+			before := len(accessLines(t, logged))
 			path := "/api/" + tc.version + "/settings/new-issue"
 			var response *httptest.ResponseRecorder
 			if tc.bearer {
@@ -271,14 +271,10 @@ func TestNewIssueSettingsWritesLogTheActor(t *testing.T) {
 			if response.Code != http.StatusOK && response.Code != http.StatusNoContent {
 				t.Fatalf("write: %d %s", response.Code, response.Body.String())
 			}
-			log := logged.String()[before:]
-			for _, want := range []string{"dispatch: request", "method=" + tc.method, "route=" + path, "caller_kind=" + tc.actorKind, "caller=" + tc.actorID} {
-				if !strings.Contains(log, want) {
-					t.Fatalf("audit log %q does not contain %q", log, want)
-				}
-			}
-			if strings.Contains(log, "private-label") {
-				t.Fatalf("audit log exposes the setting value: %q", log)
+			line := oneAccessLogLine(t, logged, before)
+			carries(t, line, "method="+tc.method, "route="+path, "caller_kind="+tc.actorKind, "caller="+tc.actorID)
+			if strings.Contains(line, "private-label") {
+				t.Fatalf("audit log exposes the setting value: %q", line)
 			}
 		})
 	}

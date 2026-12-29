@@ -1,19 +1,21 @@
-"""Tests of deadline_timeouts.py over fixture answers of `bazel query //...` (RuleGraph's
-streamed_jsonproto) and a stand-in Bazel whose query fails.
-Run from its directory: python3 -m unittest -v deadline_timeouts_test"""
-
 import contextlib
 import io
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
-import deadline_timeouts
+from bazel_patterns import RuleGraph
+from size_ratchet import (
+    CI_WORKFLOW,
+    RC,
+    check_deadlines,
+    limits,
+    timeout_caps,
+    workflow_timeout_pins,
+)
 
-REPO = deadline_timeouts.REPO
+REPO = Path(__file__).resolve().parent.parent
 WORKFLOW = (
     "jobs:\n  ci:\n    steps:\n      - run: |\n"
     "          bazel test //a:all \\\n"
@@ -45,26 +47,23 @@ class DeadlineTimeoutsTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        self.enterContext(mock.patch.object(deadline_timeouts, "REPO", self.root))
         self.workflow = self.root / ".github/workflows/ci.yaml"
         self.workflow.parent.mkdir(parents=True)
         self.workflow.write_text(WORKFLOW)
         (self.root / ".bazelrc").write_text("test:ci --test_timeout=60,300,900,4200\n")
 
-    def run_check(self, rules=None, argv=None, *, workflow=None):
-        if argv is None:
-            answer = self.root / "rules.jsonl"
-            answer.write_text("".join(json.dumps(r) + "\n" for r in rules))
-            argv = ["--rules", str(answer)]
+    def run_check(self, rules, *, workflow=None, root=None):
         if workflow is not None:
             self.workflow.write_text(workflow)
-        return self.capture(deadline_timeouts.main, argv)
-
-    def capture(self, check, arg):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            status = check(arg)
-        return status, out.getvalue(), err.getvalue()
+        root = root or self.root
+        caps = timeout_caps(limits(root / RC, required=False), workflow_timeout_pins(root / CI_WORKFLOW))
+        graph = RuleGraph(json.dumps(item) for item in rules)
+        problems = []
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = check_deadlines(graph, caps, problems)
+        diagnostics = "".join(f"::error::{problem}\n" for problem in problems)
+        return status, out.getvalue() + diagnostics, diagnostics
 
     def test_timeouts_that_hold_their_deadlines_pass(self):
         status, out, _ = self.run_check([
@@ -150,18 +149,17 @@ class DeadlineTimeoutsTest(unittest.TestCase):
     def test_inventory_graph_rejects_a_deadline_above_the_workflow_pin_and_accepts_equality(self):
         for seconds, expected in ((901, 1), (900, 0)):
             with self.subTest(seconds=seconds):
-                graph = deadline_timeouts.RuleGraph(
-                    [json.dumps(rule("//a:planted_test", deadline=seconds, timeout="long"))]
+                status, out, err = self.run_check(
+                    [rule("//a:planted_test", deadline=seconds, timeout="long")]
                 )
-                status, out, err = self.capture(deadline_timeouts.check, graph)
                 self.assertEqual(status, expected, out + err)
                 if expected:
                     self.assertIn("//a:planted_test: its deadline of 901 s is longer than its timeout long (900 s)", out)
 
     def test_inventory_graph_reads_the_workflow_runfile(self):
-        graph = deadline_timeouts.RuleGraph([json.dumps(rule("//a:planted_test", deadline=1, timeout="short"))])
-        with mock.patch.object(deadline_timeouts, "REPO", REPO):
-            status, out, err = self.capture(deadline_timeouts.check, graph)
+        status, out, err = self.run_check(
+            [rule("//a:planted_test", deadline=1, timeout="short")], root=REPO
+        )
         self.assertEqual(status, 0, out + err)
 
     def test_a_lower_workflow_pin_bounds_the_graph_even_with_the_retired_script_present(self):
@@ -230,22 +228,6 @@ class DeadlineTimeoutsTest(unittest.TestCase):
         status, out, err = self.run_check([rule("//a:undated_test", timeout="short")])
         self.assertEqual(status, 2, out)
         self.assertIn("UNKNOWN: no test of the 1 rules in the answer carries a deadline:<seconds> tag", err)
-
-    def test_a_failed_query_fails(self):
-        bazel = self.root / "bazel"
-        bazel.write_text("#!/bin/sh\necho 'ERROR: no workspace here' >&2\nexit 7\n")
-        bazel.chmod(0o755)
-        with mock.patch.dict(os.environ, {"BAZEL": str(bazel)}):
-            status, _, err = self.run_check(argv=["--rules", str(self.root / "absent.jsonl")])
-        self.assertEqual(status, 2)
-        self.assertIn("bazel query //... failed, so no test's timeout was compared with its deadline: "
-                      "ERROR: no workspace here", err)
-
-    def test_usage(self):
-        status, _, err = self.run_check(argv=["--bogus"])
-        self.assertEqual(status, 2)
-        self.assertIn("usage: deadline_timeouts.py [--rules FILE]", err)
-
 
 if __name__ == "__main__":
     unittest.main()

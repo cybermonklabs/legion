@@ -44,18 +44,12 @@ consumer_names: fixed                  # how the daemon names its durable consum
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
-# controller_turn_bound_minutes: 90    # under controller: daemon, how long a controller turn may stay
-#                                      # open, steps or none, before the daemon ends that launch and
-#                                      # counts the end against the session; once the session has
-#                                      # finished a turn, two such ends, or deaths, in a row with no
-#                                      # finished turn between start a fresh session.
-#                                      # 90 by default, decimals allowed, 0 the rule off
 # controller_session_max_age_hours: 72 # under controller: daemon, how old the controller's session,
 #                                      # read from its id, may grow before a relaunch the daemon
 #                                      # makes of it starts a fresh session instead of resuming it;
-#                                      # no live controller is stopped for it, and an operator's own
-#                                      # resume keeps the session. 72 by default, decimals allowed,
-#                                      # 0 the rule off
+#                                      # no live controller is stopped for its age. An operator's
+#                                      # retry of a controller held for failed launches keeps its
+#                                      # session. 72 by default, decimals allowed, 0 the rule off
 # worker_wakes_per_minute: 8            # omit this key or set it to 0 to turn pacing off. A positive rate
                                        # limits how many wakes a minute the daemon lets out: processes
                                        # it starts, and tasks and notices it queues to wake a session that is
@@ -63,15 +57,6 @@ consumer_names: fixed                  # how the daemon names its durable consum
                                        # and then a random part of up to one interval more.
 worker_wake_burst: 1                   # how many wakes may leave at once before the rate holds the next one
                                        # back; 1 by default, and a value below 1 is refused
-# worker_silence_minutes: 30           # how long a phase worker that is up, between turns and holding
-#                                      # no task may go with no recorded step before the controller's
-#                                      # tick lists it as silent; 30 by default, and a value under 6 is
-#                                      # refused, since a healthy worker that has not completed its phase
-#                                      # stays quiet for 5 minutes before its own reminder comes again
-# worker_background_hours: 4           # how long a session may report background work running in
-#                                      # every report since it began before the controller's tick
-#                                      # lists its worker as silent. A report that nothing runs ends
-#                                      # that count. Default 4.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 # state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
@@ -94,43 +79,20 @@ projects:
                                        # resolves for it, and the project's default is set in Dispatch
   # WIDGETS:                           # optional: a pull request touching a by_hand path is merged by a
   #   merge: { by_hand: ['^migrations/versions/'] } # person; each pattern matches anywhere in a path, so anchor it
-  #   slack_channels: [C00000000]      # optional: Slack channels whose @Legion mentions reach this
-  #                                    # project's controller, which answers in the thread; needs
-  #                                    # controller: daemon and runtime.kubernetes.agent_secrets
   #   production_check: tester         # optional: who works the production check a merge closing
   #                                    # one of this project's issues opens: tester (the default,
   #                                    # and what a project that names no key gets) runs the check
   #                                    # as the tester; off opens none. The key decides the checks
   #                                    # opened after a load, never one already open
-  #   review_on_github: approve        # optional: the review this project's reviewer submits on
-  #                                    # GitHub: approve (the default), whose APPROVE or
-  #                                    # REQUEST_CHANGES decides its review round, or comment, a
-  #                                    # COMMENT that decides nothing; this release refuses
-  #                                    # comment until the reviewer's completion carries its verdict
+  #   review_on_github: approve         # optional: approve (default) submits APPROVE or REQUEST_CHANGES.
+  #                                    # comment submits COMMENT. In both modes the Dispatch task
+  #                                    # report supplies the verdict for the reviewed revision.
   #   commit_issue_trailer_repos: [acme/widgets] # optional: the repositories whose commits carry
   #                                    # their issue key, as the Dispatch: <KEY> trailer the pane's
   #                                    # jj appends, so a squash landing the branch carries the key.
   #                                    # The daemon compares the list with nothing at boot, so a
   #                                    # misspelled name stamps no commit and no line says so; a
   #                                    # pane of any other repository stamps nothing
-  #   watched_workflows:
-  #     - acme/widgets/release.yml     # optional: the workflows whose runs on their repository's
-  #     - acme/widgets/nightly.yaml@schedule,workflow_dispatch # default branch are watched:
-  #                                    # with LEGION_ALERT_TOPIC in the daemon's environment, the
-  #                                    # daemon sends each failed run to that topic; without it,
-  #                                    # the alert is logged as undelivered and reaches no
-  #                                    # controller. An entry is <owner>/<repo>/<file>, the file
-  #                                    # one of the
-  #                                    # repository's .github/workflows/, then optionally @ and
-  #                                    # the trigger events whose runs count, comma-separated, as
-  #                                    # a workflow's on: names them; an entry with no @ watches
-  #                                    # schedule runs alone. Write one entry a line, as here: in
-  #                                    # a [...] list a comma ends the entry. Write the owner and
-  #                                    # the repository as GitHub spells them (gh api
-  #                                    # repos/<owner>/<repo> --jq .full_name): a topic is
-  #                                    # case-sensitive, so an entry spelled otherwise hears
-  #                                    # nothing. No run a pull request names is watched. It
-  #                                    # needs no controller setting, runtime or secrets broker
   #   memory:                          # optional: what each tree this project opens runs with. The
   #                                    # block is the experiment named memory (experiments below),
   #                                    # so write the block or experiments.memory, never both; the
@@ -181,10 +143,10 @@ projects:
   #                                    # be in a pod.volume_mounts mount below: uncomment the
   #                                    # operator-experiments volume and mount there too, a
   #                                    # ConfigMap legion-operator-experiments mounted at
-  #                                    # /etc/legion-experiments. The day a project declares an arm
-  #                                    # with overlay files, every live issue pod of the deployment
-  #                                    # drifts and is replaced: a role cannot read a file its pod
-  #                                    # does not mount
+  #                                    # /etc/legion-experiments. A role cannot read a file its pod
+  #                                    # does not mount, so an issue pod made before the project
+  #                                    # declared the arm stays, and its roles run without the
+  #                                    # file until the issue's next pod
   #         - name: control            # the arm that names no file at all is the control the others
   #                                    # are measured against
   #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}]}
@@ -365,47 +327,6 @@ github_apps:
 #                                      # without fallback keep the capability report's model-fallback row
 #                                      # open; record that with capabilities.decided.model-fallback
 #                                      # (docs/kubernetes/operator-configuration.md, Operator configuration).
-# worker_stall_backstop_hours:         # the daemon's own backstop under a worker whose turn has
-#   implementer: 6                     # stopped: how long after that role's last recorded step the
-#   controller: 1.5                    # daemon ends the turn that step belongs to, so the task that
-#                                      # turn was serving goes back to waiting and the session comes
-#                                      # back and is sent it again, with nothing charged to the
-#                                      # claim. Keys: an issue role (architect, planner, implementer,
-#                                      # tester, reviewer or merger), or controller;
-#                                      # values: a decimal number of hours, and 0 the backstop off for
-#                                      # that role, which nothing else does. A role left out runs on
-#                                      # twice the bound
-#                                      # that worker's plugin holds a tool call no deadline judges
-#                                      # to — 8 hours for an implementer and a reviewer, 2 for every
-#                                      # other role and the controller — so the worker's own
-#                                      # recovery always acts first. The
-#                                      # floor under any bound you set is that worker's whole stall
-#                                      # ladder: the longer of that bound and the hour the host
-#                                      # clamps a call's own declared deadline to, plus the grace
-#                                      # over a declared deadline, plus the two gaps between the
-#                                      # ladder's three recovery steps. The loader refuses a bound
-#                                      # below it, naming the role and that arithmetic, because the
-#                                      # daemon cannot see that ladder running. Where a deployment
-#                                      # switches the worker's own watch off with
-#                                      # LEGION_STALL_CALL_BOUND_MS=0, both numbers are reckoned
-#                                      # from that role's default bound instead, since a worker that
-#                                      # has been told to stop acting is no reason for the daemon to
-#                                      # start ending healthy turns. The issue's architect is told
-#                                      # what the record held, and a tree architect's own stall
-#                                      # reaches the controller too.
-# stalled_tree_notice_hours: 6         # how long a tree this daemon runs may be quiet before the
-#                                      # project's controller is told about it once: a tree is quiet
-#                                      # while no issue of it moves — no Dispatch event of the issue,
-#                                      # no GitHub event of its pull request, no phase change, no
-#                                      # handoff, no start, no completion — and no agent of it steps,
-#                                      # so a turn that runs for a day keeps its tree moving. A tree
-#                                      # with a role at work is never told, and neither is a tree
-#                                      # that waits by design: the documentation site's "Running
-#                                      # Legion" page says which, under this key. 6 by
-#                                      # default, a decimal number of hours. No value turns the
-#                                      # notice off; a deployment that wants fewer notices raises
-#                                      # the number, to 596 at most, and 0, a negative number and a
-#                                      # value that is not a number are each refused at load by name.
 # Under runtime: tmux — the daemon and every pane on one host, as one Unix user — the runtime block
 # is instead (docs/deployment.md, "The runtime.tmux block"):
 # runtime:
@@ -513,9 +434,8 @@ runtime:
     #                                  # While an issue pod runs in a microVM, scheduling must not
     #                                  # name sandbox.gke.io/runtime: the RuntimeClass places the pod.
     #                                  # A change of type moves the controller's pod at its next
-    #                                  # launch that installs nothing, and legion claims suspend,
-    #                                  # then legion claims resume, of its claim moves it at once
-    #                                  # where the resume installs nothing.
+    #                                  # launch that installs nothing. After `legion claims stop` of
+    #                                  # its claim, the keeper's retry builds the new pod.
     #   virtual:                       # optional: microVM issue pods that mount a virtual workspace
     #                                  # at /vws/workspaces/<owner>/<repo>/<issue>, served by a
     #                                  # privileged vws sidecar, in place of a checkout. The image
@@ -527,11 +447,10 @@ runtime:
     #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm
     #                                  # storage_class. The default is 64Gi.
     #     listing: whole               # whole or lazy. The default is whole.
-    #     git_cache: https://git-cache-serving.git-cache.svc.cluster.local
-    #                                  # the git cache's base URL (INFRA-4651), which serves each
-    #                                  # repository at /<owner>/<name> and checks each pod's GitHub
-    #                                  # lease; the pod trusts the CA in ConfigMap git-cache-client.
-    #                                  # The default is the value shown.
+    #     git_cache: https://git-cache.example.test
+    #                                  # required when issues or repositories are selected.
+    #                                  # The cache serves /<owner>/<name> and checks each pod's
+    #                                  # GitHub lease. The pod trusts the CA in ConfigMap git-cache-client.
     #                                  # A change applies to each issue's next pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,

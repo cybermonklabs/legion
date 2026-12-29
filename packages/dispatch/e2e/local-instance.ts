@@ -3,12 +3,14 @@ import { fileURLToPath } from "node:url";
 import { harnessVariables } from "./harness-ports";
 import { entryChunkOf, harnessProcessCount, webDistOf } from "./harness-processes";
 import { type Harness, startHarness } from "./harness-start";
+import { handOverMessage } from "./local-instance-hand-over";
 import {
   agentViewRefusal,
   awaitPostgres,
   databaseUrlRefusal,
-  handOverMessage,
+  holdConnectionsToTheUrl,
   Interrupted,
+  otherRunRefusal,
   type PostgresProbe,
   Supervisor,
 } from "./local-instance-support";
@@ -53,9 +55,9 @@ async function ensureLocalPostgres(boundMs: number): Promise<string> {
 let harness: Harness | undefined;
 
 async function main(): Promise<void> {
-  if (process.env.PLAYWRIGHT_BASE_URL) {
-    throw new Error("unset PLAYWRIGHT_BASE_URL: this command starts its own servers");
-  }
+  const otherRun = otherRunRefusal(process.env);
+  if (otherRun !== undefined) throw new Error(otherRun);
+  holdConnectionsToTheUrl(process.env);
   if (harnessProcessCount !== 1) {
     throw new Error(
       "unset DISPATCH_E2E_PROCESSES: this command runs one Dispatch server; " +

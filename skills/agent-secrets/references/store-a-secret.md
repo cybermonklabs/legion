@@ -1,9 +1,13 @@
 # Store a secret
 
-Read this before you create a secret or replace its value.
+1. **Choose the write form.** `agent-secrets --help` lists one form for creating a secret and one for replacing an existing value.
 
-`agent-secrets --help` gives the form that creates a secret and the one that replaces the value of one that exists.
-Both read the value from standard input or from a prompt with echo off, never from an argument: type it at the prompt, so it reaches no shell history.
-They run under the cloud credential the environment gives them and print it first.
-Never run one under a gcloud configuration or account that holds a person's login, because the write then runs as that person: ask the person to run it.
+2. **Use the right identity.** Both forms use the cloud credential supplied by the environment.
+   The client prints which identity it uses before its first call to the store. That line does not wait for confirmation.
+   If the selected `gcloud` configuration or account would use a person's login, ask that person to run the command.
+   Do not run it under that login: the write would run as that person.
+
+3. **Enter the value without saving it in shell history.**
+   Type the value at the prompt to keep it out of shell history.
+
 Tags, deletion and restore: https://cybermonklabs.github.io/legion/broker/guides/manage-a-secret/.

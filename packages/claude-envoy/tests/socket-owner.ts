@@ -105,7 +105,7 @@ export async function socketOwner(
 const SCAN_BATCH = 256
 
 async function highestHolder(links: ReadonlySet<string>): Promise<number | undefined> {
-  const pids = (await readdir("/proc").catch(() => []))
+  const pids = [...new Set(await readdir("/proc").catch(() => []))]
     .filter((name) => /^\d+$/.test(name))
     .map(Number)
     .sort((a, b) => b - a)

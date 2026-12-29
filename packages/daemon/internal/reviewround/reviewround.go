@@ -1,6 +1,10 @@
 package reviewround
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
+)
 
 const CommitLabel = "Last reviewed commit"
 
@@ -35,22 +39,28 @@ func Split(task string) (body, sentence string, named bool) {
 		return task, "", false
 	}
 	commit, last := strings.CutSuffix(task[at+len(label):], ".")
-	if !last || commit != none && !IsHead(commit) {
+	if !last || commit != none && !commitid.Valid(commit) {
 		return task, "", false
 	}
 	return task[:at], task[at:], true
 }
 
-func IsHead(commit string) bool {
-	if len(commit) != 40 {
-		return false
+func Contract(head string, comment bool) string {
+	if comment {
+		return ""
 	}
-	for _, c := range []byte(commit) {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
+	read := "the head you read"
+	if head != "" {
+		read = "`" + head + "`"
 	}
-	return true
+	rules := "\n\n**Review head.** Review each named pull request at its recorded head, not the workspace head. Use `legion review-read` to inspect the recorded head and base of your own pull request. " +
+		"Read the whole change if `Last reviewed commit` is `none` or not an ancestor of this head. " +
+		"If the head moves, tell the architect and keep the revision you read in your report.\n\n" +
+		"**Review verdict.** Only `APPROVE` and `REQUEST_CHANGES` decide a round. A `COMMENT` does not decide it. " +
+		"In a round you decide, post the review yourself on the head your task names, with `gh api repos/<o>/<r>/pulls/<n>/reviews`: `commit_id` the full commit you read, `event` `APPROVE` or `REQUEST_CHANGES`, `body` and each inline finding in `comments`. " +
+		"Legion posts no review. " +
+		"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
+	return rules +
+		"If your pull request's current head is not " + read + ", end the turn without a review or completion. " +
+		"If Legion relaunches you at a different head, use the head named in the new instructions."
 }
-
-const MovedHeadFix = "its architect assigns the head GitHub answers (assign_review), which retries the reviewer's claim"

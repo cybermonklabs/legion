@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type rebuildArtifactInput struct {
@@ -40,7 +41,10 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	}
 	s.pauseContentWrite(r.Context(), artifact.ID)
 	if input.Markdown != nil {
-		r = s.withDocumentWriter(r)
+		var ok bool
+		if r, ok = s.withDocumentWriter(w, r); !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -48,6 +52,16 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if input.Markdown != nil && artifact.IssueKey != nil {
+		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(*artifact.IssueKey)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, documentPrecondition(nil, input.DeleteCount))
@@ -98,9 +112,6 @@ func (s *server) injectArtifactEmptiedTask(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) injectArtifactForTest(w http.ResponseWriter, r *http.Request, inject func(ctx context.Context, artifactID string) error) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

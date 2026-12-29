@@ -1,0 +1,5 @@
+--- a/bazel/controltest/fixture/fixture.go
++++ b/bazel/controltest/fixture/fixture.go
+@@ -3 +3,2 @@
++// The answer is unchanged.
+ func answer() int { return 42 }

@@ -496,6 +496,13 @@ func (r *Runtime) sessionsOfTheDaemonsOwnPanes(token claim.Token, workDir string
 }
 
 func (r *Runtime) PaneDataDirs(token claim.Token, backend runtime.Backend) []string {
+	if runtime.Of(backend) == runtime.BackendCodex {
+		dir, err := codexSessionsDir(r.stateDir, token)
+		if err != nil {
+			return nil
+		}
+		return []string{dir}
+	}
 	if r.pane == nil {
 		return nil
 	}

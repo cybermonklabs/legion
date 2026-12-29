@@ -1662,6 +1662,27 @@
     "retainOnDelete": false,
     "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
   },
+  "dispatch-nested-pool-acquire-json-filter": {
+    "customTimeouts": null,
+    "deleteBeforeReplace": false,
+    "dependsOn": [],
+    "ignoreChanges": [],
+    "inputs": {
+      "logGroupName": "/ecs/example-dispatch",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "NestedPoolAcquire",
+        "namespace": "ExampleDeployment/Dispatch",
+        "value": "1"
+      },
+      "pattern": "{ $.severity = \"ERROR\" && $.message = \"dispatch: second pooled connection requested while one is held\" }"
+    },
+    "parent": null,
+    "protect": null,
+    "replaceOnChanges": [],
+    "retainOnDelete": false,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
   "dispatch-no-healthy-targets": {
     "customTimeouts": null,
     "deleteBeforeReplace": false,
@@ -2086,6 +2107,27 @@
         "value": "1"
       },
       "pattern": "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]"
+    },
+    "parent": null,
+    "protect": null,
+    "replaceOnChanges": [],
+    "retainOnDelete": false,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "dispatch-stream-subject-dropped-json-filter": {
+    "customTimeouts": null,
+    "deleteBeforeReplace": false,
+    "dependsOn": [],
+    "ignoreChanges": [],
+    "inputs": {
+      "logGroupName": "/ecs/example-dispatch",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "StreamSubjectsDropped",
+        "namespace": "ExampleDeployment/Dispatch",
+        "value": "1"
+      },
+      "pattern": "{ $.severity = \"WARNING\" && $.message = \"envoy nats stream subject replaced by an overlapping one\" }"
     },
     "parent": null,
     "protect": null,

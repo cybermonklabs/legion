@@ -1,7 +1,10 @@
+import { Button, DisclosureButton, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentToken } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
+import { FixedTimestamp, Timestamp } from "../../components/list/age";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import {
   TableBody,
   TableCell,
@@ -11,20 +14,13 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
-import { TruncatedText } from "../../components/TruncatedText";
-import { dangerHoverText, inlineWarningText, textPrimaryOnSurface } from "../../theme/classes";
+import { inlineWarningText } from "../../theme/classes";
 import {
   borderDefault,
   card,
-  dangerText,
-  disclosureButtonText,
-  linkHoverText,
-  linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { relativeTimeLabel } from "../refs/relative-time";
-import { Timestamp } from "../refs/Timestamp";
 import { tokenPrefix } from "./AgentTokenDialogs";
 import { daysLeftLabel, expiryState, fullDate, readExpiry, shortDate } from "./agent-token-expiry";
 import { heldScopes, ScopeLabels } from "./agent-token-scopes";
@@ -48,9 +44,9 @@ function ExpiryCell({ live, now, token }: { live: boolean; now: number; token: A
   const state = expiryState(token.expires_at, now);
   const soon = live && state === "soon";
   return (
-    <time
+    <FixedTimestamp
+      at={token.expires_at}
       className={soon ? inlineWarningText : undefined}
-      dateTime={token.expires_at}
       title={at.toLocaleString()}
     >
       {state === "expired"
@@ -58,16 +54,16 @@ function ExpiryCell({ live, now, token }: { live: boolean; now: number; token: A
         : soon
           ? `${shortDate(at)} · ${daysLeftLabel(at, now)}`
           : fullDate(at)}
-    </time>
+    </FixedTimestamp>
   );
 }
 
 function ShortTime({ at, now }: { at: string; now: number }): ReactNode {
   const date = new Date(at);
   return (
-    <time className={textSecondaryOnSurface} dateTime={at} title={date.toLocaleString()}>
+    <FixedTimestamp at={at} className={textSecondaryOnSurface} title={date.toLocaleString()}>
       {relativeTimeLabel(date, now, "short")}
-    </time>
+    </FixedTimestamp>
   );
 }
 
@@ -94,13 +90,13 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
   ) : at === undefined ? null : (
     <>
       Expires{" "}
-      <time
+      <FixedTimestamp
+        at={token.expires_at}
         className={soon ? inlineWarningText : textSecondaryOnSurface}
-        dateTime={token.expires_at}
         title={at.toLocaleString()}
       >
         {soon ? <DaysLeft at={at} now={now} /> : shortDate(at)}
-      </time>
+      </FixedTimestamp>
     </>
   );
   return (
@@ -123,60 +119,19 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
   );
 }
 
-function DisclosureTriangle({ open }: { open: boolean }): ReactNode {
-  return (
-    <svg
-      aria-hidden="true"
-      className={`size-2.5 shrink-0 ${open ? "rotate-90" : ""} ${disclosureButtonText}`}
-      fill="currentColor"
-      viewBox="0 0 10 10"
-    >
-      <path d="M2 1l6 4-6 4z" />
-    </svg>
-  );
-}
-
-function EndedToggle({
-  count,
-  onToggle,
-  open,
-}: {
-  count: number;
-  onToggle: () => void;
-  open: boolean;
-}): ReactNode {
-  return (
-    <button
-      aria-expanded={open}
-      className={`flex min-h-11 items-center gap-2 text-sm ${textMutedOnSurface}`}
-      onClick={onToggle}
-      type="button"
-    >
-      <DisclosureTriangle open={open} />
-      Ended tokens ({count})
-    </button>
-  );
-}
-
 export interface TokenActions {
   readonly edit: (token: AgentToken) => void;
   readonly revoke: (token: AgentToken) => void;
   readonly revoking: boolean;
 }
 
-const editButton = `text-sm font-medium ${linkText} ${linkHoverText}`;
-
-const revokeButton = `text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`;
-
 function TokenButtons({
   actions,
   live,
-  size,
   token,
 }: {
   actions: TokenActions | null;
   live: boolean;
-  size: string;
   token: AgentToken;
 }): ReactNode {
   if (!live) {
@@ -186,25 +141,28 @@ function TokenButtons({
   }
   return (
     <>
-      <button
+      <Button
         aria-label={`Edit ${token.name}`}
-        className={`${size} ${editButton}`}
-        disabled={actions === null}
         onClick={actions === null ? undefined : () => actions.edit(token)}
-        type="button"
+        variant="link"
       >
         Edit
-      </button>
-      <button
+      </Button>
+      <Button
         aria-label={`Revoke ${token.name}`}
-        className={`${size} ${revokeButton}`}
-        {...(actions === null
-          ? { disabled: true }
-          : heldPress(actions.revoking, () => actions.revoke(token)))}
-        type="button"
+        onClick={
+          actions === null
+            ? undefined
+            : (event) => {
+                armHeldClick(event);
+                actions.revoke(token);
+              }
+        }
+        pending={actions?.revoking}
+        variant="link-danger"
       >
         Revoke
-      </button>
+      </Button>
     </>
   );
 }
@@ -252,8 +210,8 @@ function TokenRow({
       </TableCell>
       <TableCell align="right" wrap="nowrap">
         {}
-        <div className="flex items-center justify-end">
-          <TokenButtons actions={actions} live={live} size="min-h-11 px-1" token={token} />
+        <div className="flex items-center justify-end gap-2">
+          <TokenButtons actions={actions} live={live} token={token} />
         </div>
       </TableCell>
     </TableRow>
@@ -276,21 +234,18 @@ function TokenCard({
   const tight = useTightLine(line, `${tokenPrefix(token)} ${held.join(" ")}`);
   return (
     <li className={`border-b px-3 pb-3 last:border-0 xl:pt-3 ${borderDefault}`}>
-      <div className="flex items-center gap-1">
-        <button
-          className={`flex min-w-0 flex-1 items-center text-left text-sm font-medium ${live ? textPrimaryOnSurface : textMutedOnSurface}`}
+      <div className="flex items-center gap-4">
+        <TextButton
           onClick={() => actions.edit(token)}
-          type="button"
+          title={`${token.name} · ${tokenPrefix(token)}`}
+          tone={live ? "default" : "muted"}
         >
-          {}
-          <TruncatedText title={`${token.name} · ${tokenPrefix(token)}`}>
-            {token.name}
-          </TruncatedText>
-        </button>
-        <TokenButtons actions={actions} live={live} size="px-1" token={token} />
+          {token.name}
+        </TextButton>
+        <TokenButtons actions={actions} live={live} token={token} />
       </div>
       <div
-        className={`flex min-w-0 items-center gap-2 text-xs xl:mt-2 ${tight ? "tracking-tighter" : ""}`}
+        className={`flex min-w-0 gap-2 text-xs xl:mt-2 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
         ref={line}
       >
         <span className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
@@ -428,11 +383,9 @@ export function TokenList({
   for (const token of tokens) (isLive(token, now) ? live : ended).push(token);
   const toggle =
     ended.length === 0 ? null : (
-      <EndedToggle
-        count={ended.length}
-        onToggle={() => setEndedOpen((open) => !open)}
-        open={endedOpen}
-      />
+      <DisclosureButton onClick={() => setEndedOpen((open) => !open)} open={endedOpen}>
+        {`Ended tokens (${ended.length})`}
+      </DisclosureButton>
     );
   return (
     <div className="mt-6" data-token-list="" ref={box}>
@@ -468,9 +421,9 @@ export function TokenList({
           </TableBody>
         </TableShell>
       ) : (
-        <div className={`@container/token-cards rounded-xl border ${card}`}>
+        <div className={`@container/token-cards rounded-lg border ${card}`}>
           {tokens.length === 0 ? (
-            <p className={`px-3 py-5 text-sm ${textMutedOnSurface}`}>No agent tokens yet.</p>
+            <p className={`px-3 py-4 text-sm ${textMutedOnSurface}`}>No agent tokens yet.</p>
           ) : (
             <>
               {live.length === 0 ? null : (

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -132,9 +131,9 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 		return false
 	}
 	if actor.ID == legionDaemonSessionOf(key) {
-		caller, _, err := s.optionalActor(r)
+		caller, _, ok := admittedCallerOf(r)
 		switch {
-		case err != nil || caller.Credential.Holds(model.ScopePerson):
+		case !ok || caller.Credential.Holds(model.ScopePerson):
 			return false
 		case credentialProvesSession(caller):
 			return caller.ID == actor.ID && caller.Credential.Holds(model.ScopeLegionStatus)
@@ -145,9 +144,12 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	if !daemon {
 		return false
 	}
-	session, proved := s.callerSession(r)
-	named, ok := s.callerProject(r)
-	return proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
+	session, proved, err := s.callerSession(r)
+	if err != nil {
+		return false
+	}
+	named, ok, err := s.callerProject(r)
+	return err == nil && proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
 }
 
 func provesIssueDaemon(credential *model.Credential, key string) bool {
@@ -163,6 +165,7 @@ const roleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
 type issueActorRole struct {
 	role, project, unprovenRole string
 	unproven                    bool
+	daemonProven                bool
 }
 
 func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor model.Actor) (issueActorRole, error) {
@@ -173,12 +176,12 @@ func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor m
 	var held issueActorRole
 	var provenSessions, holderEligible bool
 	err := q.QueryRow(ctx, `
-		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false)
+		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false), coalesce(h.daemon_proven, false)
 		from issues i
 		join projects p on p.key = i.project_key
 		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
-	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &holderEligible)
+	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &holderEligible, &held.daemonProven)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueActorRole{}, nil
 	}
@@ -331,16 +334,10 @@ func putIssueRoleHoldersFrom[A any](
 ) {
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
-	if !s.isIssueDaemon(r, writer.actor, key) {
-		writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
-			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
-			key, legionProjectOf(key), legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
-		return
-	}
 	if input.Holders == nil {
 		writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 			"holders is required: the session of each role of %s, or [] when no session holds a role.", key))
@@ -432,13 +429,14 @@ func putIssueRoleHoldersFrom[A any](
 	var issue, project string
 	var provenSessions bool
 	var now time.Time
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
+	err = lockFoundIssueAndRead(r.Context(), tx, key, `
 		select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, []any{key}, &issue, &project, &provenSessions, &now); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeRoleHoldersIssueNotFound(w, r, key)
-			return
-		}
+	`, &issue, &project, &provenSessions, &now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeRoleHoldersIssueNotFound(w, r, key)
+		return
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -539,9 +537,6 @@ func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 }
 
 func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	set, found, err := read(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {

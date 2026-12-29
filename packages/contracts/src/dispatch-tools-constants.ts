@@ -49,10 +49,10 @@ export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
 
 export const PATH_KEEPS_BYTES =
-  "path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension)";
+  "--path <file> in the CLI, under a name with a non-Markdown extension. If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension";
 
 export const ARTIFACT_NAME_EXISTS_RULE =
-  'An upload under the name of a document the owner already holds is refused: it writes that document\'s next version, over the text it holds. Change a document with dispatch doc-edit. To write the next version, send the upload again with force (--force) and the token of the version it replaces (--precondition-json \'{"document":"sha256:…"}\', the token dispatch doc-read prints).';
+  'Use dispatch doc-edit to edit an existing document. To replace it with a CLI upload, use --force and the token from dispatch doc-read: --precondition-json \'{"document":"sha256:…"}\'.';
 
 function artifactKindWord(kind: string): string {
   return { doc: "document", file: "file", image: "picture" }[kind] ?? kind;
@@ -60,26 +60,30 @@ function artifactKindWord(kind: string): string {
 
 export function fileNameExistsRule(kind: string, statesToken: boolean): string {
   const what = artifactKindWord(kind);
-  const head = `An upload under the name of a ${what} the owner already holds is refused: it writes that ${what}'s next version, over the bytes it holds.`;
+  const head = `Uploading under this name replaces the existing ${what} with a new version.`;
   if (!statesToken) {
-    return `${head} The version standing under the name states no token, so an upload naming one is refused: to write the next version, read the ${what} again with dispatch doc-read, then send the upload again with force (--force) alone.`;
+    return `${head} This version has no token. Read it again with dispatch doc-read, then use --force alone if it still has no token.`;
   }
-  return `${head} To write the next version, send the upload again with force (--force) and the token of the version you read: --precondition-json '{"document":"<the Document token your own dispatch doc-read of the ${what} printed>"}'. A version written since that read refuses it 409 PRECONDITION_FAILED: read the ${what} again before you replace it.`;
+  return `${head} Use --force and pass the token from your own dispatch doc-read in --precondition-json '{"document":"<token>"}'. On PRECONDITION_FAILED, read the ${what} again before replacing it.`;
 }
 
 export function artifactKindConflictRule(held: string, upload: string): string {
-  return `This upload is a ${artifactKindWord(upload)}, and the name holds a ${artifactKindWord(held)}: Dispatch keeps one kind under one name, so this upload cannot be its next version, with force or without. Give the upload another name.`;
+  return `Choose another name. The name holds a ${artifactKindWord(held)} and this upload is a ${artifactKindWord(upload)}.`;
 }
 
 export const ARTIFACT_ATTRIBUTE_SPELLING_RULE =
-  "If Dispatch would store a different attribute value, the upload refuses the text. " +
-  "Differences in a typed block's attribute order or escaping do not cause a refusal if the values stay the same. " +
-  'In a check block, run="true && true" and run="true &amp;&amp; true" give run the same value. ' +
-  "For text the upload accepts, if no block's attribute order differs, the upload sends the text as written. " +
-  "If any block's attribute order differs, the upload sends the whole text as Dispatch stores it. " +
-  "The output names each block whose attribute order changed.";
+  "Different attribute order or escaping in a typed block is allowed only if the attribute values stay the same. " +
+  'For example, run="true && true" and run="true &amp;&amp; true" have the same value. ' +
+  "If Dispatch would reorder any attributes, an accepted upload sends the full text as Dispatch would store it. " +
+  "It names each block whose attribute order changed. Otherwise it sends the text as written.";
 
-export const ARTIFACT_STORED_TEXT_RULE = `content and content-file hold text Dispatch stores as Markdown, and a text the store would write under another spelling is refused. ${ARTIFACT_ATTRIBUTE_SPELLING_RULE} A refusal names the first difference: a changed line by the attribute or the word that differs, a word of more than 200 characters by a window from its first character that differs, and a line the store adds or drops by a quote cut at 200 characters, each cut named. The refusal prints the text Dispatch stores: send that text. A name without the extension .md or .markdown has a second way out, which keeps the text as it was written: send it as a file with ${PATH_KEEPS_BYTES}.`;
+export const ARTIFACT_STORED_TEXT_RULE =
+  "The command checks how Dispatch stores inline Markdown, including --content-file. Markdown from --path skips the spelling check. " +
+  "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. " +
+  `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
+  "The command refuses other spelling changes and shows the first difference. " +
+  "Resend the displayed text only if it is complete. If it is cut, correct the original and resend the full text. " +
+  `To preserve the original bytes, upload with ${PATH_KEEPS_BYTES}.`;
 
 const EXTENSION = /^[\p{L}\p{M}\p{N}_+-]{1,32}$/u;
 

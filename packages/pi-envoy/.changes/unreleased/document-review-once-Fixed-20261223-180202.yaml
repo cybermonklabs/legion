@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Repeat spec and code reviews check open findings and what the diff can affect.
-  `dispatch plan-approve` distinguishes a stale approval record from the need to call
-  reviewers again.
-time: 2026-12-23T18:02:02Z
-custom:
-    Issue: VLX-5003

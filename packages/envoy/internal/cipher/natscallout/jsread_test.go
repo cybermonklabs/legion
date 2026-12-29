@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -70,13 +69,14 @@ func (h jsreadHub) connectsAs(t *testing.T, account, inbox, name string) *operat
 func (h jsreadHub) refusesUnlisted(t *testing.T, account, inbox string) {
 	t.Helper()
 	option, _ := natscred.Service(hourLong(account))
-	nc, err := nats.Connect(h.url, option, nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.Timeout(5*time.Second))
+	nc, err := nats.Connect(h.url, option, nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
 	if err == nil {
 		nc.Close()
 	}
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted %s with no entry of its kind listed", account)
-	testwait.Eventually(t, account+"'s refusal counted "+labelServiceNotListed, func() bool {
-		return refusedFor(t, h.registry, labelServiceNotListed) == 1
+	testwait.Until(t, account+"'s refusal counted "+labelServiceNotListed, func() (int, bool) {
+		refused := refusedFor(t, h.registry, labelServiceNotListed)
+		return refused, refused == 1
 	})
 }
 
@@ -165,16 +165,14 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 		t.Run("refused: a stream update", func(t *testing.T) {
 			update := `{"name":"` + bus.Stream + `","subjects":["notifications.>","example.>"]}`
 			require.NoError(t, reader.Publish("$JS.API.STREAM.UPDATE."+bus.Stream, []byte(update)))
-			require.NoError(t, reader.Flush())
-			want := `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.` + bus.Stream + `"`
-			testwait.Eventually(t, want, func() bool { return reader.errs.seen(want) })
+			require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
+			reader.errs.await(t, `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.`+bus.Stream+`"`)
 		})
 		t.Run("refused: a subscribe to notifications.>", func(t *testing.T) {
 			_, err := reader.SubscribeSync("notifications.>")
 			require.NoError(t, err)
-			require.NoError(t, reader.Flush())
-			want := `Permissions Violation for Subscription to "notifications.>"`
-			testwait.Eventually(t, want, func() bool { return reader.errs.seen(want) })
+			require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
+			reader.errs.await(t, `Permissions Violation for Subscription to "notifications.>"`)
 		})
 
 		t.Run("without its inbox prefix, the stream names get no answer", func(t *testing.T) {

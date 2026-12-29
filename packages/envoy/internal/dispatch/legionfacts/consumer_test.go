@@ -768,7 +768,7 @@ func TestAFailedPassAsksForAnotherARetryOn(t *testing.T) {
 	}
 
 	asked := time.Now()
-	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(), clock.Real())
+	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(PassRetry), clock.Real())
 	answered := time.Now()
 	if due.Before(asked.Add(PassRetry)) || due.After(answered.Add(PassRetry)) {
 		t.Errorf("the loop's pass over a table that refuses every write asks for its next %s after it was asked for, want PassRetry (%s) after it answered",
@@ -853,7 +853,7 @@ func TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon(t *testing.T)
 	if !heldBack {
 		t.Errorf("the pass that left event %d above its safe horizon says its horizon held none back", event)
 	}
-	retry := heldBackoff()
+	retry := heldBackoff(PassRetry)
 	waits := []time.Duration{}
 	for i, want := range []time.Duration{horizonRetry, 2 * horizonRetry} {
 		within, cancel := bounded()

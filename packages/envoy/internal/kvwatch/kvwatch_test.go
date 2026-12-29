@@ -519,6 +519,11 @@ func TestTheCacheIsReadyAfterTheFirstScan(t *testing.T) {
 	if err := w.Servable(); !errors.Is(err, kvwatch.ErrRefilling) {
 		t.Fatalf("Servable before any read = %v, want %v", err, kvwatch.ErrRefilling)
 	}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if err := w.WaitFollowing(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitFollowing before any read = %v, want its context's end", err)
+	}
 
 	w.Start()
 	for range 2 {
@@ -529,6 +534,9 @@ func TestTheCacheIsReadyAfterTheFirstScan(t *testing.T) {
 	}
 	if !w.Ready() || !into.has("before-start") {
 		t.Fatalf("ready %v with the existing key applied %v, want both", w.Ready(), into.has("before-start"))
+	}
+	if err := w.WaitFollowing(testwait.Context(t)); err != nil {
+		t.Fatalf("WaitFollowing after the first complete read: %v", err)
 	}
 	if err := w.Servable(); err != nil || !w.Following() || w.NeedsRead() {
 		t.Fatalf("after the first complete read: Servable %v, Following %v, NeedsRead %v; want nil, true, false",
@@ -867,6 +875,11 @@ func TestARewatchOntoARecreatedBucketKeepsTheCopyUntilTheReadCompletes(t *testin
 	if w.Following() || w.Servable() != nil || len(into.completions()) != 1 {
 		t.Fatalf("while the new read runs: Following %v, Servable %v, %d reads completed; want not following, served, one",
 			w.Following(), w.Servable(), len(into.completions()))
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := w.WaitFollowing(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitFollowing while the new read runs = %v, want its context's end: the old copy is served, but not followed", err)
 	}
 	reads := into.reads()
 	if last := reads[len(reads)-1]; len(reads) != 2 || !last.Recreated || last.Epoch != 1 || w.Epoch() != 1 {

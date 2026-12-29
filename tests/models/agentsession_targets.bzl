@@ -1,0 +1,93 @@
+"""The AgentSession formal model targets and the catalog IDs they cover."""
+
+load("//bazel/sh:defs.bzl", "deadline_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
+
+_AGENTSESSION_PARTS = {
+    "scripted": ["cpu:16", "exclusive-if-local"],
+    "inductive-init": ["cpu:2"],
+    "inductive-false-init": ["cpu:2"],
+    "inductive-gateway": ["cpu:2"],
+    "inductive-driver": ["cpu:2"],
+    "inductive-driver-lease": ["cpu:2"],
+    "inductive-executor": ["cpu:2"],
+    "inductive-faults": ["cpu:2"],
+    "inductive-crash": ["cpu:2"],
+    "inductive-log": ["cpu:2"],
+    "inductive-start": ["cpu:2"],
+    "witness-one": ["cpu:2"],
+    "witness-two": ["cpu:2"],
+    "witness-three": ["cpu:2"],
+    "witness-four": ["cpu:2"],
+    "witness-five": ["cpu:2"],
+    "witness-six": ["cpu:2"],
+    "fault-fence": ["cpu:3"],
+    "fault-log": ["cpu:3"],
+    "fault-cancel": ["cpu:3"],
+    "fault-starting": ["cpu:2"],
+}
+
+AGENTSESSION_PART_IDS = ["agentsession/" + part for part in _AGENTSESSION_PARTS]
+
+def agentsession_targets(catalog_reads):
+    """Declare the AgentSession tests under their existing //tests/models labels."""
+    for part, tags in _AGENTSESSION_PARTS.items():
+        with_tools_test(
+            name = "formal_model_agentsession_" + part.replace("-", "_"),
+            size = "small",
+            args = [
+                "--",
+                "bash",
+                "tests/models/matrix-leg.sh",
+                "part",
+                "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+                "agentsession/" + part,
+            ],
+            data = catalog_reads + ["matrix-leg.sh"],
+            deadline = 59,
+            tags = ["block-network"] + tags,
+            test = "//bazel/sh:checkout.sh",
+            tools = [
+                "git",
+                "go",
+                "model_tools",
+                "source_tree",
+            ],
+        )
+
+    deadline_test(
+        name = "agentsession_steps",
+        size = "small",
+        src = "agentsession/steps-agree.sh",
+        args = [
+            "$(rootpath agentsession/protocol.qnt)",
+            "$(rootpath agentsession/agentsession.qnt)",
+            "$(rootpath manifest.json)",
+        ],
+        data = [
+            "agentsession/agentsession.qnt",
+            "agentsession/protocol.qnt",
+            "manifest.json",
+            "//:bazel_pins",
+        ],
+    )
+
+    deadline_test(
+        name = "agentsession_proof_controls_apply",
+        size = "small",
+        src = "agentsession/proof-controls-applies.sh",
+        data = [
+            "manifest.json",
+            "//:bazel_pins",
+        ] + native.glob([
+            "agentsession/*.qnt",
+            "agentsession/faults/*.patch",
+            "agentsession/proof-controls/*.patch",
+        ]),
+        deadline = 30,
+    )
+
+    native.exports_files(
+        ["agentsession/agentsession.qnt", "agentsession/protocol.qnt"],
+        visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
+    )

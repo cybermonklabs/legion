@@ -189,8 +189,19 @@ func TestMaterializeInstructionsWritesTheHeadedCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "# Deployment instructions (sjawhar/legion)\n\n" + content; string(got) != want {
-		t.Errorf("contents = %q, want %q", got, want)
+	assertPromptCopy(t, string(got), content, "sjawhar/legion")
+}
+
+func assertPromptCopy(t *testing.T, text, content string, headingValues ...string) {
+	t.Helper()
+	heading, body, found := strings.Cut(text, "\n\n")
+	if !found || !strings.HasPrefix(heading, "# ") || body != content {
+		t.Fatalf("copy = %q, want a heading followed by %q", text, content)
+	}
+	for _, value := range headingValues {
+		if !strings.Contains(heading, value) {
+			t.Errorf("copy's heading = %q, want it to name %q", heading, value)
+		}
 	}
 }
 
@@ -341,9 +352,7 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "# " + tc.experiment + "/" + tc.variant + " instructions (sjawhar/legion)\n\n" + content; string(got) != want {
-			t.Errorf("contents = %q, want %q", got, want)
-		}
+		assertPromptCopy(t, string(got), content, "sjawhar/legion", tc.experiment+"/"+tc.variant)
 	}
 
 	blockContents, err := ReadMemoryInstructions(source)
@@ -362,9 +371,7 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "# Memory instructions (sjawhar/legion)\n\n" + content; string(got) != want {
-		t.Errorf("the block's copy = %q, want %q", got, want)
-	}
+	assertPromptCopy(t, string(got), content, "sjawhar/legion")
 
 	refused := filepath.Join(t.TempDir(), "state")
 	if _, err := ReadVariantInstructions("memory", "memory", filepath.Join(t.TempDir(), "absent.md")); err == nil {

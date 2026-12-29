@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -76,6 +79,13 @@ func TestRecordTheResultsCIParityURLs(t *testing.T) {
 	}
 	if base := os.Getenv("DISPATCH_RECORD_BASE"); base != ciParityURLBase {
 		t.Fatalf("URL recording base = %q, want %s", base, ciParityURLBase)
+	}
+	// The legacy reader this records is the one at ciParityURLBase; main's reader takes each
+	// GitHub Actions suite's facts from the listener's CI record, which this scene does not build
+	// (#6932), so every case would read unread for read_failed there.
+	head, err := exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD").Output()
+	if got := strings.TrimSpace(string(head)); err != nil || got != ciParityURLBase {
+		t.Fatalf("this checkout is at %q (git: %v), and the recorder records only at %s: copy it into a checkout of that commit and run it there, as the comment above it says", got, err, ciParityURLBase)
 	}
 	ctx := t.Context()
 	runsByHead := map[string][]map[string]any{}
@@ -419,7 +429,7 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	testcleanup.Add(t, conn.Close)
-	ciStore, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	ciStore, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -438,7 +448,7 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	listener := &ciParityListener{reader: reader}
 	listener.handler = webhook.GitHubHandler(ciParitySecret, "@legion", "", listener, ciStore,
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		webhook.WithCICopies(true, func() int64 { return 1 }, func(context.Context) {}))
+		webhook.WithCICopies(true, func() int64 { return 1 }, func(context.Context) (int64, error) { return 1, nil }))
 	return listener
 }
 

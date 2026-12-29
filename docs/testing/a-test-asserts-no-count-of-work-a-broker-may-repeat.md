@@ -33,7 +33,7 @@ Two kinds of row keep an exact count.
 - A count is sound behind a window far above the handler's own work and above the trip its acknowledgement makes.
   The window is a hang guard then, and not a bet on timing:
   a redelivery the count would see needs the whole window to pass before that acknowledgement reaches the server.
-  `TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction` (`packages/daemon/internal/intake/no_transaction_test.go`) sets `spec.AckWait` to `testwait.Remaining(t)`, `testwait.DefaultSpan` or what is left of the test binary's deadline less 30 s where that is sooner, over a handler whose own work is about `consumerSpec`'s 200 ms on a loaded runner.
+  `TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction` (`packages/daemon/internal/intake/no_transaction_test.go`) sets `spec.AckWait` to `testwait.Remaining(t)`, `testwait.DefaultSpan` or what is left of the test binary's deadline less `testwait.Margin()` where that is sooner, over a handler whose own work is about `consumerSpec`'s 200 ms on a loaded runner.
   The margin is what this carve-out rests on:
   that work, and the acknowledgement's trip to the server, which the campaign of dispatch://INFRA-1113 measured at 516.8 ms at its largest, come to about 717 ms together, far below the window.
   The window is testwait's span rather than a short bound of the test's own, because the same window bounds the handler's store reads, and a short one, a minute say, cuts a read of 61 s and lets the machine decide the count.
@@ -55,8 +55,12 @@ Two kinds of row keep an exact count.
   The carve-out would end only where that behaviour can be seen through an effect that does not itself move with delivery timing.
   There is no such effect today, those two lines included.
 
-The comment beside such a count names the window and the measurement that sized it.
-A later reader changes the window, the handler or the keeper's period, and that comment is what tells the reader which number the count rests on.
+- `TestTheListenerAnswersTheRepeatOfAnAnsweredMessage` (`packages/envoy/cmd/listener/relay_answered_test.go`) is of the second kind: its claim is that the listener answers the one repeat of a message with one acknowledgement.
+  It sets the consumer's acknowledgement window to 5 s.
+  The whole test took 5.39 s on a build machine with 8 processors, beside the other tests of its rule, so all that is not the one window took about 0.4 s.
+
+A new row of either kind names its window, and the measurement that sized it, on this page, as the row of the first kind does above.
+A later reader changes the window, the handler or the keeper's period, and this page is what tells the reader which number the count rests on.
 
 The rule is measured.
 `TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction` asserted an exact running total of the statements that take the fact lock.

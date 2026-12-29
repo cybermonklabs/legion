@@ -1,0 +1,15 @@
+# nats-catchup-witness-route-exclusion-dropped: the route-exclusion rows lose notifications.envoy.catchup.witness, so a crossing of it from CLIENTS into an account whose streams capture none of it draws no route-exclusion refusal.
+# package: ./natslayout/reviewed/
+# must fail: TestCatchupsRecordsHaveTheirRows
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/witness-route-excluded
+--- a/packages/envoy/natslayout/reviewed/route-exclusion.json
++++ b/packages/envoy/natslayout/reviewed/route-exclusion.json
+@@ -2,7 +2,6 @@
+   "subjects": [
+     "$KV.envoy_retirements.legacy-relay",
+     "notifications.envoy.catchup.visibility",
+-    "notifications.envoy.catchup.witness",
+     "notifications.envoy.control.catchup.>",
+     "notifications.envoy.hold.barrier",
+     "notifications.envoy.mailbox.hold.barrier"
