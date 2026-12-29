@@ -103,6 +103,14 @@ module suspended_marks_test {
     .then(do(newAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(marks("P")).then(do(copy(w, "F"))).then(steps("F", 4))
     .expect(lateEndHarmless)
 
+  // The session ends its list while a message from before its mark lies in the log. Fan-out ends the mark without
+  // waiting for that message, and copies it after that.
+  run markEndsBeforeTheLogIsReadTest = from(ready).then(do(publish(w, "a"))).then(marks("P")).then(whole(leave(w, "a"), "leave"))
+    .then(do(look(ask(w, "F"), "F", "a"))).then(steps("F", 4))
+    .expect(w.marks.get("a").st == "ended" and w.seen.contains("markEndsBeforeTheLogIsRead"))
+    .then(do(copy(w, "F"))).then(rests)
+    .expect(lateEndHarmless and endHolds and frozenHearsMail)
+
   // The first agent's end is sent again after the second agent has signed in and is marked.
   run ownEndNamesNoSignInTest = from(second).then(marks("P")).then(whole(leave(w, "a"), "leave"))
     .then(do(copy(w, "F"))).then(looks("F"))

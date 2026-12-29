@@ -138,6 +138,13 @@ func (c *rigCase) runs(session string) {
 	c.ended(session)
 }
 
+// isOver waits until the owner knows that the mark of session is over, and asks that it knew it by pass.
+func (c *rigCase) isOver(session string, pass int64) {
+	c.t.Helper()
+	testwait.Eventually(c.t, "the owner knows that the mark of "+session+" is over", func() bool { return c.owner.book.see(session).IsMarkOver })
+	require.LessOrEqual(c.t, c.owner.book.see(session).over, pass)
+}
+
 // givesUp has the owner mark session in vain. reason is what an answer told it, "" where nobody answered in time.
 func (c *rigCase) givesUp(session, reason string) {
 	c.t.Helper()
@@ -281,6 +288,8 @@ func (c *rigCase) copied(session string) {
 	end, err := bus.ReadStreamSummary(ctx, c.api, logStore)
 	require.NoError(c.t, err)
 	testwait.Eventually(c.t, "fan-out has copied for "+session, func() bool {
+		ctx, cancel := c.context()
+		defer cancel()
 		var at cursor
 		_, err := read(ctx, c.api, (&slice{index: sliceOf(session)}).cursorKey(), &at)
 		return err == nil && at.Number >= end.LastSeq
@@ -289,9 +298,9 @@ func (c *rigCase) copied(session string) {
 
 func (c *rigCase) mailGoes(session, to string) {
 	c.t.Helper()
-	ctx, cancel := c.context()
-	defer cancel()
 	testwait.Eventually(c.t, "the mail of "+session+" goes to "+to, func() bool {
+		ctx, cancel := c.context()
+		defer cancel()
 		end, _, err := chain(ctx, c.api, session)
 		return err == nil && end == to
 	})
@@ -299,9 +308,9 @@ func (c *rigCase) mailGoes(session, to string) {
 
 func (c *rigCase) finished(session string) {
 	c.t.Helper()
-	ctx, cancel := c.context()
-	defer cancel()
 	testwait.Eventually(c.t, session+" has finished the mailbox of each session that it replaced", func() bool {
+		ctx, cancel := c.context()
+		defer cancel()
 		stored, _, err := readRecord(ctx, c.api, session)
 		if err != nil {
 			return false
@@ -383,7 +392,7 @@ func (c *rigCase) operates(args ...string) string {
 	require.NoError(c.t, os.WriteFile(seed, []byte(c.seeds[adminName]), 0o600))
 	at := 2
 	args = slices.Concat([]string{"fanout"}, args[:at], []string{"--servers", c.cluster.URL(), "--seed-file", seed}, args[at:])
-	printed, err := exec.Command(operatorsProgram(c.t), args...).CombinedOutput()
+	printed, err := exec.CommandContext(testwait.Context(c.t), operatorsProgram(c.t), args...).CombinedOutput()
 	require.NoError(c.t, err, string(printed))
 	return string(printed)
 }
@@ -400,8 +409,6 @@ func (c *rigCase) operatorEnds(session string) {
 func roleOf(session string) string { return "role-of-" + session }
 
 const claimer = "z9"
-
-func (c *rigCase) outlastsTheHold() { time.Sleep(c.ages.silence + c.ages.hold) }
 
 // keepsRoles has another session claim the role of each of sessions, and asks for the one reason that a case is about.
 func (c *rigCase) keepsRoles(reason error, sessions ...string) {

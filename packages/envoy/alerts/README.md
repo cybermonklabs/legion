@@ -70,6 +70,7 @@ The selector in the absent clause keeps that zero-valued series from counting as
 The other probe rule needs no selector: `other`'s overdue counter stays at 0, so its increase is never above 0.
 
 Fan-out serves each `envoy_marks_` series at 0 where no mark stands or no mail waits.
+It serves `envoy_marks_owner_incomplete` only while it can read the store of marks, so a process that cannot read it does not keep the alert up.
 No stack runs fan-out yet, so these series are absent everywhere, and no rule fires for that.
 No rule fires on a mark's age alone, since a long suspend is normal.
 

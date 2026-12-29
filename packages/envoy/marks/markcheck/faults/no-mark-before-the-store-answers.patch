@@ -1,13 +1,11 @@
---- a/packages/envoy/internal/fanout/marks/work.go
-+++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -108,9 +108,7 @@
- 		m.starts = true
- 		return fmt.Errorf("read which marks have an answer: %w", err)
- 	}
--	for _, of := range answered {
--		m.learn(of)
--	}
-+	_ = answered
- 	return nil
- }
- 
+--- a/packages/envoy/internal/fanout/marks/marks.go
++++ b/packages/envoy/internal/fanout/marks/marks.go
+@@ -97,7 +97,7 @@
+ 		of := Name{key.Owner, key.Session}
+ 		switch known := m.sessions[of.Session][of.Owner]; {
+ 		case known == nil:
+-			m.learns(of)
++			continue
+ 		case key.Kind == native.MarkKindProjects && known.isShown && known.shown == nil:
+ 			known.isShown = false
+ 			m.makeDue(of)

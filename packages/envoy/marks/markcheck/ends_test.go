@@ -186,7 +186,7 @@ func TestEnds7AnOwnerThatStopsBetweenTheStartAndTheEnd(t *testing.T) {
 	c.stands("a1")
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
 	c.startedBy(native.MarkEndResumed, "a1")
-	require.LessOrEqual(t, c.owner.passes.Load(), int64(2))
+	c.isOver("a1", 2)
 	c.losesRoles("a1")
 }
 
@@ -208,7 +208,7 @@ func TestEnds7AHeldFirstWriteThatLandsAfterTheSuccessorHasStarted(t *testing.T) 
 	former.ends()
 	before := c.owner.passes.Load()
 	c.startedBy(native.MarkEndGaveUp, "a1")
-	require.LessOrEqual(t, c.owner.passes.Load(), before+2)
+	c.isOver("a1", before+2)
 	require.Zero(t, c.owner.book.see("a1").frozen)
 	c.losesRoles("a1")
 }

@@ -276,22 +276,23 @@ func fourAsleep(t *testing.T) (c *rigCase, other *owner, tells func()) {
 func TestLoss1TheMarksAreLostWhileEveryPartRuns(t *testing.T) {
 	t.Parallel()
 	c, other, tells := fourAsleep(t)
-	between, goesOn := c.hold("owner-1 sets the mark of a2")
+	next := c.holdsInTurn("owner-1 sets the mark of a1", "owner-1 sets the mark of a2", "owner-1 sets the mark of a3")
 	c.owner.hasNoRoom.Store(true)
 	other.hasNoRoom.Store(true)
 	c.lose(marksStore)
 	tells()
-	between()
-	for _, session := range []string{"a1", "a3"} {
-		testwait.Eventually(t, "the mark of "+session+" stands in the new store", func() bool {
-			standing, _ := c.standing(ownerA, session)
-			return standing == marks.Stands
-		})
-	}
-	require.Empty(t, c.text(completeKey(ownerA)), "a mark is still missing")
-	time.Sleep(c.ages.hold + c.ages.pass)
+	first, writes := next()
+	writes()
+	testwait.Eventually(t, first+" in the new store", func() bool {
+		standing, _ := c.standing(ownerA, strings.TrimPrefix(first, "owner-1 sets the mark of "))
+		return standing == marks.Stands
+	})
+	_, goesOn := next()
+	require.Empty(t, c.text(completeKey(ownerA)), "the owner stands still between two of its writes")
 	c.keepsRoles(errMarked, "a1", "a2", "a3", "c1")
 	done, ends := c.hold("owner-1 has written complete")
+	goesOn()
+	_, goesOn = next()
 	goesOn()
 	done()
 	c.keepsRoles(errMarked, "a1", "a2", "a3", "c1")
@@ -311,7 +312,6 @@ func TestLoss2TheMarksAreLostWhileTheOwnerIsStopped(t *testing.T) {
 	c.lose(marksStore)
 	tells()
 	c.eventuallyTakes(roleOf("c2"), claimer)
-	c.outlastsTheHold()
 	c.keepsRoles(errMarked, "a1", "a2", "a3")
 	c.started(other, "c1")
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.hasNoRoom.Store(true) })
@@ -327,7 +327,6 @@ func TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack(t *testing.T) {
 	tells()
 	c.reportsIncomplete(ownerA, true)
 	c.reportsIncomplete(ownerB, false)
-	c.outlastsTheHold()
 	c.keepsRoles(errMarked, "a1", "a2", "a3")
 	c.roles.between(func() { c.roles.isOff.Store(true) })
 	time.Sleep(c.ages.hold / 2)
@@ -429,7 +428,7 @@ func TestLoss7TheOwnersReaderBreaksDuringAWake(t *testing.T) {
 			})
 			before := c.owner.passes.Load()
 			testwait.Eventually(t, "a1 is started", func() bool { return c.agents["a1"].begun() == 1 })
-			require.LessOrEqual(t, c.owner.passes.Load(), before+2)
+			require.LessOrEqual(t, c.owner.book.see("a1").started, before+2)
 			testwait.Eventually(t, "a1 has its message", func() bool { return c.agents["a1"].has("waiting") })
 		})
 	}
@@ -486,7 +485,6 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	c.stands("a3")
 	c.fanout = c.startFanout("fanout-2", 0, 1)
 	testwait.Eventually(t, "a3, marked behind the value, is frozen", third.frozen)
-	c.outlastsTheHold()
 	c.keepsRoles(errMarked, "a1")
 	c.owner.hasNoRoom.Store(false)
 	if !isMark {
@@ -549,7 +547,7 @@ func TestLoss9TheServersLoseAMarkWhileNoMachineHasRoom(t *testing.T) {
 					ids := c.owner.book.see("a1").ids
 					return standing == marks.Stands && len(ids) == before+1 && ids[before] == mark.ID
 				})
-				require.LessOrEqual(t, c.owner.passes.Load(), passes+2)
+				require.LessOrEqual(t, c.owner.book.see("a1").marked, passes+2)
 				c.keepsRoles(errMarked, "a1")
 				require.True(t, c.agents["a1"].frozen())
 			}
@@ -602,7 +600,6 @@ func TestLoss11AnAnswerOfTheServerLandsOnAMark(t *testing.T) {
 	sets, goesOn := c.hold("owner-1 sets the mark of a1")
 	c.spoils(markKey(ownerA, "a1"))
 	sets()
-	c.outlastsTheHold()
 	c.keepsRoles(errMarked, "a1")
 	testwait.Eventually(t, "the value is counted", func() bool { return c.fanout.unreadable() > 0 && c.owner.unread.Load() > 0 })
 	reached, ends := c.hold("owner-1 ends a1")

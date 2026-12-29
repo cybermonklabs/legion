@@ -1,20 +1,20 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -315,7 +315,7 @@
- 	switch {
- 	case !isReady:
- 		next.waitsFor, next.hasPassed, next.waitsID, next.asked = end, hasPassed, standing.ID, w.known.asked
--	case !(isAnswered && answer.State == native.AnswerStateNone && *answer.UpTo == *w.answer.UpTo):
-+	case !(isAnswered && answer.State == native.AnswerStateNone):
- 		var err error
- 		switch {
- 		case answer.State == native.AnswerStateRefused:
-@@ -367,8 +367,6 @@
- 		return native.Answer{ID: standing.ID, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}, true, nil
- 	case !list.IsStated || list.Log != stores.Log:
- 		return waits, true, nil
--	case isAnswered && w.answer.UpTo.Stores != stores.Digest():
--		return waits, true, nil
+@@ -340,7 +340,7 @@
+ 		return &refused, true, nil
+ 	case isAnswered && w.answer.State != native.AnswerStateNone:
+ 		return nil, true, nil
+-	case !list.IsStated || list.Log != stores.Log || isAnswered && w.answer.UpTo.Stores != stores.Digest():
++	case !list.IsStated || list.Log != stores.Log:
+ 		return &waits, true, nil
  	}
  	newest, isKnown := w.slice.Newest(w.of.Session)
- 	if !isKnown {
+@@ -348,7 +348,7 @@
+ 		return nil, false, nil
+ 	}
+ 	compared := comparison{newest, stores, list}
+-	if !isAnswered || w.known.asked != w.known.asks || !w.known.isComparedWith(compared) {
++	if !isAnswered {
+ 		doesWait, err := w.mailWaits(ctx, newest, stores)
+ 		if err != nil {
+ 			return nil, false, err

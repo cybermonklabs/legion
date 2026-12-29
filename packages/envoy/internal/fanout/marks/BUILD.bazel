@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "marks",
     srcs = [
+        "bounded.go",
         "doc.go",
         "marks.go",
         "measure.go",
@@ -33,6 +34,7 @@ go_test(
         ":marks",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/marks",
         "//packages/envoy/marks/markstore",

@@ -27,6 +27,8 @@ const (
 	oldestSeries   = "envoy_marks_oldest_seconds"
 	waitsSeries    = "envoy_marks_mail_waits_seconds"
 	hourRule       = "envoy_marks_copy_unhandled_hour"
+	// hour stands for the hour of the rule, since the tests give promtool one sample a second as one a minute.
+	hour = 8 * time.Second
 )
 
 type report struct {
@@ -145,7 +147,7 @@ func (r *report) judged(limit time.Duration, fires map[int]bool) {
 	dir := r.t.TempDir()
 	require.NoError(r.t, os.WriteFile(filepath.Join(dir, "rules.yaml"), rendered, 0o600))
 	require.NoError(r.t, os.WriteFile(filepath.Join(dir, "test.yaml"), test, 0o600))
-	said, err := exec.Command(promtool(), "test", "rules", filepath.Join(dir, "test.yaml")).CombinedOutput()
+	said, err := exec.CommandContext(testwait.Context(r.t), promtool(), "test", "rules", filepath.Join(dir, "test.yaml")).CombinedOutput()
 	require.NoError(r.t, err, "the hour rule at %s over %v:\n%s", limit, values, said)
 }
 

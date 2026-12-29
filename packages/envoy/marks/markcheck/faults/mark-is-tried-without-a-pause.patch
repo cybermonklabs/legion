@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -133,7 +133,7 @@
+ 	delete(m.busy, of)
+ 	switch {
+ 	case isUnread:
+-		m.unread[of] = struct{}{}
++		m.makeDue(of)
+ 	case err != nil:
+ 		m.failed[of] = struct{}{}
+ 	}

@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -318,8 +318,6 @@
- 	case !(isAnswered && answer.State == native.AnswerStateNone && *answer.UpTo == *w.answer.UpTo):
+@@ -422,7 +422,7 @@
+ // projects still hold is not known.
+ func (w *work) shows(ctx context.Context, id string, stores Stores, list List, next *mark) error {
+ 	var data []byte
+-	if list.IsStated && list.Owner == w.of.Owner && list.Log == stores.Log {
++	if list.IsStated && list.Log == stores.Log {
  		var err error
- 		switch {
--		case answer.State == native.AnswerStateRefused:
--			err = w.writesBoth(ctx, &answer, nil)
- 		case !isAnswered && list.IsStated:
- 			err = w.writesBoth(ctx, &answer, &native.Projects{ID: standing.ID, Projects: list.Projects})
- 		default:
+ 		if data, err = native.EncodeProjects(native.Projects{ID: id, Projects: list.Projects}); err != nil {
+ 			return err

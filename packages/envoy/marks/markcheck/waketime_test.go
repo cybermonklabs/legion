@@ -29,12 +29,11 @@ const (
 	wokenAtOnce   = 1000
 	busiest       = 300
 	messageBytes  = 1670
-	hour          = 8 * time.Second
 )
 
 func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 	w := startWorldOnDisk(t)
-	w.ages.minute = time.Minute
+	w.ages.minute, w.comparesEachMinute = time.Minute, true
 	w.fresh()
 	t.Log(machine(w.cluster.Servers[0].StoreDir()))
 	began := time.Now()
@@ -60,7 +59,7 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 	js, err := jetstream.New(w.connect(adminName), jetstream.WithPublishAsyncMaxPending(wokenAtOnce))
 	require.NoError(t, err)
 	w.publishes(directPrefix+c.sessions[2*wokenAtOnce], "first")
-	first := report.serves(8, "one agent has started, from the log to the owner", func(sample map[string]float64) bool {
+	first := report.serves(8, "one agent has started", func(sample map[string]float64) bool {
 		return sample[standingSeries] == standingMarks-1
 	})
 
@@ -161,70 +160,6 @@ func (w *world) sideBySide(n int, act func(ctx context.Context, i int) error) {
 	}
 	all.Wait()
 	require.NoError(w.t, errors.Join(failures...))
-}
-
-func TestWakeTime2AnOwnerThatWasDownFindsTheWake(t *testing.T) {
-	c := begin(t, func(w *world) { w.ages.log, w.ages.renew = 2*hour, hour/2 })
-	report := c.startReport(c.fanout)
-	awake, sample := report.next()
-	require.Equal(t, map[string]float64{standingSeries: 0, oldestSeries: 0, waitsSeries: 0}, sample, "no mark stands")
-	a := c.agent("a1", statement{})
-	c.owns(a)
-	c.freezes("a1")
-	asleep, _ := report.next()
-
-	c.owner.ends()
-	sent := time.Now()
-	c.publishes(directPrefix+"a1", "while the owner is down")
-	late := report.reaches(waitsSeries, hour.Seconds()+1)
-	log, err := c.js.Stream(testwait.Context(t), logStore)
-	require.NoError(t, err)
-	testwait.Eventually(t, "the log has dropped the message", func() bool {
-		_, err := log.GetLastMsgForSubject(testwait.Context(t), directPrefix+"a1")
-		return errors.Is(err, jetstream.ErrMsgNotFound)
-	})
-	require.True(t, a.frozen())
-	require.WithinDuration(t, sent, c.mail(ownerA, "a1").Since, 2*time.Second, "the wake is as it was written")
-	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
-	testwait.Eventually(t, "the owner finds the wake", func() bool { return a.has("while the owner is down") })
-	c.runs("a1")
-	handled := report.falls(waitsSeries)
-	report.judged(hour, map[int]bool{awake: false, asleep: false, late: true, handled: false})
-}
-
-func TestWakeTime3AWakeThatIsReadAndNotActedOnFiresTheHourRule(t *testing.T) {
-	c := begin(t)
-	report := c.startReport(c.fanout)
-	a := c.agent("a1", statement{})
-	c.owns(a)
-	c.owner.hasNoRoom.Store(true)
-	c.freezes("a1")
-	c.publishes(directPrefix+"a1", "no machine has room")
-	testwait.Eventually(t, "the owner has read the wake", func() bool { return c.owner.book.see("a1").State == marks.AgentStarting })
-	number := report.reaches(waitsSeries, hour.Seconds()+1)
-	_, sample := report.next()
-	_, mark := c.standing(ownerA, "a1")
-	require.InDelta(t, time.Since(mark.At).Seconds(), sample[oldestSeries], 2)
-	require.InDelta(t, time.Since(c.mail(ownerA, "a1").Since).Seconds(), sample[waitsSeries], 2)
-	require.EqualValues(t, 1, sample[standingSeries])
-	c.owner.hasNoRoom.Store(false)
-	testwait.Eventually(t, "the agent has its message", func() bool { return a.has("no machine has room") })
-	report.judged(hour, map[int]bool{number: true, report.falls(waitsSeries): false})
-}
-
-func TestWakeTime4TheNextOwnerOfTheSliceWakes(t *testing.T) {
-	c := begin(t)
-	a := c.agent("a1", statement{})
-	c.owns(a)
-	c.freezes("a1")
-	written, _ := c.hold("fanout-1 writes waits")
-	c.publishes(directPrefix+"a1", "copied and not told")
-	written()
-	c.copied("a1")
-	c.fanout.ends()
-	require.Equal(t, native.AnswerStateNone, c.mail(ownerA, "a1").State)
-	c.fanout = c.startFanout("fanout-2", 0, 1)
-	testwait.Eventually(t, "the agent has its message", func() bool { return a.has("copied and not told") })
 }
 
 func machine(dir string) string {

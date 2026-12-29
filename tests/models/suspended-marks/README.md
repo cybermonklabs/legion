@@ -159,7 +159,15 @@ The third case that the design accepts, a loss of the role service's leases toge
 - A message that the log loses by its age before fan-out copied it.
 
 - The line of projects that fan-out keeps beside its answer.
-  The tests of `packages/envoy/internal/fanout/marks` show that it is written and removed before the answer.
+  The tests of `packages/envoy/internal/fanout/marks` show that it is written and removed before the answer, and that it follows the session's list while the mark stands.
+
+- A slice that still knows the log from before a loss, when that log has come back under another identity.
+  In the model fan-out learns of a loss at once.
+  The code asks the log for its identity again before it ends a mark.
+
+- A call that gets no answer.
+  In the code it holds back its own mark alone, for 5 seconds.
+  In the model it is a process that stands still between two steps, or that stops.
 
 - Several sessions of one owner.
   `complete` waits for each of them, and each of them is repaired by itself, which the tests of `packages/envoy/marks/markowner` show.

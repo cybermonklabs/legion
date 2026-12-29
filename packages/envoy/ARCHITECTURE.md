@@ -575,6 +575,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `internal/fanout/marks` is fan-out's part: for each mark it answers whether mail waits for the session, and it writes that answer again when mail comes, which wakes the agent.
   It reaches the slice that copies for the session through the interface `Slice` alone, and works beside it, so a store of marks without a leader holds up no copy.
+  Its `Watch` reads the store of marks and the list of stored answers once for all slices of a process, and has each slice compare its marks once a minute, which finds what no event tells.
   It says that mail waits wherever it cannot know that none does, since an agent started for nothing costs a start, and an agent that sleeps on its mail costs the mail.
   `marks/markcheck` runs it on three servers, with a stand-in for each other part.
 

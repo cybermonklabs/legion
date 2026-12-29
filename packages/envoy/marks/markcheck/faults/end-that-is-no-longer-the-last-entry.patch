@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -332,7 +332,7 @@
- }
- 
- func (w *work) end(ctx context.Context, stores Stores) (bool, error) {
--	last, err := w.slice.LastOfList(ctx, w.of.Session)
-+	last, err := w.slice.List(w.of.Session), ctx.Err()
- 	if err != nil || !last.IsEnded || last.Log != stores.Log {
- 		return false, err
+@@ -304,7 +304,7 @@
+ // endOfList asks the log whether the session's list has ended. An end counts in the log in which it was written alone:
+ // after a restore under another identity the last entry can be the end of an earlier agent.
+ func (w *work) endOfList(ctx context.Context) (last List, isEnd bool, err error) {
+-	if last, err = w.slice.LastOfList(ctx, w.of.Session); err != nil || !last.IsEnded {
++	if last, err = w.slice.List(w.of.Session), ctx.Err(); err != nil || !last.IsEnded {
+ 		return List{}, false, err
  	}
+ 	end, err := w.slice.LogEnd(ctx)

@@ -1,8 +1,8 @@
 --- a/packages/envoy/marks/markcheck/fanout.go
 +++ b/packages/envoy/marks/markcheck/fanout.go
-@@ -580,7 +580,7 @@
- 		if err := s.w.holds.pass(ctx, s.name+" "+step); err != nil {
- 			return nil, err
+@@ -593,7 +593,7 @@
+ 			defer cancel()
+ 			ctx = late
  		}
 -		return s.js.PublishMsg(ctx, message, jetstream.WithExpectLastSequencePerSubject(revision))
 +		return s.js.PublishMsg(ctx, message)

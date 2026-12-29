@@ -12,6 +12,7 @@ go_library(
         "roles.go",
         "world.go",
     ],
+    testonly = True,  # keep
     importpath = "github.com/sjawhar/envoy/marks/markcheck",
     visibility = ["//visibility:public"],
     deps = [
@@ -35,7 +36,9 @@ go_library(
     ],
 )
 
-_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+_REPORT_ENV = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"}
+
+_ENV = _REPORT_ENV | {"ENVOY_TEST_BINARIES": json.encode({
     "command": "envoy-infra",
     "binaries": [{
         "flags": [],
@@ -60,16 +63,24 @@ go_test(
     size = "small",
     srcs = [
         "ends_test.go",
+        "hour_test.go",
         "loss_test.go",
         "overview_test.go",
+        "report_test.go",
         "suspend_test.go",
     ],
-    data = ["//packages/envoy/infra/cmd/envoy-infra"],  # keep
+    data = [
+        "//packages/envoy/alerts:delivery.rules.yaml",
+        "//packages/envoy/infra/cmd/envoy-infra",
+        "@promtool_linux_amd64//:promtool",
+    ],  # keep
+    deadline = 60,  # keep
     embed = [":markcheck"],
     env = _ENV,  # keep
     shards = len(_LATER_SHARDS) + 1,  # keep
     tags = _TAGS,
     deps = [
+        "//packages/envoy/alertrules",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
@@ -86,8 +97,6 @@ test_suite(
     name = "markcheck_test",
     tests = [":cases_test"] + [":cases_test_shard_%d" % n for n in _LATER_SHARDS],
 )
-
-_WAKETIME_ENV = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"}
 
 _WAKETIME_TAGS = [
     "ci-excluded",
@@ -111,8 +120,8 @@ go_test(
         "@promtool_linux_amd64//:promtool",
     ],  # keep
     embed = [":markcheck"],
-    env = _WAKETIME_ENV,  # keep
-    shards = len(_LATER_SHARDS) + 1,  # keep
+    env = _REPORT_ENV,  # keep
+    shards = 2,  # keep
     tags = _WAKETIME_TAGS,
     deps = [
         "//packages/envoy/alertrules",
@@ -131,7 +140,11 @@ go_test(
 test_suite(
     name = "waketime_test",
     tags = ["manual"],
-    tests = [":waketime_cases_test"] + [":waketime_cases_test_shard_%d" % n for n in _LATER_SHARDS],
+    tests = [
+        ":cases_test",
+        ":waketime_cases_test",
+        ":waketime_cases_test_shard_2",
+    ],
 )
 
 _FAULTS = [
@@ -158,6 +171,12 @@ _FAULTS = [
         "//packages/envoy/marks/markowner",
         "TestLoss1TheMarksAreLostWhileEveryPartRuns",
         "is kept",
+    ),
+    (
+        "copy-during-the-first-answer-is-missed",
+        "//packages/envoy/internal/fanout/marks",
+        "TestSuspend2AMessageAtEachStepUpToTheFreeze",
+        "the suspend has ended and the agent runs",
     ),
     (
         "end-at-the-agents-connection",
@@ -214,6 +233,18 @@ _FAULTS = [
         "the owner gives the suspend of a1 up",
     ),
     (
+        "list-that-left-the-log-is-not-noticed",
+        "//packages/envoy/internal/fanout/marks",
+        "TestSuspend5AListThatLeavesTheLogWakesItsAgent",
+        "the agent is started, since the next owner",
+    ),
+    (
+        "longest-wait-is-missing-while-nothing-waits",
+        "//packages/envoy/internal/fanout/marks",
+        "TestWakeTime2AnOwnerThatWasDownFindsTheWake",
+        "no mark stands",
+    ),
+    (
         "looks-only-where-the-reader-brings-something",
         "//packages/envoy/marks/markowner",
         "TestLoss9TheServersLoseAMarkWhileNoMachineHasRoom",
@@ -230,6 +261,12 @@ _FAULTS = [
         "//packages/envoy/marks",
         "TestLoss9TheServersLoseAMarkWhileNoMachineHasRoom",
         "the mark stands again",
+    ),
+    (
+        "mark-is-tried-without-a-pause",
+        "//packages/envoy/internal/fanout/marks",
+        "TestWakeNoMarkIsTriedWithoutAPauseWhileItsStoreIsGone",
+        "the mark is tried once a second",
     ),
     (
         "missing-answer-says-that-nothing-waits",
@@ -292,6 +329,12 @@ _FAULTS = [
         "fan-out reports: envoy_marks_owner_incomplete",
     ),
     (
+        "one-slow-mark-holds-back-all",
+        "//packages/envoy/internal/fanout/marks",
+        "TestWakeOneSlowSessionHoldsNoOtherBack",
+        "the other agent has its message while the slow one is held",
+    ),
+    (
         "only-the-list-says-who-serves",
         "//packages/envoy/internal/fanout/marks",
         "TestSuspend11NoAgentIsFrozenWhileTheListenerServesItsSession",
@@ -346,10 +389,22 @@ _FAULTS = [
         "an owner's word on the projects counts for nothing",
     ),
     (
+        "projects-stay-as-they-were",
+        "//packages/envoy/internal/fanout/marks",
+        "TestOverviewASessionThatLosesAProjectIsNoLongerShownByIt",
+        "who sees ALPHA alone sees the session no longer",
+    ),
+    (
         "read-service-stops-at-an-absent-list",
         ":markcheck",
         "TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost",
         "has the last message and hears that mail may be missing",
+    ),
+    (
+        "read-wake-ends-the-alert",
+        "//packages/envoy/marks/markowner",
+        "TestWakeTime3AWakeThatIsReadAndNotActedOnFiresTheHourRule",
+        "envoy_marks_mail_waits_seconds reaches 9",
     ),
     (
         "record-before-the-key",
@@ -430,6 +485,12 @@ _FAULTS = [
         "the role of a1 is kept",
     ),
     (
+        "wake-ends-with-the-log",
+        ":markcheck",
+        "TestWakeTime2AnOwnerThatWasDownFindsTheWake",
+        "the wake is as it was written",
+    ),
+    (
         "write-without-the-revision",
         "//packages/envoy/marks/markstore",
         "TestEnds5AHeldWriteOfAnOwnersProcessAfterItsSuccessorsEnd",
@@ -461,31 +522,7 @@ _FAULTS = [
 
 _HEAVY_FAULTS = [
     (
-        "longest-wait-is-missing-while-nothing-waits",
-        "//packages/envoy/internal/fanout/marks",
-        "TestWakeTime2AnOwnerThatWasDownFindsTheWake",
-        "no mark stands",
-    ),
-    (
-        "read-wake-ends-the-alert",
-        "//packages/envoy/marks/markowner",
-        "TestWakeTime3AWakeThatIsReadAndNotActedOnFiresTheHourRule",
-        "envoy_marks_mail_waits_seconds reaches 9",
-    ),
-    (
-        "slice-starts-without-comparison",
-        "//packages/envoy/internal/fanout/marks",
-        "TestWakeTime4TheNextOwnerOfTheSliceWakes",
-        "the agent has its message",
-    ),
-    (
-        "wake-ends-with-the-log",
-        ":markcheck",
-        "TestWakeTime2AnOwnerThatWasDownFindsTheWake",
-        "the wake is as it was written",
-    ),
-    (
-        "wake-is-left-to-the-minute",
+        "wake-is-late",
         "//packages/envoy/internal/fanout/marks",
         "TestWakeTime1AtTenTimesTodaysLoad",
         "from the log to the owner",
@@ -497,7 +534,7 @@ _HEAVY_FAULTS = [
         name = "control_" + fault.replace("-", "_"),
         size = "small",
         deadline = 60,
-        env = _WAKETIME_ENV | _SHARD_ENV,
+        env = _REPORT_ENV | _SHARD_ENV,
         filter = case,
         library = library,
         message = message,

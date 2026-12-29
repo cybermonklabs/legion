@@ -27,13 +27,15 @@ type entry struct {
 	resumes    bool
 	hasStarted bool
 	ids, whys  []string
-	frozen     int
+	// marked, started and over are the numbers of the owner's passes before its last mark, start and end of a mark.
+	marked, started, over int64
+	frozen                int
 }
 
 // becomes takes the agent's next record. The freeze is one with the change that allows it.
-func (e *entry) becomes(next marks.Agent) {
+func (e *entry) becomes(next marks.Agent, pass int64) {
 	if next.MarkID != "" && next.MarkID != e.MarkID {
-		e.ids = append(slices.Clip(e.ids), next.MarkID)
+		e.ids, e.marked = append(slices.Clip(e.ids), next.MarkID), pass
 	}
 	if next.State != e.State {
 		switch next.State {
@@ -43,8 +45,11 @@ func (e *entry) becomes(next marks.Agent) {
 			e.frozen++
 			e.agent.freezes()
 		case marks.AgentStarting:
-			e.hasStarted, e.resumes = false, false
+			e.hasStarted, e.resumes, e.started = false, false, pass
 		}
+	}
+	if next.IsMarkOver && !e.IsMarkOver {
+		e.over = pass
 	}
 	e.Agent = next
 }
@@ -197,7 +202,7 @@ func (o *owner) step(ctx context.Context) error {
 func (o *owner) decides(session string) bool {
 	e, isOff := o.book.see(session), o.isOff.Load()
 	change := func(next marks.Agent) bool {
-		return next.State != e.State && o.book.changes(session, e, func(now *entry) { now.becomes(next) })
+		return next.State != e.State && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
 	}
 	switch e.State {
 	case marks.AgentRunning:
@@ -258,7 +263,7 @@ func (r ownerRow) Save(ctx context.Context, agent marks.Agent, why string) error
 		}
 	}
 	if !r.o.book.changes(r.session, r.read, func(now *entry) {
-		now.becomes(agent)
+		now.becomes(agent, r.o.passes.Load())
 		if why != "" {
 			now.whys = append(slices.Clip(now.whys), why)
 		}

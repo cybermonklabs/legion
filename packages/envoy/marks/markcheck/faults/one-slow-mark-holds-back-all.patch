@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -17,7 +17,7 @@
+ 
+ const (
+ 	triesAgainEvery = time.Second
+-	workers         = 8
++	workers         = 1
+ )
+ 
+ // Run works on each mark that is due until ctx ends, on up to 8 of them side by side. One that failed is tried again

@@ -210,8 +210,8 @@ func TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost(t *testing.T) 
 	c.publishes(topicPrefix+"news", "late")
 	time.Sleep(time.Until(began.Add(8 * time.Second)))
 	require.ErrorIs(t, c.softClaim("lead", "a9"), errMarked)
-	c.publishes(topicPrefix+"news", "last")
 	c.startFanout("fanout-3", 1)
+	c.publishes(topicPrefix+"news", "last")
 	book := c.owner.book
 	c.owner = c.startOwner("owner-2", ownerA, book)
 	for _, a := range []*agent{mail, place, stopped} {
@@ -272,7 +272,7 @@ func TestSuspend7OffStartsEveryAgentAndSetsNoMark(t *testing.T) {
 
 func TestSuspend8NoAgentIsFrozenWhileMailOfASessionThatItReplacedCanCome(t *testing.T) {
 	t.Parallel()
-	c := begin(t, func(w *world) { w.ages.giveUp = 3 * time.Second })
+	c := begin(t)
 	former := c.agent("b1", statement{})
 	former.set(func(a *agent) { a.leaves = true })
 	c.publishes(directPrefix+"b1", "unread")
@@ -291,7 +291,7 @@ func TestSuspend8NoAgentIsFrozenWhileMailOfASessionThatItReplacedCanCome(t *test
 
 func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 	t.Parallel()
-	c := begin(t, func(w *world) { w.ages.giveUp = time.Second })
+	c := begin(t)
 	former := c.agent("b1", statement{})
 	reached, release := c.hold("fanout-1 copies in slice 1")
 	c.publishes(directPrefix+"b1", "held")
@@ -484,4 +484,6 @@ func TestWakeNoMarkIsTriedWithoutAPauseWhileItsStoreIsGone(t *testing.T) {
 	rounds := c.fanout.asked.Load() - asked
 	t.Logf("fan-out asked %d times for the answer to one mark in a second", rounds)
 	require.Less(t, rounds, int64(10), "the mark is tried once a second")
+	c.lose(marksStore)
+	c.freezesAtLast("a1")
 }

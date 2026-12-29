@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
@@ -117,7 +118,11 @@ func (w *world) putsAll(messages iter.Seq2[*nats.Msg, error]) {
 		_, err = js.PublishMsgAsync(message)
 		require.NoError(w.t, err)
 	}
-	<-js.PublishAsyncComplete()
+	select {
+	case <-js.PublishAsyncComplete():
+	case <-testwait.Context(w.t).Done():
+		require.Fail(w.t, "the servers have not confirmed every message")
+	}
 	require.Zero(w.t, refused.Load(), "the servers refuse no message")
 }
 

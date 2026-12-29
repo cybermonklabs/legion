@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/fanout/marks/marks.go
++++ b/packages/envoy/internal/fanout/marks/marks.go
+@@ -129,7 +129,10 @@
+ func (m *Marks) NewestRose(session string) {
+ 	m.mu.Lock()
+ 	defer m.mu.Unlock()
+-	for owner := range m.sessions[session] {
++	for owner, known := range m.sessions[session] {
++		if known.compared == nil && known.waitsSince.IsZero() {
++			continue
++		}
+ 		m.woken[Name{owner, session}] = struct{}{}
+ 		m.signal()
+ 	}

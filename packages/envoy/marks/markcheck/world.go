@@ -53,7 +53,7 @@ type ages struct {
 
 var short = ages{
 	tick: 20 * time.Millisecond, pass: 300 * time.Millisecond, minute: 300 * time.Millisecond,
-	silence: 2 * time.Second, hold: 2 * time.Second,
+	silence: 2 * time.Second, hold: 3 * time.Second,
 	renew: time.Hour, log: time.Hour, mail: time.Hour, giveUp: 20 * time.Second, again: 500 * time.Millisecond,
 }
 
@@ -343,6 +343,33 @@ func (h *holds) has(point string) bool {
 
 // hold stops the first part of a process that comes to point, until release.
 func (w *world) hold(point string) (reached, release func()) { return w.holds.add(w.t, point, false) }
+
+// holdsInTurn holds each of points. next waits until one of them is reached that it has not returned before.
+func (w *world) holdsInTurn(points ...string) (next func() (point string, release func())) {
+	held := map[string]*hold{}
+	for _, point := range points {
+		w.holds.add(w.t, point, false)
+		held[point] = w.holds.at[point]
+	}
+	return func() (string, func()) {
+		w.t.Helper()
+		var reached string
+		testwait.Eventually(w.t, "one of the points "+strings.Join(points, ", "), func() bool {
+			for point, one := range held {
+				select {
+				case <-one.reached:
+					reached = point
+					return true
+				default:
+				}
+			}
+			return false
+		})
+		one := held[reached]
+		delete(held, reached)
+		return reached, func() { one.once.Do(func() { close(one.released) }) }
+	}
+}
 
 // holdEach stops each part of a process that comes to point before release. An owner tries an end again, and more than
 // one part of it can.
