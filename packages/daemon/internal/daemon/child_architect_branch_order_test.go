@@ -9,11 +9,13 @@ import (
 // A child's first architect start waits while its tree is parked. Re-admission lets that same
 // start launch the architect without reading or writing a GitHub ref.
 //
-// Red on main, and left red on purpose: dispatch://INFRA-9179. Two faults hold it. Its own
-// fixture parks and reopens the root with status moves that have no actor and skip a revision,
-// so nothing applies them. Made a person's moves, they apply, and the test still walls after
-// the root's reopen, where it wants the child at planning: since dispatch://INFRA-3570 an
-// admitted child is written in_progress with no phase move.
+// This test fails on main and is kept failing on purpose.
+// It fails at "the lingering tree's child got an architect claim". Its helpers parkTheRoot and
+// reopenTheRoot send root status moves with no actor, at a revision past the root's next one; the
+// daemon applies no such move, so the root is never parked and the child's architect starts at once.
+// With both made a person's moves, the moves apply, and the test still fails later: after the root's
+// reopen the test expects the child at planning, and since dispatch://INFRA-3570 admission leaves a
+// first-phase child in the admitted phase. dispatch://INFRA-10356 and INFRA-9179 hold the details.
 func TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)

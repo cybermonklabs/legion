@@ -137,6 +137,21 @@ func stopTheRootForOldStart(rig *childArchitectRig) {
 			rig.t.Fatalf("a person's root backlog left %s at %s, stopped by %q; want done, stopped by %s", key, got.Phase, got.StoppedBy, doorRoot)
 		}
 	}
+	wantTheChildsHoldAtTheNotice(rig, rig.board.lastSeq(doorChild))
+}
+
+// wantTheChildsHoldAtTheNotice fails unless the daemon has recorded the child's hold at seq, the
+// revision of the notice of the root's stop that Dispatch wrote on the child's own log. The board
+// holds that notice even when the daemon never takes it, so only the daemon's record shows that the
+// notice was delivered.
+func wantTheChildsHoldAtTheNotice(rig *childArchitectRig, seq int64) {
+	rig.t.Helper()
+	if notice := rig.board.lastSeq(doorChild); notice != seq {
+		rig.t.Fatalf("premise: the child's last revision in Dispatch after the root's stop is %d, want %d, its notice of that stop", notice, seq)
+	}
+	if got := readIssue(rig.t, rig.pool, doorChild); got.StopSeq != seq {
+		rig.t.Fatalf("the daemon holds the child at stop revision %d, want %d, the revision of the notice of %s's stop", got.StopSeq, seq, doorRoot)
+	}
 }
 
 func resumeTheRootForOldStart(rig *childArchitectRig) {
