@@ -132,6 +132,19 @@ func TestReadsByNumberAreHeldOnceOneGetsNoAnswerUntilTheyResume(t *testing.T) {
 	if err := readByNumber(ctx, client, 104); !errors.Is(err, ErrStoredReadsHeld) {
 		t.Errorf("a read after those without an answer ended with %v, want %v", err, ErrStoredReadsHeld)
 	}
+	copied := make(chan error, 1)
+	go func() {
+		_, err := client.StoredCopyAt(ctx, 106)
+		copied <- err
+	}()
+	copyRead := testwait.Receive(t, "the read of a stored copy while the reads by number are held", requests)
+	if number := askedNumber(t, copyRead); number != 106 {
+		t.Fatalf("the server got a read of %d, want the stored copy's 106 alone", number)
+	}
+	answerRead(t, copyRead)
+	if err := testwait.Receive(t, "the end of the stored copy's read", copied); err != nil {
+		t.Errorf("the read of a stored copy while the reads by number are held: %v", err)
+	}
 	client.ResumeStoredReads()
 	resumed := beginReads(ctx, client, 105, 105)
 	request := testwait.Receive(t, "the first read once they resume", requests)
