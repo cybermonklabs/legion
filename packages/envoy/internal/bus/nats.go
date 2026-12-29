@@ -64,7 +64,7 @@ type connectOpts struct {
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
-	lifeEndGate                 func()
+	testHooks                   clientTestHooks
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
@@ -356,11 +356,10 @@ type Client struct {
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	reconnectWaitTick           func()
-	lifeEndGate                 func()
+	testHooks                   clientTestHooks
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
-	afterInstall                func(*nats.Conn)
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	consumerNames               consumernames.Mode
@@ -616,7 +615,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
-		lifeEndGate:                 opts.lifeEndGate,
+		testHooks:                   opts.testHooks,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
 		watchRead:                   opts.watchRead,
 		beforeStoredSend:            opts.beforeStoredSend,
@@ -1026,12 +1025,6 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 		return
 	}
 	c.connectedConn.Store(nil)
-}
-
-func (c *Client) afterInstallForTest(nc *nats.Conn) {
-	if c.afterInstall != nil {
-		c.afterInstall(nc)
-	}
 }
 
 func (c *Client) log() *slog.Logger {
