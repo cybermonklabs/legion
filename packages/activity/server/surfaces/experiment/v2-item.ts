@@ -158,6 +158,8 @@ export type SessionsRead =
 export interface ItemFacts {
   experiment: string;
   label: string | null;
+  /** The window that the read admitted: the requested one, clipped to the read model's span. */
+  window: ExactWindow;
   read: SessionsRead;
   cost: {
     /** Dollars as read, before the route rounds them. */
@@ -267,13 +269,9 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
   };
 }
 
-/** The item answer of `facts` over `window`; `sessions` is present with `include=sessions` alone. */
-export function itemAnswer(
-  facts: ItemFacts,
-  window: ExactWindow,
-  include: readonly "sessions"[]
-): Item {
-  const { read, cost, others, delivered } = facts;
+/** The item answer of `facts`; `sessions` is present with `include=sessions` alone. */
+export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): Item {
+  const { read, cost, others, delivered, window } = facts;
   const rows = "reason" in read ? [] : read.sessions.map((session) => sessionRow(session, window));
   const total = totalOf(read, rows);
   const roles: RoleRow[] =

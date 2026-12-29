@@ -6,16 +6,17 @@ import {
   experimentItemSchema,
 } from "../../../shared/experiment-api";
 import { experimentId, labelExperimentId } from "../../../shared/experiment-label";
+import { utcNanos } from "../../../shared/experiment-window";
 import { defineV2Route } from "../../http";
 import type { ReadModel } from "../../model";
-import { ProblemError } from "../../problem";
+import { type ProblemCode, ProblemError } from "../../problem";
 import { enumList, exactWindow, listPage, text } from "../../v2-query";
 import { itemAnswer, windowText } from "./v2-item";
 import {
   type ListGaps,
-  projectExists,
   readCollectionFromExperimentReader,
   readItemFromExperimentReader,
+  requireProjects,
 } from "./v2-reader";
 
 /*
@@ -27,6 +28,17 @@ import {
 
 const labelRule =
   "a label is experiment:<id>, and the ID matches LINUX-3995's rule ^[a-z][a-z0-9-]{1,29}$";
+
+/**
+ * The refusals of every route that reads the read model: while its first data set builds, and after
+ * a refresh failed (review 1, N1). Each route lists them, so the runner passes them on with their
+ * own code and Retry-After instead of INTERNAL. STALE_GENERATION is not listed: these routes take
+ * no generation (API design v80: "A chooser page has no generation pin"), so none can answer it.
+ */
+const modelCodes = [
+  "MODEL_BUILDING",
+  "MODEL_UNAVAILABLE",
+] as const satisfies readonly ProblemCode[];
 
 /** The `{key}` of a project route, or 400 `INVALID_PROJECT`. */
 function projectKey(key: string): string {
@@ -57,22 +69,23 @@ function experimentOfId(id: string): string {
   return valid;
 }
 
-function existingProject(model: ReadModel, key: string) {
-  if (!projectExists(model, key))
-    throw new ProblemError("PROJECT_NOT_FOUND", `No project has the key ${key}.`);
-}
-
 type TotalUnknown = NonNullable<z.input<typeof experimentCollectionSchema>["total_unknown"]>;
 
 /**
  * The collection's `total`: the count of confirmed experiments, or null with why the list may be
- * incomplete. A gap never reads as 0, which R8 forbids (API design v74, "The collection's answer").
- * A refused membership read comes first, since it hides candidates as well as confirmed experiments.
+ * incomplete. A gap never reads as 0, which R8 forbids (API design v80, "The collection's answer").
+ * A window outside the read model comes first, since nothing of it was read; then a refused
+ * membership read, since it hides candidates as well as confirmed experiments.
  */
 export function listTotal(
   confirmed: number,
-  { membershipRefused, unverifiedCandidates }: ListGaps
+  { windowNotCovered, membershipRefused, unverifiedCandidates }: ListGaps
 ): { total: number; total_unknown: null } | { total: null; total_unknown: TotalUnknown } {
+  if (windowNotCovered !== null)
+    return {
+      total: null,
+      total_unknown: { reason: "window_not_covered", detail: windowNotCovered },
+    };
   if (membershipRefused !== null)
     return {
       total: null,
@@ -113,8 +126,6 @@ function comparedExperiment(key: string, value: string) {
   return { project, id };
 }
 
-const rfc3339Instant = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/;
-
 export function routes({ model }: { model: ReadModel }) {
   return [
     defineV2Route({
@@ -122,18 +133,18 @@ export function routes({ model }: { model: ReadModel }) {
       summary:
         "List the project's confirmed experiment labels with sessions in the window [from, to), most sessions first, with each label's session count. total is null, with total_unknown, while the list may be incomplete.",
       query: { window: exactWindow(), page: listPage() },
-      problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND"],
+      problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", ...modelCodes],
       schema: experimentCollectionSchema,
       handle({ params, query }) {
         const key = projectKey(params.key);
-        existingProject(model, key);
-        const { confirmed, gaps, ...list } = readCollectionFromExperimentReader(
+        requireProjects(model, [key]);
+        const { confirmed, gaps, window, ...list } = readCollectionFromExperimentReader(
           model,
           key,
           query.window,
           query.page
         );
-        return { ...list, ...listTotal(confirmed, gaps), window: windowText(query.window) };
+        return { ...list, ...listTotal(confirmed, gaps), window: windowText(window) };
       },
     }),
     defineV2Route({
@@ -141,19 +152,19 @@ export function routes({ model }: { model: ReadModel }) {
       summary:
         "Read one experiment label of the project over the window [from, to): its sessions, agent time by role, model cost, tool time, delivered proofs, grades and record.",
       query: { window: exactWindow(), include: enumList(["sessions"]) },
-      problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", "NOT_FOUND"],
+      problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],
       schema: experimentItemSchema,
       handle({ params, query }) {
         const project = projectKey(params.key);
         const experiment = experimentOfLabel(params.label);
-        existingProject(model, project);
+        requireProjects(model, [project]);
         const facts = readItemFromExperimentReader(model, {
           project,
           experiment,
           label: params.label,
           window: query.window,
         });
-        return itemAnswer(facts, query.window, query.include);
+        return itemAnswer(facts, query.include);
       },
     }),
     defineV2Route({
@@ -161,7 +172,7 @@ export function routes({ model }: { model: ReadModel }) {
       summary:
         "Read one experiment by its LINUX-3995 ID over the window [from, to), with the same answer as a project's label.",
       query: { window: exactWindow(), include: enumList(["sessions"]) },
-      problems: ["NOT_FOUND"],
+      problems: ["NOT_FOUND", ...modelCodes],
       schema: experimentItemSchema,
       handle({ params, query }) {
         const facts = readItemFromExperimentReader(model, {
@@ -170,7 +181,7 @@ export function routes({ model }: { model: ReadModel }) {
           label: null,
           window: query.window,
         });
-        return itemAnswer(facts, query.window, query.include);
+        return itemAnswer(facts, query.include);
       },
     }),
     defineV2Route({
@@ -192,7 +203,7 @@ export function routes({ model }: { model: ReadModel }) {
             "An RFC 3339 time: the baseline ends at or before it, the compared starts at or after it.",
         }),
       },
-      problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", "NOT_FOUND"],
+      problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],
       schema: experimentComparisonSchema,
       handle({ query }) {
         const baseline = comparedExperiment("experiment", query.experiment);
@@ -206,19 +217,20 @@ export function routes({ model }: { model: ReadModel }) {
             "the two selections have different lengths: compare_to - compare_from must equal to - from"
           );
         if (query.change_at !== null) {
-          if (!rfc3339Instant.test(query.change_at) || Number.isNaN(Date.parse(query.change_at)))
-            throw new ProblemError(
-              "INVALID_QUERY",
-              "change_at must be an RFC 3339 time with an offset (Z or ±hh:mm), such as 2026-12-26T19:30:00Z"
-            );
+          // The one shared parser, so a bad time is refused in Dispatch's words.
+          const changeAt = utcNanos(query.change_at);
+          if (typeof changeAt === "string")
+            throw new ProblemError("INVALID_QUERY", changeAt, { members: { key: "change_at" } });
           if (baseline.project !== compared.project || baseline.id !== compared.id)
             throw new ProblemError(
               "INVALID_QUERY",
               "change_at compares one experiment before and after its change: compare_experiment must be the baseline's experiment"
             );
         }
-        for (const { project } of [baseline, compared])
-          if (project !== null) existingProject(model, project);
+        requireProjects(
+          model,
+          [baseline.project, compared.project].flatMap((project) => project ?? [])
+        );
         throw new ProblemError("UNAVAILABLE", comparisonUnavailable);
       },
     }),
