@@ -297,7 +297,17 @@ const SCOPED_BODY = [
   },
   {
     match: routes([["POST", "/api/v2/issues/{key}/workflow/prepared-pull-check"]]),
-    fields: exclusions(["head repository", "references to code, deployments or attachments"]),
+    fields: exclusions([
+      "head inputs.* repository",
+      "references to code, deployments or attachments",
+    ]),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/parent-approvals"]]),
+    fields: exclusions([
+      "carries.* divides.*",
+      "references to other records (the parent block that each child block divides or carries)",
+    ]),
   },
   {
     match: routes([["PUT", "/api/v2/results/{id}/supersession"]]),
@@ -699,8 +709,9 @@ export function dispatchTextExclusion(
       if (operation !== undefined) return operation;
     }
   }
+  const mapValue = field.replace(/\.[^.]+$/, ".*");
   for (const { match, fields } of SCOPED_BODY) {
-    const reason = fields.get(field);
+    const reason = fields.get(field) ?? fields.get(mapValue);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }

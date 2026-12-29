@@ -153,6 +153,9 @@ On `PUT /api/v2/issues/{key}/runs/{run}/reports`, the scorer judges `summary`, `
 On `PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}`, it judges `reason`.
 On the task workflow routes it judges an issue fold's `fold_reason`, plan cancellation reasons, a close `reason`, a task wait's `waiting_on`, a result supersession's `reason` and measurement environments, and the report prose, plan task text and waits that a daemon imports.
 Identifiers, placements, sessions, timestamps, verdict and state tags, and launch-retirement flags on these routes have exact exclusions.
+The exception is an imported plan task's `block_id`, which the scorer judges as it judges `tasks.[].block_id` on the plans route, because a block identifier can hold any text.
+An exclusion written as `<field>.*` covers each value of that map: the prepared pull request check's `inputs` map of commit SHAs, and a parent approval's `divides` and `carries` maps of parent block references.
+The T40 test samples each string-valued map that the API documents declare.
 
 On `POST /api/v2/going-requests`, the scorer judges `words` and excludes the route's four context members.
 The handler does not use `context.block`, `context.path` or `context.project`.
