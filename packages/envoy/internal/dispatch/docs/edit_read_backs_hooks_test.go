@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-const editedOnce = "Intro.\n\nBody text.\n\n| h |\n| --- |\n| r |\n\n- kept\n- too\n\nBeside.\n"
+const editedOnce = "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\nBeside.\n"
 
 var editsParsedOnce = []struct {
 	name   string
@@ -26,52 +26,52 @@ var editsParsedOnce = []struct {
 }{
 	{
 		name:   "an added row",
-		ops:    []model.EditOp{{Op: "insert", After: "r", Markdown: "| s |"}},
-		blocks: []string{"r"},
+		ops:    []model.EditOp{{Op: "insert", After: "row-cell", Markdown: "| s |"}},
+		blocks: []string{"row-cell"},
 		parses: 1,
-		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| r |\n| s |\n\n- kept\n- too\n\nBeside.\n",
+		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n| s |\n\n- kept\n- too\n\nBeside.\n",
 	},
 	{
 		name:   "an added paragraph",
 		ops:    []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "Added."}},
 		blocks: []string{"Intro."},
 		parses: 1,
-		stored: "Intro.\n\nAdded.\n\nBody text.\n\n| h |\n| --- |\n| r |\n\n- kept\n- too\n\nBeside.\n",
+		stored: "Intro.\n\nAdded.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\nBeside.\n",
 	},
 	{
 		name:   "a paragraph replaced by two",
 		ops:    []model.EditOp{{Op: "replace", Find: "Body text.", With: "One.\n\nTwo."}},
 		blocks: []string{"Body text."},
 		parses: 1,
-		stored: "Intro.\n\nOne.\n\nTwo.\n\n| h |\n| --- |\n| r |\n\n- kept\n- too\n\nBeside.\n",
+		stored: "Intro.\n\nOne.\n\nTwo.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\nBeside.\n",
 	},
 	{
 		name:   "a paragraph replaced by a list whose spacing agrees",
 		ops:    []model.EditOp{{Op: "replace", Find: "Body text.", With: "- one\n- two"}},
 		blocks: []string{"Body text."},
 		parses: 1,
-		stored: "Intro.\n\n- one\n- two\n\n| h |\n| --- |\n| r |\n\n- kept\n- too\n\nBeside.\n",
+		stored: "Intro.\n\n- one\n- two\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\nBeside.\n",
 	},
 	{
 		name:   "a paragraph beside a list replaced by a list",
 		ops:    []model.EditOp{{Op: "replace", Find: "Beside.", With: "- one\n- two"}},
 		blocks: []string{"Beside."},
 		parses: 1,
-		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| r |\n\n- kept\n- too\n\n* one\n* two\n",
+		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\n* one\n* two\n",
 	},
 	{
 		name:   "an item's paragraph replaced by blocks that spread the item, whose spacing the server settles",
 		ops:    []model.EditOp{{Op: "replace", Find: "kept", With: "One.\n\nTwo.\n\n- three"}},
 		blocks: []string{"kept"},
 		parses: 2,
-		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| r |\n\n- One.\n\n  Two.\n\n  - three\n- too\n\nBeside.\n",
+		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- One.\n\n  Two.\n\n  - three\n- too\n\nBeside.\n",
 	},
 	{
 		name:   "an added paragraph, then a changed word",
 		ops:    []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "Added."}, {Op: "replace", Find: "Body", With: "Changed"}},
 		blocks: []string{"Intro.", "Body text."},
 		parses: 2,
-		stored: "Intro.\n\nAdded.\n\nChanged text.\n\n| h |\n| --- |\n| r |\n\n- kept\n- too\n\nBeside.\n",
+		stored: "Intro.\n\nAdded.\n\nChanged text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\nBeside.\n",
 	},
 }
 
