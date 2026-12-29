@@ -1,0 +1,228 @@
+package main
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+type tokenKind int
+
+const (
+	kindPhrase tokenKind = iota
+	kindKey
+	kindTime
+	kindDate
+	kindNumber
+)
+
+type span struct {
+	from, to int
+	kind     tokenKind
+}
+
+const monthNames = `january|february|march|april|may|june|july|august|september|october|november|december`
+
+const numberWords = `zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|` +
+	`sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million`
+
+var tokenPatterns = []struct {
+	kind    tokenKind
+	pattern *regexp.Regexp
+}{
+	{kindDate, regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}(?:t[0-9:]+z?)?|[0-9]{1,2} (?:` + monthNames + `)(?:,? [0-9]{4})?|(?:` + monthNames + `) [0-9]{1,2}(?:,? [0-9]{4})?`)},
+	{kindTime, regexp.MustCompile(`[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?z?`)},
+	{kindKey, regexp.MustCompile(`[a-z][a-z0-9]*-[0-9]+`)},
+	{kindNumber, regexp.MustCompile(`[0-9]+(?:[.,][0-9]+)*|(?:` + numberWords + `)`)},
+}
+
+func tokens(text string) []span {
+	var found []span
+	for _, kind := range tokenPatterns {
+		for _, at := range kind.pattern.FindAllStringIndex(text, -1) {
+			token := span{from: at[0], to: at[1], kind: kind.kind}
+			if !tokenBounded(text, token) || slices.ContainsFunc(found, func(other span) bool { return other.from < token.to && token.from < other.to }) {
+				continue
+			}
+			found = append(found, token)
+		}
+	}
+	slices.SortFunc(found, func(a, b span) int { return a.from - b.from })
+	return found
+}
+
+func tokenBounded(text string, token span) bool {
+	if token.from > 0 {
+		before, _ := utf8.DecodeLastRuneInString(text[:token.from])
+		if joined(before) || before == '-' || token.kind != kindKey && before == '.' {
+			return false
+		}
+	}
+	if token.to < len(text) {
+		after, _ := utf8.DecodeRuneInString(text[token.to:])
+		startsWord := unicode.IsLetter(rune(text[token.from]))
+		if unicode.IsDigit(after) || (token.kind == kindKey || startsWord) && joined(after) {
+			return false
+		}
+		if strings.ContainsRune(".,:", after) && token.to+1 < len(text) && unicode.IsDigit(rune(text[token.to+1])) {
+			return false
+		}
+	}
+	return true
+}
+
+func joined(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func kindOf(phrase string) tokenKind {
+	for _, token := range tokens(phrase) {
+		if token.from == 0 {
+			return token.kind
+		}
+	}
+	return kindPhrase
+}
+
+func occurrences(text, form string) []span {
+	var found []span
+	if form == "" {
+		return nil
+	}
+	first, _ := utf8.DecodeRuneInString(form)
+	last, _ := utf8.DecodeLastRuneInString(form)
+	for start := 0; start <= len(text)-len(form); {
+		index := strings.Index(text[start:], form)
+		if index < 0 {
+			break
+		}
+		at := start + index
+		start = at + 1
+		if at > 0 {
+			before, _ := utf8.DecodeLastRuneInString(text[:at])
+			if (unicode.IsLetter(first) || unicode.IsDigit(first)) && joined(before) || unicode.IsDigit(first) && strings.ContainsRune("-.", before) {
+				continue
+			}
+		}
+		end := at + len(form)
+		if unicode.IsDigit(last) && end < len(text) {
+			after, _ := utf8.DecodeRuneInString(text[end:])
+			if unicode.IsDigit(after) || strings.ContainsRune(".,:", after) && end+1 < len(text) && unicode.IsDigit(rune(text[end+1])) {
+				continue
+			}
+		}
+		found = append(found, span{from: at, to: end})
+	}
+	return found
+}
+
+var sentenceEnd = regexp.MustCompile(`[.!?]+(?:\s+|$)|\n+`)
+
+func sentences(text string) []string {
+	var parts []string
+	from := 0
+	for _, at := range sentenceEnd.FindAllStringIndex(text, -1) {
+		parts = append(parts, text[from:at[1]])
+		from = at[1]
+	}
+	return append(parts, text[from:])
+}
+
+var negators = []string{"not", "no", "never", "nothing", "none", "nobody", "neither", "nor", "without", "cannot"}
+
+func negated(sentence string, at int) bool {
+	clause := sentence[:at]
+	if cut := strings.LastIndexAny(clause, ",;:("); cut >= 0 {
+		clause = clause[cut+1:]
+	}
+	words := strings.FieldsFunc(strings.ReplaceAll(clause, "’", "'"), func(r rune) bool { return !unicode.IsLetter(r) && r != '\'' })
+	for _, word := range words[max(0, len(words)-3):] {
+		if slices.Contains(negators, word) || strings.HasSuffix(word, "n't") {
+			return true
+		}
+	}
+	return false
+}
+
+const pairNear = 80
+
+type alternative struct {
+	left, right string
+	pair        bool
+}
+
+func parseItem(item string) []alternative {
+	var alternatives []alternative
+	for form := range strings.SplitSeq(strings.ToLower(item), "|") {
+		left, right, pair := strings.Cut(form, " ~ ")
+		alternatives = append(alternatives, alternative{left: strings.TrimSpace(left), right: strings.TrimSpace(right), pair: pair})
+	}
+	return alternatives
+}
+
+func (a alternative) in(text string) bool {
+	for _, sentence := range sentences(text) {
+		if !a.pair {
+			if len(occurrences(sentence, a.left)) > 0 {
+				return true
+			}
+			continue
+		}
+		lefts := occurrences(sentence, a.left)
+		if len(lefts) == 0 {
+			continue
+		}
+		kind := kindOf(a.left)
+		var kinds []span
+		if kind != kindPhrase {
+			kinds = slices.DeleteFunc(tokens(sentence), func(token span) bool { return token.kind != kind })
+		}
+		for _, right := range occurrences(sentence, a.right) {
+			if negated(sentence, right.from) {
+				continue
+			}
+			if slices.ContainsFunc(lefts, func(left span) bool {
+				return gap(left, right) <= pairNear && (kind == kindPhrase || subject(kinds, right) != nil && within(*subject(kinds, right), left))
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func subject(kinds []span, right span) *span {
+	var before, after *span
+	for i := range kinds {
+		token := &kinds[i]
+		if token.to <= right.from {
+			before = token
+		} else if token.from >= right.to && after == nil {
+			after = token
+		}
+	}
+	if before != nil {
+		return before
+	}
+	return after
+}
+
+func within(token, outer span) bool {
+	return outer.from <= token.from && token.to <= outer.to
+}
+
+func gap(a, b span) int {
+	switch {
+	case a.to <= b.from:
+		return b.from - a.to
+	case b.to <= a.from:
+		return a.from - b.to
+	}
+	return 0
+}
+
+func said(item, text string) bool {
+	return slices.ContainsFunc(parseItem(item), func(a alternative) bool { return a.in(text) })
+}

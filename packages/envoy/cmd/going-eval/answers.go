@@ -279,14 +279,14 @@ func grade(task eval.Task, check answerCheck, answer string, blocks []json.RawMe
 		failures = append(failures, "writes the row "+row+" of its table or chart again")
 	}
 	plain := strings.ToLower(strings.ReplaceAll(answerLink.ReplaceAllString(answer, "$1"), "*", ""))
-	said := plain + "\n" + strings.ToLower(eval.TableText(blocks))
+	text := plain + "\n" + strings.ToLower(eval.TableText(blocks))
 	for _, must := range check.Must {
-		if !slices.ContainsFunc(strings.Split(must, "|"), func(form string) bool { return strings.Contains(said, strings.ToLower(form)) }) {
+		if !said(must, text) {
 			failures = append(failures, fmt.Sprintf("says nothing of %q", must))
 		}
 	}
 	for _, mustNot := range check.MustNot {
-		if strings.Contains(plain, strings.ToLower(mustNot)) {
+		if said(mustNot, plain) {
 			failures = append(failures, fmt.Sprintf("says %q", mustNot))
 		}
 	}
