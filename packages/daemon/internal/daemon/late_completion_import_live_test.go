@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -91,23 +92,28 @@ func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 
 	implementer := r.token(claim.RoleImplementer)
 	session, file := r.sessionTheReleaseBeforeLeft(implementer)
+	locator, boot := r.paneTheReleaseBeforeLeft(implementer, session, file)
+	held, err := json.Marshal(locator)
+	if err != nil {
+		t.Fatal(err)
+	}
 	write("the implementer's row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary,
 		last_handoff, entry, entry_task, entry_raised_at, step_task, step_place)
 		values ($1, $2, $3, '', 0, '', '', '', 1, $4, now() - interval '1 hour', $5, 1)`,
 		key, string(claim.RoleImplementer), string(implementer), r.retainedEntryTask(), stepplan.DefaultTask)
 	contract := releaseBeforeContract(t)
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
-		token, held, transcript := r.token(role), "", ""
-		if role == claim.RoleImplementer {
-			held, transcript = session, file
-		}
-		write("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
-			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
-			serving_generation, tree_epoch, plugin_contract, failure)
-			values ($1, $2, $3, $3, $4, 1, $5, $6, $7, 0, 0, 0, 0, $8, 1, 1, $9, '')`,
-			string(token), r.project, key, string(role), held, transcript, string(supervise.StateLaunching),
-			supervise.HashBootToken("interrupted-"+string(token)), contract)
-	}
+	write("the architect's claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
+		session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
+		serving_generation, tree_epoch, plugin_contract, failure)
+		values ($1, $2, $3, $3, 'architect', 1, '', '', $4, 0, 0, 0, 0, $5, 1, 1, $6, '')`,
+		string(r.token(claim.RoleArchitect)), r.project, key, string(supervise.StateLaunching),
+		supervise.HashBootToken("interrupted-"+string(r.token(claim.RoleArchitect))), contract)
+	write("the implementer's claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
+		session_file, state, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
+		serving_generation, served_entry, tree_epoch, plugin_contract, failure)
+		values ($1, $2, $3, $3, 'implementer', 1, $4, $5, $6, $7::jsonb, 0, 0, 0, 0, $8, 1, 1, 1, $9, '')`,
+		string(implementer), r.project, key, session, file, string(supervise.StateWorking), string(held),
+		supervise.HashBootToken(boot), contract)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
@@ -152,6 +158,34 @@ func (r *lateCompletionLive) retainedImportStands(token claim.Token, session str
 	}
 	r.note("the upgrade's own capture staged the import %s of %s: %d steps, the implementer's claim live in session %s, and no step it left running lacks a run",
 		stage.ID, r.key, len(steps), session)
+}
+
+func (r *lateCompletionLive) paneTheReleaseBeforeLeft(token claim.Token, session, file string) (runtime.Locator, string) {
+	t := r.t
+	t.Helper()
+	repo, err := ghrepo.Parse("the proof's repository", liveRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(r.cfg.StateDir, "release-before-"+string(token)+".md")
+	writeProofFile(t, prompt, "The role prompt the release before gave this pane.\n")
+	boot := "release-before-" + randomSuffix(t)
+	backend := runtime.BackendOmp
+	if pane := r.panes[token]; pane != nil {
+		backend = pane.harness
+	}
+	locator, err := r.rt.Resume(context.Background(), nil, runtime.SpawnSpec{
+		Claim: token, Project: r.cfg.Project, Tree: r.key, Issue: r.key, Role: claim.RoleImplementer,
+		Generation: 1, BootToken: boot, Backend: backend, Repository: repo, DefaultBranch: "main",
+		ResumeSessionFile: file, ResumeSessionID: session,
+		Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
+	})
+	if err != nil {
+		t.Fatalf("start the pane the release before left running for %s in session %s: %v", token, session, err)
+	}
+	r.note("the release before left %s running as %s, resuming the session %s it recorded; the pane outlives the upgrade, as a pane does when its daemon restarts",
+		token, locator.Incarnation, session)
+	return locator, boot
 }
 
 func (r *lateCompletionLive) sessionTheReleaseBeforeLeft(token claim.Token) (string, string) {
