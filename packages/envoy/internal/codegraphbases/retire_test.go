@@ -92,7 +92,11 @@ func TestRetireIndexWaitsForLegacyReaderAndReleasesBytes(t *testing.T) {
 	c, checkout, index, _ := retireFixture(t)
 	var log bytes.Buffer
 	c.Log = &log
-	lock := lifecycleFlock(t, filepath.Join(index, "codegraph.db.flock"), unix.LOCK_SH)
+	lockPath := filepath.Join(index, legacyLock)
+	lock := lifecycleFlock(t, lockPath, unix.LOCK_SH)
+	if err := os.Chmod(lockPath, 0400); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.RetireIndex(context.Background(), checkout); err != nil {
 		t.Fatal(err)
 	}

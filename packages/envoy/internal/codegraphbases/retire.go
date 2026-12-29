@@ -102,7 +102,7 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout, path string, st
 	if err != nil || len(files) == 0 {
 		return err
 	}
-	lock, err := unix.Openat(dir, legacyLock, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0600)
+	lock, err := unix.Openat(dir, legacyLock, unix.O_RDONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return err
 	}
