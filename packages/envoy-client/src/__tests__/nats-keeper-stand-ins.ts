@@ -160,6 +160,7 @@ export function standIn(
     needsReconnect: () => false,
     tokenGeneration: () => 1,
     tokenSession: () => "ses_a",
+    refusedNow: () => false,
     asksAgain: () => false,
     listDiffers: () => undefined,
     awaitsAdmission: () => false,

@@ -546,10 +546,9 @@ token it refuses twice is dropped and another trade started at once, once for th
 dial is admitted, on the count the credential keeps and its keeper shares
 (`BrokerNatsCredential.refused`). Each refusal in one `connect()` counts on its own, one for each
 server and each address of a name that refuses, also when another server's failure ended that
-`connect()`, and the backoff waits once for all of them. They count once that `connect()` has ended,
-so each further server of the list is still sent the refused token in it. The host logs each drop as
-it is made,
-whether or not another dial follows (`hooks.onTokenDropped`, `NATS_DIAL_TOKEN_DROPPED`). The bounds
+`connect()`, and the backoff waits once for all of them. They count as they come: once the second one
+has dropped the token, no further server of that `connect()` is sent it. The host logs each drop as
+it is made, whether or not another dial follows (`hooks.onTokenDropped`, `NATS_DIAL_TOKEN_DROPPED`). The bounds
 and the budget's
 reading are those of `hooks.clock` (`NatsDialClock`), the process's own unless a test hands it a
 clock it drives, and so are the waits, the broker-token backoff's included, unless a test sets
@@ -678,9 +677,10 @@ earlier server's refusal; makes a dial whose caller aborted `abandonSignal` (the
 or server; keeps the server's authentication timeout, which says a CONNECT came late, out of the
 rule that closes a connection for good on a second authorization error, and applies that rule only
 to the same refusal twice in a row; reports the failure of the last address tried as the failure of
-a name with several, which decides whether `connectNats` dials again; hands each address's failure
-to `dialFailed` (an option `connectNats` passes for the first connection), so that each server's
-refusal of the session's broker token counts (without it `nats-redial.test.ts` and
+a name with several; hands each address's failure, and that of each name's lookup, to `dialFailed`
+(an option `connectNats` passes for the first connection), so that `connectNats` dials again where
+any of them can pass and each server's refusal of the session's broker token counts (without it
+`nats-redial.test.ts` and
 `nats-error-acts.test.ts` in `src/__tests__/` fail); dials the first server of a list without moving it to
 the end, so that the first redial waits as every later one does; fails only the dial at hand when a
 session's token file is not ready (`NatsTokenFileError`, `src/nats-credential.ts`), sending no

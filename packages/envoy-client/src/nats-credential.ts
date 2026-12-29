@@ -56,7 +56,7 @@ export interface BrokerNatsCredential {
   needsReconnect(): boolean;
   tokenGeneration(): number;
   tokenSession(): string | undefined;
-  asksAgain(): boolean;
+  refusedNow(): boolean;
   listDiffers(): string | undefined;
   awaitsAdmission(): boolean;
   refused(error: unknown): BrokerTokenRefusal | undefined;
@@ -291,7 +291,7 @@ export function brokerNatsCredential(
     needsReconnect,
     tokenGeneration,
     tokenSession,
-    asksAgain,
+    refusedNow,
     listDiffers,
     awaitsAdmission,
     refused: (error) => (presented === undefined ? undefined : refusals.refused(error)),
@@ -446,7 +446,9 @@ function anotherListOf(token: BrokerToken | undefined): string | undefined {
 }
 
 export function anotherListHeld(listDiffers: string): string {
-  return `another connection of this session holds another list of projects, which differs in: ${scrub(listDiffers.split(" ").join(", "))}`;
+  const parts =
+    listDiffers === "" ? "" : `, which differs in: ${listDiffers.split(" ").join(", ")}`;
+  return `another connection of this session holds another list of projects${parts}`;
 }
 
 function listHeldWarning(listDiffers: string): string {
@@ -587,10 +589,7 @@ export function keepNatsCredential(
   const sameToken = (): boolean =>
     credential.expiresAt().getTime() === scheduledFor.expiry &&
     credential.tokenGeneration() === scheduledFor.generation;
-  const reconnectsNow = (): boolean =>
-    credential.needsReconnect() &&
-    !credential.asksAgain() &&
-    credential.listDiffers() === undefined;
+  const reconnectsNow = (): boolean => credential.needsReconnect() && !credential.refusedNow();
   const renew = async () => {
     let landed = Date.now();
     try {
@@ -748,9 +747,7 @@ export async function followNatsCredential(
   }
   const place = (switchesOf.get(connection) ?? 0) + 1;
   switchesOf.set(connection, place);
-  const isLeftByRenewal = () =>
-    switchesOf.get(connection) === place &&
-    (credential.asksAgain() || credential.listDiffers() !== undefined);
+  const isLeftByRenewal = () => switchesOf.get(connection) === place && credential.refusedNow();
   const started = performance.now();
   const bound = Math.max(0, Math.min(FOLLOW_DEADLINE_MS, boundMs));
   const tradeMs = bound - Math.min(FOLLOW_RECONNECT_MS, bound / 2);

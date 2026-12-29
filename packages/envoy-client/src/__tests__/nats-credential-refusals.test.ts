@@ -512,7 +512,7 @@ describe("a broker token to try again", () => {
       broker.state.pathProblem = "try_again";
       jest.advanceTimersByTime(1_000);
       await credential.renew();
-      expect(credential.asksAgain()).toBe(true);
+      expect(credential.refusedNow()).toBe(true);
       answer.resolve();
       await turn();
       expect(fake.reconnects).toEqual([]);
@@ -871,7 +871,15 @@ describe("a broker token of another list of projects", () => {
       await turnsUntil("the renewed token in hand", () => credential.tokenGeneration() === 3);
       await redialRefused();
       await redialRefused();
-      expect(warnings.slice(2)).toEqual([expect.stringContaining("which differs in: identity;")]);
+      broker.state.listDiffers = "words\nof a newer broker";
+      jest.advanceTimersByTime(300_000);
+      await turnsUntil("the token after it in hand", () => credential.tokenGeneration() === 4);
+      await redialRefused();
+      await redialRefused();
+      expect(warnings.slice(2)).toEqual([
+        expect.stringContaining("which differs in: identity;"),
+        expect.stringContaining("holds another list of projects; the connection keeps redialling"),
+      ]);
     } finally {
       stop();
     }

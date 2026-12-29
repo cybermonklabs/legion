@@ -203,6 +203,18 @@ test("a trade that failed for a token to try again is made again a half minute l
   expect(waits).toEqual([30_000, 30_000, 30_000]);
 });
 
+test.each([
+  ["access projects", "projects access"],
+  ["projects words\nof a newer broker", "projects"],
+  ["words\nof a newer broker", ""],
+])("a token of another list whose answer says %j names %j", async (said, want) => {
+  const { client } = await rig(
+    (count) => granted(count, { envoy_path_problem: "another_list", envoy_list_differs: said }),
+    { paths: ["legacy", "native"] }
+  );
+  expect((await client.token()).listDiffers).toBe(want);
+});
+
 test("a token of another list names what differs, and is traded again at its half-life alone", async () => {
   const { client, clock } = await rig(
     (count) =>
@@ -253,6 +265,11 @@ test.each([
       envoy_list_differs: "projects identity",
     },
     ["native", "another_list", "projects identity"],
+  ],
+  [
+    "another list in words that are not known",
+    { envoy_path_problem: "another_list", envoy_list_differs: "words\nof a newer broker" },
+    ["", "another_list", ""],
   ],
   ["a problem alone", { envoy_path_problem: "try_again" }, ["", "try_again", ""]],
   ["a path that is no text", { envoy_path: 1 }, undefined],

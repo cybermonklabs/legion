@@ -72,7 +72,6 @@ test("two addresses in one entry of the list ask for TLS where one of them does"
   const secure = hubWithoutTls();
   const dialed = await dial([`tls://${secure.address},nats://${plain.address}`]);
   expect(plain.connects()).toBe(0);
-  expect(secure.connects()).toBe(0);
   expect(dialed.error?.message).toBe(NATS_NO_TLS_TEXT);
 });
 

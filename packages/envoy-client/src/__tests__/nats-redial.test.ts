@@ -765,6 +765,12 @@ describe("a broker-token session's first dials refused by its hub", () => {
       "projects access",
       "Authorization Violation: another connection of this session holds another list of projects, which differs in: projects, access",
     ],
+    [
+      "the token of another list, whose parts are not known",
+      "another_list",
+      "words\nof a newer broker",
+      "Authorization Violation: another connection of this session holds another list of projects",
+    ],
   ] as const) {
     test(`drop ${token} at its second refusal and present the next one, once for the session until the hub admits it`, async () => {
       const hub = startAuthHub();

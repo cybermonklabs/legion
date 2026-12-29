@@ -45,6 +45,7 @@ import {
   FORM_SCOPE,
   FORM_SESSION,
   GRANT_TYPE_TOKEN_EXCHANGE,
+  knownListParts,
   PATH_TRY_AGAIN,
   PLACEHOLDER_PREFIX,
   SCOPE_READ,
@@ -804,7 +805,7 @@ export class BrokerTokenClient {
       approveRequest,
       path: told("envoy_path"),
       pathProblem: told("envoy_path_problem"),
-      listDiffers: told("envoy_list_differs"),
+      listDiffers: knownListParts(told("envoy_list_differs")),
       authority: decodeSignInAuthority(raw.text) ?? null,
     };
   }

@@ -311,6 +311,28 @@ describe("one name with two addresses: a failure that can pass decides on anothe
   }
 });
 
+test("a name that cannot be looked up now, before a server without the TLS it is asked for: a first dial dials again, with a broker token too", async () => {
+  const lookup = spyOn(dns, "lookup").mockImplementation(((
+    name: string,
+    _options: object,
+    answer: (error: Error) => void
+  ) => {
+    answer(Object.assign(new Error(`getaddrinfo EAI_AGAIN ${name}`), { code: "EAI_AGAIN" }));
+  }) as typeof dns.lookup);
+  try {
+    const dialed = {
+      servers: ["nats://away.test:4222", serverOf(() => "serve").url],
+      noRandomize: true,
+      tls: {},
+    };
+    for (const kind of ["none", "broker"] as const) {
+      expect(await afterFirstDial(kind, dialed)).toEqual({ act: "dials again", counted: 0 });
+    }
+  } finally {
+    lookup.mockRestore();
+  }
+});
+
 test("with two servers, the first redial waits as every later one does", async () => {
   const waitMs = 300;
   const pair = [serverOf(() => "serve"), serverOf(() => "serve")];

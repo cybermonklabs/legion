@@ -5,7 +5,7 @@ import { holdSecret } from "@legion/contracts/held-secrets";
 import type { DpopKey } from "./dpop";
 import { readErrorCode } from "./error-text";
 import type { BrokerToken } from "./token-client";
-import { TOKEN_TYPE_DPOP } from "./wire";
+import { knownListParts, TOKEN_TYPE_DPOP } from "./wire";
 
 export const TOKEN_FILE_VAR = "CIPHER_TOKEN_FILE";
 
@@ -117,7 +117,7 @@ export class TokenFileClient {
       approveRequest: null,
       path,
       pathProblem,
-      listDiffers,
+      listDiffers: knownListParts(listDiffers),
       authority: null,
     };
   }

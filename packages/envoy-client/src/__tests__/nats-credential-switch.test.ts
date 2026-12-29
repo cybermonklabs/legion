@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { brokerNatsCredential, followNatsCredential } from "../nats-credential";
+import { brokerNatsCredential, followNatsCredential, keepNatsCredential } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 import { ending, fakeConnection, readerAtRest } from "./nats-keeper-stand-ins";
 
 const { podEnvironment, stubBroker } = natsBrokerStandIns("nats-credential-switch");
+
+const RENEWAL_MS = 300_000;
 
 const PROBLEMS = [
   ["try_again", "a token to try again"],
@@ -187,6 +189,78 @@ describe("followNatsCredential within a bound", () => {
     expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_from", "ses_to"]);
   });
 
+  test("a switch whose flush is not answered leaves the reconnect to a renewal that lands a good token, which reconnects once", async () => {
+    const broker = stubBroker(600);
+    let session = "ses_from";
+    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    const fake = fakeConnection(() => {});
+    const protocol = { connected: true };
+    const unanswered: ((error: Error) => void)[] = [];
+    const presented: (string | undefined)[] = [];
+    let calls = 0;
+    const connection = Object.assign(fake.connection, {
+      protocol,
+      flush: () => new Promise<void>((_, reject) => unanswered.push(reject)),
+      reconnect: async () => {
+        calls += 1;
+        if (!protocol.connected) return;
+        protocol.connected = false;
+        for (const reject of unanswered.splice(0)) reject(new Error("disconnected"));
+        setTimeout(() => {
+          const auth = credential.authenticator("nonce-again") as
+            | { auth_token?: string }
+            | undefined;
+          presented.push(auth?.auth_token);
+          setTimeout(() => {
+            protocol.connected = true;
+            fake.push("reconnect");
+          }, 40);
+        }, 40);
+      },
+    });
+    const warned: string[] = [];
+    const stop = keepNatsCredential(connection, credential, (text) => warned.push(text));
+    try {
+      credential.admitted();
+      jest.advanceTimersByTime(RENEWAL_MS - 3_000);
+      session = "ses_to";
+      broker.state.seconds = 5;
+      const follow = ending(followNatsCredential(connection, credential, 4_000));
+      await turnsUntil("the switch at its flush", () => unanswered.length === 1);
+      broker.state.seconds = 600;
+      jest.advanceTimersByTime(3_000);
+      await turnsUntil("the keeper at its flush", () => unanswered.length === 2);
+      expect(broker.state.minted.map((one) => one.session)).toEqual([
+        "ses_from",
+        "ses_to",
+        "ses_to",
+      ]);
+      jest.advanceTimersByTime(1_000);
+      await turnsUntil("the switch's end", () => follow.outcome() !== undefined);
+      expect(String(follow.outcome())).toContain("did not come back as the new session within 4 s");
+      jest.advanceTimersByTime(1_000);
+      for (let turns = 0; turns < 20; turns++) await turn();
+      expect(calls).toBe(0);
+      jest.advanceTimersByTime(3_000);
+      await turnsUntil("the keeper's reconnect", () => calls > 0);
+      await turn();
+      jest.advanceTimersByTime(40);
+      await turnsUntil("the CONNECT", () => presented.length === 1);
+      jest.advanceTimersByTime(40);
+      await turnsUntil("the hub's admission", () => !credential.awaitsAdmission());
+      for (let second = 0; second < 20; second++) {
+        jest.advanceTimersByTime(1_000);
+        await turn();
+      }
+      expect(presented).toEqual([broker.state.minted[2]?.value]);
+      expect(warned).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
   for (const [does, later] of [
     ["reconnects after it where a renewal", []],
     ["leaves the reconnect to a second switch that", ["ses_third"]],
@@ -219,7 +293,7 @@ describe("followNatsCredential within a bound", () => {
           ending(followNatsCredential(connection, credential));
           await turnsUntil("the later switch at its flush", () => flushes.length === place + 2);
         }
-        expect(credential.asksAgain() || credential.listDiffers() !== undefined).toBe(true);
+        expect(credential.refusedNow()).toBe(true);
         flushes[0]?.();
         for (let turns = 0; turns < 20; turns++) await turn();
         expect(fake.reconnects.length).toBe(later.length === 0 ? 1 : 0);
