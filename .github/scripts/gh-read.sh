@@ -769,7 +769,7 @@ _gh_read_class() {
       case ${3:-} in budget*) echo primary ;; esac
       return 0
       ;;
-    403) if ! _gh_read_own_permission "$2" || _gh_read_names_limit "$2"; then refusal=yes; fi ;;
+    403) if ! _gh_read_own_permission "$2"; then refusal=yes; fi ;;
     429) refusal=yes ;;
     422)
       if [ "$(_gh_read_header x-ratelimit-remaining "$2/answer")" = 0 ] || _gh_read_retry_after "$2/answer" > /dev/null ||
