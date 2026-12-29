@@ -8,6 +8,7 @@ import {
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
@@ -965,6 +966,13 @@ export function followTranscript(
     letGo(opened)
     opened = undefined
   }
+  let refused: string | undefined
+  const refuse = (error: unknown): undefined => {
+    const reason = messageFor(error)
+    if (hasErrnoCode(error, "ENOENT") || reason === refused) return
+    refused = reason
+    options.warn?.(`could not open the ${options.name ?? "Codex"} transcript ${path}: ${reason}`)
+  }
   const restart = (at: number): void => {
     offset = at
     lineStart = at
@@ -1024,7 +1032,8 @@ export function followTranscript(
       do {
         again = false
         const through = requested
-        const fresh = await open(path, "r").catch(() => undefined)
+        const fresh = await open(path, "r").catch(refuse)
+        if (fresh !== undefined) refused = undefined
         let file: Stats | undefined
         if (fresh !== undefined) {
           let moved: { readonly at: number; readonly file: Stats } | undefined

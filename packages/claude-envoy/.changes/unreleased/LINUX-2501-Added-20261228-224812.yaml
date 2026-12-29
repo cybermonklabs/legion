@@ -27,13 +27,16 @@ body: |-
   ended subagent shut down, still counts. So a Codex subagent runs until its own turn ends after a
   second task, and shows its end when it fails while the main agent is idle, when a person or
   Guardian stops it, and when it finishes a send_input task that the main agent does not wait for.
-  A local command such as /context starts no turn. Four limits remain: a Codex subagent whose own
-  rollout the host does not find as `rollout-*.jsonl` under the `sessions` directory of the
-  session's Codex home, such as a compressed one, shows only what the main agent's rollout records,
-  so it can show an end while it works on a second task and show as running after an end that only
-  its own rollout records; a Codex subagent whose row left the list and that then works on a task
-  that the main agent's rollout does not record as one, such as a task given from Code Mode, does
-  not show; a record in the main agent's rollout that reports an earlier state of a Codex subagent
+  A local command such as /context starts no turn. A Codex rollout that exists and cannot be
+  opened gives one warning for each reason until it opens, not one at each read. Four limits
+  remain: a Codex subagent whose own rollout the host does not find as `rollout-*.jsonl` under the
+  `sessions` directory of the session's Codex home, such as a compressed one, or finds and cannot
+  open, or finds empty or holding no record newer than the main agent's, shows only what the main
+  agent's rollout records, so it can show an end while it works on a second task and show as
+  running after an end that only its own rollout records; a Codex subagent whose row left the list
+  and that then works on a task that the main agent's rollout does not record as one, such as a
+  task given from Code Mode, does not show; a record in the main agent's rollout that reports an
+  earlier state of a Codex subagent
   after the subagent's own later record, such as an error notice of an earlier task or a
   close_agent result that reports it as running, shows until a later record about the subagent; a
   Claude Code subagent that works again after an end that the main transcript records keeps

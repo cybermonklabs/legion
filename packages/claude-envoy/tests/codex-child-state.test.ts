@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+import * as fs from "node:fs/promises"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { AgentStreamSubagent } from "@legion/contracts"
@@ -469,5 +470,49 @@ test("a child's rollout found after a discovery whose publish throws once is sti
     expect(events.map(({ kind }) => kind)).toEqual(["turn-started", "turn-ended"])
   } finally {
     follower.stop()
+  }
+})
+
+test("a child's rollout that exists and cannot be opened gives one warning, not one a poll, and is read once it can be", async () => {
+  const home = temp()
+  const day = join(home, "sessions", "2026", "12", "29")
+  await mkdir(day, { recursive: true })
+  const path = join(day, `rollout-2026-12-29T10-00-00-${CHILD}.jsonl`)
+  await writeFile(path, `${[begun(1), ended(2)].map(({ line }) => line).join("\n")}\n`)
+  let refusing = true
+  let refused = 0
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (refusing && args[0] === path) {
+      refused += 1
+      throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), {
+        code: "EACCES",
+      })
+    }
+    return realOpen(...args)
+  })
+  const events: CodexTranscriptEvent[] = []
+  const warnings: string[] = []
+  const follower = followCodexChild(CHILD, {
+    event: (event) => void events.push(event),
+    hold: () => () => undefined,
+    home,
+    pollMs: 1,
+    warn: (text) => void warnings.push(text),
+  })
+  try {
+    await until("five refused opens", () => refused >= 5)
+    expect(warnings).toEqual([
+      `could not open the Codex subagent transcript ${path}: EACCES: permission denied, open '${path}'`,
+    ])
+    refusing = false
+    await until("the child's turns", () => events.length === 2)
+    expect([events.map(({ kind }) => kind), warnings.length]).toEqual([
+      ["turn-started", "turn-ended"],
+      1,
+    ])
+  } finally {
+    follower.stop()
+    opens.mockRestore()
   }
 })
