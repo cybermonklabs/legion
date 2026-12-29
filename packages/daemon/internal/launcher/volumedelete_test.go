@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,6 +98,7 @@ func followingRemovalAt(parent int, name string) error {
 		return &os.PathError{Op: "unlinkat", Path: name, Err: unlinked}
 	}
 	var failed error
+	lc4Seen := false
 	for {
 		fd, err := openRetrying(func() (int, error) {
 			return unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -123,8 +126,17 @@ func followingRemovalAt(parent int, name string) error {
 			}
 			read = len(names)
 			unremoved := 0
-			for _, child := range names {
-				if err := followingRemovalAt(fd, child); err != nil {
+			lc4 := name == "sub" && !lc4Seen
+			var lc4A, lc4B int64
+			for lc4At, child := range names {
+				if lc4 && lc4At == 0 {
+					lc4A = lc4Mono()
+				}
+				lc4Err := followingRemovalAt(fd, child)
+				if lc4 && lc4At == 0 {
+					lc4B = lc4Mono()
+				}
+				if err := lc4Err; err != nil {
 					var each *os.PathError
 					if errors.As(err, &each) {
 						each.Path = name + "/" + each.Path
@@ -134,6 +146,10 @@ func followingRemovalAt(parent int, name string) error {
 						failed = err
 					}
 				}
+			}
+			if lc4 {
+				lc4Seen = true
+				lc4Del(parent, lc4A, lc4B, lc4Mono(), len(names))
 			}
 			if unremoved != followingRemovalBatch {
 				break
@@ -626,33 +642,73 @@ func racedVictims(f *trimFixture, targets []string) []string {
 
 type racedSub struct {
 	path, target string
-	built        time.Time
+}
+
+// watchRacedSubs watches each subdirectory for the removal of a child, which only the sweep's
+// deleter makes. The watches are in place before the sweep starts, so no removal goes unseen.
+func watchRacedSubs(t *testing.T, subs []racedSub) (int, map[int32]racedSub) {
+	t.Helper()
+	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatalf("watch the raced subdirectories: %v", err)
+	}
+	watched := make(map[int32]racedSub, len(subs))
+	for _, sub := range subs {
+		wd, err := unix.InotifyAddWatch(fd, sub.path, unix.IN_DELETE|unix.IN_ONLYDIR|unix.IN_DONT_FOLLOW)
+		if err != nil {
+			_ = unix.Close(fd)
+			t.Fatalf("watch %s for the removal of a child: %v", sub.path, err)
+		}
+		watched[int32(wd)] = sub
+	}
+	return fd, watched
 }
 
 // raceTheSwaps swaps each subdirectory for a link to its target as soon as a removal has taken a
-// child out of it, the moment raceTheSwap waits for. A removal changes the subdirectory's
-// modification time, so one cheap Lstat per victim finds the one the sweep's deleter is in.
-func raceTheSwaps(subs []racedSub, deadline time.Time, stop <-chan struct{}, swapped chan<- map[string]bool) {
+// child out of it, the moment raceTheSwap waits for. It sleeps until the watch reports that
+// removal rather than polling: a poller that spins is what a loaded machine takes the processor
+// from, and on GitHub's runners its gaps between looks were most of the swap's step, up to 17 ms
+// of a 45 ms window. It closes the watch's descriptor.
+func raceTheSwaps(fd int, watched map[int32]racedSub, deadline time.Time, stop <-chan struct{}, swapped chan<- map[string]bool) {
 	out := map[string]bool{}
 	defer func() { swapped <- out }()
-	for len(subs) > 0 && time.Now().Before(deadline) {
+	defer func() { _ = unix.Close(fd) }()
+	events := make([]byte, 4096)
+	ready := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	for len(watched) > 0 && time.Now().Before(deadline) {
 		select {
 		case <-stop:
 			return
 		default:
 		}
-		left := subs[:0]
-		for _, sub := range subs {
-			info, err := os.Lstat(sub.path)
-			if err == nil && info.ModTime().Equal(sub.built) {
-				left = append(left, sub)
+		// An event ends the wait at once; the bound only lets the loop see stop.
+		if n, err := unix.Poll(ready, 10); n <= 0 {
+			if err != nil && err != unix.EINTR {
+				return
+			}
+			continue
+		}
+		n, err := unix.Read(fd, events)
+		if err != nil {
+			if err == unix.EAGAIN || err == unix.EINTR {
 				continue
 			}
-			if err == nil && os.Rename(sub.path, sub.path+".real") == nil {
-				out[sub.path] = os.Symlink(sub.target, sub.path) == nil
-			}
+			return
 		}
-		subs = left
+		for at := 0; at+unix.SizeofInotifyEvent <= n; {
+			wd, mask := int32(binary.NativeEndian.Uint32(events[at:])), binary.NativeEndian.Uint32(events[at+4:])
+			at += unix.SizeofInotifyEvent + int(binary.NativeEndian.Uint32(events[at+12:]))
+			sub, ok := watched[wd]
+			if !ok || mask&unix.IN_DELETE == 0 {
+				continue
+			}
+			delete(watched, wd)
+			if os.Rename(sub.path, sub.path+".real") == nil {
+				out[sub.path] = os.Symlink(sub.target, sub.path) == nil
+				lc4Swapped(sub, lc4Mono())
+			}
+			_, _ = unix.InotifyRmWatch(fd, uint32(wd))
+		}
 	}
 }
 
@@ -679,20 +735,18 @@ func raceSwapsInOneSweep(t *testing.T, victims, targets []string, tries int, at 
 			trials[each]++
 			sub := filepath.Join(victims[each], "sub")
 			buildRacedEntry(t, victims[each], sub, at)
-			info, err := os.Lstat(sub)
-			if err != nil {
-				t.Fatal(err)
-			}
-			subs = append(subs, racedSub{path: sub, target: targets[each], built: info.ModTime()})
+			subs = append(subs, racedSub{path: sub, target: targets[each]})
 		}
 		if len(pending) == 0 {
 			break
 		}
+		fd, watched := watchRacedSubs(t, subs)
 		stop, swapped := make(chan struct{}), make(chan map[string]bool, 1)
-		go raceTheSwaps(subs, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), stop, swapped)
+		go raceTheSwaps(fd, watched, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), stop, swapped)
 		sweep(raced)
 		close(stop)
 		got := <-swapped
+		lc4Join(t)
 		for _, each := range pending {
 			sub := filepath.Join(victims[each], "sub")
 			if got[sub] && swapLanded(sub) {
@@ -731,8 +785,24 @@ func sweepsRacing(t *testing.T, f *trimFixture, launch trimDeleteLauncher, plant
 	f.setSettings(trimSettings())
 	return func(targets []string) {
 		tr := f.trimmer()
-		tr.removals = startRemover(&pidGuard{}, microVM, launch)
+		var lc4Remover *containedRemover
+		tr.removals = func(cover RoleCover, dirs []*sweepDir) (entryRemover, error) {
+			remover, err := startContainedRemover(&pidGuard{}, microVM, launch, cover, dirs)
+			if err != nil {
+				return nil, err
+			}
+			lc4Remover = remover
+			return remover, nil
+		}
 		out := tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
+		if lc4Remover != nil {
+			lc4Remover.said.mu.Lock()
+			said := lc4Remover.said.buf.String()
+			lc4Remover.said.mu.Unlock()
+			lc4.Lock()
+			lc4.said = said
+			lc4.Unlock()
+		}
 		*deletions += out.deletions
 		for under, bait := range planted {
 			assertBaitHeld(t, bait, fmt.Sprintf("a removal recursed through a link, which a role left where a subdirectory of an entry stood, into %s; the sweep raced the swaps to %s", under, strings.Join(targets, ", ")))
@@ -1059,3 +1129,78 @@ func (r *countingRemover) removeAll(dir *sweepDir, name string) error {
 func (r *countingRemover) process() int { return os.Getpid() }
 
 func (r *countingRemover) close() { *r.closed++ }
+
+// LC4 (INFRA-9347 scratch, not for merge): the race window and the swap's step, on one clock.
+// The deleter says when it began its first child of a raced subdirectory (a, before that removal;
+// b, after it) and when it ended the first batch (e, before it opens the subdirectory again). The
+// poller says when its swap was done. step <= done - a; window >= e - b.
+var lc4 struct {
+	sync.Mutex
+	swaps []lc4Swap
+	said  string
+}
+
+type lc4Swap struct {
+	target  string
+	done    int64
+	removed int
+	ino     uint64
+}
+
+func lc4Mono() int64 {
+	var ts unix.Timespec
+	_ = unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts)
+	return ts.Nano()
+}
+
+func lc4Swapped(sub racedSub, done int64) {
+	removed := -1
+	var st unix.Stat_t
+	if unix.Lstat(sub.path+".real", &st) == nil && st.Nlink >= 2 {
+		removed = racedChildren - int(st.Nlink-2)
+	}
+	var victim unix.Stat_t
+	_ = unix.Lstat(filepath.Dir(sub.path), &victim)
+	lc4.Lock()
+	lc4.swaps = append(lc4.swaps, lc4Swap{target: sub.target, done: done, removed: removed, ino: victim.Ino})
+	lc4.Unlock()
+}
+
+func lc4Del(parent int, a, b, e int64, n int) {
+	var st unix.Stat_t
+	_ = unix.Fstat(parent, &st)
+	fmt.Fprintf(os.Stderr, "LC4DEL i=%d a=%d b=%d e=%d n=%d\n", st.Ino, a, b, e, n)
+}
+
+func lc4Join(t *testing.T) {
+	t.Helper()
+	lc4.Lock()
+	swaps, said := lc4.swaps, lc4.said
+	lc4.swaps, lc4.said = nil, ""
+	lc4.Unlock()
+	dels := map[uint64][4]int64{}
+	for _, line := range strings.Split(said, "\n") {
+		var ino uint64
+		var a, b, e, n int64
+		if _, err := fmt.Sscanf(strings.TrimSpace(line), "LC4DEL i=%d a=%d b=%d e=%d n=%d", &ino, &a, &b, &e, &n); err == nil {
+			dels[ino] = [4]int64{a, b, e, n}
+		}
+	}
+	for _, s := range swaps {
+		d, ok := dels[s.ino]
+		if !ok {
+			t.Logf("LC4WIN target=%s nodel removedAtSwap=%d", s.target, s.removed)
+			continue
+		}
+		step, window := time.Duration(s.done-d[0]), time.Duration(d[2]-d[1])
+		ratio, count := -1.0, -1.0
+		if step > 0 {
+			ratio = float64(window) / float64(step)
+		}
+		if s.removed > 0 {
+			count = float64(followingRemovalBatch) / float64(s.removed)
+		}
+		t.Logf("LC4WIN target=%s step<=%s window>=%s ratio>=%.1f removedAtSwap=%d countRatio=%.1f batch=%d", s.target, step, window, ratio, s.removed, count, d[3])
+	}
+	t.Logf("LC4JOIN swaps=%d deleterLines=%d", len(swaps), len(dels))
+}
