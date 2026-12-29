@@ -217,6 +217,8 @@ func (r *verdictTimeRecord) labelReading(end time.Time) (judge bool, unknown, no
 	case !r.LabelsAbsent:
 		return false, "label writes unread", ""
 	case r.LabelWriter != nil:
+		// An older record dates the writer itself, which outranks what the day's label writes
+		// imply: the App also writes the held label where no journal serves it.
 		return r.LabelWriter.reading(end)
 	}
 	if number, write, found := r.appHeldLabelWrite(end); found {

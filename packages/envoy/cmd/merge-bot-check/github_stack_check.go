@@ -19,6 +19,10 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 		out.fail("record does not match --layers")
 		return out
 	}
+	if r.Layers < 2 || r.Layers > 30 {
+		out.unread("the record names %d stack layers; a run opens two through thirty", r.Layers)
+		return out
+	}
 	t, err := recordedStackTarget(r, o)
 	if err != nil {
 		out.unread("%v", err)

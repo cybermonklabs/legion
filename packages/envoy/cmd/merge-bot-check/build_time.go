@@ -221,8 +221,9 @@ const (
 )
 
 type buildSample struct {
-	kind sampleKind
-	took time.Duration
+	kind    sampleKind
+	took    time.Duration
+	staging string
 }
 
 func checkBuildTime(r *buildTimeRecord, _ options) result {
@@ -260,6 +261,7 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 		return out
 	}
 	var plans, inWeek []dispatchBuildJob
+	planned := map[string]bool{}
 	for _, s := range build {
 		for _, p := range s.Pushes {
 			at := p.pushedAt(githubAt)
@@ -285,7 +287,7 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 				}
 				plans = append(plans, plan)
 				if within(at, r.From, end) {
-					inWeek = append(inWeek, plan)
+					inWeek, planned[s.ID] = append(inWeek, plan), true
 				}
 			}
 		}
@@ -299,10 +301,15 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 	}
 	samples, listed := r.samples(build, githubAt, end)
 	out.summary = append(out.summary, listed...)
-	// Empty inventories on both sides match each other and establish nothing: a timed run of the
-	// build service has a plan Job, so runs with no plan Job in the week are unread, not sound.
-	if len(samples) > 0 && len(inWeek) == 0 {
-		out.unread("the week's %d group runs name no plan Job of a launch pushed in it, so no run is bound to a Job the build service created", len(samples))
+	// A timed run of the build service has a plan Job, so a run the journal binds to none is
+	// unread: without this, one staging's missing Job and audit row leave the run in the
+	// percentile, and matching empty inventories read as a sound week.
+	for _, sample := range samples {
+		if !planned[sample.staging] {
+			out.unread("the week's group run of staging %s names no plan Job of a launch pushed in the week, so it is bound to no Job the build service created", sample.staging)
+		}
+	}
+	if len(out.unknown) > 0 {
 		return out
 	}
 	judgeGroupRuns(samples, r.From, end, &out)
@@ -586,7 +593,7 @@ func (r *buildTimeRecord) samples(build []timeStaging, githubAt map[string]repoA
 		if last == nil || !within(first, r.From, end) {
 			continue
 		}
-		sample := buildSample{kind: sampleOpen, took: end.Sub(first)}
+		sample := buildSample{kind: sampleOpen, took: end.Sub(first), staging: s.ID}
 		res := last.Build.Result
 		switch {
 		case res != nil && (res.Outcome == "passed" || res.Outcome == "failed"):

@@ -349,11 +349,11 @@ func TestBuildTimeFromFile(t *testing.T) {
 		}, 3, "the week holds no full run"},
 		{"open-runs-could-cross", allEdits(
 			withBuildStaging("a1000013-0000-4000-8000-000000000013", buildMinutes(buildWeekEnd, -5), nil, "", buildRun{pushed: true, jobs: true, stem: "mbb-a1000013-1-r00004", withoutResult: true}),
-			withBuildStaging("a1000014-0000-4000-8000-000000000014", buildMinutes(buildWeekEnd, -3), nil, "", buildRun{pushed: true, withoutResult: true}),
+			withBuildStaging("a1000014-0000-4000-8000-000000000014", buildMinutes(buildWeekEnd, -3), nil, "", buildRun{pushed: true, jobs: true, stem: "mbb-a1000014-1-r00007", withoutResult: true}),
 		), 3, "runs open under 10 minutes at the week's end could move the 90th percentile across 10 minutes (runs 12, at most 10 minutes 9, open 2, needed 11)"},
 		{"open-runs-past-ten-minutes", allEdits(
 			withBuildStaging("a1000013-0000-4000-8000-000000000013", buildMinutes(buildWeekEnd, -15), nil, "", buildRun{pushed: true, jobs: true, stem: "mbb-a1000013-1-r00005", withoutResult: true}),
-			withBuildStaging("a1000014-0000-4000-8000-000000000014", buildMinutes(buildWeekEnd, -10), nil, "", buildRun{pushed: true, withoutResult: true}),
+			withBuildStaging("a1000014-0000-4000-8000-000000000014", buildMinutes(buildWeekEnd, -10), nil, "", buildRun{pushed: true, jobs: true, stem: "mbb-a1000014-1-r00008", withoutResult: true}),
 		), 1, "the 90th percentile of the week's 12 group runs is a run that ended with no result or ran over 10 minutes open, over 10 minutes"},
 		{"result-after-the-weeks-end", withBuildStaging("a1000013-0000-4000-8000-000000000013", buildMinutes(buildWeekEnd, -4), buildMinutes(buildWeekEnd, 3), "passed",
 			buildRun{pushed: true, jobs: true, stem: "mbb-a1000013-1-r00006", outcome: "passed", resultAt: 7}), 3,
@@ -370,18 +370,31 @@ func TestBuildTimeFromFile(t *testing.T) {
 		{"push-without-build-record", func(m map[string]any) {
 			delete(buildStagingOf(m, weekly)["pushes"].([]any)[0].(map[string]any), "build")
 		}, 3, "push 1 of build-service staging a1000003-0000-4000-8000-000000000003 carries no build record"},
-		// Matching empty inventories must not read as a sound week: with no Job in any launch and
-		// no audit row, nothing binds the week's runs to a Job the build service created.
-		{"no-launch-names-a-job", func(m map[string]any) {
-			for _, s := range buildStagings(m) {
-				for _, p := range s.(map[string]any)["pushes"].([]any) {
-					if launch, ok := p.(map[string]any)["build"].(map[string]any); ok {
-						launch["jobs"] = []any{}
+		// A run the journal binds to no plan Job must not sit in the percentile, whether one
+		// staging lost its Job and audit row or every launch did.
+		{"one-staging-names-no-job", func(m map[string]any) {
+			staging := buildStagingOf(m, weekly)
+			var names []string
+			for _, p := range staging["pushes"].([]any) {
+				launch, ok := p.(map[string]any)["build"].(map[string]any)
+				if !ok {
+					continue
+				}
+				for _, j := range launch["jobs"].([]any) {
+					names = append(names, j.(map[string]any)["name"].(string))
+				}
+				launch["jobs"] = []any{}
+			}
+			m["plan_jobs"] = slices.DeleteFunc(m["plan_jobs"].([]any), func(row any) bool {
+				resource, _ := row.(map[string]any)["resource"].(string)
+				for _, name := range names {
+					if strings.Contains(resource, name) {
+						return true
 					}
 				}
-			}
-			m["plan_jobs"] = []any{}
-		}, 3, "name no plan Job of a launch pushed in it"},
+				return false
+			})
+		}, 3, "names no plan Job of a launch pushed in the week"},
 		{"result-without-time", func(m map[string]any) {
 			delete(buildLaunchOf(buildStagingOf(m, weekly)["pushes"].([]any)[0])["result"].(map[string]any), "recorded_at")
 		}, 3, "push 1 of staging a1000003-0000-4000-8000-000000000003 has a passed result with no time"},

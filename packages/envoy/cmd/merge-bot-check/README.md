@@ -46,10 +46,12 @@ For `goal`, `--main-record-workflow` identifies the publisher of the main record
 Pass the sole job's display name if it publishes `bazel-bep`.
 For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the display name before the part suffix.
 For `private-names`, `--check-name` is the exact name used in Dispatch omissions and GitHub check runs.
-One replay rule holds for every setting: the record's value wins, a flag naming another value
-gives UNKNOWN (exit 3) and names the flag, a record written before a setting was recorded takes
-it from the flag, and with neither the result is UNKNOWN. No command falls back to a
-deployment's value. Replay also reports UNKNOWN when necessary evidence is unreadable.
+One replay rule holds for each setting a command takes from the operator: the record's value
+wins, a flag naming another value gives UNKNOWN (exit 3) and names the flag, a record written
+before a setting was recorded takes it from the flag, and with neither the result is UNKNOWN. No
+command falls back to a deployment's value. The four build-service readers, `build-run`,
+`group-targets`, `build-time` and `own-jobs`, judge a record by what it holds and compare no
+selector on replay. Replay also reports UNKNOWN when necessary evidence is unreadable.
 
 Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
@@ -77,7 +79,9 @@ Every command supports `--record path.json` and `--from-file path.json`:
 ```sh
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before before.json --workflow .github/workflows/verify.yml \
-  --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID --record ruleset.json
+  --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID \
+  --ci-job "$CI_JOB" --ci-check "$CI_CHECK" --merge-bot-check "$MERGE_BOT_CHECK" \
+  --ref-prefix "$STAGING_REF_PREFIX" --record ruleset.json
 go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 ```
 
