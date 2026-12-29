@@ -1,4 +1,4 @@
-import { Listbox } from "@legion/design/ui";
+import { Listbox, scrollToShow, shownSpan } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -20,7 +20,7 @@ import {
   surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
-import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
+import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
@@ -223,8 +223,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
   });
   const note =
-    loadingMessage ??
-    (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined);
+    error !== null
+      ? undefined
+      : (loadingMessage ??
+        (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined));
 
   const giveBack = () => {
     const opener = anchorRef === undefined ? triggerRef.current : openerRef.current;

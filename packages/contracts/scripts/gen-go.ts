@@ -41,6 +41,8 @@ import {
   DISPATCH_EVENT_TYPES,
   DISPATCH_EXPLICIT_ONLY_SCOPES,
   DISPATCH_INVALID_AS_OF,
+  DISPATCH_INVOCATION_DIGEST_HEADER,
+  DISPATCH_INVOCATION_ID_HEADER,
   DISPATCH_LOGIN_CHANGED,
   DISPATCH_LOGIN_HEADER,
   DISPATCH_READ_ONLY_TOKEN,
@@ -1029,8 +1031,8 @@ const StepTaskRule = ${JSON.stringify(STEP_TASK_RULE_WORDS)}
 // CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
 // hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
 // SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
-// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
-// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; ValidCommitID holds every
+// Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
 const CommitIDPattern = ${JSON.stringify(COMMIT_ID_PATTERN.source)}
 const CommitIDRule = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
 
@@ -1205,6 +1207,9 @@ const DispatchFilePickerUploadSource = ${JSON.stringify(DISPATCH_FILE_PICKER_UPL
 // dashboard and the agents' client name them once.
 const IdempotencyKeyHeader = ${JSON.stringify(IDEMPOTENCY_KEY_HEADER)}
 const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
+
+const DispatchInvocationIDHeader = ${JSON.stringify(DISPATCH_INVOCATION_ID_HEADER)}
+const DispatchInvocationDigestHeader = ${JSON.stringify(DISPATCH_INVOCATION_DIGEST_HEADER)}
 
 // IdempotencyKeyMax is the longest key and IdempotencyKeyPattern a whole one. Generated from
 // IDEMPOTENCY_KEY_MAX and IDEMPOTENCY_KEY_PATTERN in packages/contracts so the server's refusal and

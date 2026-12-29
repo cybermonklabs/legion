@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -336,7 +335,7 @@ func (s *server) gateResultSupersession(route apiRoute, next http.HandlerFunc) h
 
 func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 	if key, present, err := requestKeyHeader(r); present && err == nil {
-		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		key.echo(w)
 	}
 }
 

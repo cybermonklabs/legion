@@ -96,7 +96,7 @@ func StoreWriteCallSites() map[string]string {
 		// node as PlanChangedForRun plans it (QueueNodes), the issue's own event, and what the node
 		// states with its changed_by_run under that event (QueueCaused). api's
 		// TestEveryApiStoreWriterTakesTheStoreLockOrder holds it to those steps, through the PATCH.
-		"api/issue_patch.go#writeIssueAttempt": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+		"api/issue_patch.go#prepareIssueWrite": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		// An edit of an ask's or a comment's words made for a run (api/asks.go, api/comment_actions.go),
 		// which names the ask or the comment changed: the owner lock of the ask or the comment, under
 		// which it reads the row, then, in its write phase, the row's update, then, on a context that
@@ -174,7 +174,7 @@ func StoreWriteCallSites() map[string]string {
 		// each of them through it.
 		"api/broadcasts.go#writeBroadcast":                       "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 		"api/message_delivery.go#insertSessionReply":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/messages.go#createStoredMessage":                    "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/messages.go#prepareStoredMessage":                   "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 		"api/reviews.go#openApprovalAsk":                         "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#createAskBlock":                      "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 		"api/task_dependent_notices.go#appendTaskNoticeMessages": "api#TestTaskNoticeMessagesTakeTheStoreLockOrder",

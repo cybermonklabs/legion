@@ -59,8 +59,6 @@ export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   parent: z.string().nullable(),
   blocked_by: z.array(z.string()),
   needs: z.array(z.string()).optional(),
-  eligible: z.boolean().optional(),
-  unmet_blockers: z.array(z.string()).optional(),
   advances: z
     .array(z.strictObject({ id: z.string(), inherited: z.boolean() }).readonly())
     .nullable()
@@ -116,6 +114,7 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
   "issueEventChangesFields",
   () => ({
     changed: z.array(z.string()).optional(),
+    reason: z.string().optional(),
     ancestors: z.array(z.string()).optional(),
     thread_logins: z.array(z.string()).optional(),
     forced: z
@@ -138,7 +137,7 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
       .optional(),
     rank_revision: z.number().int().nonnegative().optional(),
     cause: z
-      .strictObject({ kind: z.literal("rank"), issue: z.string() })
+      .strictObject({ kind: z.enum(["rank", "status"]), issue: z.string() })
       .readonly()
       .optional(),
     close: z.optional(IssueClosedDispositionSchema),
@@ -155,7 +154,13 @@ export const WrittenIssueEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "WrittenIssueEventPayloadSchema",
   () =>
     z
-      .strictObject({ ...issueFields, ...referenceChangesFields, ...issueEventChangesFields })
+      .strictObject({
+        ...issueFields,
+        ...referenceChangesFields,
+        ...issueEventChangesFields,
+        eligible: z.boolean().optional(),
+        unmet_blockers: z.array(z.string()).optional(),
+      })
       .readonly()
 );
 
@@ -174,6 +179,7 @@ export const IssueEventPayloadSchema = /* @__PURE__ */ lazySchema("IssueEventPay
     opening_github_reference: issueEventChangesFields.opening_github_reference,
     rank_revision: issueEventChangesFields.rank_revision,
     changed: issueEventChangesFields.changed,
+    reason: issueEventChangesFields.reason,
     ancestors: issueEventChangesFields.ancestors,
     thread_logins: issueEventChangesFields.thread_logins,
     p0_role: issueEventChangesFields.p0_role,
@@ -275,16 +281,21 @@ export const DISPATCH_STOP_CAUSES = ["backlog", "label_removed", "cancelled"] as
  * whose write stops it: a move into backlog, icebox or triage (cause `backlog`), a removal of the
  * legion label, or a close as cancelled. The event is the recipient's own and claims no stop of
  * it; `by` names the stopped issue and `by_seq` the stopping event's own sequence on that issue.
- * `cause` is the originating cause, never "ancestor".
+ * `cause` is the originating cause, never "ancestor". `by` and `by_seq` are both absent for a reader
+ * who may not know the stopped issue.
  */
 export const IssueStoppedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "IssueStoppedEventPayloadSchema",
   () =>
-    z.strictObject({
-      by: z.string(),
-      by_seq: z.number().int().positive(),
-      cause: z.enum(DISPATCH_STOP_CAUSES),
-    })
+    z
+      .strictObject({
+        by: z.string().optional(),
+        by_seq: z.number().int().positive().optional(),
+        cause: z.enum(DISPATCH_STOP_CAUSES),
+      })
+      .refine(({ by, by_seq }) => (by === undefined) === (by_seq === undefined), {
+        message: "by and by_seq are both there or both absent",
+      })
 );
 
 export type IssueStoppedEventPayload = z.output<typeof IssueStoppedEventPayloadSchema>;
@@ -414,6 +425,9 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
         roles: z.array(z.string()),
         results: z.array(z.string()),
+        result_sources: z
+          .array(z.strictObject({ project: z.string(), role: z.string() }).readonly())
+          .optional(),
         ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
         failed_ci_run_ids: z.array(z.number().int().positive()).optional(),
         serial: z.number().int(),

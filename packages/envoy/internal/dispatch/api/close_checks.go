@@ -247,6 +247,12 @@ type closeCheckComparisons struct {
 }
 
 func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit, readOnly bool) (*closeCheckRead, error) {
+	return s.readProjectedCloseChecks(ctx, key, edit, readOnly, nil)
+}
+
+func (s *server) readProjectedCloseChecks(
+	ctx context.Context, key string, edit *closeBasisEdit, readOnly bool, projection *issueStateVerification,
+) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -272,7 +278,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		return read, nil
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{})
+	results, reader, err := s.discoverIssueChecks(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{}, projection)
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)

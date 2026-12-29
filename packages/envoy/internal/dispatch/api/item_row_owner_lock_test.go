@@ -123,7 +123,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the issue message route",
 		file:     "internal/dispatch/api/messages.go",
-		function: "createStoredMessage",
+		function: "prepareStoredMessage",
 		ready:    readyIssueMessage,
 	},
 	{
@@ -172,8 +172,7 @@ var itemRowLockTable = []itemRowLockCase{
 // the lock go; what the writer does next says whether it read the row under the lock or before
 // it. Waiting proves the lock is taken; only this proves the lock is worth taking.
 //
-// The census is the other half of this: it names every writer, and this proves the lock of the
-// writers it lists.
+// It holds the writers itemRowLockTable lists. Nothing finds a writer the table leaves out.
 func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testing.T) {
 	t.Parallel()
 	for _, writer := range itemRowLockTable {

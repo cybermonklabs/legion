@@ -31,6 +31,7 @@ import (
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
 
+	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -334,6 +335,9 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 
 func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if !p.Processed {
+		if e.version == apiV1 && openAPIIssueEligibility(openAPIStructOf(p.ParentSchema.ReflectType), p.Field) {
+			return jsonschema.ErrSkipProperty
+		}
 		return nil
 	}
 	if named, key := e.rawFieldKey(p); named {
@@ -376,6 +380,16 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 	}
 	return nil
+}
+
+func openAPIIssueEligibility(parent reflect.Type, field reflect.StructField) bool {
+	member, declared := reflect.TypeFor[model.IssueEligibility]().FieldByName(field.Name)
+	if !declared || member.Type != field.Type || member.Tag != field.Tag || parent == nil {
+		return false
+	}
+	issue := reflect.TypeFor[model.Issue]()
+	embedded, embeds := parent.FieldByName(issue.Name())
+	return parent == issue || embeds && embedded.Anonymous && embedded.Type == issue
 }
 
 func openAPIStatesItsSchema(goType reflect.Type) bool {
@@ -809,9 +823,9 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 		if !admitsDelegation(p, facts.Method) || p.Delegation != "" {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
-	}
-	if !p.DeploysScope {
-		codes = append(codes, apicode.DeploysOnlyToken)
+		if !p.DeploysScope {
+			codes = append(codes, apicode.DeploysOnlyToken)
+		}
 	}
 	if p.Caller.Kind == CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
@@ -1011,15 +1025,6 @@ func (e *openAPIEmitter) parameters(
 		parameter.WithRequired(true)
 		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &parameter})
 	}
-	if route.RequiresRequestKey {
-		parameter := openapi31.Parameter{
-			Name:   contracts.IdempotencyKeyHeader,
-			In:     openapi31.ParameterInHeader,
-			Schema: map[string]any{"type": "string"},
-		}
-		parameter.WithRequired(true)
-		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &parameter})
-	}
 	var query []openapi31.ParameterOrReference
 	var err error
 	switch {
@@ -1032,6 +1037,53 @@ func (e *openAPIEmitter) parameters(
 		return nil, err
 	}
 	parameters = append(parameters, query...)
+	if route.Version == apiV2 && keyedMethod(route) {
+		keyPattern := strings.TrimSuffix(strings.TrimPrefix(contracts.IdempotencyKeyPattern, "^"), "$")
+		keyUse := "Required with invocation headers; otherwise optional."
+		if route.RequiresRequestKey {
+			keyUse = "This route refuses a write without it."
+		}
+		for _, header := range []struct {
+			name, description string
+			schema            map[string]any
+		}{
+			{
+				name: contracts.IdempotencyKeyHeader,
+				description: "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name " +
+					"the same logical key; replies echo this request's spelling. With invocation headers " +
+					"it is a step key, separate from plain keys. " + keyUse,
+				schema: map[string]any{
+					"type":    "string",
+					"pattern": `^[ \t]*(?:` + keyPattern + `|"` + keyPattern + `")[ \t]*$`,
+				},
+			},
+			{
+				name: contracts.DispatchInvocationIDHeader,
+				description: "Opaque, case-sensitive invocation id in the key alphabet. Send once together with " +
+					contracts.DispatchInvocationDigestHeader + " and a valid " + contracts.IdempotencyKeyHeader +
+					". Omit both invocation headers for a plain keyed write.",
+				schema: map[string]any{
+					"type": "string", "minLength": 1, "maxLength": contracts.IdempotencyKeyMax,
+					"pattern": contracts.IdempotencyKeyPattern,
+				},
+			},
+			{
+				name: contracts.DispatchInvocationDigestHeader,
+				description: "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, " +
+					"compared byte-for-byte including case. Send once together with " + contracts.DispatchInvocationIDHeader +
+					" and a valid " + contracts.IdempotencyKeyHeader +
+					". A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+				schema: map[string]any{"type": "string", "pattern": "^[0-9A-Fa-f]{64}$", "maxLength": 64},
+			},
+		} {
+			parameter := openapi31.Parameter{Name: header.name, In: openapi31.ParameterInHeader, Schema: header.schema}
+			parameter.WithDescription(header.description)
+			if route.RequiresRequestKey && header.name == contracts.IdempotencyKeyHeader {
+				parameter.WithRequired(true)
+			}
+			parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &parameter})
+		}
+	}
 	if route.NoSession {
 		return parameters, nil
 	}
@@ -1452,10 +1504,15 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts Route
 	if err != nil {
 		return nil, err
 	}
-
+	stepped := facts.V2 && facts.Keyed
+	if stepped {
+		if plain, err = e.invocationSteppedRefusal(plain); err != nil {
+			return nil, err
+		}
+	}
 	responses := &openapi31.Responses{}
 	for _, entry := range ResponseSet(answerSetOf(shape), facts) {
-		response, err := e.response(entry, plain)
+		response, err := e.response(entry, plain, stepped && entry.Status >= http.StatusBadRequest)
 		if err != nil {
 			return nil, err
 		}
@@ -1468,7 +1525,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape, facts Route
 	return responses, nil
 }
 
-func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*openapi31.Response, error) {
+func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any, stepped bool) (*openapi31.Response, error) {
 	bodies := make([]map[string]any, 0, len(entry.Bodies))
 	for index, body := range entry.Bodies {
 		schema, err := e.advisedAnswer(body.Body, body.Advice, body.OtherAdvice)
@@ -1480,6 +1537,11 @@ func (e *openAPIEmitter) response(entry ResponseEntry, plain map[string]any) (*o
 		}
 		if entry.Recipients {
 			if schema, err = e.recipientAnswer(schema); err != nil {
+				return nil, err
+			}
+		}
+		if stepped {
+			if schema, err = e.invocationSteppedRefusal(schema); err != nil {
 				return nil, err
 			}
 		}
@@ -1678,6 +1740,77 @@ func (e *openAPIEmitter) advisedSchema(payload any, payloadSchema map[string]any
 		components.WithSchemasItem(name, advised)
 	}
 	return map[string]any{"$ref": SchemaPrefix + name}, nil
+}
+
+func (e *openAPIEmitter) invocationSteppedRefusal(schema map[string]any) (map[string]any, error) {
+	step, err := e.schema(invocations.Step{})
+	if err != nil {
+		return nil, err
+	}
+	return e.steppedSchema(schema, map[string]any{"type": "array", "items": step})
+}
+
+func (e *openAPIEmitter) steppedSchema(schema, steps map[string]any) (map[string]any, error) {
+	if reference, named := schema["$ref"].(string); named {
+		return e.steppedComponent(strings.TrimPrefix(reference, SchemaPrefix), steps)
+	}
+	for _, union := range []string{"anyOf", "oneOf"} {
+		choices, held := schema[union].([]any)
+		if !held {
+			continue
+		}
+		extended := make([]any, 0, len(choices))
+		for _, choice := range choices {
+			branch, isSchema := choice.(map[string]any)
+			if !isSchema {
+				return nil, fmt.Errorf("a refusal's %s has a branch that is no schema", union)
+			}
+			stepped, err := e.steppedSchema(branch, steps)
+			if err != nil {
+				return nil, err
+			}
+			extended = append(extended, stepped)
+		}
+		copied := maps.Clone(schema)
+		copied[union] = extended
+		return copied, nil
+	}
+	own, isObject := schema["properties"].(map[string]any)
+	if !isObject {
+		return nil, fmt.Errorf("a refusal of a keyed /api/v2 write is no object with room for its invocation steps: %v", schema)
+	}
+	if _, clash := own["steps"]; clash {
+		return schema, nil
+	}
+	copied := maps.Clone(schema)
+	properties := maps.Clone(own)
+	properties["steps"] = steps
+	copied["properties"] = properties
+	return copied, nil
+}
+
+func (e *openAPIEmitter) steppedComponent(name string, steps map[string]any) (map[string]any, error) {
+	stepped := name + "WithInvocationSteps"
+	if owner, taken := e.schemaOwners[stepped]; taken {
+		return nil, fmt.Errorf("the refusal schema %s is a name %s already takes", stepped, GoTypeName(owner))
+	}
+	components := e.reflector.SpecEns().ComponentsEns()
+	if _, declared := components.Schemas[stepped]; !declared {
+		encoded, err := json.Marshal(components.Schemas[name])
+		if err != nil {
+			return nil, fmt.Errorf("copy the schema %s: %w", name, err)
+		}
+		var copied map[string]any
+		if err := json.Unmarshal(encoded, &copied); err != nil {
+			return nil, fmt.Errorf("copy the schema %s: %w", name, err)
+		}
+		widened, err := e.steppedSchema(copied, steps)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		components.WithSchemasItem(stepped, widened)
+	}
+	return map[string]any{"$ref": SchemaPrefix + stepped}, nil
 }
 
 // AdvisedName is the name of the /api/v2 schema of an advised answer: the payload's schema name,

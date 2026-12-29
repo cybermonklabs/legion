@@ -19,6 +19,7 @@ type Unsent struct {
 	approvals   map[string]*model.Ask
 	restored    []string
 	settled     map[string]Settled
+	added       map[string]bool
 	settleReads map[string]*HeldAnswerRead
 	parts       map[string]refs.ItemIndex
 	partReads   map[string]*refs.ItemIndexRead
@@ -50,6 +51,9 @@ func (u *Unsent) QueueReads(b *pgx.Batch, askID string) error {
 	if err := u.refusal(); err != nil {
 		return err
 	}
+	if _, added := u.added[askID]; added {
+		return nil
+	}
 	held := QueueHeldAnswer(b, askID)
 	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
 	if err != nil {
@@ -73,6 +77,8 @@ func (u *Unsent) PlanSettle(ctx context.Context, askID string, change Change) (S
 	var err error
 	if earlier, planned := u.settled[askID]; planned {
 		settled, err = PlanSettleAfter(earlier, change)
+	} else if marked, added := u.added[askID]; added {
+		settled, err = PlanSettleNew(askID, marked, change)
 	} else if read, ahead := u.settleReads[askID]; ahead {
 		delete(u.settleReads, askID)
 		settled, err = read.PlanSettle(change)
@@ -97,6 +103,34 @@ func (u *Unsent) Settled(askID string) (Settled, bool) {
 	}
 	settled, planned := u.settled[askID]
 	return settled, planned
+}
+
+// KeepNew records an ask whose insert the queue holds. marked is the result of
+// graphstore.AskFacts for that insert.
+func (u *Unsent) KeepNew(askID string, marked bool) {
+	if u == nil {
+		return
+	}
+	if u.added == nil {
+		u.added = make(map[string]bool)
+	}
+	u.added[askID] = marked
+}
+
+// NewBlocks returns the kept block asks whose insert the queue holds, by their document.
+func (u *Unsent) NewBlocks() map[string][]model.Ask {
+	if u == nil || len(u.added) == 0 {
+		return nil
+	}
+	added := make(map[string][]model.Ask)
+	for artifactID, kept := range u.blocks {
+		for _, ask := range kept {
+			if _, found := u.added[ask.ID]; found {
+				added[artifactID] = append(added[artifactID], ask)
+			}
+		}
+	}
+	return added
 }
 
 // KeepBlock records the ask of a document's block as the queue leaves it.

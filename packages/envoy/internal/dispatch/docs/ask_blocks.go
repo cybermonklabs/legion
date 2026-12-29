@@ -528,6 +528,19 @@ func (s *Service) reconcileAskBlocks(
 	credit settlementVersionCredit,
 	issueClosed bool,
 ) (settlementReconciliation, error) {
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, issueClosed, copiedAskSources, owedCopiesOf)
+}
+
+func (s *Service) reconcileIssueCloseBlocks(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit) (settlementReconciliation, error) {
+	if owner.IssueKey == nil {
+		return settlementReconciliation{}, fmt.Errorf("prepare close blocks of %s: the document has no issue owner", artifactID)
+	}
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, false, readCopiedAskSources, oweIssueCopies)
+}
+
+type oweCopySources func(context.Context, pgx.Tx, *blockWriteReads, ...documentAsks) ([]string, error)
+
+func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit, issueClosed bool, readCopies copySourcesRead, oweCopies oweCopySources) (settlementReconciliation, error) {
 	blocks, invalidBlocks, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
 		return settlementReconciliation{}, err
@@ -541,7 +554,7 @@ func (s *Service) reconcileAskBlocks(
 		readable = append(readable, block)
 	}
 	blocks = readable
-	read, err := readBlockAsks(ctx, tx, artifactID, &owner, blocks, copiedAskSources)
+	read, err := readBlockAsks(ctx, tx, artifactID, &owner, blocks, readCopies)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -810,7 +823,7 @@ func (s *Service) reconcileAskBlocks(
 		}
 		reconciled.retracted = append(reconciled.retracted, ask)
 	}
-	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, documentAsks{
+	reconciled.owedCopies, err = oweCopies(ctx, tx, nil, documentAsks{
 		artifactID: artifactID, owner: owner, asks: slices.Concat(reconciled.retracted, restoredDecided),
 	})
 	if err != nil {
@@ -1169,6 +1182,7 @@ func createAskBlock(
 	ask.Urgency = block.urgency
 	ask.State = "open"
 	ask.Kind = "question"
+	unsentAsks(ctx, tx).KeepNew(id, marked)
 	recordAskBlock(ctx, tx, artifactID, ask)
 	return ask, opening, nil
 }

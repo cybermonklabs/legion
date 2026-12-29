@@ -87,6 +87,17 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	return rig
 }
 
+func (rig *keyedRig) v2Writes(write http.HandlerFunc) http.Handler {
+	route := mountRow(routeRow{
+		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+	})[0]
+	gated := rig.server.gateCallerScopes(route, rig.server.keyedWrites(route, write))
+	mux := http.NewServeMux()
+	mux.HandleFunc(route.Method+" "+route.Pattern,
+		routeContext(withAPIVersion(apiV2, rig.server.addInvocationStepsToRefusals(route, gated))))
+	return mux
+}
+
 func keyedRigRoute(pattern string) routeDecl {
 	route := routeDecl{Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}
 	if declared, held := declaredRoute(http.MethodPost + " " + pattern); held {
@@ -519,12 +530,94 @@ func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
 	names("a 204 replayed", rig.send(t, "empty", nil, "alice", "echo-4"), http.StatusNoContent, "echo-4")
 	names("an answer past the kept size", rig.send(t, "large", nil, "alice", "echo-5"), http.StatusCreated, "echo-5")
 	names("its replay, its status alone", rig.send(t, "large", nil, "alice", "echo-5"), http.StatusCreated, "echo-5")
+	names("a quoted first request", rig.send(t, "a", nil, "alice", `"echo-6"`), http.StatusCreated, "echo-6")
+	names("legacy whitespace normalization", rig.send(t, "a", nil, "alice", "\u00a0\"echo-7\"\u00a0"), http.StatusCreated, "echo-7")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "slow", nil, "alice", "echo-3") }()
 	testwait.Receive(t, "the held keyed handler to run", running)
 	names("a key in flight", rig.send(t, "slow", nil, "alice", "echo-3"), http.StatusConflict, "echo-3")
 	releaseOnce()
 	names("the slow run", awaitResponse(t, answered), http.StatusCreated, "echo-3")
+}
+
+func TestV2KeyOutcomesEchoTheCurrentRequest(t *testing.T) {
+	t.Parallel()
+	running := make(chan struct{})
+	release, releaseOnce := heldUntilReleased(t)
+	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+		if r.PathValue("thing") == "slow" {
+			close(running)
+			<-release
+		}
+		if err := write(r.Context(), nil); err != nil {
+			t.Errorf("write: %v", err)
+			return
+		}
+		if r.PathValue("thing") == "large" {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, strings.Repeat("x", keyedAnswerKept+1))
+			return
+		}
+		answerRun(run, w, r)
+	})
+	rig.handler = withAPIVersion(apiV2, rig.handler.ServeHTTP)
+	names := func(name string, response *httptest.ResponseRecorder, status int, code, key string) {
+		t.Helper()
+		if response.Code != status || response.Header().Get(contracts.IdempotencyKeyHeader) != key {
+			t.Errorf("%s: status=%d key=%q body=%s, want %d naming %q", name, response.Code, response.Header().Get(contracts.IdempotencyKeyHeader), response.Body.String(), status, key)
+		}
+		if code != "" && decodeBody[errorBody](t, response).Code != code {
+			t.Errorf("%s: body=%s, want %s", name, response.Body.String(), code)
+		}
+	}
+	names("a run", rig.send(t, "a", nil, "alice", "echo-1"), http.StatusCreated, "", "echo-1")
+	names("a different request", rig.send(t, "b", nil, "alice", `"echo-1"`), http.StatusUnprocessableEntity, "KEY_REUSED", `"echo-1"`)
+	loseAnswer(t, rig.database, "echo-1")
+	names("a committed write", rig.send(t, "a", nil, "alice", `"echo-1"`), http.StatusConflict, "KEY_COMMITTED", `"echo-1"`)
+	large := rig.send(t, "large", nil, "alice", `"echo-large"`)
+	names("a streamed answer", large, http.StatusCreated, "", `"echo-large"`)
+	if large.Body.Len() != keyedAnswerKept+1 {
+		t.Fatalf("streamed answer: %d bytes, want %d", large.Body.Len(), keyedAnswerKept+1)
+	}
+	names("an answer not kept", rig.send(t, "large", nil, "alice", "echo-large"), http.StatusCreated, "ANSWER_NOT_KEPT", "echo-large")
+
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.send(t, "slow", nil, "alice", "echo-2") }()
+	testwait.Receive(t, "the first v2 keyed write to run", running)
+	names("a drained repeat", rig.send(t, "slow", nil, "alice", `"echo-2"`), http.StatusConflict, "KEY_IN_FLIGHT", `"echo-2"`)
+	request := jsonRequest(t, http.MethodPost, "/test/slow/writes", map[string]any{"not": "read"}, nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set(contracts.IdempotencyKeyHeader, `"echo-2"`)
+	request.Header.Set("Expect", "100-continue")
+	response := httptest.NewRecorder()
+	rig.handler.ServeHTTP(response, request)
+	names("an Expect-continue repeat", response, http.StatusConflict, "KEY_IN_FLIGHT", `"echo-2"`)
+	releaseOnce()
+	names("the first slow write", awaitResponse(t, answered), http.StatusCreated, "", "echo-2")
+	if runs, writes := rig.runs.Load(), rig.writes(t); runs != 3 || len(writes) != 3 {
+		t.Fatalf("the handlers ran %d times and wrote %v, want the three original writes", runs, writes)
+	}
+}
+
+func TestV2PreKeyLookupFailureEchoesTheCurrentRequest(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRig(t, answerRun)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	request := admitCaller(httptest.NewRequestWithContext(ctx, http.MethodPost, "/test/a/writes", nil), resolvedCaller{
+		actor: model.Actor{Kind: "user", ID: "alice"}, human: true,
+	})
+	request.Header.Set(contracts.IdempotencyKeyHeader, `"lookup-1"`)
+	request.Header.Set(contracts.GoingRunHeader, "not-a-run")
+	response := httptest.NewRecorder()
+	withAPIVersion(apiV2, rig.server.withinGoingRun(rig.handler.ServeHTTP, true))(response, request)
+	if response.Code != http.StatusInternalServerError || response.Header().Get(contracts.IdempotencyKeyHeader) != `"lookup-1"` {
+		t.Fatalf("lookup failure: status=%d key=%q body=%s, want 500 naming the current quoted key", response.Code, response.Header().Get(contracts.IdempotencyKeyHeader), response.Body.String())
+	}
+	if runs, rows := rig.runs.Load(), rig.rows(t); runs != 0 || rows != 0 {
+		t.Fatalf("lookup failure ran %d handlers and left %d keys, want none", runs, rows)
+	}
 }
 
 func TestAMalformedKeyIsRefusedBeforeAnythingRuns(t *testing.T) {

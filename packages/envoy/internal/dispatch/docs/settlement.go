@@ -293,7 +293,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 				if rendering != nil {
 					read.point.seq, positioned = rendering.seq, true
 				}
-			})
+			}, nil)
 			return stampErr
 		})
 		st.keep(slot, update)
