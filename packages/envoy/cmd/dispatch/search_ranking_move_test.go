@@ -173,7 +173,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 			if building.status != http.StatusOK || building.Degraded != contracts.SearchDegradedIndexesBuilding {
 				t.Errorf("a search while the build is held open answers %+v, want 200 marked %q", building, contracts.SearchDegradedIndexesBuilding)
 			}
-			requireReadPath(t, session, building, "wide", "narrow")
+			requireReadPath(t, session, building, "wide", "wide-fallback", "narrow")
 			requireRunningAnswersAsBefore()
 
 			if _, err := session.Exec(testwait.Context(t), "select pg_advisory_unlock($1)", store.SearchIndexLockKey); err != nil {
@@ -193,7 +193,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 				t.Errorf("the build over rows named no repack:\n%s", second.Output)
 			}
 			ranked := second.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items)
-			requireReadPath(t, session, ranked, "wide", "narrow")
+			requireReadPath(t, session, ranked, "wide", "wide-fallback", "narrow")
 			if got, want := ranked.kindsAndTexts(), twinAnswer.kindsAndTexts(); !slices.Equal(got, want) {
 				t.Errorf("after the move a search orders %q, want the order of a database that held the extension from its first boot: %q", got, want)
 			}
