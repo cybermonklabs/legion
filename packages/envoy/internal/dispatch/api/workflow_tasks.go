@@ -1282,7 +1282,15 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
-	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)
+	decisionPlacement := launch.Placement
+	if !historical && workflowstore.PlanTask(a.Definition).ReviewsWork() {
+		if pull := workflow.Pull(decisionPlacement.Repository, decisionPlacement.PullRequest); pull != nil && pull.State == "open" {
+			current := *decisionPlacement
+			current.Revision = pull.Head
+			decisionPlacement = &current
+		}
+	}
+	decision, serial, failed, err := taskReportDecision(workflow, a, decisionPlacement, facts, historical, true)
 	if err != nil {
 		return nil, err
 	}
