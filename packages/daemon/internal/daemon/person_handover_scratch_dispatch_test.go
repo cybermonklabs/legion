@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1376,5 +1377,72 @@ func TestAPersonsResumeMadeWhileTheDaemonWasDownClearsTheStopAfterTheBootAgainst
 					root.Key, tc.mover, resumed.LastSeq, held.StoppedBy, held.Phase, held.Status, held.LastDispatchSeq, tc.cleared)
 			}
 		})
+	}
+}
+
+func TestAnAuthorizedActiveRootWaitsForAdmissionAtTheCap(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	r.boot()
+	labelled := map[string]any{"labels": []string{"legion"}}
+	occupant := r.create(asPerson, "The only admission slot is held", labelled)
+	r.admit(occupant.Key)
+	waiting := r.create(asPerson, "Move the waiting root directly to active", nil)
+	r.addLabel(waiting.Key, asPerson, "legion")
+	r.queuedByThePerson(waiting.Key, "event", 1)
+	queued := r.issue(waiting.Key)
+	readPaid := func() uint64 {
+		r.owedPasses.mu.Lock()
+		defer r.owedPasses.mu.Unlock()
+		return r.owedPasses.paid
+	}
+	before := readPaid()
+	active := r.setStatus(waiting.Key, "in_progress")
+	if active.Status != "in_progress" || active.LastSeq <= queued.LastSeq {
+		t.Fatalf("direct active move returned %+v, want in_progress at a later revision than %d", active, queued.LastSeq)
+	}
+	move := r.newestEvent(waiting.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == active.LastSeq })
+	if move.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || move.status() != "in_progress" {
+		t.Fatalf("direct active event %+v, want the person's in_progress move", move)
+	}
+	r.onTheBus(waiting.Key, move)
+	testwait.Eventually(t, "apply the in-progress status and run the admission pass with the cap full", func() bool {
+		got := r.record(waiting.Key)
+		return got.LastDispatchSeq >= active.LastSeq && got.DispatchStatus == "in_progress" && readPaid() > before
+	})
+	token := r.architectToken(waiting.Key)
+	var holds, pending, occupied bool
+	if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from slots where issue = $1),
+		exists (select 1 from admission_slot_reservations where issue = $1),
+		exists (select 1 from slots where issue = $2)`, waiting.Key, occupant.Key).Scan(&holds, &pending, &occupied); err != nil {
+		t.Fatalf("read held and pending admissions for %s: %v", waiting.Key, err)
+	}
+	if !occupied {
+		t.Fatalf("the capacity control lost the slot held by %s before the release", occupant.Key)
+	}
+	if starts := r.launches(string(token)); holds || pending || starts != 0 {
+		t.Fatalf("%s at full cap holds a slot %t, reserves a slot %t, starts %d architects, want none", waiting.Key, holds, pending, starts)
+	}
+
+	parked := r.setStatus(occupant.Key, "backlog")
+	r.applied(r.newestEvent(occupant.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parked.LastSeq }))
+	settled(t, r.d, "give the released slot to the active root without another status change", func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, waiting.Key) && !slices.Contains(s.Admission.Active, occupant.Key)
+	})
+	testwait.Eventually(t, "launch the active root's architect after it holds admission", func() bool {
+		return r.launches(string(token)) > 0
+	})
+	launch := lastLaunch(t, r.rt, token)
+	session, secret := registerLaunch(t, r.d, launch)
+	r.architects[waiting.Key] = rigArchitect{launch: launch, session: session, secret: secret}
+	worker := dialShim(t, "unix://"+filepath.Join(r.cfg.StateDir, streamSocket), launch.BootToken)
+	r.ready(waiting.Key)
+	first := worker.prompt()
+	if first.DeliveryID == "" || !strings.Contains(first.Message, waiting.Key) || r.launches(string(token)) != 1 {
+		t.Fatalf("%s got prompt %q with delivery %q after %d starts, want one first turn naming the root",
+			waiting.Key, first.Message, first.DeliveryID, r.launches(string(token)))
+	}
+	if current := r.issue(waiting.Key); current.Status != "in_progress" || current.LastSeq < active.LastSeq {
+		t.Fatalf("%s was re-written to a different status on admission: %+v", waiting.Key, current)
 	}
 }
