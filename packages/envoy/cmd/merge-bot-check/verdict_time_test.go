@@ -789,8 +789,11 @@ func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 	}{
 		{route: http.StatusOK, fixture: "pass", code: 3, message: judgedUnknown},
 		{route: http.StatusOK, fixture: "label-missing", code: 1, message: judgedFail},
-		{route: http.StatusNotFound, fixture: "pass", code: 3, message: "the labels route answered 404, though App %d wrote merge-window:held on #12"},
-		{route: http.StatusNotFound, fixture: "label-missing", code: 3, message: "the labels route answered 404, though App %d wrote merge-window:held on #12"},
+		{route: http.StatusNotFound, fixture: "pass", labelsFrom: "none", code: 3, message: "the labels route answered 404, though App %d wrote merge-window:held on #12"},
+		// With a journal start after the day, the App's own held-label write says nothing: it
+		// writes the label whether or not a journal records the write.
+		{route: http.StatusNotFound, fixture: "pass", code: 0, message: notJudged},
+		{route: http.StatusNotFound, fixture: "label-missing", labelsFrom: "none", code: 3, message: "the labels route answered 404, though App %d wrote merge-window:held on #12"},
 		{route: http.StatusNotFound, person: true, fixture: "pass", code: 0, message: "the labels route answered 404|" + notJudged},
 		{route: http.StatusNotFound, person: true, fixture: "label-missing", code: 0, message: "the labels route answered 404|" + notJudged},
 		{route: http.StatusNotFound, person: true, fixture: "pass", labelsFrom: "none", code: 3, message: "the labels route answered 404|" + notKnown},

@@ -367,8 +367,10 @@ func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 			wants: []string{"serves label writes only from 2026-12-08T00:00:00Z, after 2026-12-07 ended, so no label write is judged", "PASS: verdict-time"}},
 		{name: "the journal serves the day", person: true, labelsFrom: "2026-12-06T00:00:00Z", code: 3,
 			wants: []string{"though this Dispatch serves label writes from 2026-12-06T00:00:00Z, before 2026-12-07 ended", "UNKNOWN:"}},
-		{name: "the App wrote the held label and the journal serves only after the day", labelsFrom: "2026-12-08T00:00:00Z", code: 3,
-			wants: []string{"the labels route answered 404", "App " + app, "#12", verdictHeldAt}},
+		// A journal start after the day decides on its own: the App writes the held label
+		// whether or not a journal records the write, so its write adds nothing here.
+		{name: "the App wrote the held label and the journal serves only after the day", labelsFrom: "2026-12-08T00:00:00Z", code: 0,
+			wants: []string{"serves label writes only from 2026-12-08T00:00:00Z, after 2026-12-07 ended", "PASS: verdict-time"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, manifest := verdictLabelWriterDay(t)
@@ -391,6 +393,15 @@ func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 			}
 			code, output = runVerdict(t, "--from-file", record)
 			wantVerdict(t, "replay", code, output, tc.code, tc.wants...)
+			if tc.labelsFrom != "" {
+				// A journal start decides on its own: an older record's open label writer must
+				// not suppress either reading the start gives.
+				path := editRecord(t, record, func(r map[string]any) {
+					r["label_writer"] = map[string]any{"pull_request": 4242, "state": "open", "merged_at": nil}
+				})
+				code, output := runVerdict(t, "--from-file", path)
+				wantVerdict(t, "an older record's open writer under a journal start", code, output, tc.code, tc.wants...)
+			}
 			if tc.person && tc.labelsFrom == "2026-12-06T00:00:00Z" {
 				path := editRecord(t, record, func(r map[string]any) {
 					r["label_writer"] = map[string]any{"pull_request": 4242, "state": "open", "merged_at": nil}
