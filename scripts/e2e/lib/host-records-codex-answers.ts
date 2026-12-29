@@ -2,6 +2,7 @@ import type { OpenSession } from "./host-records-answers";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { openDispatchGate } from "./host-records-dispatch-gate";
 
+/** Opens Codex sessions whose calls of Dispatch each go by a route of their own. Codex runs no command of a person. */
 export function codexSessions(scenarios: CodexScenarios): OpenSession {
   const { model, relay, rig } = scenarios;
   return async ({ dir, asProxy }) => {
@@ -26,6 +27,7 @@ export function codexSessions(scenarios: CodexScenarios): OpenSession {
       release: (mark) => model.release(mark),
       rows: async () => host.shown("").map(({ text }) => text),
       records: async () => host.records(),
+      savesAnswers: true,
       holdRecord: async (delivery) => {
         const from = host.events().length;
         host.control("append", "hold", JSON.parse(delivery.data).event_id);
