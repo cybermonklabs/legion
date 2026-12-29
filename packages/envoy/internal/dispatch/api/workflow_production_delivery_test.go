@@ -2,13 +2,16 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -165,6 +168,128 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 			if state := close.closeState(t, close.daemon); state.State != "closed" || state.Disposition == nil || *state.Disposition != "verified" ||
 				close.events(t, "issue.closed") != 1 {
 				t.Fatalf("the standing production pass did not verify close: %+v", state)
+			}
+		})
+	}
+}
+
+func TestNativeProductionWaitsForExactProtectedMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		unprovenBase    string
+		providerHasDate bool
+	}{
+		{name: "prelaunch_merge_row", unprovenBase: "main", providerHasDate: true},
+		{name: "undated_merge_row", unprovenBase: "main"},
+		{name: "provider_close_supplies_missing_base", providerHasDate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const number, repository, base = 84, protectedDeliveryRepo, "main"
+			head, merge := deliveryHeadSHA(number), strings.Repeat("a", 40)
+			rig := newTaskWorkflowRig(t)
+			issue := rig.issue.Key
+			rig.serveTaskPullIdentity(repository, number)
+			setDefaultRepository(t, rig.handler, legionProjectOf(issue), repository)
+			writeMergeWindowRepository(t, rig.database, base)
+			setIssueStatus(t, rig.handler, issue, "todo")
+			f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+			wantStatus(t, "register the task and its production tester",
+				f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, map[string]any{
+					"source": "default", "generation": 1, "production_check_role": "tester",
+					"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": true}},
+				}), http.StatusOK)
+
+			opened := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+			pull := withTestPullIDs(delivery.PullRequestHead{
+				Repo: repository, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
+				BaseRef: base, State: "open", IssueKey: &issue, AttributionComplete: true, AttributionSource: "branch",
+				VerifiedHeadRepository: repository, EventAt: &opened, CheckedAt: &opened,
+			})
+			observe := func() {
+				t.Helper()
+				if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, pull); err != nil {
+					t.Fatalf("record provider pull %s#%d in state %s: %v", repository, number, pull.State, err)
+				}
+			}
+			observe()
+			attemptID := reportTaskPull(t, rig, "work", f.team, f.worker(t, "session-flow-merge-author"), number)
+			producer := taskAttemptIn(t, f.workflow(t), attemptID)
+			if producer.Delivered || producer.Report == nil || len(producer.Launches) != 1 {
+				t.Fatalf("expected a bound, reported producer before merge evidence: %+v", producer)
+			}
+
+			var reportedMergeAt *time.Time
+			if tc.providerHasDate {
+				reportedMergeAt = &opened
+			}
+			seedExec(t, f.database, "retain a merged row without a provider close observation", `
+				update pull_request_heads set state = 'merged', base_ref = $3, merge_commit_sha = $4,
+					merged_at = $5 where repo = $1 and number = $2`, repository, number, tc.unprovenBase, merge, reportedMergeAt)
+			checkKey := workflowstore.GeneratedProductionTaskKey(1, producer.TaskKey)
+			close := closeRig{routeTour: f.routeTour, project: legionProjectOf(issue), issue: issue, daemon: f.daemon}
+			awaitingProof := f.workflow(t)
+			if got := awaitingProof.Pull(repository, number); got == nil || got.State != "merged" || got.Head != head || got.Merge != merge || got.Base != tc.unprovenBase {
+				t.Fatalf("the pre-close observation is %+v, want exact pull %s#%d with base %q", got, repository, number, tc.unprovenBase)
+			}
+			if n := close.events(t, delivery.FinalizedEventType); n != 0 {
+				t.Fatalf("the retained row already has %d provider finalizations; want none", n)
+			}
+			if taskAttemptIn(t, awaitingProof, attemptID).Delivered || slices.ContainsFunc(awaitingProof.Tasks, func(slot workflowstore.TaskSlot) bool {
+				return slot.Key == checkKey && (slot.Ready || slot.LaunchReady)
+			}) {
+				t.Error("a stored merge row without current provider close evidence credited the producer or made production runnable")
+			}
+			response := close.close(t, close.daemon, uuid.NewString(), close.revision(t))
+			if response.Code != http.StatusConflict {
+				t.Fatalf("verified close with no provider close evidence returned %d, want 409", response.Code)
+			}
+
+			seen := time.Now().UTC().Truncate(time.Microsecond)
+			pull.BaseRef, pull.State, pull.MergeCommitSHA = base, "merged", merge
+			pull.EventAt, pull.CheckedAt, pull.MergedAt = &seen, &seen, reportedMergeAt
+			if tc.unprovenBase == "" {
+				pull.MergedAt = &seen
+			}
+			observe()
+			confirmed := f.workflow(t)
+			p := confirmed.Pull(repository, number)
+			if p == nil || p.Head != head || p.Merge != merge || p.Base != base || !p.Protected || !taskAttemptIn(t, confirmed, attemptID).Delivered {
+				t.Fatalf("the exact provider close did not deliver %s#%d at %s into %s: %+v", repository, number, merge, base, p)
+			}
+			var exact int
+			if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = $2
+				and payload @> jsonb_build_object('repository', $3::text, 'number', $4::int,
+					'head', $5::text, 'merge', $6::text, 'base', $7::text, 'state', 'merged', 'protected', true)`,
+				issue, delivery.FinalizedEventType, repository, number, head, merge, base).Scan(&exact); err != nil || exact != 1 {
+				t.Fatalf("exact protected provider finalizations = %d, want one: %v", exact, err)
+			}
+			var production []workflowstore.TaskSlot
+			for _, slot := range confirmed.Tasks {
+				if slot.Key == checkKey {
+					production = append(production, slot)
+				}
+				if slot.Role == "merger" && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
+					t.Errorf("protected work still needs a merger: %+v", slot)
+				}
+			}
+			if len(production) != 1 || !production[0].Ready {
+				t.Fatalf("production slots = %+v, want one ready slot for the confirmed merge", production)
+			}
+			attempt := takeGeneratedRolesTask(t, f, production[0])
+			worker := f.worker(t, "session-flow-merge-tester")
+			binding := uuid.NewString()
+			placement := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the production tester on the exact protected merge",
+				f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
+					"team_run": f.team, "session": worker.Token, "binding_id": binding,
+					"repository": repository, "pull_request": number, "revision": merge, "readiness_revision": f.launchRevision(t, attempt),
+				}), http.StatusOK)).Placement
+			if placement == nil || placement.Repository != repository || placement.PullRequest != number || placement.Revision != merge {
+				t.Fatalf("production launch placement = %+v, want %s#%d at %s", placement, repository, number, merge)
+			}
+			wantCloseRefused(t, close.close(t, close.daemon, uuid.NewString(), close.revision(t)), apicode.CloseCheckPending, checkKey)
+			if close.events(t, "issue.closed") != 0 {
+				t.Fatal("issuing the production work closed the issue before its report")
 			}
 		})
 	}
