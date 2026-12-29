@@ -62,6 +62,15 @@ func (w *idleRigTaskWork) givenTo(issue string) []idleRigTaskGiven {
 	return slices.Clone(w.held[issue])
 }
 
+func (w *idleRigTaskWork) tasksOf(issue string) []idleRigTaskGiven {
+	given := w.givenTo(issue)
+	checker := w.rig.cfg.Projects[w.rig.cfg.Project].ProductionCheck
+	if checker == "" {
+		return given
+	}
+	return slices.DeleteFunc(given, func(task idleRigTaskGiven) bool { return task.definition.Role == string(checker) })
+}
+
 func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
 	issue, ours := w.launchOf(path)
@@ -73,13 +82,13 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		writeOutsideTaskTestJSON(w.rig.t, rw, map[string]any{"eligible": true})
 	case ours && !execution && req.Method == http.MethodPut:
 		w.confirmLaunch(issue, rw, req)
-	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
+	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/workflow" && len(w.tasksOf(key)) != 0:
 		w.serveWorkflow(key, rw, req)
 	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
 		task, operation, _ := strings.Cut(w.releaseOf(key, req.URL.Path), " ")
 		w.answerRelease(key, task, operation, rw, req)
 	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
-		req.URL.Query().Has("after") && len(w.givenTo(key)) != 0 && !w.rig.board.feeds(key):
+		req.URL.Query().Has("after") && len(w.tasksOf(key)) != 0 && !w.rig.board.feeds(key):
 		w.serveEventLog(key, rw, req)
 	default:
 		w.rig.board.ServeHTTP(rw, req)
@@ -188,7 +197,7 @@ func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req 
 }
 
 func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnapshot) {
-	given := w.givenTo(key)
+	given := w.tasksOf(key)
 	if len(given) == 0 || !snapshot.Open || !slices.Contains(liveInFlight, snapshot.Status) {
 		return
 	}
