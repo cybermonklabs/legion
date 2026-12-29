@@ -540,11 +540,13 @@ describe("the end of the program", () => {
     test(`E1: what the host says while ${isCrash ? "a crash" : "the end"} drops an open request starts nothing more`, async () => {
       const rig = new Rig().holds();
       rig.mail.want(TESTER);
-      rig.since();
+      rig.answer("claim", HELD, TESTER.role).answer("catchup", page([]), TESTER.role);
+      void rig.mail.holder(REVIEWER);
+      expect(rig.since().at(-1)).toBe("read reviewer");
       const said: string[] = [];
       rig.onDrop = () => {
         rig.onDrop = () => {};
-        for (const role of [REVIEWER, PLANNER]) {
+        for (const role of [REVIEWER, TESTER, PLANNER]) {
           void rig.mail.release(role, "release").then((word) => said.push(word));
           void rig.mail.holder(role).then((word) => said.push(String(word)));
           rig.mail.want(role);
@@ -554,7 +556,7 @@ describe("the end of the program", () => {
       else void rig.mail.close();
       await rig.wait(1);
       expect(rig.since()).toEqual(isCrash ? [] : ["end"]);
-      expect(said.sort()).toEqual(["going-on", "going-on", "not-known", "not-known"]);
+      expect(said.sort()).toEqual([...Array(3).fill("going-on"), ...Array(3).fill("not-known")]);
     });
   }
 
@@ -948,6 +950,63 @@ describe("a word of the host from inside a callback", () => {
     expect(rig.since()).not.toContain("give m2");
   });
 
+  test("A3: new rights reach every role, also where the connection breaks at the first", async () => {
+    const rig = new Rig();
+    const roles = [REVIEWER, TESTER];
+    for (const { role } of roles) rig.mail.want({ role, project: "ACME" });
+    rig.mail.up();
+    for (const { role } of roles) {
+      rig.answer("claim", { result: "refused", reason: "not_allowed" }, role);
+      rig.answer("read", { result: "not_allowed" }, role);
+    }
+    await rig.wait(100);
+    rig.onSend = () => {
+      rig.onSend = () => {};
+      throw new Error("the socket is gone");
+    };
+    rig.onLog = () => {
+      rig.onLog = () => {};
+      rig.mail.down();
+    };
+    rig.mail.rights();
+    await rig.wait(100);
+    rig.since();
+    rig.mail.up();
+    expect(rig.since()).toContain("claim tester");
+  });
+
+  test("A5: rights that end reach every role, also where the connection breaks at the first", async () => {
+    const rig = new Rig().holds();
+    rig.mail.want(TESTER);
+    rig.onDrop = () => {
+      rig.onDrop = () => {};
+      rig.mail.down();
+    };
+    rig.mail.noRights();
+    await rig.wait(3 * MINUTE);
+    expect(rig.since().filter((what) => what.endsWith("er silent"))).toEqual([]);
+  });
+
+  test("E1: a connection that is back while the roles hear of its end leaves none of them behind", async () => {
+    const rig = new Rig();
+    const roles = [REVIEWER, TESTER];
+    for (const role of roles) rig.mail.want(role);
+    rig.mail.up();
+    for (const { role } of roles) rig.answer("claim", HELD, role);
+    rig.answer("catchup", page([1]), TESTER.role);
+    rig.onDrop = () => {
+      rig.onDrop = () => {};
+      rig.mail.up();
+    };
+    rig.mail.down();
+    rig.given[0]?.answer("handled");
+    void rig.mail.close(SECOND);
+    await rig.wait(599);
+    expect(rig.since()).not.toContain("end");
+    await rig.wait(1);
+    expect(rig.since()).toContain("end");
+  });
+
   test("rule 9: a connection that breaks at the first role it reaches brings no call of the next", async () => {
     const rig = new Rig().holds();
     rig.mail.want(TESTER);
@@ -1066,11 +1125,10 @@ describe("the program's end", () => {
       const rig = new Rig().holds(1);
       if (!isKnown) {
         rig.mail.up();
-        rig.given[0]?.answer("handled");
-        rig.answer("receipt", { result: "superseded" });
       }
-      rig.mail.down();
       rig.given[0]?.answer("handled");
+      if (!isKnown) rig.answer("receipt", { result: "superseded" });
+      rig.mail.down();
       void rig.mail.release(REVIEWER, "release");
       void rig.mail.close(SECOND);
       await rig.wait(700);

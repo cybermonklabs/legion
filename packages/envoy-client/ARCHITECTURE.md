@@ -205,6 +205,9 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   A gap stays, since it speaks of the mailbox and names no message.
   It too waits for that read, since another session can have the role by then and saves it itself.
 
+- An event of the connection, the heartbeat or the end reaches every role before any role acts on it.
+  So where a callback of one role brings a newer event, all roles still hear both, in the same order, and none acts on the older one alone.
+
 - Only the step for the time gives the host an item, one at most, and the actor asks for that step once it has taken in every event that has come.
   The item is alone in its step: where a step calls the service, tells the host a word or writes a line to the log, the item waits for the next one.
   So a release, a close or a lost connection that comes from inside one of these counts before the item goes.

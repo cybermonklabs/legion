@@ -29,6 +29,7 @@ export class RoleActor {
   #role: Role;
   #ended = false;
   #busy = false;
+  #isResting = true;
   #at: number | undefined;
   #cancelTimer: (() => void) | undefined;
   #isStarting = false;
@@ -45,13 +46,22 @@ export class RoleActor {
   }
 
   get isResting(): boolean {
-    return !this.#busy;
+    return this.#isResting;
   }
 
   on(event: RoleEvent): void {
+    this.hear(event);
+    this.act();
+  }
+
+  hear(event: RoleEvent): void {
     if (this.#ended) return;
+    this.#isResting = false;
     this.#take(event);
-    if (this.#busy) return;
+  }
+
+  act(): void {
+    if (this.#ended || this.#busy) return;
     this.#busy = true;
     for (;;) {
       const act = this.#acts.shift();
@@ -61,6 +71,7 @@ export class RoleActor {
       else break;
     }
     this.#busy = false;
+    this.#isResting = true;
     if (!this.#ended) this.#setTimer();
     this.#options.moved();
   }

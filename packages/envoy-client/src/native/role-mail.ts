@@ -11,7 +11,7 @@ import {
 import type { RoleHost, RoleName, SessionNotice } from "./host";
 import type { Definite } from "./lease";
 import { readRoleCopy } from "./read-copy";
-import { END_MS, type EndTimes, endTimes, hasEnded } from "./role";
+import { END_MS, type EndTimes, endTimes, hasEnded, type RoleEvent } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
 const RELEASED_WITHIN_MS = END_MS + 1_000;
@@ -41,7 +41,6 @@ export class RoleMail {
   readonly #actors = new Map<string, RoleActor>();
   readonly #questions = new Map<number, (holder: RoleHolder) => void>();
   readonly #watchers = new Set<() => void>();
-  #changes = 0;
   #up = false;
   #hasRights = true;
   #asked = 0;
@@ -98,14 +97,13 @@ export class RoleMail {
   }
 
   down(): void {
-    this.#beat({ kind: "down" });
-    this.rightsEnd();
+    this.#up = false;
+    this.#tellRoles({ kind: "down" }, { kind: "down" });
   }
 
   rightsEnd(): void {
-    this.#changes += 1;
     this.#up = false;
-    for (const actor of this.#actors.values()) actor.on({ kind: "down" });
+    this.#tellRoles({ kind: "down" });
   }
 
   rights(): void {
@@ -113,23 +111,15 @@ export class RoleMail {
   }
 
   #connected(kind: "up" | "rights"): void {
-    this.#changes += 1;
-    const change = this.#changes;
     this.#up = true;
     this.#hasRights = true;
-    this.#beat({ kind: "up" });
-    for (const actor of this.#actors.values()) {
-      if (this.#changes !== change) return;
-      actor.on({ kind });
-    }
+    this.#tellRoles({ kind }, { kind: "up" });
   }
 
   noRights(): void {
-    this.#changes += 1;
     this.#up = false;
     this.#hasRights = false;
-    this.#beat({ kind: "no-rights" });
-    for (const actor of this.#actors.values()) actor.on({ kind: "no-rights" });
+    this.#tellRoles({ kind: "no-rights" }, { kind: "no-rights" });
     this.#tellSession({ kind: "no-rights" });
   }
 
@@ -144,7 +134,7 @@ export class RoleMail {
     const end = endTimes(this.#clock.now(), withinMs);
     if (this.#end === undefined || end.last < this.#end.last) {
       this.#end = end;
-      for (const actor of this.#actors.values()) actor.on({ kind: "end" });
+      this.#tellRoles({ kind: "end" });
       this.#look();
     }
     this.#closing ??= this.#close();
@@ -155,17 +145,13 @@ export class RoleMail {
     if (this.#hasRights && this.#heartbeat.beats > 0) {
       const last = () => this.#end?.last ?? 0;
       const isOver = (actor: RoleActor) =>
-        actor.isResting && hasEnded(actor.role, this.#clock.now(), this.#isCutOff(actor));
+        actor.isResting && hasEnded(actor.role, this.#clock.now(), !this.#heartbeat.up);
       await this.#until(() => [...this.#actors.values()].every(isOver), last);
       this.#endRoles();
       this.#beat({ kind: "end" });
       await this.#until(() => this.#heartbeat.ending === "done", last);
     }
     this.crash();
-  }
-
-  #isCutOff({ role }: RoleActor): boolean {
-    return !this.#heartbeat.up || (this.#up && !role.up);
   }
 
   crash(): void {
@@ -193,6 +179,13 @@ export class RoleMail {
     } catch (error) {
       this.#log("error", `a word to the host failed: ${String(error)}`);
     }
+  }
+
+  #tellRoles(event: RoleEvent, heartbeat?: HeartbeatEvent): void {
+    const actors = [...this.#actors.values()];
+    for (const actor of actors) actor.hear(event);
+    if (heartbeat !== undefined) this.#beat(heartbeat);
+    for (const actor of actors) actor.act();
   }
 
   #endRoles(): void {
@@ -277,7 +270,7 @@ export class RoleMail {
 
   #beatRoles(event: HeartbeatEvent): void {
     if (!this.#beat(event)) return;
-    for (const actor of this.#actors.values()) actor.on({ kind: "beat" });
+    this.#tellRoles({ kind: "beat" });
   }
 
   #dropBeats(): void {
