@@ -340,8 +340,9 @@ With `-one-recall-check`, the prepared copy's check decides the runs of its clon
 With `-dry-run -one-recall-check -recall-host seed-shared`, only `seed-shared`'s first run pauses for the copy's check and reserves two recall attempts in its instance life.
 A run on a derived copy may host the prepared copy's shared check.
 Other copies, including A', keep their own checks and pauses.
-The named shape must be in the table and share the prepared copy's check; an impossible host or a counted campaign refuses `-recall-host` before creating a Job.
-If the pinned run ends before its pause, the check stays owed by name and no other run hosts it.
+The named shape must be in the table and share the prepared copy's check.
+An impossible host is refused before creating a Job.
+In a dry run, if the pinned run ends before its pause, the check stays owed by name and no other run hosts it.
 A pinned run that reaches its pause hosts the check regardless of its own window's verdict, and a later failure of that run does not invalidate the completed check.
 Without `-recall-host`, the existing first-pausing-run rule and each shape's recall reservation remain unchanged.
 
@@ -366,9 +367,43 @@ It copies each run's summary.json `mix.schedule` (each source minute's factor, o
 A calibration that missed a limit is refused there and by the campaign.
 `-neighbour-tier-ruling VALUE,REFERENCE` lets one miss stand, the CPU of the target's highest minute up to VALUE times its target, and the campaign's state and result page then name the miss and where the ruling is written.
 
-`-first-alone SHAPE[,SHAPE]` starts the first runs of those shapes on the prepared copy and nothing else: every other run, and each move of the copy, waits for `-resume -first-passed REFERENCE`.
-It is for the first runs of a new image or of a new dump, whose faults then cost their instances alone.
-The reference may come while those runs still go on.
+`-first-alone SHAPE[,SHAPE]` starts only those shapes' first runs and the copy moves they need.
+Every other run and copy move waits for `-resume -first-passed REFERENCE`.
+The reference may arrive while the first runs still run.
+Without `-first-auto`, this hold has no time limit.
+
+For a counted campaign, `-first-auto -first-alone SHAPE` starts one shape first, including a shape on a derived copy.
+The campaign makes only that shape's move before its first run.
+It records and prints a review cutoff before creating the first run's Job.
+The cutoff uses the actual copy ready times, the planned remaining runs, their maximum initial warm-ups, their freshness windows and the copies' deletion times.
+`-first-cutoff RFC3339` can only shorten it, at start or with `-resume` before the first run's Job exists.
+The cutoff remains in the state across a restart.
+The state names the first Job that freezes the cutoff.
+Recreating that Job does not permit a later cutoff.
+The other planned runs start on a pass, or at the cutoff after a failed or still-unjudged window.
+A void run, failed Job or missing result releases them immediately, with `ep-32-cache` first.
+The campaign does not invent a replay or replace a failed run's copy.
+
+Before the cutoff, `-resume -first-pause REFERENCE -first-review RFC3339` records one concrete repair pause with a fixed future review time.
+At that review the campaign starts only the planned runs that still fit this dump's copies and their unchanged lives.
+A planned run costs at most its instance life times its price, already included in the launch forecast.
+This rule needs no separate dollar flag.
+Runs that need another dump, another copy or a longer life wait by name for a new forecast.
+The review time cannot move later.
+`-resume -first-defect REFERENCE -first-review RFC3339` instead records a common defect.
+Its review time never releases runs automatically.
+`-resume -first-passed REFERENCE` ends that hold once the defect is fixed or the runs are shown to count.
+Neither a cutoff nor that reference bypasses a known invalid copy or a failed recall check.
+A recall check still running, or a no-proof result awaiting its ruling, does not extend the first-run hold.
+
+With `-one-recall-check`, a counted campaign accepts `-recall-host SHAPE[,SHAPE]` in host order.
+For example, `-recall-host n4-48,alone-32` gives the prepared copy's check to `n4-48`'s first run.
+Only if it is lost before its pause can `alone-32`'s first run host that check, and the state names the fallback.
+No unnamed shape reserves life or pauses for that shared check.
+An A' copy keeps its own check.
+The dry run still accepts exactly one host and never transfers its check.
+
+The first-run hold limits the cost of faults in a new image or dump to the first runs' instances.
 `-leave-instance SHAPE[,SHAPE]` leaves the instance of those shapes' first runs up when they end well, for a test of the operator's; each is deleted at its delete-after unless the operator deletes it sooner, and a failed run's goes as any other's does.
 
 A case names no shape, adds no ladder tier and names none until a run of each of its shapes is judged.
