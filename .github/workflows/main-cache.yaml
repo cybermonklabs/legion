@@ -587,6 +587,7 @@ jobs:
     timeout-minutes: 100
     env:
       BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+      LEGION_REPORT_SUFFIX: -${{ matrix.part }}
     steps:
       - name: Free disk space
         id: free-disk
