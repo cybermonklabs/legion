@@ -85,7 +85,7 @@ func jobReplayCompleted(t *testing.T, delivery string, id int64, name string, st
 }
 
 // jobReplayFake is a fake GitHub of the jobs of one run: it answers the whole listing set last
-// (list) and counts its listings of the run's jobs.
+// (list), or 404 while the listing is nil, and counts its listings of the run's jobs.
 type jobReplayFake struct {
 	*fakeGitHub
 	client   *githubapp.Client
@@ -99,7 +99,13 @@ func newJobReplayFake(t *testing.T, id int64, jobs ...map[string]any) *jobReplay
 	f.list(jobs...)
 	f.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", id), func(w http.ResponseWriter, _ *http.Request) {
 		f.listings.Add(1)
-		mustEncode(t, w, *f.listing.Load())
+		listing := f.listing.Load()
+		if listing == nil {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+			return
+		}
+		mustEncode(t, w, *listing)
 	})
 	f.client = f.newTestClient()
 	return f

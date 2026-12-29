@@ -26,6 +26,7 @@ const (
 	rerunDeployDelivery = 992
 	rerunChecksDelivery = 993
 	rerunNoRowDelivery  = 994
+	rerunRetried        = 995
 )
 
 // rerunStart and rerunEnd are when attempt of a test run starts and ends: attempt 1 in the first
@@ -325,5 +326,64 @@ func TestAReplayedChecksDeliveryThatWroteNoRowStoresTheAttemptGitHubRerun(t *tes
 	if got, want, read := rerunStored(t, ctx, pool, id), "attempt 2, completed false, final jobs false", fake.runReads.Load()-reads; got != want || read != 1 {
 		t.Fatalf("the replay of the in-progress delivery that wrote no row, after a re-run only GitHub knows, read the run %d times and left run %d with %s; want one read, as main's, and %s",
 			read, id, got, want)
+	}
+}
+
+// Attempt 1 of a deploy run: its in-progress delivery stores the run's row and holds its run
+// receipt only (GitHub answered the run running), and its completed delivery stores the run
+// completed with its production job failed, a whole listing made after the attempt ended. GitHub
+// then re-runs the run, and attempt 2 completes with its production job passed before a take-over,
+// while Dispatch still stores attempt 1. The replay of the in-progress delivery reads the run, as
+// main's does: GitHub answers attempt 2 completed, UpsertRun writes no row for a delivery that
+// holds its run receipt, and UpsertRunJobs refuses attempt 2's listing under the stored attempt 1
+// (ErrRunAttemptMoved), an error the intake retries (timelineRetry), so the delivery stays owed.
+// Attempt 2's completed delivery then stores attempt 2's row, and its jobs listing answers a
+// temporary 404 (ErrRunNotFound), which the intake acknowledges. Once GitHub lists the jobs again,
+// the retry of the in-progress delivery writes attempt 2's passing production job under the stored
+// attempt 2. The deploy recording and the shipping query read that row.
+//
+// A release that acknowledges the in-progress delivery on attempt 1's final jobs fails it: the
+// intake owes no retry, and the production job stays failed.
+func TestARetriedDeployDeliveryWritesTheJobsOfAnAttemptGitHubRerunAndCompleted(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	const id = rerunRetried
+	fake := newRerunRun(t, id, DeliveryRunKindDeploy, rerunFailedProduction())
+	if err := fake.deliver(ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1); err != nil {
+		t.Fatalf("handle attempt 1's in-progress delivery: %v", err)
+	}
+	fake.ended.Store(true)
+	if err := fake.deliver(ctx, pool, settings, "attempt-1-completed", "completed", 1); err != nil {
+		t.Fatalf("handle attempt 1's completed delivery: %v", err)
+	}
+	stored, production := rerunStored(t, ctx, pool, id), jobReplayRow(t, ctx, pool, id, jobReplayProduction)
+	if want := "attempt 1, completed true, final jobs true"; stored != want || production != describeRerunFailed() {
+		t.Fatalf("control: attempt 1's deliveries left run %d with %s and the production job [%s]; want %s and the failure [%s]",
+			id, stored, production, want, describeRerunFailed())
+	}
+
+	fake.attempt.Store(2)
+	fake.list(rerunPassedProduction())
+	replayErr := fake.deliver(ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1)
+	owed := timelineRetry(replayErr) != nil
+
+	fake.listing.Store(nil)
+	if err := fake.deliver(ctx, pool, settings, "attempt-2-completed", "completed", 2); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("control: attempt 2's completed delivery, whose jobs listing GitHub answered 404, returned %v; want %v, which the intake acknowledges", err, ErrRunNotFound)
+	}
+	if got, want := rerunStored(t, ctx, pool, id), "attempt 2, completed true, final jobs false"; got != want {
+		t.Fatalf("control: attempt 2's completed delivery left run %d with %s; want %s", id, got, want)
+	}
+
+	fake.list(rerunPassedProduction())
+	if owed {
+		if err := fake.deliver(ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1); err != nil {
+			t.Fatalf("retry the in-progress delivery the intake owed: %v", err)
+		}
+	}
+	if got, want := jobReplayRow(t, ctx, pool, id, jobReplayProduction), describeRerunPassed(); got != want {
+		t.Fatalf("after a re-run only GitHub knew completed, the replay of attempt 1's in-progress delivery answered %v (owed a retry: %t), and attempt 2's own jobs listing answered 404, the production job is [%s]; want attempt 2's passing job [%s], which main's retry writes",
+			replayErr, owed, got, want)
 	}
 }
