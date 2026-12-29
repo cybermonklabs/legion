@@ -70,7 +70,7 @@ pack_claude() {
     [ -d "$skill" ] || fail 'the built plugin has an unreadable skill'
     name=${skill##*/}
     rm -rf -- "$skill"
-    ln -s "../../../skills/$name" "$skill"
+    [ ! -L "$source/packages/claude-envoy/skills/$name" ] || ln -s "../../../skills/$name" "$skill"
   done
   (cd "$dest/stage/packages/claude-envoy" && bun pm pack --destination "$dest/packed") >"$dest/pack-plugin.log" 2>&1 || fail 'pack the production Claude plugin'
   local tarballs=("$dest/packed/"*.tgz)
@@ -91,20 +91,22 @@ if [ -n "${HOST_RECORDS_BASE:-}" ]; then
   go -C "$work/base-source/packages/envoy" build -tags testhooks -o "$work/bin/dispatch-base" ./cmd/dispatch >"$work/logs/build-dispatch-base.log" 2>&1 || fail 'build the exact base Dispatch'
 fi
 sha256sum "$work/bin/"* >"$work/binaries.sha256"
-cp "$root/packages/daemon/docker/claude-code/package"*.json "$work/"
+claude_version=${HOST_RECORDS_CLAUDE_VERSION:?expected the version of Claude Code}
+claude_package=${HOST_RECORDS_CLAUDE_PACKAGE:?expected the package files of that version}
+cp "$claude_package/package"*.json "$work/"
 claude=
 if [ "${HOST_RECORDS_PLACEMENT:-local}" = local ] && [[ $selected_hosts == *,claude,* ]]; then
   mkdir "$work/claude-install"
-  cp "$root/packages/daemon/docker/claude-code/package"*.json "$work/claude-install/"
-  (cd "$work/claude-install" && npm ci --ignore-scripts --no-audit --no-fund) >"$work/logs/install-claude.log" 2>&1 || fail 'install pinned Claude from the production lockfile'
+  cp "$claude_package/package"*.json "$work/claude-install/"
+  (cd "$work/claude-install" && npm ci --ignore-scripts --no-audit --no-fund) >"$work/logs/install-claude.log" 2>&1 || fail "install Claude $claude_version from its lockfile"
   case $(uname -m) in
     x86_64) claude_platform=linux-x64 ;;
     aarch64) claude_platform=linux-arm64 ;;
     *) fail "Claude Code has no pinned Linux package for $(uname -m)" ;;
   esac
   claude=$work/claude-install/node_modules/@anthropic-ai/claude-code-$claude_platform/claude
-  "$claude" --version >"$work/claude-version.txt" 2>"$work/logs/claude-version.log" || fail 'run pinned Claude'
-  [ "$(cat "$work/claude-version.txt")" = '2.1.311 (Claude Code)' ] || fail 'the actual Claude executable is not 2.1.311'
+  "$claude" --version >"$work/claude-version.txt" 2>"$work/logs/claude-version.log" || fail 'run the installed Claude'
+  [ "$(cat "$work/claude-version.txt")" = "$claude_version (Claude Code)" ] || fail "the actual Claude executable is not $claude_version"
 fi
 bind=${HOST_RECORDS_BIND_HOST:-127.0.0.1}
 advertise=${HOST_RECORDS_ADVERTISE_HOST:-127.0.0.1}
@@ -177,7 +179,7 @@ start_dispatch() {
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-home" \
     DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-    DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_PROOF_ORIGINS="$dispatch_origin" \
+    DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_PROOF_ORIGINS="$dispatch_origin$gate_origins" \
     DISPATCH_WEB_DIST="$work/web" DISPATCH_SIGNING_KEY="$signing_key" NATS_URLS="$nats_url" \
     ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" \
     "${broker_dispatch_env[@]}"
@@ -189,6 +191,7 @@ if [ "$advertise" != 127.0.0.1 ]; then
   start_held dispatch_forward port_dispatch PROXY_LISTEN_FD --host "$bind" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_dispatch_port"
 fi
 dispatch_origin="http://$advertise:$port_dispatch"
+gate_origins=$(printf ",http://127.0.0.%s:$port_dispatch" {2..32})
 start_dispatch "$work/bin/envoy-dispatch"
 write_database_url() {
   DSN=$2 python3 -B - "$root/scripts/e2e/lib/loopback-dsn.py" >"$1" <<'PY' || fail "write ${1##*/}"
@@ -214,7 +217,7 @@ PY
 write_database_url "$work/database-url" "$sessions_url"
 write_database_url "$work/dispatch-database-url" "$database_url"
 chmod 600 "$work/database-url" "$work/dispatch-database-url"
-jq -n --arg root "$root" --arg work "$work" --arg listener "http://$advertise:$port_listener" --arg dispatch "$dispatch_origin" --arg nats "nats://$advertise:$advertised_nats_port" --arg localNats "$nats_url" --arg natsMonitor "$nats_monitor" --arg database "$sessions" --arg databaseFile "$work/database-url" --arg dispatchDatabaseFile "$work/dispatch-database-url" --arg listenerBinary "$work/bin/envoy-listener" --arg accessBroker "$access_broker" --arg claude "$claude" --arg plugin "$work/head/plugin" --arg basePlugin "$base_plugin" --arg legion "$work/bin/legion" --arg token "$agent_token" '{root:$root,work:$work,listener:$listener,dispatch:$dispatch,nats:$nats,localNats:$localNats,natsMonitor:$natsMonitor,database:$database,databaseFile:$databaseFile,dispatchDatabaseFile:$dispatchDatabaseFile,listenerBinary:$listenerBinary,accessBroker:$accessBroker,claude:$claude,plugin:$plugin,basePlugin:$basePlugin,legion:$legion,agentToken:$token}' >"$work/rig.json.tmp"
+jq -n --arg root "$root" --arg work "$work" --arg listener "http://$advertise:$port_listener" --arg dispatch "$dispatch_origin" --arg nats "nats://$advertise:$advertised_nats_port" --arg localNats "$nats_url" --arg natsMonitor "$nats_monitor" --arg database "$sessions" --arg databaseFile "$work/database-url" --arg dispatchDatabaseFile "$work/dispatch-database-url" --arg listenerBinary "$work/bin/envoy-listener" --arg accessBroker "$access_broker" --arg claude "$claude" --arg claudeVersion "$claude_version" --arg plugin "$work/head/plugin" --arg basePlugin "$base_plugin" --arg legion "$work/bin/legion" --arg token "$agent_token" '{root:$root,work:$work,listener:$listener,dispatch:$dispatch,nats:$nats,localNats:$localNats,natsMonitor:$natsMonitor,database:$database,databaseFile:$databaseFile,dispatchDatabaseFile:$dispatchDatabaseFile,listenerBinary:$listenerBinary,accessBroker:$accessBroker,claude:$claude,claudeVersion:$claudeVersion,plugin:$plugin,basePlugin:$basePlugin,legion:$legion,agentToken:$token}' >"$work/rig.json.tmp"
 mv "$work/rig.json.tmp" "$work/rig.json"
 while IFS= read -r line; do
   [ "$line" != stop ] || break

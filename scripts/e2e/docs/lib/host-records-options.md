@@ -15,4 +15,6 @@ The dedicated `host-records-startup.sh` entrypoint fixes the case and placement.
 A selected schedule whose row says `base` starts its session on the base release.
 Locally it requires `--base` with an exact 40-character lowercase hexadecimal commit.
 In a pod it requires `--base-image` with an immutable SHA-256 image digest, and so does a selected rollback.
+`--claude-version` applies to local Claude only, and needs a [locked package](host-records-claude-version.md) of that version.
+A row that says `claude` needs that version or a newer one: a whole case leaves it out on an older one, and naming it alone is refused.
 An invalid selection or prerequisite is a `Refusal` of [host-records-runtime.ts](host-records-runtime.md), which the entrypoint maps to exit 2, so that it reads as no failed proof.

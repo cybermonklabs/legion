@@ -64,7 +64,7 @@ Omitting `--host` runs every applicable host for the selected case and schedule.
 Codex has no pod placement and is refused with exit 2.
 Unknown and inapplicable schedules are refused with exit 2 before cluster creation.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks CLI selection without requiring Docker or kind.
-`--base-image` must be an immutable digest (`<ref>@sha256:<64-hex>`) and is required whenever `rollback` or `lost-record/unseen-post` is selected (including `--case lost-record` and `--case all`).
+`--base-image` must be an immutable digest (`<ref>@sha256:<64-hex>`) and is required whenever `rollback`, `upgrade/cut-command` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case lost-record` and `--case all`).
 
 The launcher is the production `legion launcher`, controlled through its real launcher protocol.
 Resume reads the transcript or journal and HostRecords from the isolated PostgreSQL database alone.
@@ -80,10 +80,14 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `replacement-fence`, `queue-operation-only`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`.
-  Each runs for a session message and for a person's message, and resumes on a new pod and disk.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `nats-restore`, `answer-behind-a-proxy`.
+  The first four run for a session message and for a person's message, and resume on a new pod and disk.
+  The [Claude handled helper](lib/host-records-claude-handled.md) describes the next three; in a pod `message-kinds` kills topic posts only.
+  `side-question` and `answer-behind-a-proxy` need a session that offers side questions, which a Legion pane does once Claude Code has connected to the plugin's socket.
+  The [answer schedules](lib/host-records-answers.md) describe `answer-behind-a-proxy`, whose [proxy](lib/host-records-dispatch-gate.md) runs on the VM.
 
-- `upgrade`: `keeper-blank-line`.
+- `upgrade`: `keeper-blank-line`, `cut-command`.
+  The [cut command](lib/host-records-cut-command.md) starts on the base image, goes to the candidate, back while a command runs, and forward again.
 
 - `lost-record`: `record-deleted`, `quoted-native-line`, `unseen-post`, `old-pod-saves`.
   `unseen-post` starts on the base image, which leaves its record on the old disk, and goes on with the candidate on a new one.
@@ -96,13 +100,14 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 - `rollback`: `new-old-new`.
 
 - `receipt-time`: `requested-save`, `periodic-save-control` (needs `HOST_RECORDS_WORKLOAD_FILE` described in [host-records-relay](host-records-relay.md)).
-  The control disables requested saves, replays only the quiet part of the window, and must exceed the 2,000 ms limit.
+  The control needs an image whose launcher leaves each requested save to its periodic tick.
+  It replays only the quiet part of the window, must exceed the 2,000 ms limit, and fails on an ordinary image.
 
 ### Oh My Pi pod schedules
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-behind-a-proxy`.
 
 - `follows`: `restart-backlog`, `new-session`, `session-switch`, `listener-only-topic`, `role-kept`, `role-moved`, `role-released`, `access-changed`, `access-changed-role-moved`.
 

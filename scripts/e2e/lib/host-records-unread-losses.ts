@@ -13,7 +13,7 @@ export interface UnreadLossesOptions {
 }
 
 const FURTHER_LOSSES =
-  "More messages can be lost in the same way until this session takes its next one.";
+  "More messages can be lost in the same way until this session takes its next one or starts again after a stop.";
 
 export async function unreadLosses(options: UnreadLossesOptions): Promise<void> {
   const { relay, session, stackCommand, leave, comeBack, handle, told } = options;
@@ -28,22 +28,28 @@ export async function unreadLosses(options: UnreadLossesOptions): Promise<void> 
     }
     await comeBack();
   };
-  const notices = (expected: number) =>
-    until(
+  const toldInAll = async (expected: number): Promise<void> => {
+    await until(
       `${expected} told losses`,
       async () => ((await told()).length >= expected ? true : undefined),
       180_000
     );
+    await handle(`after-${expected}-told`);
+    assert.equal((await told()).length, expected, "A loss is not told exactly once");
+  };
   await handle("before-the-losses");
   await lose("first");
-  await notices(1);
+  await until(
+    "the first loss to be told",
+    async () => ((await told()).length > 0 ? true : undefined),
+    180_000
+  );
   const [first = ""] = await told();
   assert(first.includes(FURTHER_LOSSES), "The notice does not say that more messages can be lost");
   await lose("second");
   await handle("after-the-second-loss");
-  assert.equal((await told()).length, 1, "Two losses at one position are told once");
+  await toldInAll(2);
   await lose("third");
-  await notices(2);
   await handle("after-the-third-loss");
-  assert.equal((await told()).length, 2, "A loss after a handled message is told once");
+  await toldInAll(3);
 }

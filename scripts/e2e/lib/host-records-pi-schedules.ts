@@ -25,7 +25,7 @@ import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
-import { legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
+import { commandCut, legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -43,6 +43,9 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "handled", name: "message-kinds", placement: ["local", "pod"], run: messageKinds },
   { case: "handled", name: "side-question", placement: ["local", "pod"], run: sideQuestion },
   { case: "handled", name: "shell-command", placement: ["local", "pod"], run: shellCommand },
+  { case: "handled", name: "answer-not-taken", placement: ["local"] },
+  { case: "handled", name: "answer-waits", placement: ["local"] },
+  { case: "handled", name: "answer-behind-a-proxy", placement: ["local", "pod"] },
   { case: "handled", name: "burst-admission", placement: ["local"], run: burstNextStep },
   { case: "handled", name: "over-20000-records", placement: ["local"], run: manyRecords },
   { case: "handled", name: "source-collisions", placement: ["local"] },
@@ -60,6 +63,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     base: true,
     run: legacyTakeover,
   },
+  { case: "upgrade", name: "cut-command", placement: ["local"], base: true, run: commandCut },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
   {
     case: "follows",
@@ -116,11 +120,9 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "rollback", name: "new-old-new", placement: ["pod"], run: newOldNew },
 ];
 
-export const piSchedules: readonly PiSchedule[] = table.map(({ case: group, name, placement }) => ({
+export const piSchedules: readonly PiSchedule[] = table.map(({ run: _run, ...row }) => ({
   host: "pi",
-  case: group,
-  name,
-  placement,
+  ...row,
 }));
 export const ownPiSchedules: Readonly<Record<string, Run | undefined>> = Object.fromEntries(
   table.map((row) => [`${row.case}/${row.name}`, row.run])

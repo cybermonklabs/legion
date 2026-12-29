@@ -11,10 +11,19 @@ A message that Claude Code already runs is not named either, and keeps its one r
 A Retry of the first then runs once, which shows that the reads for its words can find them.
 Its terminal half stops the turn at three points of a person's message: between the note's save and its write, between its row and the save of the row's UUID, and while the records cannot be saved.
 The first is withdrawn and never written, also once the held write is released; the second is handled by its one row; the third is `stop-not-known`.
+On a Claude Code that [takes a plugin's prompt in a turn](host-records-claude-version.md) the message is a prompt and no note, so the first two points differ.
+At the first it waits in Claude Code's own queue, and the Stop takes it out there.
+At the second the busy turn has ended, the message has begun a turn of its own, and the Stop ends that turn before the message's completion is saved.
 After a restart none of them changes the conversation again, and a Retry of the first and of the third runs once.
 The note that tells the agent of a withdrawal quotes the message, so it does not count as a row of that message.
 A terminal under gVisor refuses a Stop, so this half needs an ordinary Linux kernel.
+Another session's message and a person's comment that mentions the session wait too, at the first Stop, at each Stop of the bridge half and at each point of the terminal half.
+No Stop takes them away: each of them shows once, also after the restart.
+Before each Stop of the terminal half the model calls a tool, so the stopped turn has work in it; a turn with no answer at all belongs to the [cut-off turns](host-records-claude-cut-off.md).
+In a terminal the schedule prompts the session after each Stop first, because a newer Claude Code stores a plugin's row only with the next request.
 `legacyTakeover` starts from the packed base plugin's files, adds interrupted-state fixtures while the host is stopped, and checks that the candidate neither reruns commands nor keeps writing the old state files.
+Under the base plugin the session also handles a session's message with the ids of the next Dispatch event, and that event must show after the upgrade.
+The one change that it allows there is the mark of the command that ran after the upgrade.
 Claude Code lists every command to the model with its description, so the probe command's marker stands only in its body.
 `quotedNative` deletes records and requires real marked cards, but not quoted card text or native-looking text, to suppress repeats.
 

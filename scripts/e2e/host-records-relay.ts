@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { scopedAccess } from "./lib/host-records-access";
+import { claudeInstall } from "./lib/host-records-claude-version";
 import { type CodexScenarios, openCodexScenarios } from "./lib/host-records-codex-scenarios";
 import { type Rig, StartupFailure } from "./lib/host-records-host";
 import { Model } from "./lib/host-records-model";
@@ -79,6 +80,8 @@ async function main(): Promise<void> {
       HOST_RECORDS_BIND_HOST: placement === "pod" ? "0.0.0.0" : "127.0.0.1",
       HOST_RECORDS_ADVERTISE_HOST:
         placement === "pod" ? process.env.HOST_RECORDS_ADVERTISE_HOST : "127.0.0.1",
+      HOST_RECORDS_CLAUDE_VERSION: selection.claude,
+      HOST_RECORDS_CLAUDE_PACKAGE: claudeInstall(selection.claude).packageFiles,
       TMPDIR: process.env.TMPDIR,
     })
   );
@@ -156,7 +159,7 @@ async function main(): Promise<void> {
         hostPins.codex = scenarios.install;
       } else {
         runners.set(host, new Scenarios(rig, model!, relay, hostSelection, stackCommand));
-        hostPins.claude = { version: "2.1.311" };
+        hostPins.claude = { version: rig.claudeVersion };
       }
     }
     for (const schedule of selected) {

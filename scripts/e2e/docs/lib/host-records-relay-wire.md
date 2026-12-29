@@ -8,7 +8,9 @@ That wider subject also covers the inbox of a consumer pull, and NATS keeps an e
 After a host's restart the next message then goes to that request, and the session gets it only after the consumer's 60-second ack wait.
 It does not implement the listener or host's settlement rules.
 
-`agent`, `person`, `retryPerson`, `messageThread` and `interrupt` call the isolated listener or scratch Dispatch APIs.
+`agent`, `person`, `retryPerson`, `messageThread`, `commandOutcome` and `interrupt` call the isolated listener or scratch Dispatch APIs.
+`person` fails with Dispatch's reason when Dispatch did not send the message, for example to a session that does not offer the mode yet.
+`commandOutcome` reads the list of what people wrote to the session, because a message's own thread does not hold a command's result.
 `heldTurn` answers the turn whose request the model holds: the newest running turn once no other turn frame has come for 1 s, since a start can run turns of its own first.
 It counts only frames since the host's last launch, because a killed process never reports the end of its turn.
 HTTP requests have a 30-second deadline; the shared `post` and `get` methods retain status and body evidence.
@@ -18,6 +20,8 @@ HTTP requests have a 30-second deadline; the shared `post` and `get` methods ret
 `Relay` then keeps and records none of them, so the [receipt replay](host-records-receipt-workload.md) writes its own evidence.
 
 `publish` stores a fresh envelope in JetStream; `replay` republishes the same envelope at a new sequence as an ordinary repeat.
+`replay` returns once the session has settled the copy from that sequence, because after a restart the listener brings the first copy again at the same time.
+`settled` waits for any copy that came since a place in `deliveries`, so a schedule that kills a host can wait for that second copy.
 `deliverDirectly` sends a relay-shaped frame to the host with an independent reply inbox and caller-selectable stream metadata.
 Its reply subject names the session, because a session that connects with a broker token may answer only on `_INBOX.*.<session>.>`.
 This direct path tests host decisions that stream or listener deduplication could otherwise conceal; it is not operator replay.
@@ -25,6 +29,7 @@ This direct path tests host decisions that stream or listener deduplication coul
 Within that window the listener answers the send with the first event and stores nothing.
 Unless the caller names another stream, the frame names the stream `direct-host-delivery`, so its high sequence never becomes a position in the real stream.
 The host therefore tells its agent, correctly, that the stream was recreated, and that notice in a transcript is no fault.
+`redeliver` sends a delivery to its session once more with the stream, sequence and time of its first copy, so that notice does not come.
 `expireStreamThrough` lets mail expire as production does.
 It keeps the stream's retention just above the age of the next message that the listener's expiry walk has not read, until the walk's saved place has passed the given sequence.
 Then it sets the retention to the age of that message, so that it dies and younger mail stays, and the original settings come back in `finally`.
@@ -39,5 +44,6 @@ The session stays registered and reachable meanwhile, so a Stop still arrives wh
 `deleteInterestRow` purges only the named session's fixture interest row.
 
 `delivery` waits for the observed frame, `done` requires a `done` reply and rejects `nak`, and `assertHeld` rejects either settled answer.
+The listener sends a message again while no host answers it, so `answered` finds the copy that got `done`, whichever it is.
 Subscription errors fail subsequent waits.
 `close()` flushes and closes the proof's NATS connection.

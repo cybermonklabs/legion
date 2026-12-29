@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { claudeInstall, isClaudeAtLeast } from "./host-records-claude-version";
 import { Refusal } from "./host-records-runtime";
 
 export type Placement = "local" | "pod";
@@ -10,10 +11,21 @@ export type Selection = {
   schedule?: string;
   base?: string;
   baseImage?: string;
+  /** The version of Claude Code that runs. */
+  claude: string;
   evidence: string;
 };
-/** `base` marks a schedule that starts on the base release: `--base` locally, `--base-image` in a pod. */
-export type Schedule = { case: string; name: string; placement: readonly Placement[]; base?: true };
+/**
+ * `base` marks a schedule that starts on the base release: `--base` locally, `--base-image` in a pod.
+ * `claude` is the least version of Claude Code that the schedule needs.
+ */
+export type Schedule = {
+  case: string;
+  name: string;
+  placement: readonly Placement[];
+  base?: true;
+  claude?: string;
+};
 
 export const schedules: readonly Schedule[] = [
   { case: "startup", name: "keeper-message", placement: ["local"] },
@@ -26,21 +38,40 @@ export const schedules: readonly Schedule[] = [
   { case: "handled", name: "record-before-answer", placement: ["local", "pod"] },
   { case: "handled", name: "after-answer", placement: ["local", "pod"] },
   { case: "handled", name: "before-effect", placement: ["local", "pod"] },
-  { case: "handled", name: "message-kinds", placement: ["local"] },
-  { case: "handled", name: "side-question", placement: ["local"] },
+  { case: "handled", name: "message-kinds", placement: ["local", "pod"] },
+  { case: "handled", name: "side-question", placement: ["local", "pod"] },
+  { case: "handled", name: "answer-not-taken", placement: ["local"] },
+  { case: "handled", name: "answer-waits", placement: ["local"] },
+  { case: "handled", name: "answer-not-taken-by-bridge", placement: ["local"] },
+  { case: "handled", name: "answer-waits-by-bridge", placement: ["local"] },
+  { case: "handled", name: "answer-behind-a-proxy", placement: ["pod"] },
   { case: "handled", name: "burst-admission", placement: ["local"] },
   { case: "handled", name: "over-20000-records", placement: ["local"] },
   { case: "handled", name: "source-collisions", placement: ["local"] },
   { case: "handled", name: "two-routes", placement: ["local"] },
   { case: "handled", name: "later-attempts", placement: ["local"] },
-  { case: "handled", name: "nats-restore", placement: ["local"] },
+  { case: "handled", name: "nats-restore", placement: ["local", "pod"] },
   { case: "handled", name: "terminal-retained-handle", placement: ["local"] },
   { case: "handled", name: "bridge-repeat-echo", placement: ["local"] },
+  { case: "handled", name: "cut-off-turn", placement: ["local"] },
+  { case: "handled", name: "held-card", placement: ["local"], claude: "2.1.326" },
   { case: "handled", name: "outage-line", placement: ["local"] },
   { case: "outage", name: "before-admission", placement: ["local"] },
   { case: "outage", name: "after-exposure", placement: ["local"] },
+  { case: "outage", name: "records-silent", placement: ["local"] },
+  { case: "outage", name: "records-damaged", placement: ["local"] },
   { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },
   { case: "upgrade", name: "return-and-back", placement: ["local"], base: true },
+  { case: "upgrade", name: "cut-command", placement: ["local", "pod"], base: true },
+  { case: "upgrade", name: "pasted-card", placement: ["local"], base: true },
+  {
+    case: "upgrade",
+    name: "waiting-message",
+    placement: ["local"],
+    base: true,
+    claude: "2.1.333",
+  },
+  { case: "upgrade", name: "card-in-a-turn", placement: ["local"], base: true, claude: "2.1.326" },
   { case: "upgrade", name: "keeper-blank-line", placement: ["local", "pod"] },
   { case: "lost-record", name: "marked-card-fork", placement: ["local"] },
   { case: "lost-record", name: "record-deleted", placement: ["local", "pod"] },
@@ -52,6 +83,7 @@ export const schedules: readonly Schedule[] = [
   { case: "follows", name: "role-message", placement: ["local"] },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"] },
+  { case: "stop", name: "released-plugin-stop", placement: ["local"], base: true },
   { case: "stop", name: "stop-unechoed", placement: ["local"] },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { case: "expiry", name: "reconnect-losses", placement: ["local"] },
@@ -96,7 +128,7 @@ export async function select(args: string[], placement: Placement): Promise<Sele
     "--schedule",
     "--host",
     "--evidence-dir",
-    placement === "pod" ? "--base-image" : "--base",
+    ...(placement === "pod" ? ["--base-image"] : ["--base", "--claude-version"]),
   ]);
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index]!;
@@ -121,6 +153,9 @@ export async function select(args: string[], placement: Placement): Promise<Sele
   const baseImage = fields.get("--base-image");
   if (baseImage !== undefined && !/^\S+@sha256:[0-9a-f]{64}$/.test(baseImage))
     throw new Refusal("--base-image requires an immutable image digest");
+  const claudeVersion = fields.get("--claude-version");
+  if (claudeVersion !== undefined && host !== "claude")
+    throw new Refusal("--claude-version requires --host claude");
   const evidence = fields.get("--evidence-dir");
   if (!evidence)
     throw new Refusal("--evidence-dir is required; use a new directory outside the checkout");
@@ -131,13 +166,20 @@ export async function select(args: string[], placement: Placement): Promise<Sele
     schedule: fields.get("--schedule"),
     base,
     baseImage,
+    claude: claudeInstall(claudeVersion).version,
     evidence: resolve(evidence),
   };
   const selected = await selectedSchedules(selection);
-  if (selected.length === 0)
+  if (selected.length === 0) {
+    const least = schedules.find(
+      (item) => item.case === chosen && item.name === selection.schedule
+    )?.claude;
     throw new Refusal(
-      `Case or schedule does not apply to ${placement}/${host ?? "all"}/${chosen}/${selection.schedule ?? "all"}`
+      least !== undefined && !isClaudeAtLeast(selection.claude, least)
+        ? `${chosen}/${selection.schedule} needs --claude-version ${least} or newer`
+        : `Case or schedule does not apply to ${placement}/${host ?? "all"}/${chosen}/${selection.schedule ?? "all"}`
     );
+  }
   const startsOnBase = selected.some((item) => item.base);
   if (placement === "local" && startsOnBase && !base)
     throw new Refusal(`${chosen} requires --base <exact commit>`);
@@ -167,7 +209,8 @@ export async function selectedSchedules(
         (selection.host === undefined || item.host === selection.host) &&
         item.placement.includes(selection.placement) &&
         (selection.case === "all" || item.case === selection.case) &&
-        (selection.schedule === undefined || item.name === selection.schedule)
+        (selection.schedule === undefined || item.name === selection.schedule) &&
+        (item.claude === undefined || isClaudeAtLeast(selection.claude, item.claude))
     )
     .sort(
       (left, right) => Number(left.case === "receipt-time") - Number(right.case === "receipt-time")

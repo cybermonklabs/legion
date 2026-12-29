@@ -17,5 +17,5 @@ for tool in bun go npm psql jq curl python3 setsid sha256sum tar git tmux; do
   command -v "$tool" >/dev/null 2>&1 || refuse "required executable $tool is not on PATH"
 done
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || refuse 'LEGION_TEST_PG_DSN must name an isolated loopback PostgreSQL with pgvector'
-[ -d "$root/node_modules" ] && [ -d "$root/scripts/node_modules/nats" ] || refuse 'install the checked-out frozen Bun workspace before running this driver'
+[ -d "$root/node_modules" ] && [ -f "$root/scripts/node_modules/@nats-io/transport-node/package.json" ] || refuse 'install the checked-out frozen Bun workspace before running this driver'
 exec bun "$root/scripts/e2e/host-records-relay.ts" "$@"

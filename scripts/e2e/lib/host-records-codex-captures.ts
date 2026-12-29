@@ -374,7 +374,7 @@ export async function queueRefused(scenarios: CodexScenarios, dir: string): Prom
   await host.capture("queue-full");
   await drainQueue(host, full);
   for (const each of [words, card]) {
-    await scenarios.settled(host, each, 0, 300_000);
+    await scenarios.relay.settled(host.id, each, 0, 300_000);
     await scenarios.shown(host, each);
   }
   await host.capture("queue-refusal-recovered");

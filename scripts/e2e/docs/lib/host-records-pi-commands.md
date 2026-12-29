@@ -8,7 +8,7 @@ The reservation must be durable before the shell is allowed to start.
 A kill before a known result must not cause re-execution or a claim that the command ran; Dispatch must say its result is not known.
 A known result must remain known after restart, without a second command run or answer.
 
-Execution is counted at the model door's real HTTP shell endpoint, separately from the plugin's records.
+Execution is counted at the scripted model's real HTTP shell endpoint, separately from the plugin's records.
 Production seam holds choose the kill boundary, and direct ordinary repeats exercise the host's own suppression.
 Captures and scratch Dispatch state provide the evidence.
-The command runs a real curl process against the proof endpoint, whose fixed response is `HOST-RECORDS-SHELL-RAN`.
+The command runs a real curl process against the [scripted model](host-records-model.md), whose response is `HOST-RECORDS-SHELL-RAN` and the command's UUID.

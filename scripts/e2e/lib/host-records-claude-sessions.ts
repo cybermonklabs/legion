@@ -22,9 +22,10 @@ const CLEAR_MS = 3_000;
 
 function sessionsUnder(root: string): string[] {
   const projects = join(root, "config", "projects");
-  return readdirSync(projects).flatMap((project) =>
-    readdirSync(join(projects, project)).flatMap((file) => SESSION_FILE.exec(file)?.[1] ?? [])
-  );
+  return readdirSync(projects, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .flatMap(({ name }) => readdirSync(join(projects, name)))
+    .flatMap((file) => SESSION_FILE.exec(file)?.[1] ?? []);
 }
 
 async function rows(host: Host, words: string): Promise<number> {
@@ -156,22 +157,15 @@ export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promi
       }),
     ]);
     await host.clearControl();
-    const answered = (floor: number): boolean =>
-      relay.deliveries
-        .slice(floor)
-        .some(
-          (row) =>
-            row.session === host.id &&
-            row.data.includes(words) &&
-            relay.answers(row).some(({ data }) => data === "done")
-        );
     const oldKeeper = await until("the old pod's save to be kept or refused", async () => {
       const { kind } = await host.socket("keeper", {
         operation: "capability",
         sessionId: host.id,
         requestId: randomUUID(),
       });
-      return kind === "stale-owner" || answered(0) ? (kind as string) : undefined;
+      return kind === "stale-owner" || relay.answered(host.id, words)
+        ? (kind as string)
+        : undefined;
     });
     const saved = await rows(host, words);
     const floor = relay.deliveries.length;
@@ -180,7 +174,7 @@ export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promi
       heldAt: gate.heldAt,
       releasedAt: Date.now(),
       oldKeeper,
-      oldAnswered: answered(0),
+      oldAnswered: relay.answered(host.id, words) !== undefined,
       savedRows: saved,
     });
     await starting;
@@ -192,9 +186,7 @@ export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promi
       "The replacement's own conversation lacks a message that the old pod saved between its reads"
     );
     await scenarios.committed(next, delivery);
-    await until("the replacement to answer the message", () =>
-      answered(floor) ? true : undefined
-    );
+    await relay.settled(host.id, words, floor);
     assert(
       hostRecords(await next.stored("records")).some(({ id }) => id === before.completion.id),
       "The replacement lost a record that the old pod had saved"

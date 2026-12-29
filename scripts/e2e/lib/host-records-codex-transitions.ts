@@ -245,9 +245,7 @@ async function broughtTo(
   sent: Pick<Sent, "words" | "delivery">,
   expected: number
 ): Promise<void> {
-  const since = scenarios.relay.deliveries.length;
   await scenarios.relay.replay(sent.delivery, fork.id);
-  await scenarios.relay.done(await scenarios.relay.delivery(fork.id, sent.words, since));
   await scenarios.shown(fork, sent.words, expected);
   await fork.idle();
 }
@@ -285,7 +283,7 @@ async function heldWithoutAncestor(
     repair();
   }
   await scenarios.shown(fork, words);
-  await scenarios.committed(fork, await scenarios.settled(fork, words, since));
+  await scenarios.committed(fork, await scenarios.relay.settled(fork.id, words, since));
   await fork.idle();
 }
 
@@ -540,7 +538,7 @@ export async function newSession(scenarios: CodexScenarios, dir: string): Promis
   );
   await host.capture("new-session");
   await host.kill();
-  host.id = before;
+  host.thread = before;
   await host.resume();
   await scenarios.shown(host, owed);
   assert((await host.interests()).includes(topic), "The resumed session lost its own follow");

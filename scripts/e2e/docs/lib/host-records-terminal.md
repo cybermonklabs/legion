@@ -3,6 +3,7 @@
 Terminal attribution and source-authority schedules selected through `Scenarios` in the [relay proof](../host-records-relay.md).
 The [pod proof](../host-records-pod-kind.md) does not select these local-only rows.
 Each function receives the scenario context and an already-started host.
+`startBusyTurn` begins a turn that the model holds, in a session that already takes a person's messages.
 
 `terminalRetained` exercises idle delivery, a person's message to a busy terminal, and the composer after a Stop.
 Idle delivery and the composer require UUID-bound before-next and after-next production events, durable person attribution before the kill, and one row after resume and an ordinary repeat.
@@ -12,7 +13,9 @@ The proof can hold the first two and `after-confirmRow`, and the host is killed 
 One more message has no kill before its answer: it requires `done` after both saves, and a card that comes in the same busy turn as one marked note.
 The message has spaces at the end of its lines, an empty line and a tab, and the driver requires the stored words to equal those that Dispatch delivered.
 In another case two equal messages wait when the host is killed between the first one's row and the save of its UUID, and each must get a row and a completion of its own.
-A message with a picture is the failed append: Claude Code takes only text from a plugin, so the append throws once the attempt is saved, and the message comes again in the same process and shows once, as a card.
+Claude Code takes only text from a plugin, so a message with a picture that comes during a turn has to show once as its own text, also after a restart.
+A Claude Code that [takes prompts in a turn](host-records-claude-version.md) has other steps, so there the message waits as a prompt until the held turn ends.
+The host is then killed while it waits, before its row, before the rows of two equal messages, and between the row and the completion.
 Every case requires one row for each message in all, one completion and `done`, also after a restart and an ordinary repeat.
 The composer route needs a Stop, which a terminal under gVisor refuses, because its kernel reports no foreground process group.
 Its turn watcher is stopped in `finally`.

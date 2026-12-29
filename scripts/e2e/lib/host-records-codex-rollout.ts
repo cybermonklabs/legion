@@ -37,8 +37,10 @@ export function readRows(path: string, from = 0): RolloutRow[] {
   return rows;
 }
 
-export function readRollouts(codexHome: string, thread?: string): Rollout[] {
-  const found: Rollout[] = [];
+type RolloutFile = Pick<Rollout, "path" | "thread" | "rolloutId" | "order">;
+
+function rolloutFiles(codexHome: string): RolloutFile[] {
+  const found: RolloutFile[] = [];
   const visit = (directory: string): void => {
     let entries: Dirent[];
     try {
@@ -54,19 +56,12 @@ export function readRollouts(codexHome: string, thread?: string): Rollout[] {
         continue;
       }
       const name = NAME.exec(entry.name);
-      if (!name || (thread !== undefined && name[2] !== thread)) continue;
-      const rows = readRows(path);
-      const meta = rows[0]?.row;
-      if (meta?.type !== "session_meta") continue;
+      if (!name) continue;
       found.push({
         path,
-        rows,
-        meta: meta.payload,
-        thread: meta.payload.id,
+        thread: name[2]!,
         rolloutId: name[3] ?? name[2]!,
         order: `${name[1]}_${name[3] ?? ""}`,
-        size: rows.at(-1)!.end,
-        ...(meta.payload.history_base ? { base: meta.payload.history_base as HistoryBase } : {}),
       });
     }
   };
@@ -74,6 +69,32 @@ export function readRollouts(codexHome: string, thread?: string): Rollout[] {
   return found.sort((left, right) =>
     left.order < right.order ? -1 : left.order > right.order ? 1 : 0
   );
+}
+
+export function rolloutThreads(codexHome: string): ReadonlySet<string> {
+  return new Set(rolloutFiles(codexHome).map(({ thread }) => thread));
+}
+
+export function readRollouts(
+  codexHome: string,
+  wanted: (thread: string) => boolean = () => true
+): Rollout[] {
+  return rolloutFiles(codexHome).flatMap((file) => {
+    if (!wanted(file.thread)) return [];
+    const rows = readRows(file.path);
+    const meta = rows[0]?.row;
+    if (meta?.type !== "session_meta") return [];
+    return [
+      {
+        ...file,
+        rows,
+        meta: meta.payload,
+        thread: meta.payload.id,
+        size: rows.at(-1)!.end,
+        ...(meta.payload.history_base ? { base: meta.payload.history_base as HistoryBase } : {}),
+      },
+    ];
+  });
 }
 
 const REFERENCE_LIST =

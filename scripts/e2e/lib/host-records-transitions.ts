@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { marksOf } from "../../../packages/envoy-client/src/host/card-correlation";
 import { follow, handled, interests } from "./host-records-claude-handled";
+import { takesPromptsInATurn } from "./host-records-claude-version";
 import { NatsGate } from "./host-records-codex-nats";
 import { Host, type Rig } from "./host-records-host";
 import type { Relay } from "./host-records-relay-wire";
@@ -18,6 +19,7 @@ import {
   until,
 } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
+import { forgeNextEvent } from "./host-records-terminal";
 
 const tag = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 
@@ -51,7 +53,33 @@ function modelRead(scenarios: Scenarios, words: string): boolean {
   return scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(words));
 }
 
-async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
+/** Sends the session a message of another session and a person's comment that mentions it, and returns their words. */
+async function sendOthers(
+  { relay }: Scenarios,
+  host: Host,
+  issueKey: string,
+  name: string
+): Promise<string[]> {
+  const session = tag(`stop-${name}-other-session`);
+  await relay.agent(host.id, session);
+  const comment = tag(`stop-${name}-other-comment`);
+  await relay.commentIssue(issueKey, `@${host.id} ${comment}`);
+  return [session, comment];
+}
+
+async function othersKept(
+  scenarios: Scenarios,
+  host: Host,
+  others: readonly string[]
+): Promise<void> {
+  if (host.terminal) await host.prompt(tag("after-the-stop"));
+  for (const words of others) {
+    await scenarios.relay.settled(host.id, words);
+    await scenarios.shown(host, words);
+  }
+}
+
+async function bridgeStops(scenarios: Scenarios, host: Host, issueKey: string): Promise<void> {
   const { model, relay } = scenarios;
   const reads = (words: string): Promise<true> =>
     until(`the model request with ${words}`, () =>
@@ -98,6 +126,8 @@ async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
   const queuedSent = await relay.person(host.id, queued, "steer");
   const queuedDelivery = await relay.delivery(host.id, queued);
   await scenarios.boundary(host, "hand-over", from, JSON.parse(queuedDelivery.data).event_id);
+  const queuedOthers = await sendOthers(scenarios, host, issueKey, "queued");
+  for (const each of queuedOthers) await relay.delivery(host.id, each);
   relay.assertHeld(queuedDelivery);
   assert.deepEqual(
     await stop(queuedTurn.turnId, queuedTurn.busy),
@@ -111,12 +141,15 @@ async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
     "The Stop named a withdrawal that the records do not hold"
   );
   await personSees(queuedSent.id, true);
+  await othersKept(scenarios, host, queuedOthers);
 
   const waiting = tag("stop-bridge-in-envoy");
   const waitingTurn = await busyTurn("in-envoy");
   const releaseMail = await relay.holdMail(host.id);
   let waitingSent: Json;
+  let waitingOthers: string[];
   try {
+    waitingOthers = await sendOthers(scenarios, host, issueKey, "in-envoy");
     waitingSent = await relay.person(host.id, waiting, "steer");
     await relay.storedMail(host.id, waiting);
     assert.deepEqual(
@@ -124,10 +157,11 @@ async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
       [],
       "The Stop named a message that had not reached the host"
     );
-    assert(
-      !relay.deliveries.some((row) => row.session === host.id && row.data.includes(waiting)),
-      "The message left Envoy before the Stop, so this run proves nothing about waiting mail"
-    );
+    for (const words of [...waitingOthers, waiting])
+      assert(
+        !relay.deliveries.some((row) => row.session === host.id && row.data.includes(words)),
+        "A message left Envoy before the Stop, so this run proves nothing about waiting mail"
+      );
   } finally {
     await releaseMail();
   }
@@ -136,6 +170,7 @@ async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
   await relay.done(waitingDelivery);
   assert.deepEqual(await outcomes(waitingSent.id), ["conversation"]);
   await personSees(waitingSent.id, false);
+  await othersKept(scenarios, host, waitingOthers);
 
   const taken = tag("stop-bridge-taken");
   model.hold(taken);
@@ -143,6 +178,8 @@ async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
   const takenDelivery = await relay.delivery(host.id, taken);
   await reads(taken);
   const { frame } = await relay.heldTurn(host);
+  const takenOthers = await sendOthers(scenarios, host, issueKey, "taken");
+  for (const each of takenOthers) await relay.delivery(host.id, each);
   assert.deepEqual(
     await stop(frame.turnId, taken),
     [],
@@ -155,6 +192,7 @@ async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
     "The records call a message that Claude Code ran something else"
   );
   await personSees(takenSent.id, false);
+  await othersKept(scenarios, host, takenOthers);
 
   await host.capture("stop-bridge-before-restart");
   await host.kill();
@@ -169,6 +207,7 @@ async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
     [0, 1, 1],
     "A stopped message changed the conversation after the restart"
   );
+  await othersKept(scenarios, host, [...queuedOthers, ...waitingOthers, ...takenOthers]);
   assert(!modelRead(scenarios, queued), "Claude Code read a message after a Stop had withdrawn it");
 
   const { delivery: retry } = await relay.retryDirectly(host.id, queuedSent.id, queuedDelivery);
@@ -184,9 +223,9 @@ async function bridgeStops(scenarios: Scenarios, host: Host): Promise<void> {
 
 export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void> {
   const stopWatch = scenarios.relay.watchTurns(host.id);
+  const issueKey = await scenarios.relay.ensureIssue("STOP", "Stop isolation proof");
+  const issueTopic = `notifications.dispatch.issue.STOP.${issueKey}.>`;
   try {
-    const issueKey = await scenarios.relay.ensureIssue("STOP", "Stop isolation proof");
-    const issueTopic = `notifications.dispatch.issue.STOP.${issueKey}.>`;
     await follow(scenarios, host, issueTopic);
 
     const busy1 = tag("stop-busy-1");
@@ -199,15 +238,9 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     );
     const turn1 = await scenarios.relay.heldTurn(host);
 
-    const sessionWords = tag("stop-keep-session");
-    const commentWords = tag("stop-keep-comment");
+    const others = await sendOthers(scenarios, host, issueKey, "early");
+    for (const each of others) await scenarios.relay.delivery(host.id, each);
     const earlyWords = tag("stop-early-person");
-    const sessionFloor = scenarios.relay.deliveries.length;
-    await scenarios.relay.agent(host.id, sessionWords);
-    const sessionDelivery = await scenarios.relay.delivery(host.id, sessionWords, sessionFloor);
-    const commentFloor = scenarios.relay.deliveries.length;
-    await scenarios.relay.commentIssue(issueKey, `@${host.id} ${commentWords}`);
-    const commentDelivery = await scenarios.relay.delivery(host.id, commentWords, commentFloor);
     const earlyFloor = scenarios.relay.deliveries.length;
     const earlySent = await scenarios.relay.person(host.id, earlyWords, "steer");
     const earlyDelivery = await scenarios.relay.delivery(host.id, earlyWords, earlyFloor);
@@ -225,10 +258,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     );
 
     await scenarios.relay.done(earlyDelivery);
-    await scenarios.shown(host, sessionWords);
-    await scenarios.relay.done(sessionDelivery);
-    await scenarios.shown(host, commentWords);
-    await scenarios.relay.done(commentDelivery);
+    await othersKept(scenarios, host, others);
     assert.equal(
       matching(await host.stored("transcript"), host.id, earlyWords).length,
       0,
@@ -319,7 +349,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     await scenarios.shown(host, envoyOnlyWords);
     await scenarios.relay.done(envoyOnlyRetry);
 
-    await bridgeStops(scenarios, host);
+    await bridgeStops(scenarios, host, issueKey);
   } finally {
     stopWatch();
   }
@@ -328,6 +358,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
   await term.start();
   const stopTermWatch = scenarios.relay.watchTurns(term.id);
   try {
+    await follow(scenarios, term, issueTopic);
     const btwWords = tag("stop-late-btw");
     scenarios.model.hold(btwWords);
     const btwFloor = scenarios.relay.deliveries.length;
@@ -352,22 +383,33 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     const stopTurnAt = async (
       name: string,
       control: [operation: string, action: string],
-      reached: (event: Json, sent: Json) => boolean
+      reached: (event: Json, sent: Json) => boolean,
+      isInItsOwnTurn = false
     ) => {
-      const busy = tag(`stop-term-busy-${name}`);
-      scenarios.model.hold(busy);
-      await term.prompt(busy);
-      await until("the terminal busy turn model request", () =>
-        scenarios.model.requests.some((row) => JSON.stringify(row.input.messages).includes(busy))
-          ? true
-          : undefined
+      const busy = `notifications.team.${tag(`stop-term-busy-${name}`)}`;
+      scenarios.model.holdAfterWork(busy);
+      await term.prompt(`HOST-RECORDS-FOLLOW:${busy}`);
+      await until("the model's work in the terminal's turn", () =>
+        scenarios.model.hasWorked(busy) ? true : undefined
       );
-      const turn = await scenarios.relay.heldTurn(term);
+      let turn = await scenarios.relay.heldTurn(term);
       const from = jsonl(await term.file("events")).length;
       await term.control(...control);
       const words = tag(`stop-${name}`);
       const sent = await scenarios.relay.person(term.id, words, "steer");
       const delivery = await scenarios.relay.delivery(term.id, sent.id);
+      if (isInItsOwnTurn) {
+        const { turnId } = turn.frame;
+        scenarios.model.hold(words);
+        scenarios.model.release(busy);
+        await until("the model request of the message's own turn", () =>
+          modelRead(scenarios, words) ? true : undefined
+        );
+        turn = await until("the message's own turn", async () => {
+          const next = await scenarios.relay.heldTurn(term);
+          return next.frame.turnId === turnId ? undefined : next;
+        });
+      }
       await until(
         `the terminal's ${control[0]} boundary (${name})`,
         async () =>
@@ -376,8 +418,10 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
             .find((event) => reached(event, sent)),
         60_000
       );
+      const others = await sendOthers(scenarios, term, issueKey, name);
+      for (const each of others) await scenarios.relay.delivery(term.id, each);
       const stopped = await scenarios.relay.interrupt(term.id, turn.frame.turnId);
-      scenarios.model.release(busy);
+      for (const held of [busy, words]) scenarios.model.release(held);
       assert.equal(
         stopped.outcome,
         "stopped",
@@ -393,18 +437,18 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
             ? [row.payload.outcome.kind]
             : []
         );
-      return { sent, delivery, stopped, rows, outcomes };
+      return { sent, delivery, stopped, rows, outcomes, others };
     };
     const atStep =
       (operation: string) =>
       (event: Json, sent: Json): boolean =>
-        event.operation === operation && event.dispatchMessageId === sent.id;
+        event.operation === operation &&
+        [event.dispatchMessageId, event.identity?.person?.id].includes(sent.id);
+    const isPrompt = takesPromptsInATurn(scenarios.rig.claudeVersion);
 
-    const unwritten = await stopTurnAt(
-      "before-write",
-      ["mod-before-write", "hold"],
-      atStep("mod-before-write")
-    );
+    const unwritten = isPrompt
+      ? await stopTurnAt("in-the-queue", ["mod-before-next", "hold"], atStep("hand-over"))
+      : await stopTurnAt("before-write", ["mod-before-write", "hold"], atStep("mod-before-write"));
     assert(
       unwritten.stopped.withdrawn?.includes(unwritten.sent.id),
       `The Stop did not withdraw the unwritten note: ${JSON.stringify(unwritten.stopped)}`
@@ -418,17 +462,25 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     assert.equal(
       (await unwritten.rows()).length,
       0,
-      "A row existed before the held write was released"
+      "The conversation holds a message that a Stop had taken back"
     );
     await scenarios.relay.done(
       await scenarios.relay.deliverDirectly(term.id, unwritten.delivery.data)
     );
     await term.clearControl();
+    await othersKept(scenarios, term, unwritten.others);
 
-    const unnamed = await stopTurnAt(
-      "after-write",
-      ["mod-row-written", "hold"],
-      atStep("mod-row-written")
+    const unnamed = isPrompt
+      ? await stopTurnAt(
+          "in-its-own-turn",
+          ["after-confirmRow", "hold"],
+          atStep("after-confirmRow"),
+          true
+        )
+      : await stopTurnAt("after-write", ["mod-row-written", "hold"], atStep("mod-row-written"));
+    assert(
+      !unnamed.stopped.withdrawn?.includes(unnamed.sent.id),
+      "The Stop named a message that the agent already had"
     );
     assert.equal(
       (await unwritten.rows()).length,
@@ -439,6 +491,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     scenarios.relay.assertHeld(unnamed.delivery);
     await term.clearControl();
     await scenarios.relay.done(unnamed.delivery);
+    await othersKept(scenarios, term, unnamed.others);
     assert.deepEqual(await unnamed.outcomes(), ["conversation"]);
     await scenarios.relay.done(
       await scenarios.relay.deliverDirectly(term.id, unnamed.delivery.data)
@@ -469,6 +522,7 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
     await term.clearControl();
     await scenarios.relay.done(unsaved.delivery);
     assert.equal((await unsaved.outcomes()).at(-1), "stop-not-known");
+    await othersKept(scenarios, term, unsaved.others);
     await term.capture("stop-terminal-before-restart");
     await term.kill();
     rmSync(join(term.root, "proof", "control.json"), { force: true });
@@ -499,6 +553,11 @@ export async function stopRetry(scenarios: Scenarios, host: Host): Promise<void>
       unnamed: unnamed.sent.id,
       unsaved: unsaved.sent.id,
     });
+    await othersKept(
+      scenarios,
+      term,
+      [unwritten, unnamed, unsaved].flatMap(({ others }) => others)
+    );
     await term.capture("stop-terminal-final");
   } finally {
     stopTermWatch();
@@ -521,11 +580,9 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
   );
 
   const topic = `notifications.team.host-records-upgrade-${randomUUID()}`;
-  await host.prompt(`HOST-RECORDS-FOLLOW:${topic}`);
-  await until("the base plugin topic subscription", async () => {
-    const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
-    return interests.topics?.includes(topic) ? true : undefined;
-  });
+  const issue = await scenarios.relay.ensureIssue("UPGR", "Forged before the upgrade");
+  for (const each of [topic, `notifications.dispatch.issue.UPGR.${issue}.>`])
+    await follow(scenarios, host, each);
 
   const oldCardWords = tag("legacy-old-card");
   const oldCardDelivery = await scenarios.send(host, oldCardWords);
@@ -538,8 +595,12 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
   await scenarios.shown(host, oldPersonWords);
   await scenarios.relay.done(oldPersonDelivery);
 
+  const forgedEventId = await forgeNextEvent(scenarios, host);
+
   await host.capture("base-plugin-before-upgrade");
   await host.kill();
+  const genuineWords = tag("dispatch-after-forged");
+  await scenarios.relay.commentIssue(issue, genuineWords);
 
   const pluginData = join(host.root, "config", "envoy-plugin-data");
   const replayPath = join(pluginData, `replay-${encodeURIComponent(host.id)}.json`);
@@ -592,6 +653,12 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
   await host.start(true, scenarios.rig.plugin);
 
   await scenarios.shown(host, backlogWords, 1);
+  await scenarios.shown(host, genuineWords, 1);
+  assert.equal(
+    JSON.parse((await scenarios.relay.delivery(host.id, genuineWords)).data).event_id,
+    forgedEventId,
+    "Another Dispatch event took the id that a session's message had before the upgrade"
+  );
 
   const directCard = await scenarios.relay.deliverDirectly(host.id, oldCardDelivery.data);
   await scenarios.relay.done(directCard);
@@ -643,7 +710,7 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
       .slice(modelFloor)
       .some((row) => JSON.stringify(row).includes(probeMarker));
   assert.equal(probeRan(), false, "A pre-upgrade command executed after upgrade");
-  await scenarios.relay.person(host.id, "/hr-probe after-upgrade", "steer");
+  const ranSent = await scenarios.relay.person(host.id, "/hr-probe after-upgrade", "steer");
   await until("a command sent after the upgrade to run", () => (probeRan() ? true : undefined));
   record(join(host.dir, "negative-controls.jsonl"), {
     name: "a-command-sent-after-the-upgrade-runs",
@@ -662,10 +729,12 @@ export async function legacyTakeover(scenarios: Scenarios, host: Host): Promise<
   const freshDelivery = await scenarios.send(host, freshWords);
   await scenarios.shown(host, freshWords, 1);
   await scenarios.relay.done(freshDelivery);
-  assert.equal(
-    readFileSync(turnsPath, "utf8"),
-    turnsSnapshot,
-    "An active legacy turns writer modified turns.json after upgrade"
+  const older = JSON.parse(turnsSnapshot);
+  const ownMark = `${ranSent.id}#1`;
+  assert.deepEqual(
+    JSON.parse(readFileSync(turnsPath, "utf8")),
+    { ...older, commands: [...older.commands, [ownMark, "started"]], host_records: [ownMark] },
+    "After the upgrade turns.json changed by more than the mark of the command that ran"
   );
   assert.equal(
     readFileSync(replayPath, "utf8"),

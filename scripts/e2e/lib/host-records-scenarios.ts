@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { type OpenSession, runAnswers } from "./host-records-answers";
+import { cardsInATurn } from "./host-records-card-in-a-turn";
+import { claudeSessions } from "./host-records-claude-answers";
+import { cutOffTurns } from "./host-records-claude-cut-off";
 import {
   follow,
   handed,
@@ -13,18 +17,24 @@ import {
   repeated,
   sideQuestion,
   streamRestored,
+  tag,
   twoRoutes,
 } from "./host-records-claude-handled";
+import { heldCard } from "./host-records-claude-held-card";
 import {
   clearedSession,
   savedBetweenReads,
   upgradedWithoutRecord,
 } from "./host-records-claude-sessions";
 import { stopUnechoed } from "./host-records-claude-stop";
+import { storesNotesLate } from "./host-records-claude-version";
+import { waitingAtTheUpgrade } from "./host-records-claude-waiting";
+import { cutCommand } from "./host-records-cut-command";
 import { Host, type Rig } from "./host-records-host";
 import type { Model } from "./host-records-model";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
+import { pastedCards } from "./host-records-pasted-cards";
 import {
   measureReceipts,
   RECEIPT_LIMIT_MS,
@@ -32,17 +42,21 @@ import {
   readReceiptWorkload,
 } from "./host-records-receipt-workload";
 import type { Relay } from "./host-records-relay-wire";
+import { releasedPluginStop } from "./host-records-released-plugin-stop";
 import { returnAndBack } from "./host-records-return";
 import { roleMessage } from "./host-records-role";
 import {
   eligible,
+  heldNotes,
   hostRecords,
+  inputUuid,
   type Json,
   jsonl,
   matching,
   Refusal,
   record,
   rowText,
+  saveFinal,
   until,
 } from "./host-records-runtime";
 import {
@@ -62,9 +76,13 @@ import {
   rollback,
   stopRetry,
 } from "./host-records-transitions";
+import { damagedRecords, type RecordsHost, silentRecords } from "./host-records-unanswered-records";
 import { unreadLosses } from "./host-records-unread-losses";
 
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
+const NOTES_WRITTEN_MS = 5_000;
+const PODS_AT_ONCE = 2;
+const BY_BRIDGE = "-by-bridge";
 const PLUGIN_DIR_DATA = "plugins/data/claude-envoy-inline";
 const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 const identityHas = (record: Json, delivery: Json) => {
@@ -263,9 +281,7 @@ export class Scenarios {
     );
   }
   async again(host: Host, delivery: Json, words: string): Promise<void> {
-    const floor = this.relay.deliveries.length;
     await this.relay.replay(delivery, host.id);
-    await this.relay.done(await this.relay.delivery(host.id, words, floor));
     await this.shown(host, words);
   }
   async outage(host: Host, operation: string, exposed = false): Promise<void> {
@@ -388,6 +404,7 @@ export class Scenarios {
     }
     if (host.placement === "local")
       rmSync(join(host.root, "proof", "control.json"), { force: true });
+    const restarted = this.relay.deliveries.length;
     await host.start(true);
     if (host.placement === "pod")
       assert.notEqual(host.uid, uid, "A restart reused the old pod and disposable disk");
@@ -400,11 +417,14 @@ export class Scenarios {
         "The negative fixture was not retained"
       );
     await this.committed(host, delivery);
+    await this.relay.settled(host.id, words, restarted);
     for (const route of topic === undefined ? [undefined] : [undefined, topic]) {
       const floor = this.relay.deliveries.length;
       if (route === undefined) await this.relay.replay(delivery);
-      else await this.relay.publish(host.id, words, JSON.parse(delivery.data), route);
-      await this.relay.done(await this.relay.delivery(host.id, words, floor));
+      else {
+        const { ack } = await this.relay.publish(host.id, words, JSON.parse(delivery.data), route);
+        await this.relay.done(await this.relay.copyAt(host.id, ack.seq, floor));
+      }
       assert.equal(matching(await host.stored("transcript"), host.id, words).length, 1);
     }
     if (person) {
@@ -412,9 +432,8 @@ export class Scenarios {
         (row) => row.kind === "person-row" && identityHas(row, delivery)
       );
       assert(attributed, "The person's exact UUID attribution was not retained");
-      const uuid = rows[0]!.type === "attachment" ? rows[0]!.attachment.source_uuid : rows[0]!.uuid;
       assert.equal(
-        uuid,
+        inputUuid(rows[0]!),
         attributed.payload.attribution?.uuid ?? attributed.payload.row?.person?.uuid
       );
     }
@@ -519,7 +538,8 @@ export class Scenarios {
     );
     const deliveries: Json[] = [];
     for (const words of messages) deliveries.push(await this.send(host, words));
-    if (atTerminal) for (const words of messages) await this.shown(host, words);
+    if (atTerminal && storesNotesLate(this.rig.claudeVersion)) await Bun.sleep(NOTES_WRITTEN_MS);
+    else if (atTerminal) for (const words of messages) await this.shown(host, words);
     else for (const delivery of deliveries) this.relay.assertHeld(delivery);
     const before = this.model.requests.length;
     this.model.release(busy);
@@ -629,23 +649,50 @@ export class Scenarios {
     } else await this.shown(host, backlog);
     await next.capture("follows-after");
   }
+  async take(host: Host, words: string, person = false): Promise<Json> {
+    const delivery = await this.send(host, words, person);
+    await this.shown(host, words);
+    await this.relay.done(delivery);
+    return delivery;
+  }
+  async changeBuild(
+    host: Host,
+    build: "base" | "head",
+    between?: () => Promise<unknown>
+  ): Promise<void> {
+    await host.capture(`before-${build}-${host.generation}`);
+    await host.kill();
+    await between?.();
+    host.image = build === "base" ? this.selection.baseImage : undefined;
+    await host.start(true, build === "base" ? this.rig.basePlugin : this.rig.plugin);
+  }
+  private async commandCut(host: Host): Promise<void> {
+    await cutCommand({
+      relay: this.relay,
+      model: this.model,
+      session: host.id,
+      dir: host.dir,
+      command: (mark) => {
+        host.files["config/commands/hr-cut.md"] =
+          `---\ndescription: The long command of the return proof.\nallowed-tools: Bash\n---\n!\`${this.model.command(mark)}\`\n`;
+        return `/hr-cut ${mark}`;
+      },
+      handle: (label) => this.take(host, marker(label)),
+      changeBuild: (build, between) => this.changeBuild(host, build, between),
+      rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
+      baseTells: false,
+      mayShow: host.placement === "pod",
+    });
+  }
   private async returned(host: Host): Promise<void> {
     await returnAndBack({
       relay: this.relay,
       session: () => host.id,
       handle: async (label, from) => {
         const words = marker(label);
-        const delivery = await this.send(host, words, from === "person");
-        await this.shown(host, words);
-        await this.relay.done(delivery);
-        return { words, delivery };
+        return { words, delivery: await this.take(host, words, from === "person") };
       },
-      changeBuild: async (build, between) => {
-        await host.capture(`before-${build}-${host.generation}`);
-        await host.kill();
-        await between?.();
-        await host.start(true, build === "base" ? this.rig.basePlugin : this.rig.plugin);
-      },
+      changeBuild: (build, between) => this.changeBuild(host, build, between),
       follow: (topic) => follow(this, host, topic),
       unfollow: (topic) => follow(this, host, topic, true),
       interests: () => interests(this, host),
@@ -673,9 +720,35 @@ export class Scenarios {
     });
     await host.capture("outage-line");
   }
+  private recordsOf(host: Host): RecordsHost {
+    const control = join(host.root, "proof", "control.json");
+    return {
+      relay: this.relay,
+      id: host.id,
+      dir: host.dir,
+      recordsFile: join(host.root, "config", `envoy-host-records-${host.id}.jsonl`),
+      tag,
+      handle: (label) => handled(this, host, label),
+      rows: async () => matching(await host.stored("transcript"), host.id, "").map(rowText),
+      queued: async () => heldNotes(await host.stored("transcript")).join("\n"),
+      agentReads: async () => {
+        if (storesNotesLate(this.rig.claudeVersion)) await host.prompt(tag("the-agent-reads"));
+      },
+      asked: async (asked) =>
+        jsonl(await host.file("events")).filter(({ operation }) => operation === asked).length,
+      silence: (operation) => {
+        if (operation === undefined) rmSync(control);
+        else writeFileSync(control, JSON.stringify({ operation, action: "unavailable" }));
+      },
+      askToFollow: (topic) => host.promptStarted(`HOST-RECORDS-FOLLOW:${topic}`),
+      follows: async (topic) => (await interests(this, host)).includes(topic),
+      stop: () => host.kill(),
+      start: () => host.start(true, this.rig.plugin, false),
+      capture: (label) => host.capture(label),
+    };
+  }
   async receipt(host: Host, name: string, workload: ReceiptWorkload): Promise<void> {
     const control = name === "periodic-save-control";
-    if (control) await host.periodicOnly();
     const p99 = await measureReceipts(this, host, workload, { quietOnly: control }, (topic) =>
       follow(this, host, topic)
     );
@@ -697,14 +770,50 @@ export class Scenarios {
     );
     assert(
       events.some((event) => event.operation === "periodic-only" && event.sessionId === host.id),
-      "The real keeper did not disable requested acceleration"
+      "The launcher of this build saves when it is asked, so it is not the build that the control needs"
     );
     assert(
       p99 > RECEIPT_LIMIT_MS,
-      `The periodic-only negative control unexpectedly met the ${RECEIPT_LIMIT_MS}ms bound (${p99}ms)`
+      `A launcher that saves only every two seconds met the ${RECEIPT_LIMIT_MS}ms bound (${p99}ms)`
     );
   }
+  /** How this host's sessions are opened for the answers that Dispatch does not take. */
+  answering(isByBridge = false): OpenSession {
+    return claudeSessions(this, isByBridge);
+  }
+  private async inOwnSessions(work: () => Promise<void>): Promise<void> {
+    const from = this.hosts.length;
+    let hasFailed = false;
+    try {
+      await work();
+    } catch (error) {
+      hasFailed = true;
+      throw error;
+    } finally {
+      await saveFinal(this.hosts.slice(from), hasFailed);
+    }
+  }
   async run(schedule: Schedule, dir: string): Promise<void> {
+    if (schedule.name.startsWith("answer-")) {
+      await this.inOwnSessions(() =>
+        runAnswers(
+          schedule.name.replace(BY_BRIDGE, ""),
+          this.answering(schedule.name.endsWith(BY_BRIDGE)),
+          ["question", "command"],
+          dir,
+          this.selection.placement === "pod" ? PODS_AT_ONCE : undefined
+        )
+      );
+      return;
+    }
+    if (schedule.name === "cut-off-turn") {
+      await this.inOwnSessions(() => cutOffTurns(this, dir));
+      return;
+    }
+    if (schedule.name === "held-card") {
+      await this.inOwnSessions(() => heldCard(this, dir));
+      return;
+    }
     if (schedule.case === "expiry") requireKeyedGaps(this.rig);
     const local = this.selection.placement === "local";
     if (schedule.base && !(local ? this.rig.basePlugin : this.selection.baseImage)) {
@@ -717,11 +826,18 @@ export class Scenarios {
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const cleared = local && schedule.name === "new-session";
     const terminal =
-      (local && schedule.base) ||
       cleared ||
-      ["terminal-retained-handle", "side-question", "terminal-save", "outage-line"].includes(
-        schedule.name
-      );
+      (local &&
+        (schedule.base ||
+          [
+            "terminal-retained-handle",
+            "side-question",
+            "terminal-save",
+            "outage-line",
+            "records-silent",
+            "records-damaged",
+          ].includes(schedule.name)));
+    const from = this.hosts.length;
     const host = this.host(dir, terminal);
     host.localKeeper =
       local && ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
@@ -736,6 +852,7 @@ export class Scenarios {
       for (const input of inputs)
         await this.crash(host, operation, input, false, input === "steer" ? "person-" : "");
     };
+    let hasFailed = false;
     try {
       switch (schedule.name) {
         case "keeper-message":
@@ -750,6 +867,12 @@ export class Scenarios {
           break;
         case "after-exposure":
           await this.outage(host, "confirmRow", true);
+          break;
+        case "records-silent":
+          await silentRecords(this.recordsOf(host));
+          break;
+        case "records-damaged":
+          await damagedRecords(this.recordsOf(host));
           break;
         case "effect-before-record":
           await crashes("after-confirmRow");
@@ -868,9 +991,7 @@ export class Scenarios {
             [delivery, words],
             [pDelivery, pWords],
           ] as const) {
-            const floor = this.relay.deliveries.length;
             await this.relay.replay(sent);
-            await this.relay.done(await this.relay.delivery(host.id, text, floor));
             assert.equal(
               matching(await host.stored("transcript"), host.id, text).length,
               1,
@@ -926,6 +1047,18 @@ export class Scenarios {
         case "return-and-back":
           await this.returned(host);
           break;
+        case "cut-command":
+          await this.commandCut(host);
+          break;
+        case "pasted-card":
+          await pastedCards(this, host);
+          break;
+        case "card-in-a-turn":
+          await cardsInATurn(this, host);
+          break;
+        case "waiting-message":
+          await waitingAtTheUpgrade(this, host);
+          break;
         case "source-collisions":
           await sourceCollisions(this, host);
           break;
@@ -937,6 +1070,9 @@ export class Scenarios {
           break;
         case "stop-not-known-retry":
           await stopRetry(this, host);
+          break;
+        case "released-plugin-stop":
+          await releasedPluginStop(this, host);
           break;
         case "stop-unechoed":
           await stopUnechoed(this, host);
@@ -950,11 +1086,23 @@ export class Scenarios {
         default:
           throw new Refusal(`No Claude implementation for ${schedule.case}/${schedule.name}`);
       }
+    } catch (error) {
+      hasFailed = true;
+      throw error;
     } finally {
-      if (host.active) await host.capture("final");
+      await saveFinal(this.hosts.slice(from), hasFailed);
     }
   }
   async close(): Promise<void> {
-    for (const host of [...this.hosts].reverse()) if (host.active) await host.kill();
+    const hosts = [...this.hosts].reverse();
+    const failures: unknown[] = [];
+    for (const host of hosts)
+      if (host.active) await host.kill().catch((error) => failures.push(error));
+    for (const host of hosts) host.removeRoot();
+    if (failures.length > 0)
+      throw new AggregateError(
+        failures,
+        `Stopping the hosts failed: ${failures.map(String).join("; ")}`
+      );
   }
 }

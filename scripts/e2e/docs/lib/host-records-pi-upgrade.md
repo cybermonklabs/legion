@@ -9,6 +9,8 @@ Separate cases truncate a stopped journal after the base's pending command recei
 The candidate must retain shown messages and owed posts, report unknown command results without rerunning commands, and stop adding the base entry types.
 A forged-before-upgrade case reuses predicted scratch Dispatch IDs as session mail and requires the later genuine event to show.
 
+`commandCut` gives an Oh My Pi session and a `!` command to the shared [cut command](host-records-cut-command.md), and also requires the packed base plugin.
+
 `newOldNew` requires an immutable base image and pod placement.
 It runs candidate, base and candidate against the same isolated SQL session, with new pods and disposable disks between starts.
 Messages and follows from both builds must remain, an interrupted base command must not run again, and record-only follows must survive deletion of the listener's fixture interest row.

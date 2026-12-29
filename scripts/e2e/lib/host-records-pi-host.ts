@@ -44,7 +44,6 @@ export class PiHost extends Host {
   readonly agentFile = "scripts/e2e/lib/host-records-pi-agent.ts";
   readonly podSetup = "";
   readonly storage: "file" | "sql";
-  environment: Readonly<Record<string, string>>;
   listener: string;
   private locks = 0;
   constructor(
@@ -80,12 +79,13 @@ export class PiHost extends Host {
       model: this.modelUrl,
       listener: this.listener,
       nats: this.rig.nats,
-      dispatch: this.rig.dispatch,
+      dispatch: this.dispatch,
       agentToken: this.rig.agentToken,
       resume,
       storage: this.storage,
       dsnFile: pod ? "/driver/dsn" : this.rig.databaseFile,
       environment: this.environment,
+      files: this.files,
       bind: "127.0.0.1",
       controlPort: pod ? 8787 : 0,
     };

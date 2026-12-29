@@ -4,7 +4,7 @@ import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { PiHost } from "./host-records-pi-host";
 import { piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { type Json, jsonl, until } from "./host-records-runtime";
+import { aged, type Json, jsonl, until } from "./host-records-runtime";
 
 const boundaries = [
   { name: "before-effect", rows: 0, completed: false },
@@ -54,9 +54,11 @@ export async function messageKinds(scenarios: PiScenarios, dir: string): Promise
       assert.equal(completed, boundary.completed, `The ${kind} kill was not at ${boundary.name}`);
       relay.assertHeld(delivery);
       await host.capture(`${boundary.name}-${kind}-before-kill`);
+      const restarted = relay.deliveries.length;
       await scenarios.restart(host);
       await scenarios.shown(host, words);
       await scenarios.committed(host, delivery);
+      await relay.settled(host.id, words, restarted);
       await scenarios.again(host, delivery, words);
     }
 }
@@ -334,25 +336,16 @@ export async function modelWaitsForLine(scenarios: PiScenarios, dir: string): Pr
 }
 
 const hour = 3_600_000;
-function age(host: PiHost, messageId: string, ms: number): void {
-  const times = ["confirmedAt", "writtenAt", "recordedAt", "acceptedAt"];
-  let changed = 0;
+function age(host: PiHost, id: string, words: string, ms: number): void {
+  const older = { rows: 0, records: 0 };
   host.rewriteStopped((entry) => {
-    if (
-      entry.type !== "custom" ||
-      entry.customType !== "envoy-host-record" ||
-      !JSON.stringify(entry.data).includes(messageId)
-    )
-      return entry;
-    changed += 1;
-    return {
-      ...entry,
-      data: JSON.parse(JSON.stringify(entry.data), (key, value: unknown) =>
-        typeof value === "number" && times.includes(key) ? value - ms : value
-      ),
-    };
+    const line = JSON.stringify(entry);
+    const isRecord = entry.type === "custom" && entry.customType === "envoy-host-record";
+    if (!line.includes(isRecord ? id : words)) return entry;
+    older[isRecord ? "records" : "rows"] += 1;
+    return JSON.parse(aged(line, ms));
   });
-  assert(changed > 0, "The journal holds no record of the message to age");
+  assert(older.rows > 0 && older.records > 0, "The person's message has no row or no record");
 }
 
 export async function laterAttempts(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -364,14 +357,14 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
   await scenarios.shown(host, words);
   await scenarios.committed(host, delivery);
   await relay.done(delivery);
-  await scenarios.restart(host, async () => age(host, id, 71 * hour));
+  await scenarios.restart(host, async () => age(host, id, words, 71 * hour));
   await relay.done(await scenarios.laterAttempt(host, delivery, id, 2));
   assert.equal(
     (await scenarios.rows(host, words)).length,
     1,
     "A later attempt showed again within 72 hours"
   );
-  await scenarios.restart(host, async () => age(host, id, 2 * hour));
+  await scenarios.restart(host, async () => age(host, id, words, 2 * hour));
   await relay.done(await scenarios.laterAttempt(host, delivery, id, 3));
   await scenarios.shown(host, words, 2);
 }

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const launch = JSON.parse(process.env.HOST_RECORDS_LAUNCH_JSON ?? "null");
 if (!launch || typeof launch.session !== "string")
@@ -19,12 +19,13 @@ const {
   terminal,
   bun,
   claude,
+  claudeVersion,
   legion,
 } = launch;
 const version = Bun.spawnSync([claude, "--version"], { env: process.env });
-const pin = new TextDecoder().decode(version.stdout).trim();
-if (version.exitCode !== 0 || pin !== "2.1.311 (Claude Code)")
-  throw new Error(`The actual Claude executable has the wrong pin: ${pin}`);
+const printed = new TextDecoder().decode(version.stdout).trim();
+if (version.exitCode !== 0 || printed !== `${claudeVersion} (Claude Code)`)
+  throw new Error(`The actual Claude executable is ${printed}, not ${claudeVersion}`);
 for (const directory of [
   root,
   `${root}/cwd`,
@@ -35,6 +36,10 @@ for (const directory of [
   `${root}/proof`,
 ])
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+for (const [name, content] of Object.entries<string>(launch.files)) {
+  mkdirSync(dirname(join(root, name)), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, name), content, { mode: 0o600 });
+}
 const config = `${root}/config`;
 writeFileSync(
   `${config}/envoy.json`,
@@ -119,6 +124,7 @@ const env: NodeJS.ProcessEnv = {
   CLAUDE_CODE_DISABLE_CRON: "1",
   ENVOY_HEARTBEAT_MS: "1000",
   ...(terminal ? {} : { LEGION_ROLE: "implementer", LEGION_ISSUE: "HOST-RECORDS" }),
+  ...launch.environment,
 };
 delete env.HOST_RECORDS_LAUNCH_JSON;
 delete env.ENVOY_SESSION_ID;
@@ -213,6 +219,12 @@ async function shows(expected: (text: string) => boolean, ms: number): Promise<b
     if (expected(screen())) return true;
   return false;
 }
+function press(...keys: string[]): boolean {
+  return (
+    Bun.spawnSync(["tmux", "-u", "-S", tmux, "send-keys", "-t", "claude", ...keys], { env })
+      .exitCode === 0
+  );
+}
 const server = Bun.serve({
   hostname: launch.bind ?? "127.0.0.1",
   port: launch.controlPort ?? 0,
@@ -241,19 +253,14 @@ const server = Bun.serve({
       const { content } = await request.json();
       if (typeof content !== "string") return new Response("content must be text", { status: 400 });
       if (terminal) {
-        const press = (...keys: string[]): void => {
-          const sent = Bun.spawnSync(
-            ["tmux", "-u", "-S", tmux, "send-keys", "-t", "claude", ...keys],
-            { env }
-          );
-          if (sent.exitCode !== 0)
-            throw new Error("The actual terminal refused its composer input");
+        const type = (...keys: string[]): void => {
+          if (!press(...keys)) throw new Error("The actual terminal refused its composer input");
         };
         if (
           !(await shows((text) => text.includes("❯") && !text.includes("esc to interrupt"), 60_000))
         )
           return new Response(`The terminal was never idle:\n${screen()}`, { status: 409 });
-        press("-l", content);
+        type("-l", content);
         if (
           !(await shows(
             (text) => text.replace(/\s/g, "").includes(content.replace(/\s/g, "").slice(-24)),
@@ -261,7 +268,7 @@ const server = Bun.serve({
           ))
         )
           return new Response(`The composer did not take the text:\n${screen()}`, { status: 409 });
-        press("Enter");
+        type("Enter");
         return Response.json({ submitted: true });
       }
       const id = crypto.randomUUID();
@@ -269,6 +276,20 @@ const server = Bun.serve({
         `${JSON.stringify({ type: "prompt", id, message: content })}\n`
       );
       return Response.json({ submitted: true, bridgePrompt: id });
+    }
+    if (request.method === "POST" && url.pathname === "/escape") {
+      press("Escape");
+      return (await shows((text) => !text.includes("esc to interrupt"), 20_000))
+        ? Response.json({ ended: true })
+        : new Response(`Escape did not end the turn:\n${screen()}`, { status: 409 });
+    }
+    if (request.method === "POST" && url.pathname === "/close") {
+      let presses = 0;
+      for (const end = Date.now() + 20_000; Date.now() < end; await Bun.sleep(500)) {
+        if (!press("C-c")) return Response.json({ presses });
+        presses += 1;
+      }
+      return new Response(`Ctrl-C did not end the terminal:\n${screen()}`, { status: 409 });
     }
     if (request.method === "POST" && url.pathname === "/socket") {
       const { kind, body } = await request.json();
@@ -316,13 +337,6 @@ const server = Bun.serve({
       const path = allowed[file];
       if (!path || !existsSync(path)) return new Response(null, { status: 404 });
       return new Response(Bun.file(path));
-    }
-    if (request.method === "POST" && url.pathname === "/keeper-control") {
-      const body = await request.json();
-      if (body.requestedSave !== "periodic-only")
-        return new Response("requestedSave must be periodic-only", { status: 400 });
-      writeFileSync(`${root}/proof/keeper-control.json`, JSON.stringify(body));
-      return Response.json({ written: true });
     }
     if (request.method === "POST" && url.pathname === "/control") {
       const body = await request.json();
