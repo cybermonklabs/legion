@@ -1192,6 +1192,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/retry/**"
+            - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"
@@ -1283,6 +1284,7 @@ linters:
             - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/retry/**"
+            - "**/internal/dispatch/reviewbasis/**"
             - "**/internal/dispatch/roles/**"
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"
@@ -1317,7 +1319,6 @@ linters:
           allow:
             - "github.com/sjawhar/envoy/attributiontext$"
             - "github.com/sjawhar/envoy/clock$"
-            - "github.com/sjawhar/envoy/commitid$"
             - "github.com/sjawhar/envoy/dispatchbody/lineending$"
             - "github.com/sjawhar/envoy/dispatchwire/report$"
             - "github.com/sjawhar/envoy/internal/contracts$"

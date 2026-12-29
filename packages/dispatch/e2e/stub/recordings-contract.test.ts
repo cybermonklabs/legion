@@ -21,6 +21,7 @@ import {
   type HarEntry,
   normalise,
   recordable,
+  recordedWrite,
 } from "../stub/recording";
 import {
   familyOf,
@@ -910,6 +911,50 @@ describe("every committed recording answers what the generated contract declares
     ).toEqual(["GET /api/v2/projects/CORE/issues", "PATCH /api/v1/issues/CORE-1"]);
   });
 
+  test("a recorded write answers only the body it was recorded with, each body its own answer", () => {
+    const url = `${recordedOrigin}/api/v1/me/issues/CORE-1/state`;
+    const sent = (seq: number) => Buffer.from(JSON.stringify({ last_read_seq: seq }));
+    const recorded = (seq: number, status: number): HarEntry => {
+      const entry = answered("PUT", url, status, { answered: seq });
+      const postData = { mimeType: "application/json", text: sent(seq).toString("utf8") };
+      return { ...entry, request: { ...entry.request, postData } };
+    };
+    const har: Har = { log: { entries: [recorded(24, 200), recorded(25, 409)] } };
+    expect(recordedWrite(har, "PUT", url, sent(24))?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.status).toBe(409);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.body.toString("utf8")).toBe(
+      JSON.stringify({ answered: 25 })
+    );
+    expect(recordedWrite(har, "PUT", url, sent(26))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, null)).toBeUndefined();
+    expect(recordedWrite(har, "PATCH", url, sent(24))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", `${url}?again=1`, sent(24))).toBeUndefined();
+  });
+
+  test("a write recorded with no body answers only a write with none, and a base64 body matches by its bytes", () => {
+    const url = `${recordedOrigin}/api/v1/me/threads/thread-1/read`;
+    const bytes = Buffer.from([0, 255, 16]);
+    const postData = {
+      encoding: "base64",
+      mimeType: "application/octet-stream",
+      text: bytes.toString("base64"),
+    };
+    const binary = answered("PUT", url, 200, {});
+    const har: Har = {
+      log: {
+        entries: [
+          answered("DELETE", url, 204, {}),
+          { ...binary, request: { ...binary.request, postData } },
+        ],
+      },
+    };
+    expect(recordedWrite(har, "DELETE", url, null)?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.alloc(0))?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
   for (const file of files) {
     test(file, () => {
       checkContract(JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har, file);
@@ -1035,36 +1080,10 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
   });
 });
 
-interface ComponentSchema {
-  $ref?: string;
-  items?: ComponentSchema;
-  properties?: Record<string, ComponentSchema>;
-}
-
-function workflowQuestionPairs(document: OpenApiDocument): string[] {
-  function componentName(node: unknown, at: string): string {
-    const ref = (node as ComponentSchema | undefined)?.$ref;
-    const name = ref?.match(/^#\/components\/schemas\/([^/]+)$/)?.[1];
-    if (name === undefined) throw new Error(`${at} must refer to a component schema`);
-    return name;
-  }
-
-  const route = "/api/v2/issues/{key}/workflow";
-  const answer = document.paths[route]?.get?.responses?.["200"]?.content?.["application/json"];
-  const schemas = document.components?.schemas as Record<string, ComponentSchema> | undefined;
-  const workflow = schemas?.[componentName(answer?.schema, route)];
-  const people = schemas?.[componentName(workflow?.properties?.people, `${route} people`)];
-  const peopleAsk = componentName(people?.properties?.asks?.items, `${route} people.asks[]`);
-  const issueAsk = componentName(workflow?.properties?.asks?.items, `${route} asks[]`);
-  return [`${peopleAsk}.question`, `${issueAsk}.question`];
-}
-
 describe("every committed recording answers the display tree of every stored text", () => {
   for (const { contract, pairs } of treeChecks.demandsByContract) {
     test(`${contract.prefix} declares which stored texts carry a tree`, () => {
-      const expected = TREE_PAIRS[contract.id];
-      const workflowQuestions = contract === v2 ? workflowQuestionPairs(contract.document) : [];
-      expect([...pairs].sort()).toEqual([...expected, ...workflowQuestions].sort());
+      expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
     });
   }
 

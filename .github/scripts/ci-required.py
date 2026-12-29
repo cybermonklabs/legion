@@ -50,8 +50,6 @@ KNOWN_FAILURES = {
     '//packages/daemon/internal/runtime/sandbox:sandbox_test_shard_2',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
     '//packages/envoy/internal/dispatch/deliveryrank/integration:integration_test',
-    '//scripts:delivery_rank_admission_test',
-    '//scripts:delivery_rank_cross_project_test',
     '//scripts:parent_waits_held_boot_listing_test',
     '//scripts:parent_waits_held_boot_test',
     '//scripts:parent_waits_held_retry_test',
