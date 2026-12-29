@@ -1,4 +1,5 @@
 import {
+  type DataMessagePartComponent,
   MessageByIndexProvider,
   MessagePrimitive,
   type ReasoningMessagePartComponent,
@@ -69,9 +70,10 @@ function ToolRun({
 }
 
 export function ToolRunParts({
-  components: { Reasoning, Text, Tool },
+  components: { data, Reasoning, Text, Tool },
 }: {
   components: {
+    data: { readonly by_name: Readonly<Record<string, DataMessagePartComponent>> };
     Reasoning: ReasoningMessagePartComponent;
     Text: TextMessagePartComponent;
     Tool: ComponentType<ToolPartProps>;
@@ -96,6 +98,10 @@ export function ToolRunParts({
             return <Reasoning {...part} />;
           case "tool-call":
             return <Tool {...part} />;
+          case "data": {
+            const Data = data.by_name[part.name];
+            return Data === undefined ? null : <Data {...part} />;
+          }
           default: {
             if (!("indices" in part) || part.type.startsWith(GONE_PREFIX)) return null;
             const run = part.type.startsWith(RUN_PREFIX)
