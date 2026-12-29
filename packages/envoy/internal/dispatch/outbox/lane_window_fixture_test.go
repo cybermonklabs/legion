@@ -57,8 +57,10 @@ type laneRecordingPublisher struct {
 	firstGate chan struct{}
 	gated     int
 	release   sync.Once
-	stopped   chan struct{}
-	stopOnce  sync.Once
+	// neverWritten picks the sends the client refuses before their write, for a cause of its own.
+	neverWritten func(contracts.Envelope) bool
+	stopped      chan struct{}
+	stopOnce     sync.Once
 }
 
 func (p *laneRecordingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
@@ -102,6 +104,11 @@ func (s laneRecordingSender) Stop() {
 
 func (s laneRecordingSender) BatchRefusals(items []contracts.Envelope) ([]error, error) {
 	refusals, window := s.Sender.BatchRefusals(items)
+	for index, item := range items {
+		if window == nil && s.publisher.refusesToWrite(item) {
+			refusals[index] = errNeverWritten
+		}
+	}
 	s.publisher.mu.Lock()
 	s.publisher.preflightOverlap = s.publisher.preflightOverlap || s.publisher.batchActive != 0
 	s.publisher.preflights = append(s.publisher.preflights, lanePreflight{items: slices.Clone(items), refusals: slices.Clone(refusals)})
@@ -177,7 +184,16 @@ func (s laneRecordingSender) plain(item contracts.Envelope, send func() <-chan e
 	return answer
 }
 
+var errNeverWritten = fmt.Errorf("%w: the client wrote nothing", bus.ErrUnsent)
+
+func (p *laneRecordingPublisher) refusesToWrite(item contracts.Envelope) bool {
+	return p.neverWritten != nil && p.neverWritten(item)
+}
+
 func (s laneRecordingSender) PublishAsync(item contracts.Envelope) <-chan error {
+	if s.publisher.refusesToWrite(item) {
+		return answered(errNeverWritten)
+	}
 	return s.plain(item, func() <-chan error { return s.Sender.PublishAsync(item) })
 }
 
