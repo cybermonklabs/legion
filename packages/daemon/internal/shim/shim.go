@@ -2,6 +2,7 @@ package shim
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,6 +77,7 @@ type Config struct {
 	Network, Address  string
 	BootToken         string
 	SessionEvidenceID string
+	ResumedSession    string
 	Argv              []string
 	Env               []string
 	ProviderEnv       []string
@@ -465,7 +467,7 @@ func (s *shim) spawnOnce() bool {
 		s.finish(1, errors.New("session evidence startup was cancelled before spawning the agent"))
 		return false
 	}
-	argv, session := agentSession(s.cfg.Argv, s.cfg.Env)
+	argv, session := agentSession(s.cfg.Argv, s.cfg.Env, s.cfg.ResumedSession)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid()), session)
 	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
@@ -505,8 +507,8 @@ func (s *shim) spawnOnce() bool {
 
 const sessionIDVariable = "LEGION_SESSION_ID"
 
-func agentSession(argv, env []string) ([]string, string) {
-	if id := sessionOf(argv); id != "" {
+func agentSession(argv, env []string, resumed string) ([]string, string) {
+	if id := cmp.Or(resumed, sessionOf(argv)); id != "" {
 		return argv, id
 	}
 	if rel, err := filepath.Rel(workspace.VirtualRoot, shimwire.EnvValue(env, "LEGION_WORKSPACE")); err != nil || !filepath.IsLocal(rel) {
