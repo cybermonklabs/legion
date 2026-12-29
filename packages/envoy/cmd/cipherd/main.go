@@ -601,7 +601,8 @@ func main() {
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
-			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+			DaemonProjects: identities.Registry.ProjectsForAccount,
+			Log:            slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
@@ -1856,7 +1857,7 @@ func appOperationsCheckTimeout(cfg config.Config) time.Duration {
 // a set of a committed revision (policy.Current.Activated): a staged process's set serves nothing,
 // so every binding would read as unresolved against it.
 func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, secretStore secretstore.Store, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Executor {
-	executor := &appops.Executor{Policy: current, Store: secretStore, GitHub: githubApp, Bindings: cfg.AppOperations}
+	executor := &appops.Executor{Policy: current, Store: secretStore, GitHub: githubApp, Bindings: cfg.AppOperations, Log: logger}
 	for _, account := range unscopedAppAccounts(cfg) {
 		logger.Warn(AppOperationUnscopedMessage, "account", account)
 	}

@@ -39,7 +39,6 @@
 ["TestAnAdmittedRootHoldingASlotIsDesignAndTheRestIsQueue"]	300
 ["TestAnAskCountsOnlyForTheIssueItWasOpenedOn"]	300
 ["TestAnAskTurnEndsAtTheWaitTheDaemonRecordedAsAnswered"]	300
-["TestAnEmptyLogOwesNoFill"]	300
 ["TestAnHourOutOfTheWorkflowIsOutsideTheWorkTimeAndOnNoBar"]	300
 ["TestAnIssueFirstObservedInFlightTakesItsEarlierPhasesFromItsEvents"]	300
 ["TestAnIssueThatClosedWithNoLegionWorkIsNotCounted"]	300
@@ -78,7 +77,6 @@
 ["TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClose"]	300
 ["TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife"]	300
 ["TestSplittingDayBuildsEachRootFigureInTheAllAndRootsCuts"]	300
-["TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains"]	300
 ["TestTheDepthOfAnIssueCountsAParentOutsideItsTree"]	300
 ["TestTheFactsCountTheSlotHoursAndTheDepthInTheTree"]	300
 ["TestTheFactsNameWhenAnIssueOpenedClosedAndWasWorked"]	300

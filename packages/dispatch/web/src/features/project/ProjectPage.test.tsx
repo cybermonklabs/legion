@@ -15,6 +15,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
@@ -97,7 +98,12 @@ function renderPage(
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: 0,
+  });
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   if (sources === "pending") {
     listProjectArchitectureSources.mockImplementation(() => Promise.withResolvers<never>().promise);
@@ -434,6 +440,42 @@ test("removing a person gives focus to the access list heading", async () => {
     await screen.findByText("No people on the access list.");
     expect(screen.getByRole("heading", { name: "People on the access list" })).toHaveFocus();
   } finally {
+    page.restore();
+  }
+});
+
+test("while an access change is out, the Remove that sent it keeps the focus and no button of the panel sends another", async () => {
+  const user = userEvent.setup();
+  const saved = Promise.withResolvers<void>();
+  const sent: string[] = [];
+  const change = async ({ request }: { request: Request }) => {
+    sent.push(`${request.method} ${new URL(request.url).pathname}`);
+    await saved.promise;
+    return Response.json({ ...coreAccess, people: [] });
+  };
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", change),
+    http.put("/api/v2/projects/CORE/access/persons/:email", change)
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const remove = await screen.findByRole("button", { name: "Remove guest@example.com" });
+    await user.type(screen.getByLabelText("Email to add"), "new@example.com");
+    await user.type(screen.getByLabelText("New owner's email"), "new@example.com");
+    await pressHeld(user, remove, { name: "Remove", sent: () => sent.length });
+    expect(remove).toHaveAttribute("aria-busy", "true");
+    for (const name of ["Add person", "Transfer ownership"]) {
+      const submit = screen.getByRole<HTMLButtonElement>("button", { name });
+      expect(heldNotDisabled(submit, name), `${name} is held`).toBe(true);
+      await user.click(submit);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent).toHaveLength(1);
+    saved.resolve();
+    await screen.findByText("No people on the access list.");
+  } finally {
+    saved.resolve();
     page.restore();
   }
 });

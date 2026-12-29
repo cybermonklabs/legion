@@ -187,7 +187,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		}
 		return "", false
 	}
-	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect()}
+	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
@@ -400,6 +400,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
+		ClientName: claims.ConnectOptions.Name,
 		ServerTags: claims.Server.Tags,
 	}
 	kind := credentialKind(req)
@@ -471,8 +472,6 @@ func asRefusal(err error) *Refusal {
 	return refuse(labelServiceFailed, "the service failed").because(err)
 }
 
-const userLife = 900 * time.Second
-
 func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
 	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 }
@@ -488,7 +487,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, req Request,
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(userLife)
+	expires := anchor.Add(natsgrant.CalloutUserLife)
 	if decision.Expires.Before(expires) {
 		expires = decision.Expires
 	}

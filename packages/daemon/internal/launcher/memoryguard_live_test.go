@@ -1469,6 +1469,7 @@ func controllerLiveProcSizes(buf []byte) (string, []byte) {
 	if err != nil {
 		return "unlisted=" + strconv.Quote(err.Error()), buf
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	self := os.Getpid()
 	var pids []int
 	for _, e := range entries {
@@ -2433,7 +2434,10 @@ func (r *issueLiveRun) startPod() string {
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
 	}
-	cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot = home, homeMounts, fixed
+	cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleTempDir = home, homeMounts, fixed, filepath.Join(scratch, "role-tmp")
+	if err := os.MkdirAll(cfg.roleTempDir, 0o755); err != nil {
+		return err.Error()
+	}
 	cfg.roleInitLaunch = roleInitByTestBinary(r.t)
 	if reason := r.outsideRoleCover(cfg.cover(), scratch); reason != "" {
 		return reason
