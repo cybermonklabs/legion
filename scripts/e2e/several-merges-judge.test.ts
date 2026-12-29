@@ -115,9 +115,9 @@ test.each([
   [{ healthyAt: "2026-12-22T16:10:32Z" }, "right handed off before"],
   [{ healthyAt: "" }, "restart's health check has no UTC RFC 3339 time"],
 ])("rejects restart evidence %j", (fault, message) => {
-  const e = capture();
-  assert.ok(e.restart);
-  expect(() => judge({ ...e, restart: { ...e.restart, ...fault } })).toThrow(message);
+  const { restart, ...rest } = capture();
+  assert.ok(restart);
+  expect(() => judge({ ...rest, restart: { ...restart, ...fault } })).toThrow(message);
 });
 
 test("rejects a right task that was not running when left merged", () => {

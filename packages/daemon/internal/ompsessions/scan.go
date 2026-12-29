@@ -183,7 +183,7 @@ func List(ctx context.Context, conn *Conn) ([]Listed, error) {
 	var listed []Listed
 	err := inTransaction(ctx, conn, true, func(p pinned) error {
 		listed = nil
-		rows, err := p.query(ctx, "SELECT path, title, title_source FROM public.omp_session_files ORDER BY path")
+		rows, err := p.query(ctx, "SELECT path, title, title_source FROM public.omp_session_files WHERE path NOT LIKE $1 ORDER BY path", KeeperMetadataPrefix+"%")
 		if err != nil {
 			return err
 		}
