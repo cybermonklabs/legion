@@ -434,6 +434,11 @@ FAULTS = {
         "answer ? 0 : -1",
         "write_through_a_symbolic_link and fopen",
     ),
+    "a hard link reads nothing of its old name": (
+        "if (answer == 0) note_at('r', 0, od, old, from), note_at('w', 0, nd, new, from);",
+        "if (answer == 0) note_at('w', 0, nd, new, from);",
+        "hard_link_reads",
+    ),
 }
 
 

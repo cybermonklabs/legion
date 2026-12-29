@@ -528,6 +528,21 @@ def test_two_names_that_were_swapped_are_both_written(stage: Stage, programs, tm
     assert stage.kinds("g") == []
 
 
+@uses("link", "linkat", "syscall")
+@pytest.mark.parametrize("how", ["link", "linkat", "syscall-link", "syscall-linkat"])
+def test_a_hard_link_reads_the_file_that_it_gives_a_new_name(
+    how: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    """What is in the new name comes from the old one."""
+    (tmp_path / "a.txt").write_text("a")
+    assert stage.run(programs["calls"], how, "a.txt", "b.txt", cwd=tmp_path).stdout == "0 0\n"
+    inside = [(k, path) for k, path in stage.read()[0] if path.startswith(f"{tmp_path}/")]
+    assert [(k, path) for k, path in inside if k in "rwg"] == [
+        ("r", str(tmp_path / "a.txt")),
+        ("w", str(tmp_path / "b.txt")),
+    ]
+
+
 @pytest.mark.parametrize("function", ["unlink", "unlinkat", "rmdir", "remove"])
 def test_a_removal_is_noted_where_it_worked(
     function: str, stage: Stage, programs, tmp_path: pathlib.Path

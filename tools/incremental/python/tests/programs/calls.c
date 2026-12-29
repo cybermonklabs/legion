@@ -219,6 +219,7 @@ int main(int count, char **a) {
     else if (IS("syscall-unlinkat")) r = syscall(SYS_unlinkat, here, p, 0);
     else if (IS("syscall-rmdir")) r = syscall(SYS_rmdir, p);
     else if (IS("syscall-link")) r = syscall(SYS_link, p, q);
+    else if (IS("syscall-linkat")) r = syscall(SYS_linkat, here, p, here, q, 0);
     else if (IS("syscall-symlinkat")) r = syscall(SYS_symlinkat, p, here, q);
     else if (IS("syscall-getdents64")) r = entries(p, 1);
     else if (IS("syscall-getpid")) r = syscall(SYS_getpid) == getpid() ? 0 : -1;

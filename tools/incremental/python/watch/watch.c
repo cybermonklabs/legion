@@ -723,12 +723,13 @@ static long moved(long answer, int od, const char *old, int nd, const char *new,
     return answer;
 }
 
-// After a link: the new name w where it worked; where it failed, what that depended on, of both names.
+// After a link that worked: an r for the old name, whose file the new name now has too, and a w for the new name. A link
+// of a descriptor (AT_EMPTY_PATH) has no old name. Where it failed, what that depended on, of both names.
 static long linked(long answer, int od, const char *old, int nd, const char *new, const void *from) {
     int error = errno;
-    if (answer == 0) note_at('w', LINKS, nd, new, from);
-    else if (!left_out(LINKS, nd, from))
-        failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
+    if (left_out(LINKS, nd, from)) return answer;
+    if (answer == 0) note_at('r', 0, od, old, from), note_at('w', 0, nd, new, from);
+    else failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
     return answer;
 }
 
