@@ -865,7 +865,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_relay_moves_total` | listener | counter | `kind`: `machine`, `binding`, `other` | relay starts that take a session over from another listener ("Moves", below) | sum |
 | `envoy_session_delivery_awaiting_receipt` | listener | gauge | none | distinct stored messages a run owes ("Open receipts", below) with no receipt yet | sum |
 | `envoy_session_delivery_owed_oldest_seconds` | listener | gauge | `recipient_state`: `live`, `unresponsive` | the age of the oldest stored message a run owes with no completion, by the state of the session it is owed to | maximum |
-| `envoy_session_delivery_presence_backlog` | listener | gauge | none | owed messages waiting for a presence read ("The presence observer", below); 0 under interest retention, where the observer reads no single message | sum |
+| `envoy_session_delivery_presence_backlog` | listener | gauge | none | owed messages whose presence in the stream the observer has not settled ("The presence observer", below) | sum |
 | `envoy_registrations_refused_total` | listener | counter | `cause`: each cause of "Registration refusals", below, and `other` | each refused `POST /v1/interests/subscribe`, once, where its answer is written | sum |
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a session's consumer went missing, as its relay on this listener finds it, once however often the relay looks again ("Consumers and restarts", below) | sum |
@@ -1119,7 +1119,7 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 
 - `kept_hour`: a kept role copy past the end of its keep window, an hour unless its keep is longer (`keptRoleDroppedReport`).
 
-- `stream_removed`: a framed copy that the stream removed before the session completed it and before the relay acknowledged it, which the presence observer (below) finds by the copy's stored sequence, not only by the stream's first sequence, so a copy removed from the middle of the stream counts too; under interest retention it counts such a copy only once the stream's first sequence passes it.
+- `stream_removed`: a framed copy that the stream removed before the session completed it and before the relay acknowledged it, which the presence observer (below) finds by the copy's stored sequence, not only by the stream's first sequence, so a copy removed from the middle of the stream counts too.
 
 - `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
   The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts only a delete that found a consumer.
@@ -1133,7 +1133,7 @@ The inactive threshold a session consumer carries deletes that consumer on the s
 
 `stream_removed` comes from one presence observer for each listener, which runs every 60 s (`presenceInterval`; a test build sets `-X main.presenceIntervalBuild=<d>`), so the per-minute readings see a removal.
 An owed message is a stored message the listener framed to a session and saw no completion for.
-Each cycle reads the stream's identity, first sequence, `num_deleted` and retention once, the retention from the stream's own configuration, and then:
+Each cycle reads the stream's identity, first sequence and `num_deleted` once, and then:
 
 1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read, unless the relay acknowledged it, and then it counts nothing and stays in the record.
 
@@ -1143,14 +1143,19 @@ Each cycle reads the stream's identity, first sequence, `num_deleted` and retent
    It covers neither envoy lane that a deployment can add to the stream (`streamFilterLanes`), so there the acknowledgement of the last consumer that wants a message removes it, from inside the stream too.
    The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
-3. Under interest retention the cycle reads no single message, whatever `num_deleted` says.
-   An owed message that a `DeleteMsg` or a purge of its subject removes from inside the stream under interest retention counts one `stream_removed` only once the first sequence passes it (step 1), at most the stream's age later, and until then stays in the gauge of the oldest owed message, and in the awaiting gauge where no receipt of it was counted; a relay that ends first takes the message out of its record, so it counts nothing.
-   Under limits retention, with `num_deleted` above 0, the cycle selects the owed messages at or above the first sequence that the relay has not acknowledged and whose successful read is not cached since the first sequence or `num_deleted` last changed.
+3. With `num_deleted` above 0, under either retention, the cycle selects the owed messages at or above the first sequence that the relay has not acknowledged and whose successful read is not cached since the first sequence or `num_deleted` last changed.
    A read of a message the relay acknowledged counts nothing (step 4), so such a message stays in the gauge of the oldest owed message, and in the awaiting gauge where no receipt of it was counted, but takes none of the cycle's reads, and acknowledged messages never hold back the read of an unacknowledged one behind them.
-   Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
+   Reads are shared across sessions by stream and sequence, at most 256 a cycle.
+   They go in sweeps, in the order of the sequences: a sweep reaches to the highest sequence owed when it began, each of its cycles goes on where the one before it stopped, and what comes later waits for the next sweep.
+   So each owed message has its turn, also where new messages keep coming and `num_deleted` changes before every cycle, as it can under interest retention.
+   A read that gets no answer ends its cycle's reads and leaves that cycle without the final observation (step 4).
+   Where messages of that cycle had answered and are not settled, the next cycle repeats them alone, as far as they are still selected, so a read that fails keeps no other message from its proof.
+   A repeat that ends so too loses the message that failed, and where others are left that had answered or were not yet read, the next cycle repeats those.
+   Once every read of a repeat got an answer, the sweep goes on where it stopped, also where the final observation failed: what that leaves unresolved waits for the next sweep.
+   A cycle with nothing to read ends a repeat too.
    `bus.Client.ReadSequencePresence` collects those exact GETs before taking at most one final `STREAM.INFO {"deleted_details":true}` observation for ambiguous not-found candidates.
    Readable GETs are positive and need no detailed observation.
-   The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves the exact unresolved and unselected count.
+   The rest wait for a later cycle, and `envoy_session_delivery_presence_backlog` serves the exact unresolved and unselected count.
 
 4. An exact GET's not-found reply alone proves no removal: the server also returns it for unreadable storage.
    The final response must name the expected stream and nonempty metadata identity, come from its leader, and hold complete, arithmetically consistent deletion metadata.
@@ -1174,7 +1179,9 @@ Each cycle reads the stream's identity, first sequence, `num_deleted` and retent
    A restart of the relay on the retired stream, whose own read of it was the older one, leaves it retired.
    A later read of that stream itself ends the retirement: a restore brings a stream back under its own identity.
 
-The observer changes no acknowledgement, and with no hole in the stream, or under interest retention, it costs one stream info read a minute.
+The observer changes no acknowledgement, and with no hole in the stream it costs one stream info read a minute.
+With holes, a cycle also makes the exact reads above, and where one of them finds no message it asks once for the stream's list of holes, whose size grows with their number and with the width of their sequences.
+In a test on one server with one replica, the list of 200,000 holes was 1.3 MB and the proof took half a second; a replicated stream, a listener behind a leaf node and a server under load are not measured.
 Each successful read of the stream's state also gives the listener the stream's identity and first sequence it holds, as soon as the read answers, and that pair decides the `delivery.gap` of a heartbeat on the unchanged path for a resume point whose next sequence is below that first sequence ("Gap notices").
 A message the stream removed before any relay framed it has no record of whom it was for: it counts no expiry and no lost message, and a gap notice may tell it.
 

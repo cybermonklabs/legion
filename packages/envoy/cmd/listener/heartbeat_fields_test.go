@@ -202,12 +202,7 @@ func fieldsRowNoConsumer(t *testing.T) {
 func readPresenceOnce(t *testing.T, rig *causeRig) heldStreamFront {
 	t.Helper()
 	reads := streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}
-	observer := &presenceObserver{
-		relays:  rig.relays,
-		reads:   reads,
-		logger:  logging.NewWithWriter("test", io.Discard),
-		present: map[uint64]struct{}{},
-	}
+	observer := newPresenceObserver(rig.relays, reads, logging.NewWithWriter("test", io.Discard))
 	observer.cycle(testwait.Context(t))
 	held := rig.deps.consumers.heldStream.Load()
 	if held == nil {

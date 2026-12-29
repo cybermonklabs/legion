@@ -180,8 +180,8 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 		t.Fatalf("the stream's state after the delete = %+v, want %d to %d with one message deleted from inside it", state, stored[0], stored[2])
 	}
 	presence, err := consumers.StreamPresence(testwait.Context(t))
-	if err != nil || presence.StreamID == "" || presence.FirstSeq != stored[0] || presence.NumDeleted != 1 || presence.Interest {
-		t.Fatalf("StreamPresence after the delete = %+v, %v; want the stream's identity, its first sequence %d, one message deleted from inside it and limits retention", presence, err, stored[0])
+	if err != nil || presence.StreamID == "" || presence.FirstSeq != stored[0] || presence.NumDeleted != 1 {
+		t.Fatalf("StreamPresence after the delete = %+v, %v; want the stream's identity, its first sequence %d, and one message deleted from inside it", presence, err, stored[0])
 	}
 	ctx := testwait.Context(t)
 	for _, read := range []struct {
@@ -199,18 +199,6 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 		if (result.Err != nil) != read.wantError || (result.Presence == SequencePresent) != read.want {
 			t.Errorf("ReadSequencePresence of %s, %d = %+v; want present=%t, error=%t", read.what, read.seq, result, read.want, read.wantError)
 		}
-	}
-	info, err := owner.JS().StreamInfo(Stream)
-	if err != nil {
-		t.Fatalf("read the stream's config: %v", err)
-	}
-	interest := info.Config
-	interest.Retention = nats.InterestPolicy
-	if _, err := owner.JS().UpdateStream(&interest); err != nil {
-		t.Fatalf("switch the stream to interest retention: %v", err)
-	}
-	if presence, err := consumers.StreamPresence(ctx); err != nil || !presence.Interest {
-		t.Fatalf("StreamPresence after the switch to interest retention = %+v, %v; want interest retention", presence, err)
 	}
 	if err := owner.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
