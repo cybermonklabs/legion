@@ -475,6 +475,7 @@ A batch takes the copy's one record, `moved_posts_copy`, `for update` before any
 The record holds the step and the last key, never a post's content.
 A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle ends the batch with a lock timeout (55P03) or a deadlock (40P01).
 Its one write statement, with the waits for all its locks, has 500 ms in all (`store.MovedPostsLockBound`), which the server enforces, since a write to a post the batch has locked waits for the rest of its locks too.
+`comments_search` files each comment as it is written (`fastupdate = off`, `20261227170018`), so no batch files the pending entries of the batches before it while it holds its rows.
 A batch that meets one of these rolls back and runs again from the last commit, up to `copyBatchRetries` (10) times, with half the rows after each time the 500 ms passed, and, where one row alone took longer than that, under the `lock_timeout` alone; any other error fails the pass, so the release fails and the build before serves on.
 A post still held after the last attempt stays pending with the cursor unchanged; the error names the post and its issue or session, and the next migrate run retries it.
 A step's first batch and largest batch is its size in `movedPostsCopySteps`: 200 messages, which took about 3 ms each on 2 CPUs.
