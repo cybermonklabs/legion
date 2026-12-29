@@ -9,7 +9,7 @@ body: |-
   Repeated sends of a kept letter or pending hand-over notice reach the session once within
   the stream's duplicate window, even when another listener sends the repeat or the lane
   starts storing between sends. Two roles handed from one session to one successor give
-  that successor one pending notice.
+  that successor one pending notice for each role.
   A kept letter reuses its recorded event id, dedupe key and message id on every repeat.
   An unkept letter keeps its existing identifiers on the agent subject; on the notice lane,
   each sending listener draws fresh identifiers. The log line names the letter's event id.
