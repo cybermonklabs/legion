@@ -5,25 +5,32 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 var (
-	eventMarkIntervalBuild string
-	holdLinesBuild         string
-	stopGraceBuild         string
-	serveFailureBuild      string
-	holdStopBuild          string
+	eventMarkIntervalBuild       string
+	headWriteMaxDeliveriesBuild  string
+	headWriteRedeliverAfterBuild string
+	holdLinesBuild               string
+	stopGraceBuild               string
+	serveFailureBuild            string
+	holdStopBuild                string
+	githubRateFirstAfterBuild    string
 )
 
 type buildOptions struct {
-	marks        []eventline.Option
-	holdLines    bool
-	grace        time.Duration
-	serveFailure bool
-	holdStop     bool
+	marks                []eventline.Option
+	holdLines            bool
+	limits               delivery.IntakeLimits
+	grace                time.Duration
+	serveFailure         bool
+	holdStop             bool
+	githubRateFirstAfter time.Duration
 }
 
 func buildSettings() (buildOptions, error) {
@@ -34,6 +41,20 @@ func buildSettings() (buildOptions, error) {
 			return buildOptions{}, fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
 		}
 		build.marks = append(build.marks, eventline.MarkEvery(every))
+	}
+	if headWriteMaxDeliveriesBuild != "" {
+		deliveries, err := strconv.ParseUint(headWriteMaxDeliveriesBuild, 10, 64)
+		if err != nil || deliveries == 0 {
+			return buildOptions{}, fmt.Errorf("main.headWriteMaxDeliveriesBuild=%q is no count above zero", headWriteMaxDeliveriesBuild)
+		}
+		build.limits.HeadWriteMaxDeliveries = deliveries
+	}
+	if headWriteRedeliverAfterBuild != "" {
+		after, err := time.ParseDuration(headWriteRedeliverAfterBuild)
+		if err != nil || after <= 0 {
+			return buildOptions{}, fmt.Errorf("main.headWriteRedeliverAfterBuild=%q is no duration above zero", headWriteRedeliverAfterBuild)
+		}
+		build.limits.HeadWriteRedeliverAfter = after
 	}
 	var err error
 	if build.holdLines, err = buildSwitch("holdLinesBuild", holdLinesBuild); err != nil {
@@ -51,6 +72,13 @@ func buildSettings() (buildOptions, error) {
 	}
 	if build.holdStop, err = buildSwitch("holdStopBuild", holdStopBuild); err != nil {
 		return buildOptions{}, err
+	}
+	if githubRateFirstAfterBuild != "" {
+		after, err := time.ParseDuration(githubRateFirstAfterBuild)
+		if err != nil || after <= 0 {
+			return buildOptions{}, fmt.Errorf("main.githubRateFirstAfterBuild=%q is no duration above zero", githubRateFirstAfterBuild)
+		}
+		build.githubRateFirstAfter = after
 	}
 	return build, nil
 }

@@ -50,6 +50,23 @@ _EVENT_STORE_PARTS = [
 ]
 
 # keep
+_EVENT_LINES = {
+    "main.eventMarkIntervalBuild": "2s",
+    "main.headWriteMaxDeliveriesBuild": "2",
+    "main.headWriteRedeliverAfterBuild": "10ms",
+    "main.githubRateFirstAfterBuild": "1s",
+}
+
+# keep
+_EVENT_LINES_PARTS = {
+    "dispatch_event_lines_behind_test": "TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention",
+    "dispatch_event_lines_held_back_test": "TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderOrItsConnection",
+    "dispatch_event_lines_test": "TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute",
+    "dispatch_event_lines_twin_test": "TestDispatchWritesOneLineForTheRouteReadAgainAfterItsForwardWhileItsTwinWaits",
+    "dispatch_event_lines_unacknowledged_test": "TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward",
+}
+
+# keep
 _HELD_LINES = {
     "main.eventMarkIntervalBuild": "100ms",
     "main.holdLinesBuild": "on",
@@ -116,6 +133,18 @@ _TEST_BINARIES = [
     }
     for binary, stamp in STAMPED.items()
 ] + [
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % (name, value) for name, value in _EVENT_LINES.items()]),
+            ],
+            "path": "$(rlocationpath :dispatch_test_event_lines)",
+        }],
+        "command": "envoy-dispatch-event-lines",
+    },
     {
         "binaries": [{
             "flags": [
@@ -312,6 +341,15 @@ dispatch_test_servers()
 
 # keep
 go_binary(
+    name = "dispatch_test_event_lines",
+    embed = [":dispatch_lib"],
+    gotags = [SERVER_TAG],
+    race = "off",
+    x_defs = _EVENT_LINES,
+)
+
+# keep
+go_binary(
     name = "dispatch_test_held_lines",
     embed = [":dispatch_lib"],
     gotags = [SERVER_TAG],
@@ -360,6 +398,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
+    ":dispatch_test_event_lines",
     ":dispatch_test_failed_serve_lines",
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
@@ -382,6 +421,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    "//bazel/tools:duckdb",
 ]
 
 # keep
@@ -663,6 +703,20 @@ _DISPATCH_TEST_PARTS = [
     ),
 ] + [
     dict(
+        cases = [case],
+        rule = dict(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    )
+    for name, case in _EVENT_LINES_PARTS.items()
+] + [
+    dict(
         cases = _LIVE_TESTS["deploys_test"],
         rule = dict(
             name = "deploys_test",
@@ -820,7 +874,10 @@ go_test(
     deadline = 120,  # keep
     embed = [":dispatch_lib"],
     embedsrcs = ["ci-backfill-job.jq"],
-    env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
+    env = {
+        "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    },  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
     tools = [
@@ -958,6 +1015,8 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",

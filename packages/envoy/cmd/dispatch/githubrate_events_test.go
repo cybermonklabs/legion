@@ -195,7 +195,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 		Process: "dispatch-60a4923-7d9f8c6b5-x2x9q/1", StartedAt: start.Add(-time.Hour)}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go githubRatePass(busGitHubRate(client), busGitHubRateReady(client), counter, scopes, identity, publications, fake, nil, slog.New(slog.DiscardHandler)).Run(ctx)
+	go githubRatePass(busGitHubRate(client), busGitHubRateReady(client), counter, scopes, identity, publications, fake, 0, nil, slog.New(slog.DiscardHandler)).Run(ctx)
 
 	tick := func(minute int, want int) {
 		t.Helper()
@@ -365,7 +365,7 @@ func TestGithubRatePublicationsAreCountedApart(t *testing.T) {
 	counter.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	identity := githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: time.Now()}
 	pass := githubRatePass(busGitHubRate(client), busGitHubRateReady(client), counter, newGitHubRateScopes(4242), identity, publications,
-		clocktest.New(time.Now()), nil, slog.New(slog.DiscardHandler))
+		clocktest.New(time.Now()), 0, nil, slog.New(slog.DiscardHandler))
 	pass.Once(t.Context(), time.Now())
 	envelope, err := githubrateevents.Envelope(identity, githubrateevents.AppScope(4242), 1, time.Now(), nil, false, nil, nil, nil)
 	if err != nil {
@@ -406,7 +406,7 @@ func TestDispatchPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 	counter.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	identity := githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: time.Now()}
 	pass := githubRatePass(busGitHubRate(client), busGitHubRateReady(client), counter, newGitHubRateScopes(4242), identity, newGitHubRatePublications(metrics.New()),
-		clocktest.New(time.Now()), nil, slog.New(slog.DiscardHandler))
+		clocktest.New(time.Now()), 0, nil, slog.New(slog.DiscardHandler))
 	pass.Once(t.Context(), time.Now())
 	if held := storedGitHubRates(t, js); len(held) != 0 {
 		t.Fatalf("a pass published %d message(s) while ClickHouse's durable did not read the lane, want none", len(held))
