@@ -627,7 +627,6 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	require.Len(t, services, 1)
 	entry := services[0]
 	stores := map[natslayout.Step]map[string]string{
-		natslayout.StepFirstHold: {"operator-notifications": "JETSTREAM"},
 		natslayout.StepContainment: {
 			"operator-notifications": "JETSTREAM", "operator-mailboxes": "MAILBOXES", "operator-legacy": "LEGACY",
 			"operator-roleclaims": "ROLECLAIMS", "operator-cistate": "CISTATE", "operator-roleleases": "ROLELEASES",

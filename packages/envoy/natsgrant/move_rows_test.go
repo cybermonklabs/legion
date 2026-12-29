@@ -18,7 +18,7 @@ var movedStores = []string{
 }
 
 func moveSourceRows(store string) []string {
-	return []string{"$JS.API.STREAM.SNAPSHOT." + store, "$JS.SNAPSHOT.ACK." + store + ".>", "$JS.API.STREAM.DELETE." + store}
+	return []string{"$JS.API.STREAM.SNAPSHOT." + store, "$JS.SNAPSHOT.ACK." + store + ".>"}
 }
 
 func moveDestinationRows(store string) []string {
@@ -38,9 +38,9 @@ func literal(entry string) string {
 	return strings.Join(tokens, ".")
 }
 
-// Each move function names only its store: the source's snapshot, its chunks' acknowledgements and
-// the delete, and the destination's restore, its chunks and the delete,
-// each entry naming the store's stream, and none reaching another store's rows.
+// Each move function names only its store: the source's snapshot and its chunks' acknowledgements,
+// and the destination's restore, its chunks and the delete, each entry naming the store's stream,
+// and none reaching another store's rows.
 func TestTheMoveRowsAreTheStoresOwn(t *testing.T) {
 	t.Parallel()
 	for _, store := range movedStores {
@@ -61,7 +61,7 @@ func TestTheMoveRowsAreTheStoresOwn(t *testing.T) {
 }
 
 // The global source's move rows are the source rows of the stores it gives up, each once, less
-// every entry Operator(held) already holds: a copied bucket, whose snapshot and delete the held
+// every entry Operator(held) already holds: a copied bucket, whose snapshot the held
 // operator already holds, adds none, and neither does an empty list.
 func TestGlobalSourceMoveRowsAreTheAdditions(t *testing.T) {
 	t.Parallel()

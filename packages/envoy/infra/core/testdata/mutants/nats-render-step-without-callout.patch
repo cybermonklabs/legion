@@ -1,6 +1,5 @@
 # nats-render-step-without-callout: a layout step renders on a stack with no callout.
 # package: ./infra/core/
-# must fail: TestALayoutNeedsACallout/first-hold
 # must fail: TestALayoutNeedsACallout/containment
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go

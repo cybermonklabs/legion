@@ -89,16 +89,14 @@ func OperatorHeldIn(streams []string) Permissions {
 }
 
 // MoveSourceRows are the rows the held operator's user needs in the account a layout step's move
-// takes store, a stream by its name, out of: the store's snapshot, the acknowledgements of the
+// takes store, a stream by its name, out of: the store's snapshot, and the acknowledgements of the
 // chunks the snapshot sends, which nats-server sends to a deliver subject its requester chooses
-// (jetstream_api.go, jsStreamSnapshotRequest), and the store's delete once it sits elsewhere. They
-// go beside the account's own held rows (OperatorHeldIn), whose STREAM.DELETE.* already reaches
-// only that account's streams.
+// (jetstream_api.go, jsStreamSnapshotRequest). No delete is among them, since a move only reads the
+// stores it leaves; Operator(held)'s STREAM.DELETE.*, a row of the writer hold, admits one there.
 func MoveSourceRows(store string) []string {
 	return []string{
 		jsAPI + "STREAM.SNAPSHOT." + store,
 		"$JS.SNAPSHOT.ACK." + store + ".>",
-		jsAPI + "STREAM.DELETE." + store,
 	}
 }
 

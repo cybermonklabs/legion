@@ -1,6 +1,6 @@
 # nats-capture-read-in-reader: the declaration places the capture reader in JETSTREAM's reader account at the containment cut, as it places the diagnostic readers, not in CLIENTS.
 # package: ./natslayout/
-# must fail: TestCaptureReadSitsInCLIENTSAtBothSteps
+# must fail: TestCaptureReadSitsInCLIENTS
 # must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
