@@ -18,6 +18,7 @@
 package startup
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -346,7 +347,7 @@ type announced struct {
 // answers once the transaction has committed. FleetCommit is updated, and a pass that decided logs
 // fleetRead, once the transaction has committed.
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
-	ctx, cancel := context.WithTimeout(ctx, announcementTimeout(a.deps.TestCutoverHoldDirectory))
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(announcementTimeout(a.deps.TestCutoverHoldDirectory), statementTimeout))
 	defer cancel()
 	tx, err := a.deps.Pool.Begin(ctx)
 	if err != nil {

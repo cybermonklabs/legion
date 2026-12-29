@@ -374,6 +374,12 @@ while IFS= read -r path; do
   inventory_error "$path is in no Bazel test target: add it to a test target, or name it in EXCLUDED of bazel/test-inventory.sh with the reason" "$path"
 done < "$scratch/other-missing"
 
+# Bazel builds each test of the envoy module with testhooks (packages/envoy/test_tags.bzl).
+python3 bazel/go/testhooks_off.py < "$scratch/go" > "$scratch/needs-testhooks-off"
+while IFS= read -r path; do
+  inventory_error "$path holds a test that its build line leaves out under testhooks, with which Bazel builds every test of the module, so it runs nowhere: test the production binary in dispatch_production_build_test, or take !testhooks off the file" "$path"
+done < "$scratch/needs-testhooks-off"
+
 if [ "$missing" -gt 0 ]; then
   count() { grep -cE "$1" "$scratch/go-missing" "$scratch/other-missing" | awk -F: '{ n += $2 } END { print n }'; }
   inventory_error "$missing of $checked test files are in no Bazel test target (Go $(wc -l < "$scratch/go-missing"), Bun $(count '\.test\.tsx?$'), shell $(count '\.test\.sh$'), Python $(count '\.py$')); $excluded_count more are excluded with a reason"

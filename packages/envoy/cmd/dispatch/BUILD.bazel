@@ -492,7 +492,10 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
+            "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
+            "TestTheProductionServerAnswersTheNewIssueSettingsOfItsDeployment",
             "TestTheProductionServerRefusesToStartWithATestSetting",
+            "TestTheProductionServerServesNoHook",
             "TestTheProductionSettingsTableHoldsNoTestSetting",
         ],
         rule = dict(
@@ -506,7 +509,7 @@ _DISPATCH_TEST_PARTS = [
             ],
             deadline = 60,
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
-            services = [],
+            services = ["postgres"],
             shared = True,
         ),
     ),
@@ -1546,6 +1549,25 @@ harness_test(
     ],
     data = [
         ":dispatch",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
+)
+
+# keep
+harness_test(
+    name = "openapi_hooks_check",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :dispatch_test_plain)",
+        "openapi",
+        "--check",
+    ],
+    data = [
+        ":dispatch_test_plain",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
     deadline = 60,

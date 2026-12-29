@@ -153,7 +153,10 @@ func warnRetiredSettings(env settingValues) {
 	}
 }
 
-const migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
+const (
+	blockIndexWakeSetting         = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
+	migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
+)
 
 var testSettingNames = []string{
 	"DISPATCH_TEST_HOOKS",

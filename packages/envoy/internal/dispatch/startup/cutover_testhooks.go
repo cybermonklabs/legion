@@ -18,7 +18,7 @@ func announcementTimeout(dir string) time.Duration {
 	if dir != "" {
 		return 2 * time.Minute
 	}
-	return statementTimeout
+	return 0
 }
 
 func holdRankCutover(ctx context.Context, dir string) error {
