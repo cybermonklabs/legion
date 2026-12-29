@@ -210,6 +210,15 @@ The campaign retains it with its replay inputs, and every run records its hash, 
 The original mix alone determines the rate multiple and load floors.
 Added requests do not meet those floors and remain subject to their own route and family limits.
 The shape results list each route's mix rate, given rate, offered rate, offered count and sent count.
+The replay arguments may name `--search-profile FILE`; the campaign pins its SHA-256 and `run-job` carries the file into every runner.
+Search plans and reports identify its version, observation interval, population and exclusions, retain the named day's route rates and recorded search scopes, and disclose that the newer text profile models what the replayed day does not record.
+The copy supplies the words, document frequencies and real issue keys; missing classes and project-size groups are reported with their shares and stay unsent by default.
+Dry runs alone add `--search-replace-missing`, replacing unavailable classes or groups while counting wanted classes separately; counted campaigns refuse this switch.
+Search preparation writes its replaced and unsent estimates before neighbours or warm-up, then the driver reads a private copy/profile-bound pool file rather than scanning in the measured load.
+Reports place form, scope, kinds, space-word count and maximum-lexeme-class production shares and intended, offered and sent counts beside search times, with no new automatic verdict rule.
+Each project-size group shows its wanted share, its selected copy project's actual share and its intended, offered and sent searches.
+Numeric sizes use the nearest positive project without a new tolerance, and absent small or empty groups alone require explicit replacement.
+Without this file, plans and reports identify search text as a diagnostic model rather than production's workload.
 A dry run with no schedule starts only as a rehearsal (`-rehearsal WHY`, with `-dry-run`). It writes no counted run, and its result and shapes reports say why it is a rehearsal, so none of its records is the dry run's.
 The dry run posts each search route's answers marked degraded, by class and cause, in `degraded-causes.json`, which a campaign takes as `-degraded-causes`; where a cause outside the shape (the stub embedder's timing, or a missing or cold meaning graph) alone spends a route's p99 budget, the campaign makes nothing until `-resume -degraded-ruling REFERENCE` brings the database owner's ruling.
 A dry run chooses no shape: the outcome that opens `shapes-result.md`, `post-database.md` and `post-storage.md` says so, with how each copy's recall check ended.
