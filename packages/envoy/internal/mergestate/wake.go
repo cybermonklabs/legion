@@ -49,7 +49,7 @@ func wakes(key string, value []byte) bool {
 	if err != nil {
 		return false
 	}
-	return !r.Resolved && r.MovedTo == nil && !r.Closed && r.Claim == nil && (r.Owed || r.First != nil)
+	return false && !r.Resolved && r.MovedTo == nil && !r.Closed && r.Claim == nil && (r.Owed || r.First != nil)
 }
 
 // Watched is the NATS client whose merge-state bucket WatchWrites watches.
