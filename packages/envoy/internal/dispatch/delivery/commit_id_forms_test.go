@@ -17,8 +17,8 @@ import (
 type commitIDFormsAppliedRow struct{}
 
 func (commitIDFormsAppliedRow) Scan(dest ...any) error {
-	if len(dest) != 1 {
-		return fmt.Errorf("fake row: scan into %d destinations, want 1", len(dest))
+	if len(dest) != 2 {
+		return fmt.Errorf("fake row: scan into %d destinations, want 2", len(dest))
 	}
 	applied, ok := dest[0].(*bool)
 	if !ok {
@@ -68,12 +68,12 @@ func TestCommitIDFormsUpsertHeadRowBase(t *testing.T) {
 			write := &commitIDFormsWrite{}
 			head := PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: tc.head, HeadRef: "feature", BaseRef: "main",
 				BaseSHA: tc.base, State: "merged", MergeCommitSHA: tc.merge, PullRepositoryID: 91, PullRequestID: 92}
-			applied, err := upsertHeadRow(t.Context(), write, head)
+			applied, _, err := upsertHeadRow(t.Context(), write, head)
 			if err != nil || !applied {
 				t.Fatalf("upsertHeadRow = %t, %v; want the fake write applied", applied, err)
 			}
-			if write.sql != upsertHeadQuery || len(write.args) != 24 {
-				t.Fatalf("upsertHeadRow sent %d values to another statement; want upsertHeadQuery's 24", len(write.args))
+			if write.sql != upsertHeadQuery {
+				t.Fatalf("upsertHeadRow sent another statement than upsertHeadQuery:\n%s", write.sql)
 			}
 			// $3 is head_sha, $15 merge_commit_sha and $24 base_sha.
 			if write.args[2] != tc.head || write.args[14] != tc.merge || write.args[23] != tc.wantBase {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -155,9 +158,12 @@ func (c *creates) RequestWithContext(ctx context.Context, subject string, data [
 // hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with the
 // *bus.StoreNotMadeError of the stream itself, which names its maker's repair, the topology Job
 // that applies its row, followed by the hub's "not found" answer to the start's read of the
-// stream; once the stream exists it starts on it.
+// stream; once the stream exists it starts on it. The start writes one JetStream API error line, of
+// that read, and none of a create, which it did not send.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
-	t.Parallel()
+	lines := eventlinetest.Install(t, eventline.Listener, "operator-made-start", time.Hour)
 	hub := startCILaneHub(t)
 	sent := &creates{Requester: hub.conn}
 	began := time.Now()
@@ -175,6 +181,15 @@ func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	}
 	if !streamAbsent(t, hub.js, ciLaneStreamName) {
 		t.Fatalf("the operator-made start made %s", ciLaneStreamName)
+	}
+	var answers []string
+	for _, line := range lines.Entries(t) {
+		if line["event"] == "envoy.jetstream_api_error" {
+			answers = append(answers, fmt.Sprintf("%v %v by %v", line["family"], line["code"], line["caller"]))
+		}
+	}
+	if want := []string{"STREAM.INFO 10059 by CreateOnly"}; !slices.Equal(answers, want) {
+		t.Fatalf("the operator-made start on a hub with no %s wrote the error lines %q, want %q", ciLaneStreamName, answers, want)
 	}
 	testnats.CreateStreamOn(t, hub.conn, ciEventsRow(t).Config())
 	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
