@@ -1023,7 +1023,12 @@ test("a Codex rollout empty at the first read, or replaced by a file without the
           workFrames(nats, CODEX_SESSION, watched).some(({ kind }) => kind === "subagents"),
         )
       }
-      await Bun.sleep(100)
+      nats.emit(
+        agentStreamControlSubject(CODEX_SESSION),
+        JSON.stringify(replayRequest),
+        "_INBOX.first",
+      )
+      await until("the replay after the first read", () => nats.repliesOn("_INBOX.first")[0])
       const before = nats.published.length - 1
       if (how === "is replaced") {
         await rm(rollout.path)
@@ -1036,8 +1041,15 @@ test("a Codex rollout empty at the first read, or replaced by a file without the
       await until("the lists after the read from the start", () =>
         workFrames(nats, CODEX_SESSION, before).some(({ kind }) => kind === "subagents"),
       )
-      await Bun.sleep(100)
-      const read = workFrames(nats, CODEX_SESSION, before)
+      nats.emit(
+        agentStreamControlSubject(CODEX_SESSION),
+        JSON.stringify(replayRequest),
+        "_INBOX.second",
+      )
+      await until("the replay after the read from the start", () =>
+        nats.repliesOn("_INBOX.second")[0],
+      )
+      const read = workBeforeReply(nats, CODEX_SESSION, "_INBOX.second", before)
       expect(read.map(({ kind }) => kind)).toEqual(["subagents"])
     } finally {
       follower.stop()
