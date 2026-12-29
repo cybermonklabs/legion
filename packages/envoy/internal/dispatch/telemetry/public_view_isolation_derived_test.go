@@ -61,17 +61,13 @@ var derivedViewsSeed = []string{
 			if(p = '', '', concat(if(number % 10 = 5, 'PRIV', p), '-7')), 1, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), toDateTime64('2026-12-27 13:00:00', 3, 'UTC') FROM numbers(3001)`,
 }
 
-// Each public view over a derived table or another view returns its source's public rows, equal in each
-// column, and answers a read from those rows alone (migration 20261229030000_public_views_derived). Each
-// condition below fails on rows that the view leaves out and on no other. The reads run with the
-// planner settings that a login may send; the old planner refuses some of the views. Control: the view
-// made again in its form before the migration fails at least one of the reads. A view without a read below
-// is compared with its source alone.
-func TestADerivedPublicViewReturnsItsPublicRowsAlone(t *testing.T) {
+// derivedViewsStore is a migrated store that holds derivedViewsSeed, with project PUB public and
+// project PRIV private.
+func derivedViewsStore(t *testing.T) *telemetrytest.Store {
+	t.Helper()
 	store := migratedStore(t)
-	ctx := t.Context()
 	admin := store.Client(telemetrytest.Admin)
-	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PUB", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"pub/repo"}},
 		{Project: "PRIV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"priv/repo"}},
 	}); err != nil {
@@ -81,14 +77,35 @@ func TestADerivedPublicViewReturnsItsPublicRowsAlone(t *testing.T) {
 		if strings.HasPrefix(statement, "INSERT") {
 			statement += oneInsertedPart
 		}
-		if err := admin.Exec(ctx, statement); err != nil {
+		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("seed: %v\n%s", err, statement)
 		}
 	}
+	return store
+}
+
+// comparePublicRows fails unless the public form of view shows the rows of view that match rule, equal
+// in each column.
+func comparePublicRows(t *testing.T, store *telemetrytest.Store, view, shown, columns, rule string) {
+	t.Helper()
+	got := store.Query(t, telemetrytest.Reader, fmt.Sprintf("SELECT * FROM events.%s_public%s ORDER BY ALL", view, shown))
+	want := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT %s FROM events.%s%s WHERE %s ORDER BY ALL", columns, view, shown, rule))
+	if got != want || want == "" {
+		t.Errorf("events.%s_public shows %d rows, want the %d public rows of events.%s, equal in each column", view, strings.Count(got, "\n")+1, strings.Count(want, "\n")+1, view)
+	}
+}
+
+// Each public view over a derived table or another view returns its source's public rows, equal in each
+// column, and answers a read from those rows alone (migration 20261229030000_public_views_derived). Each
+// condition below fails on rows that the view leaves out and on no other. The reads run with the
+// planner settings that a login may send; the old planner refuses some of the views. Control: the view
+// made again in its form before the migration fails at least one of the reads.
+func TestADerivedPublicViewReturnsItsPublicRowsAlone(t *testing.T) {
+	store := derivedViewsStore(t)
+	ctx := t.Context()
 	const (
 		issue      = "(project = '%s', issue_key = '%s')"
 		repository = "(repository = '%s', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00')"
-		required   = "(repository = '%s', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00', required = ['job'])"
 		project    = "(project = 'PUB', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00')"
 		issues     = "(issues = 'PUB-%')"
 		roots      = "(issues = 'PUB-%', at = '2026-12-27 13:00:00')"
@@ -103,7 +120,7 @@ func TestADerivedPublicViewReturnsItsPublicRowsAlone(t *testing.T) {
 	}
 	issueReads := slices.Concat(throws(fmt.Sprintf(issue, "PRIV", "PRIV-1"), "repo != ''"), throws(fmt.Sprintf(issue, "PUB", "PUB-2"), "repo != ''"),
 		throws(fmt.Sprintf(issue, "PUB", "PUB-3"), "repo = 'priv/repo'"))
-	shownIssue, shownRepository, shownRequired := fmt.Sprintf(issue, "PUB", "PUB-3"), fmt.Sprintf(repository, "pub/repo"), fmt.Sprintf(required, "pub/repo")
+	shownIssue, shownRepository := fmt.Sprintf(issue, "PUB", "PUB-3"), fmt.Sprintf(repository, "pub/repo")
 	leftOutRepository := fmt.Sprintf(repository, "priv/repo")
 	apart := []string{",\n    rowNumberInAllBlocks() AS apart", "", "PREWHERE ", "WHERE "}
 	for _, view := range []struct {
@@ -128,28 +145,10 @@ func TestADerivedPublicViewReturnsItsPublicRowsAlone(t *testing.T) {
 		{"project_ci_runs", project, "*", "repository = 'pub/repo'", throws(project, "repository = 'priv/repo'"), []string{noLimit, ""}},
 		{"repository_ci_rework", shownRepository, "*", "1", throws(leftOutRepository, "toString(run_id) != ''"), []string{noLimit, ""}},
 		{"repository_ci_queue_removals", shownRepository, "*", "1", throws(leftOutRepository, "pull_request > 0"), []string{noLimit, ""}},
-		{"repository_ci_runs", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_jobs", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_wait_summary", shownRequired, "*", "1", nil, nil},
-		{"repository_ci_merges", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_ceilings", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_completeness", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_job_times", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_queue_times", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_r5_counts", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_rework_summary", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_runner_minutes", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_wait_part_ranks", shownRequired, "*", "1", nil, nil},
-		{"repository_ci_wait_parts", shownRequired, "*", "1", nil, nil},
-		{"repository_ci_waits", shownRequired, "*", "1", nil, nil},
 	} {
 		public := view.name + "_public"
-		got := store.Query(t, telemetrytest.Reader, fmt.Sprintf("SELECT * FROM events.%s%s ORDER BY ALL", public, view.shown))
-		want := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT %s FROM events.%s%s WHERE %s ORDER BY ALL", view.columns, view.name, view.shown, view.rule))
-		if got != want || want == "" {
-			t.Errorf("events.%s shows %d rows, want the %d public rows of events.%s, equal in each column", public, strings.Count(got, "\n")+1, strings.Count(want, "\n")+1, view.name)
-		}
-		failed := func() (failed []string) {
+		comparePublicRows(t, store, view.name, view.shown, view.columns, view.rule)
+		failed := func(firstOnly bool) (failed []string) {
 			t.Helper()
 			for _, read := range view.reads {
 				for _, settings := range []string{"", " SETTINGS optimize_move_to_prewhere_if_final = 1", " SETTINGS enable_analyzer = 0", " SETTINGS short_circuit_function_evaluation = 'disable'",
@@ -157,6 +156,9 @@ func TestADerivedPublicViewReturnsItsPublicRowsAlone(t *testing.T) {
 					query := fmt.Sprintf("SELECT count() FROM events.%s%s WHERE throwIf(%s) = 0%s", public, read.parameters, read.fails, settings)
 					if _, err := store.Client(telemetrytest.Reader).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
 						failed = append(failed, query)
+						if firstOnly {
+							return failed
+						}
 					} else if err != nil && settings == "" {
 						t.Fatalf("%s: %v", query, err)
 					}
@@ -164,16 +166,42 @@ func TestADerivedPublicViewReturnsItsPublicRowsAlone(t *testing.T) {
 			}
 			return failed
 		}
-		for _, query := range failed() {
+		for _, query := range failed(false) {
 			t.Errorf("events.%s: a read met a row that the view leaves out: %s", public, query)
 		}
-		if view.reads == nil {
-			continue
-		}
 		restore := changedView(t, store, public, view.open...)
-		if len(failed()) == 0 {
+		if len(failed(true)) == 0 {
 			t.Errorf("control: events.%s in its former form fails no read, so the reads cannot fail", public)
 		}
 		restore()
+	}
+}
+
+// Each public view of a repository's CI, but the two that the test above reads, returns its source's rows
+// for a public repository, equal in each column.
+func TestAPublicViewOfARepositorysCIReturnsItsSourcesRows(t *testing.T) {
+	store := derivedViewsStore(t)
+	const day = "repository = 'pub/repo', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00'"
+	for _, view := range []string{
+		"repository_ci_runs",
+		"repository_ci_jobs",
+		"repository_ci_merges",
+		"repository_ci_ceilings",
+		"repository_ci_completeness",
+		"repository_ci_job_times",
+		"repository_ci_queue_times",
+		"repository_ci_r5_counts",
+		"repository_ci_rework_summary",
+		"repository_ci_runner_minutes",
+	} {
+		comparePublicRows(t, store, view, "("+day+")", "*", "1")
+	}
+	for _, view := range []string{
+		"repository_ci_wait_summary",
+		"repository_ci_wait_part_ranks",
+		"repository_ci_wait_parts",
+		"repository_ci_waits",
+	} {
+		comparePublicRows(t, store, view, "("+day+", required = ['job'])", "*", "1")
 	}
 }

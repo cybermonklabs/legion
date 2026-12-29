@@ -405,6 +405,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_derived_test": [
         "TestADerivedPublicViewReturnsItsPublicRowsAlone",
     ],
+    "telemetry_containers_public_view_isolation_repository_test": [
+        "TestAPublicViewOfARepositorysCIReturnsItsSourcesRows",
+    ],
 }
 
 # keep
@@ -422,6 +425,7 @@ _PART_BUDGETS = {
     "telemetry_containers_public_view_isolation_test": ("small", 60),
     "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
     "telemetry_containers_public_view_isolation_derived_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -541,6 +545,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_derived_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_repository_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
