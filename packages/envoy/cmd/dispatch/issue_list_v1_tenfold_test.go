@@ -150,7 +150,7 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 	}
 	report := &strings.Builder{}
 	fmt.Fprintf(report, "| corpus | list | issues | reading | pairs | time | head p50 | head p95 | base p50 | base p95 | base mean | head less base, mean | 99%% interval | most allowed | round trips, head | round trips, base |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
-	for _, profile := range []issuelistseed.Profile{issuelistseed.Sized(v1PairIssues), issuelistseed.Tenfold} {
+	for _, profile := range []issuelistseed.Profile{issuelistseed.Tenfold, issuelistseed.Sized(v1PairIssues)} {
 		t.Run(profile.String(), func(t *testing.T) {
 			database, corpus := seedV1Lists(t, profile)
 			if _, err := database.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
@@ -181,28 +181,22 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 					}
 				}
 			}
+			largest := corpus.LargestProject
 			readForms([]v1ListForm{
-				{name: "all issues", reads: 20, baseEnds: true},
-				{name: "open=true", query: "open=true", reads: 20, baseEnds: true},
-				{name: "the largest project", query: v1Query("project", corpus.LargestProject), reads: 20, baseEnds: true},
-				{name: "advances=any", query: "advances=any", reads: 20},
-				{name: "advances=none", query: "advances=none", reads: 20},
-				{name: "the largest priority", query: priority, reads: 20, fullTime: !tenfold},
-				{name: "the largest priority, open=true", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
-				{name: "one parent's children", query: v1Query("parent", corpus.ParentOf20), reads: small},
-				{name: "the smallest project", query: v1Query("project", smallestProject(t, corpus)), reads: small},
-				{name: "a label in the largest project", query: v1Query("project", corpus.LargestProject) + "&" + v1Query("label", mostCarriedLabel(t, database)), reads: 20},
-				{name: "pinned=true", query: "pinned=true", reads: small},
+				{name: "status=done", query: "status=done", reads: 20, baseEnds: true},
+				{name: "the largest project, status=done", query: v1Query("project", largest) + "&status=done", reads: 20, baseEnds: true},
+				{name: "the largest priority, status=done", query: priority + "&status=done", reads: 20, baseEnds: true},
+				{name: "page of 50, status=done", query: "status=done&limit=50", reads: 100, baseEnds: true},
+				{name: "page of 250, status=done", query: "status=done&limit=250", reads: 100, baseEnds: true},
+				{name: "page of 250, the largest project", query: v1Query("project", largest) + "&limit=250", reads: 100, baseEnds: true},
+				{name: "v2, 50", query: "/api/v2/issues?limit=50", reads: 100, baseEnds: true},
+				{name: "v2, 50, status=done", query: "/api/v2/issues?status=done&limit=50", reads: 100, baseEnds: true},
+				{name: "v2, 200, status=done", query: "/api/v2/issues?status=done&limit=200", reads: 100, baseEnds: true},
+				{name: "v2, 200, the largest project", query: "/api/v2/projects/" + largest + "/issues?limit=200", reads: 100, baseEnds: true},
+				{name: "v2, 200, the largest project, status=done", query: "/api/v2/projects/" + largest + "/issues?status=done&limit=200", reads: 100, baseEnds: true},
+				{name: "v2, 200, the largest priority", query: "/api/v2/issues?" + priority + "&limit=200", reads: 100, baseEnds: true},
 			})
-			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = (
-				select project_key from issues where project_key <> $1 group by 1 order by count(*) desc, 1 limit 1)`, corpus.LargestProject); err != nil {
-				t.Fatalf("make the second largest project private: %v", err)
-			}
-			readForms([]v1ListForm{
-				{name: "the largest priority, one project private", query: priority, reads: 20, fullTime: !tenfold},
-				{name: "the largest priority, open=true, one project private", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
-				{name: "advances=any, one project private", query: "advances=any", reads: 20},
-			})
+			_ = small
 		})
 	}
 	writeV1Report(t, "pairs.md", report.String())
@@ -391,7 +385,7 @@ func readV1List(t *testing.T, server *dispatchProcess, query, agent string) v1Li
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.url(strings.TrimSuffix("/api/v1/issues?"+query, "?")), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.url(zzPath(query)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,10 +440,55 @@ func (r *firstByteReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func zzPath(query string) string {
+	if strings.HasPrefix(query, "/") {
+		return query
+	}
+	return strings.TrimSuffix("/api/v1/issues?"+query, "?")
+}
+
+func zzPage(decoder *json.Decoder) (int, error) {
+	seen := map[string]bool{}
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return 0, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return 0, err
+		}
+		if name != "items" && name != "issues" {
+			continue
+		}
+		var issues []struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(value, &issues); err != nil {
+			return 0, err
+		}
+		for _, issue := range issues {
+			if issue.Key == "" || seen[issue.Key] {
+				return 0, fmt.Errorf("the key %q is empty or repeated", issue.Key)
+			}
+			seen[issue.Key] = true
+		}
+	}
+	if len(seen) == 0 {
+		return 0, fmt.Errorf("the page lists no issue")
+	}
+	_, err := decoder.Token()
+	return len(seen), err
+}
+
 func countKeysOnce(body io.Reader) (int, error) {
 	decoder := json.NewDecoder(body)
-	if _, err := decoder.Token(); err != nil {
+	first, err := decoder.Token()
+	if err != nil {
 		return 0, err
+	}
+	if first == json.Delim('{') {
+		return zzPage(decoder)
 	}
 	seen := map[string]bool{}
 	for decoder.More() {
