@@ -2,6 +2,7 @@ import type {
   SessionLiveCopy,
   SessionMailCopy,
   SessionMailGap,
+  SessionMailPageGap,
   SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
 import { gapSaved, signIn } from "./follows";
@@ -100,7 +101,7 @@ function queue(turn: Turn, items: readonly Queued[]): void {
 
 export function queueGaps(
   turn: Turn,
-  items: readonly Extract<Queued, { readonly gap: SessionMailGap }>[]
+  items: readonly Extract<Queued, { readonly gap: SessionMailPageGap }>[]
 ): void {
   for (const item of items) {
     update(turn, {

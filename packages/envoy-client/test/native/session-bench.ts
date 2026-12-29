@@ -184,6 +184,7 @@ export const known = (newest = 0n): Extract<HeartbeatMail, { state: "known" }> =
   mailbox_id: "m1",
   log_id: "l1",
   list_seq: 1n,
+  list_read: true,
   newest: new Map([[session, newest]]),
   taken_off: new Map(),
   gaps: false,

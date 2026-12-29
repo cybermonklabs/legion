@@ -33,6 +33,17 @@ test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers 
   expect(rig.calls("mail")).toHaveLength(2);
 });
 
+test("GP2: a gap with an open start reaches the host as it came, and its receipt has no such word", () => {
+  const rig = idle();
+  const mail = { ...known(), gaps: true };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.answer("mail", page([], 0n, { gaps: [{ ...gap(), open_start: true }] }));
+  expect(rig.given().at(-1)?.item).toEqual({ kind: "gap", gap: { ...gap(), open_start: true } });
+  giveGap(rig, "handled");
+  expect(currentReceipt(rig).gaps).toEqual([gap()]);
+  expect(currentReceipt(rig).gaps[0]).not.toHaveProperty("open_start");
+});
+
 test("GP1: a heartbeat before the first page does not make its read stale", () => {
   const rig = new Rig().start();
   const first = rig.last("mail");
