@@ -102,13 +102,13 @@ LEAN_TEST_PARTS = {
         "TestLeanReadStaleImportIsUncertain",
         "TestUncertainSideIsNullNotZero",
     ],
-    "mergeproofs_cli_notation_test": [
-        "TestLeanHiddenPlaceholdersNotation",
-        "TestLeanReadLemmaOptionOff",
-    ],
-    "mergeproofs_cli_packages_test": [
+    "mergeproofs_cli_lemma_option_test": ["TestLeanReadLemmaOptionOff"],
+    "mergeproofs_cli_notation_test": ["TestLeanHiddenPlaceholdersNotation"],
+    "mergeproofs_cli_package_pins_test": [
         "TestEnvKeyIncludesPackagePins",
         "TestLakePackagesMaterializedBeforeBuild",
+    ],
+    "mergeproofs_cli_packages_test": [
         "TestLeanCheckoutPreservesPinnedPackage",
         "TestMissingLakePackageIsEnvironmentUnavailable",
     ],

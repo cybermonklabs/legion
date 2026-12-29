@@ -136,7 +136,14 @@ func (j *mergeProofJournal) commitPending() error {
 	return j.save()
 }
 
-func lockMergeProofJob(workDir string) (*os.File, error) {
+type mergeProofJobLock struct{ *os.File }
+
+func (lock *mergeProofJobLock) Close() error {
+	// A concurrent fork can retain the descriptor until exec.
+	return errors.Join(syscall.Flock(int(lock.Fd()), syscall.LOCK_UN), lock.File.Close())
+}
+
+func lockMergeProofJob(workDir string) (*mergeProofJobLock, error) {
 	file, err := os.OpenFile(filepath.Join(workDir, "merge-proofs.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
@@ -144,5 +151,5 @@ func lockMergeProofJob(workDir string) (*os.File, error) {
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return nil, errors.Join(fmt.Errorf("lock the merge proofs work directory: %w", err), file.Close())
 	}
-	return file, nil
+	return &mergeProofJobLock{File: file}, nil
 }

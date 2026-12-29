@@ -47,6 +47,31 @@ func TestMergeProofsJobRequiresExplicitSourceMode(t *testing.T) {
 	}
 }
 
+func TestMergeProofsJobLockReleasesBeforeDuplicateCloses(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	lock, err := lockMergeProofJob(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate, err := syscall.Dup(int(lock.Fd()))
+	if err != nil {
+		_ = lock.Close()
+		t.Fatal(err)
+	}
+	defer syscall.Close(duplicate)
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := lockMergeProofJob(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMergeProofsJobReadsOnlyUnreadMerges(t *testing.T) {
 	t.Parallel()
 	h := newProofJobFixture(t)
