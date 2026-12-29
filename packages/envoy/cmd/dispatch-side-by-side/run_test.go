@@ -47,7 +47,25 @@ type notesServer struct {
 	// recount, where it is set, is work a settle starts only once the digests are written: each
 	// settle after them recounts each digest's words.
 	recount func(words int) int
+	// drafts has each write store its note as a draft first and finish it in the same transaction.
+	drafts bool
 }
+
+// draftedNotes sorts its second trigger after the change log's, which fire by name, so that the log holds
+// the draft before the finished note.
+const draftedNotes = `
+create function notes_drafted() returns trigger language plpgsql as $$
+begin
+	if tg_when = 'BEFORE' then
+		new.author := 'draft of ' || new.author;
+		return new;
+	end if;
+	update notes set author = substr(new.author, length('draft of ') + 1) where id = new.id;
+	return null;
+end $$;
+create trigger draft before insert on notes for each row execute function notes_drafted();
+create trigger zzz_finish after insert on notes for each row execute function notes_drafted();
+`
 
 func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServers {
 	t.Helper()
@@ -61,6 +79,11 @@ func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServ
 	}
 	if _, err := sidebyside.InstallChangeLog(ctx, pool); err != nil {
 		t.Fatal(err)
+	}
+	if server.drafts {
+		if _, err := pool.Exec(ctx, draftedNotes); err != nil {
+			t.Fatalf("have the notes drafted: %v", err)
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /notes", func(w http.ResponseWriter, r *http.Request) {

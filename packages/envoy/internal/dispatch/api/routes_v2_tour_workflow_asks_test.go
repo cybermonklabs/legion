@@ -135,7 +135,9 @@ func workflowAskTourSteps() []tourStep {
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/close", Name: "by the parent's architect, with open asks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				// A session manages a child's close as the architect of a parent that Legion works on.
 				parent := tour.issue(t)
+				outsidePerson("alice").must(t, tour.handler, http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK)
 				child := decodeBody[tourIssue](t, outsidePerson("alice").must(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 					"project": tour.projectOf(t, parent), "parent": parent.Key, "title": "A child that its parent cancels", "spec": "# Spec\n\nWork that is no longer wanted.",
 				}, http.StatusCreated))

@@ -95,6 +95,22 @@ func TestNoCallerWorldCompactsADocumentOnATimer(t *testing.T) {
 	}
 }
 
+// A document's room that nothing holds open closes after a while without use and folds the document's updates as it
+// closes, also during whichever request the run is then sending.
+func TestNoCallerWorldClosesARoomForBeingIdle(t *testing.T) {
+	t.Parallel()
+	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
+	reads, writes := newCallerReads(t, callerServer{}, service, iap, callerQuiet), newCallerWrites(t, callerServer{}, service, iap, callerQuiet)
+	for name, options := range map[string]testServerOptions{
+		"the reads world":  callerReadsOptions(t, reads.server, reads.fakes, reads.database, reads.appKey),
+		"the writes world": callerWritesOptions(t, writes.server, writes.fakes, writes.database, writes.appKey),
+	} {
+		if options.documentRoomIdle != repairRoomsNeverIdleOut {
+			t.Errorf("%s: its rooms close after %s without use, want never", name, options.documentRoomIdle)
+		}
+	}
+}
+
 // A drive subscribes a session in the fake listener, and gives the fake secrets broker the record a
 // login's code reads, neither through a request. A served world holds each once it is told, in fakes
 // of its own, so the same requests answer there as on the recorder, whose own fakes they leave as
