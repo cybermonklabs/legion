@@ -111,6 +111,27 @@ func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 		if response := routerBearerWhoami(handler, "http://dispatch.test", token); response.Code != http.StatusUnauthorized || errorCode(response) != "MEMBERSHIP_HELD" {
 			t.Fatalf("alice's personal token once the issuer refused her refresh, past the hour: GET /api/v1/whoami = %d %s, want 401 MEMBERSHIP_HELD", response.Code, response.Body.String())
 		}
+		// The refusal recorded the hold on her row, but the token's answer this process keeps was read
+		// before it, so each lookup still reads her row again. Once that answer lapses, the next lookup
+		// reads the recorded hold and keeps it in the token's answer.
+		var recorded bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(held_since > signed_in_at, false) from people where email = $1
+		`, "alice@example.com").Scan(&recorded); err != nil || !recorded {
+			t.Fatalf("alice's row once the issuer refused her refresh: hold recorded = %v (%v), want true", recorded, err)
+		}
+		entries.Advance(identity.IdentityCacheTTL)
+		if response := routerBearerWhoami(handler, "http://dispatch.test", token); response.Code != http.StatusUnauthorized || errorCode(response) != "MEMBERSHIP_HELD" {
+			t.Fatalf("alice's personal token looked up again with her hold recorded: GET /api/v1/whoami = %d %s, want 401 MEMBERSHIP_HELD", response.Code, response.Body.String())
+		}
+		// That held answer is now kept, and the fake clock does not move again: only the sign-in's own
+		// drop of this process's kept answers can let her token through.
+		if again := googleSignIn(t, handler, pool, "example.com"); again.Code != http.StatusFound || !sessionCookieSet(again) {
+			t.Fatalf("alice's sign-in again at the fake issuer: the callback answered %d %s, want a signed-in redirect", again.Code, again.Body.String())
+		}
+		if response := routerBearerWhoami(handler, "http://dispatch.test", token); response.Code != http.StatusOK {
+			t.Fatalf("alice's personal token right after her sign-in released the hold, with no time passed: GET /api/v1/whoami = %d %s, want 200 (the sign-in must drop this process's saved answers)", response.Code, response.Body.String())
+		}
 	})
 	t.Run("a dev sign-in", func(t *testing.T) {
 		boot, err := resolveBootConfig(devSignInEnvironment(nil))
