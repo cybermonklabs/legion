@@ -63,6 +63,7 @@ The [disk move plan, section 3](dispatch://OPS-12/artifact/disk-move-plan-md) gi
 - **Earlier answers.** Give each valid `skill://dispatch-decision-support` item one short dated sentence with its link. Its quotes and context stay in the linked source.
   For a repeated question, say what changed since the earlier answer, or that nothing changed.
   Say when a read failed or the finder returned no valid list, even if there is no item to give. Neither shows that no earlier answer exists.
+  When the items and warnings do not fit in the limit, put the rest in one reply right after you send the ask.
 
 - **Choices.** Offer only real choices, each as its own option with the consequence, cost and risk that set it apart.
   In an ask for authority, offer the stock tool or no new write as an option wherever it is a real choice, even when a design that agents approved excludes it.
@@ -101,6 +102,7 @@ The [disk move plan, section 3](dispatch://OPS-12/artifact/disk-move-plan-md) gi
 4. **Check the sources.** Ask the reader to check claims against the cited sources and confirm that each named record has a working link.
 
 5. **Fix valid findings.** Read the review with the `wait` tool.
+   When a finding asks for a fact that the draft lacks, look for it. Call it unknown only if you searched for it and the answer depends on it. Otherwise, leave it out.
 
 ## 4. Put the checked draft where the person can answer
 

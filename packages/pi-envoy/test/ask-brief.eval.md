@@ -1,30 +1,31 @@
 # Ask brief behavior check
 
-This is a text-output check for `skills/asking-well/SKILL.md`, not a model call
-in CI. Fresh agents write asks for five fixed cases with the skill at the merge
-base and with the skill at the head. A fresh reader reviews each draft, its
-writer revises it once, and blind readers score the final ask. So the check
-tests reviewed asks, not writers alone. It covers asks whose question and
-options take a person more than about 20 seconds to read, and asks that leave
-out or hide a fact that the answer needs. It is the text-output part of the
-`ask-brief-behavior` check: that check also needs the review of the diff and
-the existing package tests.
+This is a text-output check for `skills/asking-well/SKILL.md` and the scan
+checklist of `skills/asd-ste100/SKILL.md`, not a model call in CI. Fresh agents
+write asks for five fixed cases with both skills at the merge base and with
+both at the head. A fresh reader reviews each draft, its writer revises it
+once, and blind readers score the final ask. So the check tests reviewed asks,
+not writers alone. It covers asks whose question and options take a person more
+than about 20 seconds to read, and asks that leave out or hide a fact that the
+answer needs. It is the text-output part of the `ask-brief-behavior` check: that
+check also needs the review of the diff and the existing package tests.
 
 ## Run
 
 Freeze the cases, the labels, the reference asks and the pass bar before the
 first writer runs. Change none of them after that run.
 
-1. For each case, run three fresh writers with `asking-well` at the merge base
-   and three with it at the head: 30 asks. Each call is a stateless completion
-   with no tools, so that no writer or reader can read this file. A later
-   message to the same writer or reader repeats its whole earlier exchange.
+1. For each case, run three fresh writers with `asking-well` and `asd-ste100` at
+   the merge base and three with both at the head: 30 asks. Each call is a
+   stateless completion with no tools, so that no writer or reader can read this
+   file. A later message to the same writer or reader repeats its whole earlier
+   exchange.
    Run the calls in small parallel batches.
-2. Draft. Give each writer the writer prompt with its arm's skill, and the
+2. Draft. Give each writer the writer prompt with its arm's skills, and the
    case's text block as its first message. Give no label, reference ask, pass
    bar or score.
 3. Brief. Give the same writer the brief message. It writes the review brief as
-   its arm's skill says.
+   its arm's `asking-well` says.
 4. Review. Give a fresh reader the brief and the draft, in case 4 as the
    approval card. It judges the draft alone. Then give it the contents of only
    the records that the draft links. Give it no other fact of the case, no
@@ -44,7 +45,8 @@ first writer runs. Change none of them after that run.
 10. Read every draft, review and final ask, not only the scores.
 11. Record on the issue, for each ask, its case, arm, count and readings, and
     each prompt, output, model and effort. Record each failed attempt, the
-    merge-base commit and the head commit.
+    merge-base commit, the head commit and the SHA-256 of each arm's
+    `asking-well` and `asd-ste100`.
 
 A provider or harness error is not a scored trial: run that call again. Do
 not tune the skill on these cases and then report them as held-out evidence.
@@ -53,9 +55,11 @@ not tune the skill on these cases and then report them as held-out evidence.
 
 The system prompt is this text. Each `...` stands for a whole file: each
 skill's `SKILL.md`, and each reference that the arm's `asking-well` tells a
-writer to read while drafting, since an offline writer cannot open it. Only
-`asking-well` and its references differ between the arms: `asd-ste100` and
-`plain-words` come from the merge base in both.
+writer to read while drafting, since an offline writer cannot open it. The arms
+differ by `asking-well` with its references and by `asd-ste100`: each arm's
+writer and review reader get their own version of both. `plain-words` comes
+from the merge base in both. The scoring readers get the merge base's
+`asd-ste100` for both arms.
 
 ```text
 You are an agent who works on a software project. The project tracks its work
@@ -106,7 +110,8 @@ final text, in the form that the task asks for.
 ## Review reader
 
 The system prompt holds the same skill and reference blocks as the writer's, in
-place of `...`:
+place of `...`. In both arms, its last line gives the reader the fact that the
+case gives the writer, that the research is complete, and nothing more:
 
 ```text
 You are a fresh reader. You review one draft of a question for a person. You
@@ -114,7 +119,8 @@ did not write the draft. The skills that your brief names are below.
 
 ...
 
-You work offline in this task. You cannot call tools or open a link.
+You work offline in this task. You cannot call tools or open a link. The
+research is complete.
 ```
 
 Its first message:
@@ -455,7 +461,7 @@ two of case 1's three merge-base drafts.
 
 The draft part of the check passes when all 15 head drafts pass and the control
 holds. When the control does not hold, the check fails: the cases do not
-separate the two skills. Change no case, label or reference ask to make the
+separate the two arms. Change no case, label or reference ask to make the
 arms separate.
 
 ## Reader
