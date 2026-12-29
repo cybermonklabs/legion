@@ -160,7 +160,11 @@ func wantTheChildsHoldAtTheNotice(rig *childArchitectRig, rootStop int64) {
 	if notice.Seq == rootStop {
 		rig.t.Fatalf("premise: the notice on the child's log is at revision %d, the revision of the root's stop it names; want them apart", notice.Seq)
 	}
-	if got := readIssue(rig.t, rig.pool, doorChild); got.StopSeq != notice.Seq {
+	got := readIssue(rig.t, rig.pool, doorChild)
+	if got == nil {
+		rig.t.Fatalf("the daemon holds no record of %s after the notice of %s's stop at %d", doorChild, doorRoot, rootStop)
+	}
+	if got.StopSeq != notice.Seq {
 		rig.t.Fatalf("the daemon holds the child at stop revision %d, want %d, the revision of the notice of %s's stop at %d",
 			got.StopSeq, notice.Seq, doorRoot, rootStop)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"sync"
@@ -134,6 +135,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	admission.UseTaskAdmission(rig.workflowSnapshot, func(string) {})
 	rig.board = &childArchitectBoard{rig: rig, event: 5000, events: map[string][]json.RawMessage{}}
 	client.issueRow, client.statusWritten = rig.board.IssueRow, rig.board.daemonWrite
+	rig.runner.dispatch = boardOutboxDispatch{outboxDispatch: client, board: rig.board}
 	work := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, dispatch: rig.board, dispatchProject: "LEGION",
 		projectID: "legion", bootStore: st, outbox: rig.runner, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
@@ -171,6 +173,10 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 //   - The daemon's own status writes commit on the board (daemonWrite), and the rig delivers no
 //     notification of them, as the daemon takes its own write as applied.
 //   - The board accepts a move at any later revision, where Dispatch numbers each event next.
+//   - A move at a revision the board holds already counts as that event delivered again when its
+//     type, status and actor match; its parent, labels and status role are not compared.
+//   - A move with no parent leaves the issue under the parent its record holds, where Dispatch
+//     would detach it, because the rig's moves do not tell an omitted parent from a removed one.
 //   - The workflow of an issue the rig has no record of takes no blocker from the move that names it.
 //   - A move's child.status event takes its event ID before the move's stop notices; Dispatch writes
 //     the notices first.
@@ -482,18 +488,38 @@ func (b *childArchitectBoard) IssueRow(_ context.Context, key string) (dispatch.
 }
 
 // daemonWrite commits the daemon's own status write of issue as Dispatch commits it: an issue.updated
-// by the daemon's session at the issue's next revision, with the child.status event on its parent's
-// log. It answers the issue as written. The daemon takes its own write as applied, so the rig
-// delivers no notification of it.
+// by the daemon's session (dispatch.DaemonSession) at the issue's next revision, with the child.status
+// event on its parent's log. It answers the issue as written. As Dispatch does for the daemon's
+// expected_sequence, it refuses with ISSUE_CHANGED a write whose read revision is no longer the
+// issue's last. The daemon takes its own write as applied, so the rig delivers no notification of it.
 func (b *childArchitectBoard) daemonWrite(issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	b.rig.t.Helper()
 	row, err := b.IssueRow(context.Background(), issue.Key)
 	if err != nil {
 		return dispatch.Issue{}, err
 	}
+	if issue.LastSeq != row.LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED",
+			Message: fmt.Sprintf("the issue changed since the sequence you read: read %d, now %d", issue.LastSeq, row.LastSeq)}
+	}
 	b.commit(intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: row.LastSeq + 1, Type: "issue.updated", Status: status,
-		Title: row.Title, Parent: intake.ParentKey(row.Parent), Rank: row.Rank, Labels: row.Labels, ActorSession: "legion-daemon", StatusChanged: true})
+		Title: row.Title, Parent: intake.ParentKey(row.Parent), Rank: row.Rank, Labels: row.Labels, ActorSession: dispatch.DaemonSession(issue.Key),
+		StatusChanged: true})
 	return b.IssueRow(context.Background(), issue.Key)
+}
+
+// boardOutboxDispatch is the outbox's Dispatch client in the rig: the outbox fake, whose issue reads
+// and status writes the board answers, with the board's workflow read. The production client offers
+// that read too, and the outbox takes it before a first architect start
+// (firstArchitectAdmissionStopped), so the start waits while Dispatch does not yet hold the child's
+// admission.
+type boardOutboxDispatch struct {
+	*outboxDispatch
+	board *childArchitectBoard
+}
+
+func (d boardOutboxDispatch) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	return d.board.WorkflowSnapshot(ctx, key)
 }
 
 // ListChildren answers the children of parent the rig records, at their recorded status.
