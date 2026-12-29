@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerconn"
@@ -737,16 +738,12 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 // for one outside nats.go's key alphabet or holding an empty token, a 413 for one too long), under
 // which no read finds a record. A subscriber removal names whatever id the dashboard listed, and
 // the listener lists an interest a direct bucket write stored under such a key until an operator
-// purges it. A non-empty subject asks for the record's topics that deliver a message published on
-// subject, by the rule of ListInterests, and the record then answers no topic where none does; an
-// older listener answers every topic whole.
+// purges it. The read asks for the record's topics that deliver a message published on subject,
+// by the rule of ListInterests, and the record then answers no topic where none does; an older
+// listener answers every topic whole.
 func (c *Client) Interest(ctx context.Context, sessionID, subject string) (listenerwire.InterestRow, error) {
 	route := "/v1/interests/" + url.PathEscape(sessionID)
-	query := ""
-	if subject != "" {
-		query = "?subject=" + url.QueryEscape(subject)
-	}
-	response, err := c.get(ctx, route, query)
+	response, err := c.get(ctx, route, "?subject="+url.QueryEscape(subject))
 	if err != nil {
 		return listenerwire.InterestRow{}, err
 	}
@@ -1218,7 +1215,7 @@ type RolePublishResult struct {
 	Session    string
 }
 
-// PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
+// PublishToRole publishes a Dispatch frame on the role's own-project topic
 // through the listener's publish route (cmd/listener/api.go publishHandler), asking it to keep the
 // message for the role's next holder when no live session holds the role (keep true, the route's
 // own default written out), and naming the post the publish delivers
@@ -1257,7 +1254,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	post := input.Post
 	response, err := c.post(ctx, publishRoute, listenerwire.PublishRequest{
 		MessageBody:  body,
-		Topic:        contracts.RoleTopicPrefix + input.Role,
+		Topic:        subjectnames.RoleTopic(input.Role),
 		Keep:         &keep,
 		DispatchPost: &post,
 	})
