@@ -207,9 +207,10 @@ type tasksPod struct {
 }
 
 type tasksPodLaunch struct {
-	claim  claim.Token
-	method string
-	pod    string
+	claim      claim.Token
+	method     string
+	pod        string
+	generation uint64
 }
 
 type podCopy struct {
@@ -253,7 +254,7 @@ func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locato
 		p.creates = append(p.creates, name+" "+pod)
 		p.ScriptIssuePod(spec.Issue, pod)
 	}
-	p.launches = append(p.launches, tasksPodLaunch{claim: spec.Claim, method: method, pod: pod})
+	p.launches = append(p.launches, tasksPodLaunch{claim: spec.Claim, method: method, pod: pod, generation: spec.Generation})
 	return runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: name, PodUID: pod, Container: runtime.IssuePodContainer, Generation: spec.Generation}}, nil
 }
