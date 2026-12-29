@@ -618,6 +618,11 @@ test("while the delete is out, the dialog stays open and its Delete is held", as
     const held = within(dialog).getByRole("button", { name: "Deleting…" });
     expect(held).toHaveAttribute("aria-disabled", "true");
     expect(held).not.toBeDisabled();
+    const opener = screen
+      .getAllByRole("button", { hidden: true, name: "Deleting…" })
+      .find((button) => !dialog.contains(button));
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+    expect(opener).toHaveAttribute("aria-busy", "true");
     await user.click(held);
     expect(deleteArtifact).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
