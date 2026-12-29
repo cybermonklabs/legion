@@ -2270,6 +2270,13 @@ impl<'a> Engine<'a> {
             Placing::Unplaced(unplaced) => return Ok(Err(Err(unplaced))),
             Placing::Puts(puts) => puts,
         };
+        // The plug-in hears of it before the first write, so that what it writes beside an output is there whatever
+        // kills this program after.
+        if !puts.is_empty()
+            && let Some(plugin) = self.plugin.as_deref_mut()
+        {
+            plugin.outputs_come_back(unit)?;
+        }
         let mut names = Vec::with_capacity(puts.len());
         for Put { name, at, content, chmod } in puts {
             self.writes_at(&at);

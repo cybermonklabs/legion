@@ -694,6 +694,13 @@ def summary(rows, options):
         print(f"    kept wrongly: {wrong}\n    compiled to something else: {other}\n    compiled needlessly: {needless}")
         if name in LAKE:
             print(f"    known to be wrong: {known}")
+            # the list says only what r27's Lake gets wrong: an edit on it that the plain `lake` gets right makes a run
+            # with another Lake excuse an error of ours, so the list has to go with the Lake that is run
+            if name == "lake":
+                right = sorted(edit for edit in mine if edit in LAKE_IS_WRONG and edit not in unknown and edit not in known)
+                if right:
+                    print(f"    on the list of Lake's own errors, and right here: {right}")
+                good &= not right
         good &= not (unknown or wrong or other) and bool(mine)
         if name not in LAKE and lakes:
             more, whole = {}, {}

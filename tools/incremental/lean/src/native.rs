@@ -27,8 +27,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-/// Goes up with each change of what a step's identity holds.
-const VERSION: &str = "1";
+/// Goes up with each change of what a step's identity holds. At "2" a path of the project or of the toolchain stands in
+/// an identity as a path from the one or the other, so that two checkouts share one store. At "3" a step whose
+/// arguments name a path that leaves the project, or hide its place in the output, keeps its own place in its identity.
+const VERSION: &str = "3";
 
 /// What lakeside says of the native code of a library (`programs/lakeside.lean`, `nativeOf`).
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -623,14 +625,70 @@ fn compile_args(tools: &Tools, lib: &Lib) -> Vec<String> {
     args
 }
 
+/// `text` with each path below `place` as a path from `name`. A path ends at the boundary of a name, so `<place>2/x`
+/// is not below `place` and stays as it is.
+fn below(text: &str, place: &str, name: &str) -> String {
+    if place.is_empty() {
+        return text.to_owned();
+    }
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(at) = rest.find(place) {
+        let after = &rest[at + place.len()..];
+        out.push_str(&rest[..at]);
+        out.push_str(if after.is_empty() || after.starts_with('/') { name } else { place });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A text of the identity, with each path below the project's root, or below the toolchain, as a path from it. Two
+/// checkouts of one project ask the same question of a step, so that one store serves both: what a step reads is a
+/// question of its own ([`reads`]), and the toolchain's files are the question of its digest.
+fn without_places(project: &Project, text: &str) -> String {
+    let (root, sysroot) = (project.root.display().to_string(), project.sysroot.display().to_string());
+    let (first, second) = if root.len() >= sysroot.len() {
+        ((root, "<root>"), (sysroot, "<toolchain>"))
+    } else {
+        ((sysroot, "<toolchain>"), (root, "<root>"))
+    };
+    below(&below(text, &first.0, first.1), &second.0, second.1)
+}
+
+/// Whether a text asks for an output in which the place of the project is no text of it, so that the look for that
+/// place ([`incremental::place`]) does not find it and a step with one keeps its own place: what it made in one
+/// checkout is no file of another. Two such arguments are known:
+///
+/// - debug sections that are compressed (`-gz`, `--compress-debug-sections`);
+/// - the code of a link in parts (`-flto`, `-flto=…`): the directory of the compile is in the sections of the parts,
+///   whether `-g` is given or not. Measured with gcc 14.2.0 on one file in two directories, with one
+///   `-frandom-seed`: with `-g` alone the two objects are the same after the place in their plain bytes is put
+///   right, and with `-flto` they are not, with `-g` and without it.
+fn hides(text: &str) -> bool {
+    let hiding = ["-gz", "--compress-debug-sections", "-flto"];
+    text.split([',', '=', ' ']).any(|part| hiding.contains(&part))
+}
+
 /// The identity of a step, for the question `{"own": ["native", name]}`: its command and the arguments of its link, the
-/// environment of its tool, the toolchain, and what the compiler or linker is.
+/// environment of its tool, the toolchain, and what the compiler or linker is. Each path of the project or of the
+/// toolchain stands in it as a path from the one or the other ([`without_places`]), so that one store serves two
+/// checkouts. A path that leaves the project again (`<root>/../shared/x.h`) stands there as it was named, and what a
+/// step reads is asked for by the name from the root ([`reads`]), so each checkout answers with its own file. Where an
+/// argument hides the project's place in the output ([`hides`]), the identity holds the project's own place and no
+/// other checkout takes the step's outputs.
 pub fn identity(project: &Project, step: &Step) -> Result<String> {
     let tools = tools(project)?;
     let (tool, link) = tool_of(project, step)?;
+    let said = |text: &String| without_places(project, text);
     let command = command(project, step, &step.output, Path::new("<src>"), Path::new("<rsp>"))?;
+    let values: Vec<&String> = tools.env.iter().map(|(_, value)| value).collect();
+    let bound = command.iter().chain(&link).chain(values).any(|text| hides(text));
+    let place = bound.then(|| project.root.display().to_string());
+    let command: Vec<String> = command.iter().map(said).collect();
+    let link: Vec<String> = link.iter().map(said).collect();
+    let env: Vec<(String, String)> = tools.env.iter().map(|(name, value)| (name.clone(), said(value))).collect();
     let made = format!("{:?}", step.made);
-    let of = json!([VERSION, step.name, made, command, link, tools.env, project.toolchain_digest, tool.hash]);
+    let of = json!([VERSION, step.name, made, command, link, env, project.toolchain_digest, tool.hash, place]);
     Ok(sha256(of.to_string().as_bytes()))
 }
 
@@ -798,7 +856,7 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
             None => missing.push(format!("{} wrote no list of the files that it read", tools.cc)),
             Some(listed) => {
                 let root = &project.root;
-                let listed: Vec<PathBuf> = listed.iter().map(|path| reads::lexical(root, Path::new(path))).collect();
+                let listed: Vec<reads::Named> = listed.iter().map(|path| reads::named(root, path)).collect();
                 match listed_asks(project, tools, step, &src, &own, &listed) {
                     Ok((more, why)) => {
                         asked.extend(more);
@@ -808,7 +866,7 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
                 }
                 let is_toolchain = |path: &Path| cc::is_under(path, &project.sysroot);
                 for (arg, file) in reads::named_files(root, &own) {
-                    if !is_toolchain(&file) && !listed.contains(&file) {
+                    if !is_toolchain(&file) && !listed.iter().any(|one| one.path == file) {
                         let tool = if step.made == Made::Object { "the C compiler" } else { "the linker" };
                         missing.push(format!(
                             "`{arg}` names {}, which {tool} does not list among what it read",
@@ -830,7 +888,7 @@ fn listed_asks(
     step: &Step,
     src: &Path,
     own: &[String],
-    listed: &[PathBuf],
+    listed: &[reads::Named],
 ) -> std::result::Result<(Vec<Asked>, Vec<String>), String> {
     let root = &project.root;
     let is_toolchain = |path: &Path| cc::is_under(path, &project.sysroot);
@@ -843,9 +901,10 @@ fn listed_asks(
     let lib = &project.libs[step.lib].native;
     let (dirs, gone) = cc::search_list(tools, &compile_args(tools, lib), root)
         .map_err(|why| format!("where the C compiler looks for headers can not be told: {why}"))?;
-    let absolute = |dirs: Vec<PathBuf>| dirs.iter().map(|dir| reads::lexical(root, dir)).collect::<Vec<_>>();
-    let (dirs, gone) = (absolute(dirs), absolute(gone));
-    let hashed: Vec<&PathBuf> = dirs.iter().filter(|dir| cc::is_hashed(dir, &project.sysroot, root)).collect();
+    let named = |dirs: Vec<PathBuf>| dirs.iter().map(|dir| reads::named_path(root, dir)).collect::<Vec<_>>();
+    let (dirs, gone) = (named(dirs), named(gone));
+    let hashed: Vec<&PathBuf> =
+        dirs.iter().filter(|dir| cc::is_hashed(&dir.path, &project.sysroot, root)).map(|dir| &dir.path).collect();
     let is_hashed = |path: &Path| hashed.iter().any(|dir| path.starts_with(dir));
     // `-iquote` names the directory of the `.c`, which a `#include "…"` looks at first
     let quote = inputs[0].parent().map(Path::to_path_buf).unwrap_or_else(|| root.clone());
@@ -856,7 +915,7 @@ fn listed_asks(
         staged: &[reads::lexical(root, src), inputs[0].clone()],
         dirs: &dirs,
         gone: &gone,
-        includers: &[root.clone(), quote],
+        includers: &[reads::named_path(root, root), reads::named_path(root, &quote)],
         made: &made,
     };
     Ok(compile.asked(listed))
@@ -951,5 +1010,36 @@ mod tests {
             }
         }
         assert!(several > 1000 && own > 1000 && refused > 1000, "{several}, {own}, {refused}");
+    }
+
+    /// A path stands as one from the project only where the name ends there: `/w/a2` is not below `/w/a`.
+    #[test]
+    fn a_path_below_the_root_ends_at_the_name() {
+        assert_eq!(below("/w/a/x.c", "/w/a", "<root>"), "<root>/x.c");
+        assert_eq!(below("/w/a", "/w/a", "<root>"), "<root>");
+        assert_eq!(below("-I/w/a/native", "/w/a", "<root>"), "-I<root>/native");
+        assert_eq!(below("/w/a2/x.c", "/w/a", "<root>"), "/w/a2/x.c");
+        assert_eq!(below("/w/a2/x.c", "/w/a2", "<root>"), "<root>/x.c");
+        assert_eq!(below("-L/w/a/n:/w/a2/n", "/w/a", "<root>"), "-L<root>/n:/w/a2/n");
+        assert_eq!(below("/w/a/x.c", "", "<root>"), "/w/a/x.c");
+    }
+
+    /// Debug sections that are compressed hide the place of the project in an output from the look for it.
+    #[test]
+    fn an_argument_that_hides_the_place_is_seen() {
+        for text in [
+            "-gz",
+            "-gz=zlib",
+            "-Wl,--compress-debug-sections=zlib",
+            "-Wa,--compress-debug-sections",
+            "-flto",
+            "-flto=auto",
+            "-flto=thin",
+        ] {
+            assert!(hides(text), "{text}");
+        }
+        for text in ["-g", "-g3", "-gdwarf-4", "-DGZ=1", "-lz", "-fno-lto", "-DFLTO"] {
+            assert!(!hides(text), "{text}");
+        }
     }
 }
