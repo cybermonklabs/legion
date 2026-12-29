@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -23,11 +24,11 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 	entry.MachineLabel = strings.TrimSpace(body.MachineLabel)
 	entry.Plugin, entry.PluginVersion = strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion)
 	entry.ClientInstanceID, entry.Projects = strings.TrimSpace(body.ClientInstanceID), projects
-	entry.Delivery, entry.Epoch, entry.ConsumerStart = "", "", 0
+	entry.Delivery, entry.Epoch, entry.ConsumerStart, entry.ConsumerCreatedAt = "", "", 0, time.Time{}
 	if delivery.relayed() {
 		entry.Delivery = session.DeliveryConsumer
 		entry.Epoch = delivery.epoch
-		entry.ConsumerStart = delivery.answer.ConsumerStart
+		entry.ConsumerStart, entry.ConsumerCreatedAt = delivery.answer.ConsumerStart, delivery.consumerCreatedAt
 		if delivery.toldResume != nil {
 			entry.ToldResumeGap = delivery.toldResume
 		}

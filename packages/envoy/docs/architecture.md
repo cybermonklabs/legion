@@ -91,6 +91,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A delete refused for want of a grant keeps no name, no observed delete keeps one on a listener that has not held the grant or while the grant-refusal backoff stands, and no retry runs while it stands, so a listener whose NATS user may not manage session consumers, which observes every record delete of the fleet, keeps none of them.
   An edge listener runs the retry by name and no sweep pass, and keeps no name for an observed delete, since shared listeners' passes and retries judge its sessions too.
   Before deleting a consumer the listener records its ack floor on `notifications.envoy.resume.<session id>`, a lane of the stream no consumer filter takes, so a session that comes back with no resume point of its own is created again there.
+  A delete goes by name, so on the second of two listeners it can take the consumer of a session that has registered again meanwhile; the listener then creates that consumer again at the start the session's record names, and at the floor only where that record, read at the bucket's leader, names the creation time of the consumer the floor was read from (`consumer_created_at`).
   The inactive threshold, which each listener derives at start as the record's life, one reap interval and one sweep interval, plus the margin `inactiveThresholdMargin` for the passes and retries a delete can take past its first interval (`bus.InactiveThresholdFor`, never below `bus.SessionConsumerInactiveThreshold`), is the server's backstop for a consumer no delete of the listener's removed; the server's removal records no resume floor, which only the listener's own delete records.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
 
@@ -2876,7 +2877,12 @@ No path NAKs a message because its exception could not be published. Such a fail
 attempt record the refusal wrote, so an identical redelivery decides the refusal again and
 publishes its exception, where it would otherwise be skipped as already attempted. Role
 exceptions use core NATS with the role lane. A team topic's exception keeps JetStream, since the
-stream captures its lane. Exception topics do not produce further exception events.
+stream captures its lane. Its `Nats-Msg-Id` is made from its own dedupe key, which no other
+exception has. A try that gets no answer, or that no stream takes, as while the stream has no
+leader, is made again under that id, up to three tries in all (`exceptionTries`), so the stream
+stores the exception once. The three share the 5 s that one publish may take (`bus.PublishBound`),
+so a stream that does not answer holds the delivery no longer than one publish would. An exception
+the stream refuses is not sent again. Exception topics do not produce further exception events.
 
 ### Stored notices to a project's daemon
 
