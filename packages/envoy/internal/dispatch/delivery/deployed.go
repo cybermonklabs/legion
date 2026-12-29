@@ -75,41 +75,51 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 	return shipped, rows.Err()
 }
 
-func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(pr.IssueKey)); err != nil {
-		return false, err
-	}
-	if claimed, err := claimEffect(ctx, tx, fmt.Sprintf("%s %s#%d", effectDeployedEvent, strings.ToLower(pr.Repo), pr.Number)); err != nil || !claimed {
-		return false, err
-	}
-	event, err := broker.Append(ctx, tx, model.Event{
-		IssueKey: &pr.IssueKey,
-		Type:     DeployedEventType,
-		Actor:    DeployedEventActor,
-		Payload: IssueDeployedEventPayload{
-			Repo: pr.Repo, Number: pr.Number, RunID: pr.RunID, CompletedAt: pr.CompletedAt.UTC(),
+func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (recorded bool, err error) {
+	var event model.Event
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "deployed-event", Subject: pr.IssueKey,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			return store.LockOwner(ctx, tx, store.IssueOwner(pr.IssueKey))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			claimed, err := claimEffect(ctx, tx, fmt.Sprintf("%s %s#%d", effectDeployedEvent, strings.ToLower(pr.Repo), pr.Number))
+			if err != nil {
+				return err
+			}
+			if !claimed {
+				return tx.Rollback(ctx)
+			}
+			event, err = broker.Append(ctx, tx, model.Event{
+				IssueKey: &pr.IssueKey,
+				Type:     DeployedEventType,
+				Actor:    DeployedEventActor,
+				Payload: IssueDeployedEventPayload{
+					Repo: pr.Repo, Number: pr.Number, RunID: pr.RunID, CompletedAt: pr.CompletedAt.UTC(),
+				},
+			})
+			if err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `
+				update delivery_pull_requests set deployed_event_at = now()
+				where repo = $1 and number = $2 and issue_key = $3 and deployed_event_at is null
+			`, pr.Repo, pr.Number, pr.IssueKey)
+			if err != nil {
+				return fmt.Errorf("mark the pull request: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return tx.Rollback(ctx)
+			}
+			recorded = true
+			return nil
 		},
 	})
-	if err != nil {
+	if err != nil || !recorded {
 		return false, err
-	}
-	tag, err := tx.Exec(ctx, `
-		update delivery_pull_requests set deployed_event_at = now()
-		where repo = $1 and number = $2 and issue_key = $3 and deployed_event_at is null
-	`, pr.Repo, pr.Number, pr.IssueKey)
-	if err != nil {
-		return false, fmt.Errorf("mark the pull request: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return false, nil
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit: %w", err)
 	}
 	broker.Publish(event)
 	return true, nil
