@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/url"
@@ -357,6 +358,10 @@ var copyConditionalSettings = map[string]copyConditional{
 	"ENVOY_CI_LANE":                          {whenFakeShapes, whenFake},
 }
 
+var copyChosenValues = map[string]map[string]string{
+	copyBotOffShape: {"DISPATCH_MERGE_BOT_MODES": "cybermonklabs/legion=off"},
+}
+
 func copyClassifiedValue(value string) string {
 	return strings.NewReplacer("__NAMESPACE__", copyTestNamespace, "__RUN_ID__", copyTestRun).Replace(value)
 }
@@ -383,8 +388,9 @@ func checkCopyRenders(t *testing.T, manifests []string, want map[string]struct{ 
 				continue
 			}
 			for _, shape := range shapes {
-				if got := renders[shape][manifest].values[name]; got != copyClassifiedValue(row.copy) {
-					t.Errorf("%s in run shape %s sets %s to %q, want %q: %s", manifest, shape, name, got, copyClassifiedValue(row.copy), row.why)
+				value := cmp.Or(copyChosenValues[shape][name], copyClassifiedValue(row.copy))
+				if got := renders[shape][manifest].values[name]; got != value {
+					t.Errorf("%s in run shape %s sets %s to %q, want %q: %s", manifest, shape, name, got, value, row.why)
 				}
 			}
 			if len(shapes) < len(copyRunShapes) {
