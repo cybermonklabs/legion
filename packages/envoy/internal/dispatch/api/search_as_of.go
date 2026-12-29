@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,7 +22,7 @@ import (
 func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
 	posts := searchAsOfPosts
 	if ranksFirst {
-		posts = searchAsOfRankedTexts(searchAsOfLiteral(versions), seen, "$7", kinds.candidateKinds()) + searchAsOfKeptTexts
+		posts = searchAsOfRankedTexts(searchAsOfLiteral(versions), seen, "$7", kinds.candidateKinds()) + ",\n" + searchAsOfKeptTexts
 	}
 	return searchAsOfMatchedTexts(versions, ranksFirst, kinds) + posts + searchAsOfIssues(ranksFirst, kinds.candidateKinds())
 }
@@ -159,8 +158,7 @@ text_bounds as materialized (
 ` + bound("message") + `
   union all
 ` + bound("issue") + documentBound + `
-),
-`
+)`
 }
 
 var searchAsOfKeptTexts = `text_candidates as materialized (
@@ -192,7 +190,7 @@ func searchAsOfWordsQuery(versions store.TextVersions, kinds searchKinds) string
 		documents = `(select coalesce(json_agg(d), '[]') from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r)`
 	}
 	return searchQOpener(5, true) + searchAsOfMatchedTexts(versions, true, kinds) +
-		strings.TrimSuffix(searchAsOfRankedTexts(searchAsOfLiteral(versions), 9, searchWordsDepthParam, kinds.candidateKinds()), ",\n") + `
+		searchAsOfRankedTexts(searchAsOfLiteral(versions), 9, searchWordsDepthParam, kinds.candidateKinds()) + `
 select json_build_object(
          'standing', (select coalesce(json_agg(w), '[]') from text_standing w),
          'bounds', (select json_agg(b) from text_bounds b),
@@ -339,13 +337,6 @@ func searchAsOfEditedAt(table, id string) string {
 	return "(select x.edited_at from " + table + " x where x.id = " + id + ")"
 }
 
-func searchAsOfPostFilters(table, post, cut string) string {
-	return searchStatusFilter(searchAsOfIssueStatusOf(post+".issue_key", cut)) + `
-                 and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
-                           when ` + post + `.edited_at >= q.updated_since then ` + searchAsOfEditedAt(table, post+".id") + ` >= q.updated_since
-                           else false end)`
-}
-
 func searchAsOfPostRowFilters(status, post, edited string) string {
 	return searchStatusFilter(status) + searchAuthorFilter(post+".author") + `
      and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
@@ -407,8 +398,7 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string
 
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
   -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
-  -- the keyword table, which its arm matched. offset 0 keeps the block one plan: without it
-  -- Postgres copies the block to each mention of txt.text, and plans each copy and all it reads.
+  -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
@@ -417,8 +407,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
-    offset 0
-  ) txt on true
+  offset 0) txt on true
 `
 
 const searchAsOfRankedPage = "ranked_page"
@@ -463,102 +452,6 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningEveryProject, kinds)
-}
-
-func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWithin(versions, ranksFirst, meaningOneProject, kinds)
-}
-
-func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
-	var texts string
-	if !ranksFirst {
-		texts = searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
-	} else {
-		texts = "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(true, kinds.candidateKinds())
-	}
-	return searchQOpener(12, true) + texts +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
-}
-
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
-	project := meaningOneProjectJoined.candidateProject
-	issueThen := asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "created_by", "updated_at")
-	issue := `meaning_issue_candidates as (
-  select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
-         (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("issue", cut, `e.id`, scope, "", searchAsOfVisibleItem("issue", "e.id", seen),
-		`jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)`, `
-                from (
-                  with issue_row as materialized (
-                    select i.key, i.title, i.status, i.updated_at, present_issue.title as present_title
-                      from public.issues present_issue`+issueThen+`, q
-                     where present_issue.key = e.id`+
-			project("i.project_key")+" and "+searchReadable("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)+`
-                  )
-                  select * from issue_row
-                ) i
-                join `+searchAsOfVersionAt("issue", "i.key", "n.body, n.spec_artifact_id, n.spec_version", cut)+` on v.body = i.present_title
-                left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
-               where v.spec_artifact_id is not distinct from present_spec.id
-                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "limit $7") + `
-),
-` + searchMeaningIssueProjection
-	askProject := searchAsOfAsksOfEveryProject
-	if scope == meaningOneProject {
-		askProject = searchAsOfAsksOfProject
-	}
-	ask := searchAsOfKeptIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
-         null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
-         null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
-		searchAsOfPostWindows("ask_part", cut, scope,
-			searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen), `
-                select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
-                from public.asks k
-                join `+searchAsOfVersionThen("ask", "k", cut)+`
-                  on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
-               where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters("asks", "k", cut),
-			searchAsOfAskWindowProject(cut, scope), searchWindowLimit)) + `,
-` + searchMeaningAskProjection
-	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
-		searchAsOfPostWindows("message_block", cut, scope,
-			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
-                select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
-                from public.messages m
-                join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
-               where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
-                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
-			searchAsOfEntryIssueAtCut(cut), searchWindowLimit)) + `,
-` + searchMeaningMessageProjection
-	arms := kinds | searchMeaningUnindexedKinds
-	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
-}
-
-func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
-	project, filter := "null", ""
-	if scope == meaningOneProject {
-		project = "$2"
-	}
-	if windowFilter != "" {
-		filter = `
-           where ` + windowFilter
-	}
-	return `(
-      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
-        from (
-          select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
-                 case when ` + visible + ` then (select ` + kept + check + `
-                   limit 1) end as kept
-            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `
-          offset 0
-        ) tested
-       where tested.kept is not null
-       ` + limit + `
-    ) w`
-}
-
 func searchAsOfVisibleItem(kind, id string, seen int) string {
 	return id + ` not in (
                    select item_node.id from graph_nodes item_node
@@ -568,13 +461,6 @@ func searchAsOfVisibleItem(kind, id string, seen int) string {
 func searchAsOfHiddenNode(kind string, seen int) string {
 	return `item_node.kind = '` + kind + `' and ` + refs.MayBeRefusedRow(kind, "item_node") + `
                       and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
-}
-
-func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFilter, item, held, limit string) string {
-	return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
-                  from (select (`+item+`
-                 limit 1) as kept offset 0) entry, q
-                 where case when entry.kept is null then false else `+held+` end`, limit)
 }
 
 const searchAsOfEntryIssue = `(entry.kept->>'issue_key')`
@@ -630,28 +516,11 @@ func searchAsOfIssueStatusOf(key, cut string) string {
 		" from public.issues present_issue where present_issue.key = " + key + ")"
 }
 
-func searchAsOfKeptIssues(arm, cut, columns, walk string) string {
-	walked, issues := "meaning_"+arm+"_walk", "meaning_"+arm+"_issues"
-	return `meaning_` + arm + `_candidates as (
-  with ` + walked + ` as materialized (
-    select w.window_id, w.covers, w.item, w.distance, w.kept
-      from ` + walk + `
-  ),
-  ` + issues + ` as materialized (
-    select i.key, i.title, i.status, i.updated_at
-      from (
-        select present_issue.*
-          from (select distinct w.kept->>'issue_key' as key from ` + walked + ` w) keys
-          join public.issues present_issue on present_issue.key = keys.key
-        offset 0
-      ) present_issue` +
-		asof.IssueThen("present_issue", cut, "i", "key", "title", "status", "updated_at") + `
-  )
-  select ` + columns + `, i.title as issue_title, i.status as issue_status,
-         coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
-    from ` + walked + ` w
-    left join ` + issues + ` i on i.key = w.kept->>'issue_key'
-)`
+func searchAsOfPostFilters(table, post, cut string) string {
+	return searchStatusFilter(searchAsOfIssueStatusOf(post+".issue_key", cut)) + `
+                 and (case when q.updated_since is null or ` + post + `.created_at >= q.updated_since then true
+                           when ` + post + `.edited_at >= q.updated_since then ` + searchAsOfEditedAt(table, post+".id") + ` >= q.updated_since
+                           else false end)`
 }
 
 func searchAsOfVersionThen(kind, post, cut string) string {
@@ -671,41 +540,39 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
-func (s *server) searchAsksAtTheCut(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
+// searchAsksAtTheCut leaves out of a page at a past time what no read gives as it stood then: the
+// link of an ask whose block's document changed since, and the text of an ask whose wording then is
+// not known. asks are the page's asks that the reads after it found. Any other is an ask of a project
+// that the reader lost while the search ran, so neither is known of it and both are left out.
+func (s *server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, results []displaymodel.SearchResult, asks []string, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
 	}
-	var asks []string
-	for _, result := range results {
-		if result.Kind == "ask" {
-			asks = append(asks, result.ID)
+	var moved []string
+	var wordingUnknown map[string]bool
+	if len(asks) > 0 {
+		rows, err := reads.Query(ctx, searchAskBlocksMovedStatement, asks)
+		if err != nil {
+			return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
 		}
-	}
-	if len(asks) == 0 {
-		return nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, searchAskBlocksMovedStatement, asks)
-	if err != nil {
-		return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
-	}
-	moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
-	}
-	wordingUnknown, err := s.idsReadAtTheCut(ctx, asof.AsksWordingUnknownStatement, asks, cut)
-	if err != nil {
-		return fmt.Errorf("read which asks of a search have no wording at the cut: %w", err)
+		if moved, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
+		}
+		if wordingUnknown, err = idsReadAtTheCutOn(ctx, reads, asof.AsksWordingUnknownStatement, asks, cut); err != nil {
+			return fmt.Errorf("read which asks of a search have no wording at the cut: %w", err)
+		}
 	}
 	for index, result := range results {
 		if result.Kind != "ask" {
 			continue
 		}
 		place := "/results/" + strconv.Itoa(index)
-		if slices.Contains(moved, result.ID) {
+		lost := !slices.Contains(asks, result.ID)
+		if lost || slices.Contains(moved, result.ID) {
 			leaveOut(ctx, place+"/href")
 		}
-		if wordingUnknown[result.ID] {
+		if lost || wordingUnknown[result.ID] {
 			leaveOut(ctx, place+"/snippet")
 			if trees {
 				leaveOut(ctx, place+"/snippet_tree")

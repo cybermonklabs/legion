@@ -404,7 +404,9 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 	}
 }
 
-// A meaning statement timeout returns marked keyword hits when the keyword read succeeds.
+// A meaning statement timeout returns marked keyword hits when the keyword read succeeds. The test
+// races the meaning statement's bound alone: the keyword fallback's takes a value past any run
+// (searchFallbackBudget), so beside the package's other tests a slow keyword read is not a timeout.
 func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	t.Parallel()
 	const title, query = "Celestial navigation device maintenance", "navigation"
@@ -473,11 +475,13 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 }
 
 // Each small read around a search's own statement reports the server's end of it as that statement
-// does: 503 SEARCH_TIMEOUT, naming the bound in force on it, the role's. Two run before the
+// does: 503 SEARCH_TIMEOUT, naming the time that the whole search has. Two run before the
 // statement and touch no table, so functions of the test's own stand before Postgres's on the
 // server's search_path and end them as a statement timeout does: ts_debug, which the read of a
 // query with operators calls, and numnode, in the count of a query's words at a past time. The read
-// of the asks' states runs after the statement, and a hook of the server ends it.
+// of the asks' states runs after the statement, and a hook of the server ends it. The record of a
+// search says that it timed out, and not that it failed. A route reads the query, and how far the
+// keyword table is filled, before the search and its record begin.
 func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 	t.Parallel()
 	base := storetest.Open(t)
@@ -512,22 +516,33 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 	safeHorizon(t, served)
 	cut := databaseCut(t, base)
 	fillTextVersionsPast(t, base, cut)
-	requireEnded := func(target string) {
+	requireEnded := func(ctx context.Context, target string) {
 		t.Helper()
 		path, query, _ := strings.Cut(target, "?")
-		requireSearchTimedOut(t, searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), path, query)), store.RoleStatementTimeout, issue.Key)
+		requireSearchTimedOut(t, searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), path, query)), served.searchSpan(ctx), issue.Key)
 	}
 	plain, phrase := url.Values{"q": {"quillmotor gearbox"}}.Encode(), url.Values{"q": {`"quillmotor gearbox"`}}.Encode()
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
-		requireEnded(path + phrase)
-		requireEnded(withAsOf(t, path+plain, cut))
+		requireEnded(t.Context(), path+phrase)
+		requireEnded(asof.WithCut(t.Context(), cut), withAsOf(t, path+plain, cut))
 		served.beforeSearchAskStates = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
-		requireEnded(path + plain)
+		requireEnded(t.Context(), path+plain)
 		served.beforeSearchAskStates = nil
 	}
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{}, model.BrowserActor("alice"))(t.Context(), `"quillmotor gearbox"`); !errors.Is(err, errSearchTimedOut) {
 		t.Errorf("the answerer's search whose small read the server ended: %v, want it to say that the search timed out", err)
+	}
+	awaitBackgroundWrites(t, served)
+	records := searchRecordsWhere(t, base, "words like '%quillmotor gearbox%'")
+	if len(records) != 5 {
+		t.Errorf("%d searches whose small read the server ended are on record, want 5: of each route the one at a past time and the one whose asks' states were read, and the answerer's", len(records))
+	}
+	for _, record := range records {
+		if record.Status != searchOutcomeTimedOut {
+			t.Errorf("the record of the search of %s from %s, with the steps %v, says %s, want %s: the server ended a small read of it",
+				record.Words, record.Source, searchStepNames(record.Steps), record.Status, searchOutcomeTimedOut)
+		}
 	}
 	seedExec(t, base, "end the read of how far the keyword table is filled", `
 		create function ended_words.ended_reach(event_id bigint) returns bigint language plpgsql as $$
@@ -539,7 +554,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		create view public.search_text_versions_fill as
 			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
-		requireEnded(withAsOf(t, path+plain, cut))
+		requireEnded(asof.WithCut(t.Context(), cut), withAsOf(t, path+plain, cut))
 	}
 }
 
@@ -749,7 +764,7 @@ func (b *backendStatements) statements() []backendStatement {
 
 var searchBoundSetting = store.StatementTimeoutSetting(15 * time.Second)
 
-func unboundedBecause(seen []backendStatement, at int, apart bool, setting string, more ...string) string {
+func unboundedBecause(seen []backendStatement, at int, apart, timeLeft bool, setting string, more ...string) string {
 	settings := append([]string{setting}, more...)
 	pid := seen[at].pid
 	missing := slices.Clone(settings)
@@ -777,7 +792,11 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		case strings.HasPrefix(text, "set local "):
 			ran = append(ran, strings.TrimSpace(seen[earlier].sql))
 			held := strings.Split(text, "; ")
-			holds := func(wanted string) bool { return slices.Contains(held, wanted) }
+			holds := func(wanted string) bool {
+				return slices.ContainsFunc(held, func(setting string) bool {
+					return setting == wanted || timeLeft && statementTimeoutWithin(setting, wanted)
+				})
+			}
 			if apart {
 				missing = slices.DeleteFunc(missing, holds)
 			} else if !slices.ContainsFunc(settings, func(wanted string) bool { return !holds(wanted) }) {
@@ -786,6 +805,18 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		}
 	}
 	return fmt.Sprintf("it ran on backend %d, which began no transaction before it", pid)
+}
+
+func statementTimeoutWithin(setting, wanted string) bool {
+	const prefix = "set local statement_timeout = "
+	left, isTimeout := strings.CutPrefix(setting, prefix)
+	most, wantsTimeout := strings.CutPrefix(wanted, prefix)
+	if !isTimeout || !wantsTimeout {
+		return false
+	}
+	leftMS, leftErr := strconv.ParseInt(left, 10, 64)
+	mostMS, mostErr := strconv.ParseInt(most, 10, 64)
+	return leftErr == nil && mostErr == nil && leftMS >= 1 && leftMS <= mostMS
 }
 
 type refusingQueryEmbedder struct {
@@ -846,9 +877,10 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
 
 	sets := len(searchStatementsByKinds)
-	texts := map[string]string{}
+	texts, keywordTexts := map[string]string{}, map[string]bool{}
 	want := 0
 	for set := range searchKinds(sets) {
+		keywordTexts[set.statements().keyword] = true
 		fields := set.statements().fields()
 		want += len(fields)
 		if set != searchNoKind && set|searchMeaningUnindexedKinds == searchNoKind {
@@ -999,6 +1031,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			seen := on.statements.statements()
 			ran := map[string]int{}
 			readAt, countAt := -1, -1
+			opensWithTimeLeft := shape.degraded || !keywordTexts[shape.statement]
 			for at := mark; at < len(seen); at++ {
 				name, ok := texts[seen[at].sql]
 				if !ok {
@@ -1011,7 +1044,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					}
 				}
 				ran[name]++
-				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
+				if why := unboundedBecause(seen, at, false, opensWithTimeLeft, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
 					coveredMu.Lock()
