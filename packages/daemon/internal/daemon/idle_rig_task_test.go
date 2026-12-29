@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -76,10 +78,53 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
 		task, operation, _ := strings.Cut(w.releaseOf(key, req.URL.Path), " ")
 		w.answerRelease(key, task, operation, rw, req)
+	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
+		req.URL.Query().Has("after") && len(w.givenTo(key)) != 0 && !w.rig.board.feeds(key):
+		w.serveEventLog(key, rw, req)
 	default:
 		w.rig.board.ServeHTTP(rw, req)
 	}
 }
+
+func (w *idleRigTaskWork) serveEventLog(key string, rw http.ResponseWriter, req *http.Request) {
+	t := w.rig.t
+	t.Helper()
+	after, err := strconv.ParseInt(cmp.Or(req.URL.Query().Get("after"), "0"), 10, 64)
+	limit, limitErr := strconv.Atoi(cmp.Or(req.URL.Query().Get("limit"), strconv.Itoa(liveEventPage)))
+	if err != nil || after < 0 || limitErr != nil || limit < 1 || limit > liveEventPage {
+		http.Error(rw, "bad request", http.StatusBadRequest)
+		return
+	}
+	board := w.rig.board
+	board.mu.Lock()
+	through := board.lastSeq(key)
+	held := map[int64]json.RawMessage{}
+	for _, raw := range board.events[key] {
+		held[liveEventSeq(t, key, raw)] = raw
+	}
+	body, project := board.issueBody(key), board.project
+	board.mu.Unlock()
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	page := []json.RawMessage{}
+	for seq := after + 1; seq <= through && len(page) < limit; seq++ {
+		if raw, stored := held[seq]; stored {
+			page = append(page, raw)
+			continue
+		}
+		filler := issueUpdatedEvent(project, key, int(seq), priorityBody(maps.Clone(body), int(seq), at), at)
+		filler["id"] = idleRigFillerEvents + seq
+		raw, err := json.Marshal(filler)
+		if err != nil {
+			t.Errorf("encode the filler event of %s at %d: %v", key, seq, err)
+			http.Error(rw, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		page = append(page, raw)
+	}
+	writeOutsideTaskTestJSON(t, rw, page)
+}
+
+const idleRigFillerEvents = 9_000_000
 
 func (w *idleRigTaskWork) releaseOf(key, path string) string {
 	tail, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/")
