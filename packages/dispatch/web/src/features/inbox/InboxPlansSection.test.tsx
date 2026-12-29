@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { holdStreams } from "../../__tests__/held-streams";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -14,10 +15,10 @@ import type { AuthenticatedUser } from "../../api/types";
 import { resultWords } from "../going/plan-card/PlanCard";
 import { changePlan, changeRun, planRow } from "../going/plan-card/plan-fixture";
 import type { ChangePlan, ChangeRun } from "../going/plan-card/run-api";
+import { LANDING_READ_MS, PLAN_READ_MS } from "../going/plan-card/useRun";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { InboxPlansSection, WAITING_PLANS_NOT_LOADED } from "./InboxPlansSection";
 import { useInboxCount, useInboxCountReads } from "./useInboxCount";
-import { LANDING_REREAD_MS } from "./useInboxPlanRun";
 import { WAITING_PLANS_REREAD_MS, type WaitingPlan } from "./waiting-plans";
 
 beforeAll(async () => {
@@ -203,6 +204,7 @@ function openSection(
       return plan;
     }) as typeof api.send),
   ];
+  const held = holdStreams();
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, retry: false } },
   });
@@ -221,6 +223,7 @@ function openSection(
   return Object.assign(page, {
     restore: () => {
       for (const spy of spies) spy.mockRestore();
+      held.readStream.mockRestore();
       view.unmount();
       queryClient.clear();
     },
@@ -229,6 +232,10 @@ function openSection(
 
 async function flush(): Promise<void> {
   await tick(200, 10);
+}
+
+async function planSeen(): Promise<void> {
+  await tick(PLAN_READ_MS + 100, 100);
 }
 
 function item(run: string): HTMLElement {
@@ -284,6 +291,13 @@ test("opening a waiting plan shows its plan card, and approving it sends the ver
     expect(within(card).getByRole("region", { name: "Plan" })).toBeTruthy();
     await user.click(within(card).getByRole("button", { name: /^Approve/u }));
     await flush();
+    expect(reviews(page, "run-1")).toEqual([]);
+    expect(within(card).getByRole("button", { name: /^Approve/u })).toHaveAccessibleDescription(
+      "Read the plan first."
+    );
+    await planSeen();
+    await user.click(within(card).getByRole("button", { name: /^Approve/u }));
+    await flush();
     expect(reviews(page, "run-1")).toEqual([
       expect.objectContaining({ decision: "approve", plan: 1, version: "v1" }),
     ]);
@@ -302,7 +316,7 @@ test("opening a waiting plan shows its plan card, and approving it sends the ver
       },
       state: "done",
     });
-    await tick(LANDING_REREAD_MS, 100);
+    await tick(LANDING_READ_MS, 100);
     await flush();
     const result = within(item("run-1")).getByTestId("plan-run").textContent;
     expect(result).not.toContain("Making the changes");
@@ -319,6 +333,7 @@ test("a plan rejected in the Inbox sends a rejection, and a closed answered plan
     await flush();
     await user.click(within(item("run-1")).getByRole("button", { name: "Open the plan" }));
     await flush();
+    await planSeen();
     await user.click(
       within(within(item("run-1")).getByTestId("plan-run")).getByRole("button", {
         name: /^Reject/u,
@@ -333,6 +348,9 @@ test("a plan rejected in the Inbox sends a rejection, and a closed answered plan
     expect(
       within(item("run-1")).getByRole("heading", { name: "set DEMO-15 to P1 and assign it to me" })
     ).toBeTruthy();
+    expect(
+      within(item("run-1")).getAllByText("set DEMO-15 to P1 and assign it to me")
+    ).toHaveLength(1);
     expect(
       [...document.querySelectorAll<HTMLElement>("[data-waiting-plan]")].map(
         (one) => one.dataset.waitingPlan

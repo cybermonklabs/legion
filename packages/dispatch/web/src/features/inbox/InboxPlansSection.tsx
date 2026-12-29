@@ -1,22 +1,27 @@
 import { Button } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { whoAmIQuery } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { compareTimestamps } from "../../lib/timestamps";
 import { commandBarWaitBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { RunView } from "../going/plan-card/PlanCard";
-import { useInboxPlanRun } from "./useInboxPlanRun";
+import { restingModel } from "../going/plan-card/usePlanBar";
+import { useRun } from "../going/plan-card/useRun";
 import {
   conversationPlaceWords,
   planSizeWords,
   type WaitingPlan,
+  waitingPlansKey,
   waitingPlansQuery,
 } from "./waiting-plans";
 
 export const WAITING_PLANS_NOT_LOADED = "Couldn't load the command bar's plans that wait for you.";
+
+export const PLAN_GONE = "Dispatch no longer has this plan.";
 
 function OpenedPlan({
   plan,
@@ -25,11 +30,18 @@ function OpenedPlan({
   readonly plan: WaitingPlan;
   readonly toBox: () => void;
 }): ReactNode {
-  const model = useInboxPlanRun(plan, toBox);
+  const queryClient = useQueryClient();
+  const login = useQuery(whoAmIQuery()).data?.login;
+  const live = useRun(plan.run, login);
   const viewRef = useRef<HTMLDivElement>(null);
+  const waits = live.plan?.state === "waiting";
+  useEffect(() => {
+    if (!waits) void queryClient.invalidateQueries({ queryKey: waitingPlansKey });
+  }, [queryClient, waits]);
+  if (live.gone) return <p className={`mt-2 text-sm ${dangerText}`}>{PLAN_GONE}</p>;
   return (
     <div className="-mx-3 mt-2">
-      <RunView model={model} viewRef={viewRef} />
+      <RunView model={restingModel(live, login, toBox, [])} viewRef={viewRef} />
     </div>
   );
 }
@@ -46,19 +58,19 @@ function WaitingPlanItem({
   readonly onToggle: () => void;
 }): ReactNode {
   const opener = useRef<HTMLButtonElement>(null);
-  const titleId = `waiting-plan-${plan.run}`;
+  const headline = waiting ? `The command bar waits for your approval: ${plan.title}` : plan.title;
   return (
     <article
-      aria-labelledby={titleId}
+      aria-label={headline}
       className={`rounded-xl border-l-4 px-4 pt-3 pb-3 shadow-sm ${card} ${commandBarWaitBorder}`}
       data-waiting-plan={plan.run}
     >
       <p className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnSurface}`}>
         {waiting ? "Command bar · waits for you" : "Command bar · answered"}
       </p>
-      <h3 className={`mt-1 text-sm break-words ${textPrimaryOnSurface}`} id={titleId}>
-        {waiting ? `The command bar waits for your approval: ${plan.title}` : plan.title}
-      </h3>
+      {open ? null : (
+        <h3 className={`mt-1 text-sm break-words ${textPrimaryOnSurface}`}>{headline}</h3>
+      )}
       <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
         {planSizeWords(plan)}, {conversationPlaceWords(plan.context)} · <Timestamp at={plan.at} />
       </p>
