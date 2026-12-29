@@ -63,7 +63,7 @@ export type Sent = { words: string; delivery: Json; id: string };
 
 const HOUR_MS = 60 * 60 * 1000;
 
-export function names(identity: Json | undefined, delivery: Json): boolean {
+function names(identity: Json | undefined, delivery: Json): boolean {
   if (identity === undefined) return false;
   const envelope = JSON.parse(delivery.data);
   if (identity.source !== envelope.source) return false;

@@ -11,7 +11,7 @@ const IN_THE_TURN_MS = 5_000;
 const REPEAT_MS = 20_000;
 
 /** Gives the session a hook of the project that keeps each prompt from its request while a file is there, and returns that file. */
-export function promptGate(host: Host): string {
+function promptGate(host: Host): string {
   const file = join(host.root, "prompts-wait");
   const command = `while [ -e '${file}' ]; do sleep 0.05; done`;
   host.files["cwd/.claude/settings.json"] = JSON.stringify({

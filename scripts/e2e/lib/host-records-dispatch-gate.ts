@@ -19,7 +19,7 @@ const BEHIND_THE_PROXY = "dispatch.host-records.test";
 const PROXY_REFUSAL = { "cipher-proxy-forwarded": "false", "cipher-proxy-code": "GRANT_ENDED" };
 
 /** The last loopback address `127.0.0.<n>` that the stack lets Dispatch be reached by. */
-export const LAST_GATE_ADDRESS = 32;
+const LAST_GATE_ADDRESS = 32;
 
 /**
  * What the route does with a request of its host.

@@ -41,9 +41,9 @@ type Copy = {
   route: Route;
 };
 export type ReceiptWorkload = { source: Json; copies: readonly Copy[] };
-export type ReceiptPart = { origin: "window" | "quiet"; fromMs: number; toMs: number };
+type ReceiptPart = { origin: "window" | "quiet"; fromMs: number; toMs: number };
 type Target = { session: string; issue: string; number: number };
-export type ReplayEvent = {
+type ReplayEvent = {
   id: string;
   number: number;
   at: number;
@@ -51,7 +51,7 @@ export type ReplayEvent = {
   origin: ReceiptPart["origin"];
   copies: number;
 };
-export type ReplayMessage = { offsetMs: number; event: ReplayEvent; subject: string; data: string };
+type ReplayMessage = { offsetMs: number; event: ReplayEvent; subject: string; data: string };
 type Envelope = (
   target: Target,
   event: ReplayEvent,
@@ -354,7 +354,7 @@ export function readReceiptWorkload(): ReceiptWorkload {
   return { source, copies };
 }
 
-export class ReceiptReplay {
+class ReceiptReplay {
   readonly events = new Map<string, ReplayEvent>();
   readonly target: Target;
   constructor(
@@ -439,7 +439,7 @@ export class ReceiptReplay {
   }
 }
 
-export type ReceiptRow = {
+type ReceiptRow = {
   eventId: string;
   subject: string;
   sequence: number;
@@ -447,7 +447,7 @@ export type ReceiptRow = {
   hostAt: number;
   answerAt?: number;
 };
-export type ReceiptTurn = { at: number; running: boolean };
+type ReceiptTurn = { at: number; running: boolean };
 
 class Arrivals implements ReceiptObserver {
   readonly rows: ReceiptRow[] = [];
@@ -507,7 +507,7 @@ class Arrivals implements ReceiptObserver {
   }
 }
 
-export function classifyReceipts(
+function classifyReceipts(
   rows: readonly ReceiptRow[],
   turns: readonly ReceiptTurn[],
   receiptOf: (row: ReceiptRow) => number | undefined,
@@ -552,7 +552,7 @@ function spread(values: readonly number[]): Spread | undefined {
     longestMs: sorted.at(-1)!,
   };
 }
-export function repeatTimes(
+function repeatTimes(
   saved: {
     readonly handed: ReadonlyMap<string, number>;
     readonly lines: ReadonlyMap<string, number>;
@@ -574,7 +574,7 @@ export function repeatTimes(
   return { handOverToSaved: { free: spread(free), busy: spread(busy) }, lineToSaved: spread(line) };
 }
 
-export function cardEvents(content: string): Set<string> {
+function cardEvents(content: string): Set<string> {
   return new Set(
     [...content.matchAll(/^[ \t]*id: "?([\w-]+)"?[ \t]*$/gm)].map((match) => match[1]!)
   );

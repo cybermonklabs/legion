@@ -543,7 +543,7 @@ export class Process {
     }
   }
 }
-export async function socketCall(path: string, request: Json): Promise<Json> {
+async function socketCall(path: string, request: Json): Promise<Json> {
   const socket = createConnection(path);
   const result = Promise.withResolvers<Json>();
   let last = "no line";

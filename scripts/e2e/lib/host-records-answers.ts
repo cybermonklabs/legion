@@ -19,7 +19,7 @@ export type Asked = "question" | "command";
 type Away = Extract<DispatchState, "silent" | "signed-out" | "proxy-refuses" | "tunnel-refused">;
 
 /** A running session of one host, whose calls of Dispatch go by a route that the schedule changes. */
-export interface AnsweringSession {
+interface AnsweringSession {
   readonly relay: Relay;
   readonly id: string;
   readonly dir: string;

@@ -14,7 +14,7 @@ export interface PiAccessPhase {
   readonly environment: Readonly<Record<string, string>>;
   readonly projects: readonly string[];
 }
-export interface PiAccessFixture {
+interface PiAccessFixture {
   readonly before: PiAccessPhase;
   readonly after: PiAccessPhase;
   readonly ownTopic: string;

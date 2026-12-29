@@ -27,7 +27,7 @@ export type Schedule = {
   claude?: string;
 };
 
-export const schedules: readonly Schedule[] = [
+const schedules: readonly Schedule[] = [
   { case: "startup", name: "keeper-message", placement: ["local"] },
   { case: "conformance", name: "store-unavailable", placement: ["local", "pod"] },
   { case: "conformance", name: "read-failure", placement: ["local", "pod"] },

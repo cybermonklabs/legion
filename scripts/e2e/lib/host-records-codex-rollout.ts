@@ -2,7 +2,7 @@ import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Json } from "./host-records-runtime";
 
-export type HistoryBase = {
+type HistoryBase = {
   thread_id: string;
   end_ordinal_exclusive: number;
   end_byte_offset: number;
@@ -23,7 +23,7 @@ export type ShownRow = RolloutRow & { rollout: Rollout; route: "user" | "hook"; 
 const NAME =
   /^rollout-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d)-([0-9a-f-]{36})(?:_([0-9a-f-]{36}))?\.jsonl$/;
 
-export function readRows(path: string, from = 0): RolloutRow[] {
+function readRows(path: string, from = 0): RolloutRow[] {
   const bytes = readFileSync(path);
   const rows: RolloutRow[] = [];
   for (

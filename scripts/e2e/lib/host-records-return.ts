@@ -6,7 +6,7 @@ import { DeadlineError, type Json, record, until } from "./host-records-runtime"
 
 const SHOWN_AGAIN_MS = 15_000;
 
-export type ReturnedMessage = { words: string; delivery: Json };
+type ReturnedMessage = { words: string; delivery: Json };
 
 export interface ReturnAndBackOptions {
   readonly relay: Relay;
