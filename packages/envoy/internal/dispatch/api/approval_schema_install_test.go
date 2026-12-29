@@ -53,10 +53,6 @@ func requireApprovalRefusedUnderTheInstall(t *testing.T, handler http.Handler, r
 	}
 }
 
-// A person's approval that a tightening install overtakes while the spec form is judged is judged
-// again under the installed schema, which cannot read the spec: the approval is refused and no
-// review is stored.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAPersonsApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSchema(t *testing.T) {
 	useServedBlockSchema(t)
@@ -69,10 +65,6 @@ func TestAPersonsApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSch
 	requireApprovalRefusedUnderTheInstall(t, tree.handler, response, issue.PrimaryArtifactID, "the person's approval", *installed)
 }
 
-// A parent architect's approval that a tightening install overtakes while it is judged is judged
-// again under the installed schema, which cannot read the child's spec: the approval is refused
-// and no review is stored.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAParentApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSchema(t *testing.T) {
 	useServedBlockSchema(t)
@@ -88,4 +80,27 @@ func TestAParentApprovalATighteningInstallOvertakesIsJudgedUnderTheInstalledSche
 		"spec_version": 1, "divides": map[string]string{"read-title": f.parentRequirementRef()},
 	})
 	requireApprovalRefusedUnderTheInstall(t, f.rig.handler, response, child.PrimaryArtifactID, "the parent's approval", *installed)
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAnApprovalRequestATighteningInstallOvertakesIsJudgedAgainBeforeOpeningAnAsk(t *testing.T) {
+	useServedBlockSchema(t)
+	handler, database, deps := newTestServer(t, testServerOptions{specRoots: "ACME-1", settle: time.Hour})
+	tree := seedSpecFormTree(t, handler, database, deps)
+	spec := "# Spec\n\n" + formRequirement("clean", "Dispatch shows each record.") + calloutListSpecTail
+	accepted := createFormIssue(t, tree.handler, tree.root, "A request with no install", spec)
+	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, accepted.PrimaryArtifactID, nil))
+	issue := createFormIssue(t, tree.handler, tree.root, "A request judged across an install", spec)
+	before := readFormState(t, database, issue.Key)
+	installed := installParagraphsOnlyCalloutsAtFirstWriteCheck(t, deps.Docs.(*docs.Service))
+	response := requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)
+	if response.Code != http.StatusConflict || decodeBody[specFormError](t, response).Code != "SPEC_FORM" {
+		t.Fatalf("the approval request across a tightening install answered %d %s, want 409 SPEC_FORM", response.Code, response.Body.String())
+	}
+	if !*installed {
+		t.Fatal("the approval request ran no schema check during its judgment")
+	}
+	if after := readFormState(t, database, issue.Key); after != before {
+		t.Errorf("the refused approval request changed events, reviews or asks from %+v to %+v", before, after)
+	}
 }
