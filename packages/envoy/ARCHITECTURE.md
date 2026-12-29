@@ -192,8 +192,11 @@ The three share one module, which pins their dependency versions, and one image;
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
+  No server runs a statement as `dispatch_app` or `dispatch_open`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   `store.OpenRequestPool` opens a pool that runs as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside transactions carrying their viewer settings, and rejects a role that owns a relation, inherits an owner's privileges or can bypass row security, since non-`FORCE` row security cannot constrain an effective owner (`store/README.md`).
+  Each transaction on such a pool asks the database for its role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`).
+  While something can be hidden from somebody, or the row security switch is on, it gets `dispatch_app`.
+  While nothing can, a build of step 1 gets the tables' owner, and one of step 2 gets `dispatch_open`, which has the rights of `dispatch_app` and from which no policy hides a row (`store/request_role_rights.go`).
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.

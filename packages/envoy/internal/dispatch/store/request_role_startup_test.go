@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -40,6 +39,9 @@ func TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges(t *testing.
 		{"schema creation", `grant create on schema public to dispatch_app`, "can create objects in schema public", nil},
 		{"inherited schema creation", `grant create on schema public to %[1]s; grant %[1]s to dispatch_app with inherit true, set false`, "can create objects in schema public", nil},
 		{"inherited server program execution", `grant pg_execute_server_program to %[1]s; grant %[1]s to dispatch_app with inherit true, set false`, "inherits server file or program privileges", nil},
+		{"inherited open role", `do $$ begin if to_regrole('dispatch_open') is null then create role dispatch_open nologin; end if; end $$;
+			grant dispatch_open to dispatch_app with inherit true, set false;
+			create policy dispatch_open_role on public.issues to dispatch_open using (true)`, "inherits from dispatch_open, whose policy shows every row", hidden},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var role string
@@ -64,6 +66,8 @@ func TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges(t *testing.
 	}
 }
 
+// The check runs in the transaction that grants the privileges, which never commits: a role is the whole server's, so the
+// tests beside this one would get them too.
 func TestOpenRequestPoolAcceptsPrivilegesThatRowSecurityHolds(t *testing.T) {
 	t.Parallel()
 	probe := openStartupProbe(t)
@@ -75,39 +79,54 @@ func TestOpenRequestPoolAcceptsPrivilegesThatRowSecurityHolds(t *testing.T) {
 		{"uninherited bypass attribute", `alter role %[1]s bypassrls; grant %[1]s to dispatch_app with inherit true, set false`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			probe.setup, probe.observe = row.setup, nil
-			request, err := OpenRequestPool(t.Context(), probe.system.Pool)
+			ctx := t.Context()
+			tx, err := probe.system.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer request.Close()
-			viewed := WithViewer(t.Context(), Viewer{Sees: []string{"PUB"}, Person: "reader@example.com", Session: "session", HeldTo: "PUB", Open: true})
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			for _, statement := range append(probe.grants(row.setup), `set local role `+RequestRole) {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			if err := checkRequestRole(ctx, tx, RequestRole); err != nil {
+				t.Fatal(err)
+			}
+			if err := SetViewer(ctx, tx, Viewer{Sees: []string{"PUB"}, Person: "reader@example.com", Session: "session", HeldTo: "PUB", Open: true}); err != nil {
+				t.Fatal(err)
+			}
 			var got string
-			if err := request.QueryRow(viewed, `select jsonb_build_array(current_user, dispatch_viewer_projects(), dispatch_viewer_person(), dispatch_viewer_session(), dispatch_viewer_project(), dispatch_viewer_open(), (select array_agg(key order by key) from public.issues))::text`).Scan(&got); err != nil {
+			if err := tx.QueryRow(ctx, `select jsonb_build_array(current_user, dispatch_viewer_projects(), dispatch_viewer_person(), dispatch_viewer_session(), dispatch_viewer_project(), dispatch_viewer_open(), (select array_agg(key order by key) from public.issues))::text`).Scan(&got); err != nil {
 				t.Fatal(err)
 			}
 			if want := `["dispatch_app", ["PUB"], "reader@example.com", "session", "PUB", true, ["PUB-1"]]`; got != want {
 				t.Fatalf("request state = %s, want %s", got, want)
-			}
-			if err := request.QueryRow(t.Context(), `select 1`).Scan(new(int)); !errors.Is(err, ErrNoViewer) {
-				t.Fatalf("a statement with no viewer = %v, want %v", err, ErrNoViewer)
 			}
 		})
 	}
 }
 
 type startupProbe struct {
-	system  *Store
-	setup   string
-	observe func(context.Context, *pgx.Conn) error
+	system        *Store
+	owner, middle string
+	setup         string
+	observe       func(context.Context, *pgx.Conn) error
+}
+
+func (p *startupProbe) grants(setup string) []string {
+	return []string{
+		`create role ` + p.owner + ` nologin`,
+		`create role ` + p.middle + ` nologin`,
+		strings.NewReplacer("%[1]s", p.owner, "%[2]s", p.middle).Replace(setup),
+	}
 }
 
 func openStartupProbe(t *testing.T) *startupProbe {
 	t.Helper()
 	ctx := t.Context()
 	suffix := randomDatabaseSuffix(t)
-	owner, middle := "startup_owner_"+suffix, "startup_middle_"+suffix
-	probe := &startupProbe{}
+	probe := &startupProbe{owner: "startup_owner_" + suffix, middle: "startup_middle_" + suffix}
 	probe.system = openIsolatedStoreWithPool(t, func(config *pgxpool.Config) {
 		config.MaxConns = 1
 		config.BeforeClose = func(conn *pgx.Conn) {
@@ -127,20 +146,10 @@ func openStartupProbe(t *testing.T) *startupProbe {
 			if conn.Config().RuntimeParams["role"] != RequestRole {
 				return nil
 			}
-			for _, statement := range []string{
-				`set role none`,
-				`begin`,
-				`create role ` + owner + ` nologin`,
-				`create role ` + middle + ` nologin`,
-				strings.NewReplacer("%[1]s", owner, "%[2]s", middle).Replace(probe.setup),
-				`set role ` + RequestRole,
-			} {
+			for _, statement := range slices.Concat([]string{`set role none`, `begin`}, probe.grants(probe.setup), []string{`set role ` + RequestRole}) {
 				if _, err := conn.Exec(ctx, statement); err != nil {
 					return fmt.Errorf("%s: %w", statement, err)
 				}
-			}
-			if probe.observe == nil {
-				return nil
 			}
 			return probe.observe(ctx, conn)
 		}

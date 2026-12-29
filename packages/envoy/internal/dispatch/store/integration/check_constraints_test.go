@@ -462,6 +462,8 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_source_kind_check":                        onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
+	"row_security_switch.row_security_switch_check":                                         rowInvariant,
+	"row_security_switch.row_security_switch_singleton_check":                               singleton,
 }
 
 var (
