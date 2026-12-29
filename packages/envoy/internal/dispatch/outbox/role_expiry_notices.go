@@ -27,7 +27,7 @@ import (
 
 var (
 	keptExpiryNotices = contracts.KeptFilter("expired.>")
-	keptMessages     = contracts.KeptFilter(">")
+	keptMessages      = contracts.KeptFilter(">")
 )
 
 func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {

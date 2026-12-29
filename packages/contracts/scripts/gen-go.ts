@@ -363,17 +363,19 @@ const dispatchDocumentSubjectText = goConcat(
   ["project", "slug", "typ"]
 );
 const dispatchProjectSubjectText = goConcat(
-  splitAtSentinels(dispatchProjectSubject(projectSentinel, typeSentinel), projectSentinel, typeSentinel),
+  splitAtSentinels(
+    dispatchProjectSubject(projectSentinel, typeSentinel),
+    projectSentinel,
+    typeSentinel
+  ),
   ["project", "typ"]
 );
-const githubFilterText = goConcat(
-  splitAtSentinels(githubFilter(filterSentinel), filterSentinel),
-  ["pattern"]
-);
-const keptFilterText = goConcat(
-  splitAtSentinels(keptFilter(filterSentinel), filterSentinel),
-  ["pattern"]
-);
+const githubFilterText = goConcat(splitAtSentinels(githubFilter(filterSentinel), filterSentinel), [
+  "pattern",
+]);
+const keptFilterText = goConcat(splitAtSentinels(keptFilter(filterSentinel), filterSentinel), [
+  "pattern",
+]);
 const roleSentinel = "zzrolezz";
 const keptRoleSubjectText = goConcat(
   splitAtSentinels(keptRoleSubject(roleSentinel), roleSentinel),
@@ -421,10 +423,7 @@ const roleSubjectText = goConcat(
   splitAtSentinels(roleSubject(projectSentinel, roleSentinel), projectSentinel, roleSentinel),
   ["project", "role"]
 );
-const roleTopicText = goConcat(
-  splitAtSentinels(roleTopic(roleSentinel), roleSentinel),
-  ["token"]
-);
+const roleTopicText = goConcat(splitAtSentinels(roleTopic(roleSentinel), roleSentinel), ["token"]);
 const legionWakeSubjectText = goConcat(
   splitAtSentinels(legionWakeSubject(projectSentinel), projectSentinel),
   ["token"]
