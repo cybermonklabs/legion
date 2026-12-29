@@ -70,11 +70,37 @@ func TestTheKeptForgottenMigrationAndItsWayBackDropTheCompletenessMarksAlone(t *
 		}
 		execAll(t, st, lost.undo)
 	}
+	kept := func(when, want string) {
+		t.Helper()
+		if got := rowsAsText(t, st, `select issue || ' ' || step from readmitted_approvals order by 1`); strings.Join(got, ", ") != want {
+			t.Fatalf("the kept approvals %s are %q, want %q", when, got, want)
+		}
+	}
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-2', 'LEGION-2', 'LEGION', 'A root in its third run', 'planning', 3, 'in_progress', 'B', 1)`,
+		`insert into readmitted_approvals (issue, step, approved_version, latest_version) values ('LEGION-1', 'decisions', 1, 2), ('LEGION-2', 'criteria', 3, 4)`,
+		`insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-1 spec 5'), ('kept-approval-owed', 'LEGION-1 criteria 4'),
+			('kept-approval-owed', 'LEGION-2 criteria 3'), ('kept-approval-owed', 'LEGION-2 spec 2'), ('kept-approval-owed', 'LEGION-2 spec x')`)
+	for _, both := range []struct{ name, state, undo, want string }{
+		{"beside the row of the other", `insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-2 spec 3')`,
+			`delete from processed_events where event_id = 'LEGION-2 spec 3'`, "criteria and spec of LEGION-2"},
+		{"and no row stands", `insert into processed_events (source, event_id) values ('kept-approval-owed', 'LEGION-1 criteria 5')`,
+			`delete from processed_events where event_id = 'LEGION-1 criteria 5' and source = 'kept-approval-owed'`, "criteria and spec of LEGION-1"},
+	} {
+		execAll(t, st, both.state)
+		if err := runWayBack(t, st, block); err == nil || !strings.Contains(err.Error(), both.want) {
+			t.Fatalf("the way back over a run that owed both approvals %s ended with %v, want a refusal that names %s", both.name, err, both.want)
+		}
+		marks("after the refusal over a run that owed both approvals "+both.name, "kept-forgotten", "kept-forgotten-recorded", "kept-told")
+		kept("after the refusal over a run that owed both approvals "+both.name, "LEGION-1 decisions, LEGION-2 criteria")
+		execAll(t, st, both.undo)
+	}
 	execAll(t, st, `insert into processed_events (source, event_id) values ('kept-unread', 'legion-outbox:41'), ('kept-approval-decided', 'LEGION-1 criteria 5')`)
 	if err := runWayBack(t, st, strings.ReplaceAll(block, "<PROJECT>", "LEGION")); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
 	marks("after the way back", "kept-forgotten", "kept-told")
+	kept("after the way back", "LEGION-2 criteria")
 	if applied := migrateThrough(t, st, keptForgottenVersion); applied != 1 {
 		t.Fatalf("the migration up again applied %d migrations, want one", applied)
 	}

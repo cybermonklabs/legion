@@ -20,7 +20,19 @@
 -- a creation time and has no end for one that names none. The older release then gives nothing back to a
 -- later run. A root that is done counts too, since it can be opened again.
 --
--- Run it with every daemon of the database stopped.
+-- It refuses too while the present run of a root owed the approval of both steps, criteria and spec. This
+-- release keeps one approval for a root and never owes both. A later release can keep one for each step: it
+-- writes a row for each that a run owed (source kept-approval-owed, event "<root> <step> <run>", run being
+-- the tree's generation), and its own way back leaves these rows for this one to read. The release before
+-- keeps one approval for a root, so a message that nobody read could put one step's approval in the other's
+-- place. The refusal ends for a root once it is admitted again and its new run does not owe both.
+--
+-- Where nothing refuses, the way back also deletes the kept approvals of the step decisions, which no
+-- release asks for any more.
+--
+-- Run it with every daemon of the database stopped, in one grouped transaction with each way back printed
+-- before it ("The ways back a rollback runs", docs/kubernetes/the-ways-back-a-rollback-runs.md), as the
+-- header of 20261228153509_issue_stopped_by says: a refusal then puts back what those ways back changed.
 --
 -- begin;
 -- do $way_back$
@@ -48,7 +60,21 @@
 --   if refused is not null then
 --     raise exception 'an earlier run of a tree was told the approval of these steps, and the release before could lose it: %. Keep this release running. The refusal ends for a step once its document is registered on the root and the root is then admitted again. Where the message was read and its key names a creation time, it ends 7 days after the message was sent', refused;
 --   end if;
+--   select string_agg(format('%s of %s', pair.steps, pair.root), ', ' order by pair.root) into refused from (
+--     select owed.root, string_agg(owed.step, ' and ' order by owed.step) as steps from (
+--       select issue as root, step from readmitted_approvals
+--       union
+--       select root.key, mark.part[2] from (select string_to_array(event_id, ' ') as part from processed_events
+--           where source = 'kept-approval-owed') mark
+--         join issues root on root.key = mark.part[1]
+--         where case when mark.part[3] ~ '^[0-9]+$' then mark.part[3]::numeric
+--           >= case when root.tree_generation > 0 then root.tree_generation else root.generation end end) owed
+--     where owed.step <> 'decisions' group by owed.root having count(*) > 1) pair;
+--   if refused is not null then
+--     raise exception 'the present run of these roots owed the approval of both steps, and the release before keeps one for a root and could lose the other: %. Keep this release running. The refusal ends for a root once it is admitted again and its new run does not owe both', refused;
+--   end if;
 -- end $way_back$;
+-- delete from readmitted_approvals where step = 'decisions';
 -- delete from processed_events where source = 'kept-forgotten-recorded';
 -- delete from schema_version where version = 20261229143831;
 -- commit;
