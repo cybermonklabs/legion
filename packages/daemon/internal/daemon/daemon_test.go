@@ -1763,7 +1763,11 @@ func (q *aloneTurnQueue) streaming() bool {
 
 func dialShim(t *testing.T, address, bootToken string) *shim {
 	t.Helper()
-	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
+	network, target := "unix", strings.TrimPrefix(address, "unix://")
+	if bound, ok := strings.CutPrefix(address, "tcp://"); ok {
+		network, target = "tcp", bound
+	}
+	conn, err := net.Dial(network, target)
 	if err != nil {
 		t.Fatalf("dial the worker stream %s: %v", address, err)
 	}
