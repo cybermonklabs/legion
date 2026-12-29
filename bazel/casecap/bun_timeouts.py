@@ -456,7 +456,10 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         if call["raw"] is not None and call.get("map") is None and (bound is None or not 0 < bound < 2**32):
             # Introducing change: a pre-existing opaque legacy registration can neither be
             # copied nor edited. New or changed declarations must be reviewable literals.
-            if not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved"):
+            if (
+                not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved")
+                or old.get("rawText") != call.get("rawText")
+            ):
                 problems.append(f"{where}: timeout must be a positive integer literal, got {call['raw']}")
             continue
         if mapping := call.get("map"):

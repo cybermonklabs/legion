@@ -32,6 +32,16 @@ function scan(file, text) {
   const binds = [];
   const calls = [];
   const problems = [];
+  for (const diagnostic of program.getSyntacticDiagnostics(source)) {
+    const place = diagnostic.start === undefined
+      ? file
+      : `${file}:${source.getLineAndCharacterOfPosition(diagnostic.start).line + 1}`;
+    problems.push(
+      `${place}: TypeScript cannot read this file (TS${diagnostic.code}: ` +
+        `${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}), so the Bun registrations ` +
+        "of this file are unknown and this comparison reads none of them"
+    );
+  }
   let computedNames = false;
   const occurrence = new Map();
   const lineOf = (node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
@@ -43,7 +53,10 @@ function scan(file, text) {
       expr &&
       ts.isCallExpression(expr) &&
       expr.arguments.length === 1 &&
-      expr.expression.kind === ts.SyntaxKind.ImportKeyword
+      (expr.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(expr.expression) &&
+          expr.expression.text === "require" &&
+          !symbol(expr.expression)))
     ) {
       return simple(expr.arguments[0]);
     }
@@ -53,15 +66,24 @@ function scan(file, text) {
     if (ts.isIdentifier(expr)) return aliases.get(symbol(expr));
     if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
       const left = callee(expr.expression);
-      const right = simple(expr.name ?? expr.argumentExpression);
-      return left
-        ? left === "*"
-          ? (right ?? "unknown")
-          : `${left}.${right ?? "unknown"}`
-        : undefined;
+      const right = expr.name
+        ? simple(expr.name)
+        : ts.isStringLiteralLike(expr.argumentExpression)
+          ? expr.argumentExpression.text
+          : null;
+      if (!left) return undefined;
+      if (right !== null) return left === "*" ? right : `${left}.${right}`;
+      return left === "*" || roots.has(left.split(".")[0]) ? `${left === "*" ? "" : `${left}.`}unknown` : undefined;
     }
     if (ts.isCallExpression(expr)) return callee(expr.expression);
-    if (ts.isParenthesizedExpression(expr)) return callee(expr.expression);
+    if (
+      ts.isParenthesizedExpression(expr) ||
+      ts.isAsExpression(expr) ||
+      ts.isSatisfiesExpression(expr) ||
+      ts.isNonNullExpression(expr) ||
+      ts.isTypeAssertionExpression(expr)
+    )
+      return callee(expr.expression);
     return undefined;
   }
   function collect(node) {
@@ -307,7 +329,7 @@ function scan(file, text) {
   // the ones those declarations read in turn: a moved call matches only where each is the same
   // text and nothing assigns to it. Null where an argument reads a name that is neither imported
   // nor declared once at the top of the file and never assigned.
-  function bindingsOf(node) {
+  function bindingsOf(node, operands) {
     const roots = [];
     const inside = (declaration) => roots.some((root) => declaration.pos >= root.pos && declaration.end <= root.end);
     const refused = (child, direct) => {
@@ -332,7 +354,8 @@ function scan(file, text) {
       return !!ts.forEachChild(child, (grand) => refused(grand, direct) || undefined);
     };
     const table = ts.isCallExpression(node.expression) ? node.expression.arguments : [];
-    return [...node.arguments, ...table].some((argument) => refused(argument, true)) ? null : roots;
+    const read = operands ?? [...node.arguments, ...table];
+    return read.some((argument) => refused(argument, true)) ? null : roots;
   }
   const stops = (statement) => {
     if (ts.isThrowStatement(statement) || ts.isReturnStatement(statement)) return true;
@@ -420,6 +443,10 @@ function scan(file, text) {
       !symbol(node.expression)
     ) {
       computedNames = true;
+    }
+    if (api?.split(".").includes("unknown") && !roots.has(root)) {
+      problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
+      return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     }
     if (
       !roots.has(root) ||
@@ -522,6 +549,11 @@ function scan(file, text) {
     const literal = spreadRaw === undefined ? literalOf(operand) : null;
     const resolved = spreadRaw === undefined ? resolvedOf(operand) : null;
     const bindings = bindingsOf(node);
+    const operandBindings = operand && spreadRaw === undefined ? bindingsOf(node, [operand]) : null;
+    const rawText =
+      operand && spreadRaw === undefined && operandBindings !== null
+        ? digest([operand, ...operandBindings].map((part) => part.getText(source)).join("\0"))
+        : null;
     calls.push({
       kind,
       table,
@@ -537,12 +569,14 @@ function scan(file, text) {
       map: kind === "hook" ? hookMap(operand) : null,
       line: lineOf(node),
       text: digest([node, ...(bindings ?? [])].map((part) => part.getText(source)).join("\0")),
+      rawText,
       plain:
         (api === root || api === "jest.setTimeout" || (kind === "row" && api === `${root}.each`)) &&
         bindings !== null &&
         plainOf(node, api),
     });
-    node.arguments.forEach((arg) => {
+    const modifiers = ts.isCallExpression(node.expression) ? node.expression.arguments : [];
+    [...node.arguments, ...modifiers].forEach((arg) => {
       inspect(arg, scopes, dirty);
     });
   }

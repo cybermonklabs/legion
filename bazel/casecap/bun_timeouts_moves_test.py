@@ -224,6 +224,53 @@ class BunTimeoutMoveTest(TestCase):
                 rose("b.test.ts", 3, "hook", hook, 5000, 60000),
                 rose("b.test.ts", 4, "row", two, 5000, 60000),
             ]),
+            ("a new file whose only row is a cast", old, {
+                "a.test.ts": source("60_000", row("one"), row("two")),
+                "b.test.ts": source("60_000") + '(test as typeof test)("fresh", () => {});\n',
+            }, {}, [
+                rose("b.test.ts", 2, "default", default, 5000, 60000),
+                rose("b.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("b.test.ts", 4, "row", '["fresh",1]', 5000, 60000),
+            ]),
+            ("a reset inside an each table, dropped in the move", {"old.test.ts": source(
+                "60_000", 'test.each([(setDefaultTimeout(5_000), 1)])("nested %s", () => {});\n', row("existing"),
+            )}, {
+                "one.test.ts": source("60_000", row("existing")),
+                "two.test.ts": source("60_000") + 'test.each([1])("nested %s", () => {});\n',
+            }, {}, [
+                rose("one.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("one.test.ts", 4, "row", '["existing",1]', 5000, 60000),
+                rose("two.test.ts", 2, "default", default, 5000, 60000),
+                rose("two.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("two.test.ts", 4, "row", '["nested %s","each",1]', 5000, 60000),
+            ]),
+            ("a head file TypeScript cannot read", old, {
+                "a.test.ts": source("60_000", row("one"), row("two")) + "/* unterminated\n",
+            }, {}, [
+                ("test/a.test.ts:7: TypeScript cannot read this file (TS1010: '*/' expected.), so the Bun "
+                 "registrations of this file are unknown and this comparison reads none of them"),
+            ]),
+            ("an opaque timeout whose helper changed", {"old.test.ts": source(
+                "60_000", row("two", ", wait()"),
+            ) + "function wait() { return 5_000; }\n"}, {"old.test.ts": source(
+                "60_000", row("two", ", wait()"),
+            ) + "function wait() { return 90_000; }\n"}, {}, [
+                'test/old.test.ts:4: Bun row ["two",1]: timeout must be a positive integer literal, got wait()',
+            ]),
+            ("a computed member of the bun:test namespace", old, {
+                "a.test.ts": source("60_000", row("one"), row("two")),
+                "c.test.ts": 'import * as bun from "bun:test";\nconst name = "test";\nbun[name]("x", () => {});\n',
+            }, {}, [
+                "test/c.test.ts:3: computed Bun test method is not allowed",
+            ]),
+            ("a file that reaches bun:test through require", old, {
+                "a.test.ts": source("60_000", row("one"), row("two")),
+                "r.test.ts": 'const {setDefaultTimeout, test} = require("bun:test");\n'
+                             "setDefaultTimeout(60_000);\n" + 'test("req", () => {});\n',
+            }, {}, [
+                rose("r.test.ts", 2, "default", default, 5000, 60000),
+                rose("r.test.ts", 3, "row", '["req",1]', 5000, 60000),
+            ]),
         ]
         parsed = {}
         scanner_calls = []
