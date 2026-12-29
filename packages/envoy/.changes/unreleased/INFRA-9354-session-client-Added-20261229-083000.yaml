@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `envoybus.DispatchSessions` asks Envoy's session endpoints and reads presence through one
+  connection with a checked reply prefix. Reads end within five seconds, preserve refusals and
+  distinguish an unavailable endpoint from a Resolve that may already have acted.
+  `envoybus.Publisher` stores messages under the caller's publication id across old and new
+  session subjects and records direct-Send origins only for nonduplicate acknowledgements.
+  RoleService shares the requester without changing its request behavior. Dispatch does not
+  start either new client yet.
+time: 2026-12-29T08:30:00Z
+custom:
+  Issue: INFRA-9354

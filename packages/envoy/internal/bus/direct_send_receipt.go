@@ -92,15 +92,18 @@ func (p DirectSendPublication) valid() bool {
 	return consumerNameToken(p.StreamID) && p.Sequence != 0 && consumerNameToken(p.EventID) && FirstHandlingEpoch(p.Epoch)
 }
 
-// PublishEnrolledDirectSend preserves the Send's existing deduplication. The headers locate the
+// PublishEnrolledDirectSend keeps the caller's publication identity while the headers locate the
 // origin and advertise the receiving epoch; neither is proof of authenticated ingress.
-func (c *Client) PublishEnrolledDirectSend(ctx context.Context, item contracts.Envelope, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
+func (c *Client) PublishEnrolledDirectSend(ctx context.Context, subject string, item contracts.Envelope, publicationID string, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
 	header := nats.Header{}
 	header.Set(FirstHandlingHeader, epoch)
 	header.Set(directSendAttemptHeader, strconv.Itoa(send.Attempt))
 	header.Set(directSendMessageHeader, send.MessageID)
 	header.Set(directSendEventHeader, item.EventID)
-	return c.publishAckOnAs(ctx, item, true, header, KeyedMsgID(item, item.Topic))
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	return c.publishJetStreamOn(ctx, subject, item, header, publicationID)
 }
 
 func DirectSendOnFrame(sessionID, streamID string, msg SessionMessage) (DirectSendAttempt, DirectSendPublication) {
