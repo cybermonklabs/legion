@@ -1090,3 +1090,62 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
     await alice.close();
   }
 });
+
+// SLOW(>=2s): it seeds a comment, a message and an ask, and reads the tab at three widths.
+test("a failed read of one kind of thread leaves the other threads in the list, with one line and one Retry, at each width", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const comment = await createComment(issue.key, {
+    body: "Mirror 1 caught up after the restart.",
+  });
+  const message = await createMessage(
+    issue.key,
+    { body: "The ledger copy for the restart test is rebuilt and matches the live digest." },
+    asSession()
+  );
+  const ask = await createAsk(
+    issue.key,
+    { question: "Ship the atomic checkpoint writer today, after the nightly build?" },
+    asSession()
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const comments = (url: URL) =>
+      url.pathname === `/api/v1/issues/${issue.key}/comments` && !url.searchParams.has("before");
+    await page.route(comments, (route) =>
+      route.fulfill({ json: { error: "unavailable" }, status: 503 })
+    );
+    for (const [width, height] of [
+      [1440, 900],
+      [800, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      await page.goto(threadsAt(issue.key));
+      const kept = page.locator("[data-issue-threads-list]");
+      await expect(kept.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
+      await expect(kept.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(1);
+      await expect(
+        page.getByText("Couldn't load this issue's threads."),
+        "the whole list does not fail"
+      ).toHaveCount(0);
+      await expect(row(page, message.id)).toBeVisible();
+      await expect(row(page, ask.id, { ask: ask.id })).toBeVisible();
+      await expect(row(page, comment.id)).toHaveCount(0);
+      await picture(page, testInfo, `threads-part-failed-${width}.png`);
+    }
+
+    await page.unroute(comments);
+    await page
+      .locator("[data-issue-threads-list]")
+      .getByRole("button", { exact: true, name: "Retry" })
+      .click();
+    await expect(row(page, comment.id)).toBeVisible();
+    await expect(page.getByText("Couldn't load some of this issue's threads.")).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});

@@ -655,3 +655,85 @@ test("rows a refetch pushes past the loaded pages come back with the next page, 
     next.mockRestore();
   }
 });
+
+test("Agents draws its handoffs when its message read fails, and its messages when its handoff read fails", async () => {
+  const lostMessages = spyOn(api, "listMessageThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({ handoffs: [handoff("handoff-kept", "2026-11-26T12:00:00Z")] });
+    client.removeQueries({
+      queryKey: issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
+    });
+    const list = hookOf("agents", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    expect([list.current.pending, list.current.error]).toEqual([false, false]);
+    expect(list.current.rows.map(entryRecord)).toEqual(["handoff-kept"]);
+  } finally {
+    lostMessages.mockRestore();
+  }
+
+  const lostHandoffs = spyOn(api, "listHandoffs").mockRejectedValue(absent());
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: handoffsQuery(ISSUE.key).queryKey });
+    const list = hookOf("agents", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    expect([list.current.pending, list.current.error]).toEqual([false, false]);
+    expect(list.current.rows.map(entryRecord)).toEqual(
+      AGENT_MESSAGES.map((thread) => thread.message.id)
+    );
+  } finally {
+    lostHandoffs.mockRestore();
+  }
+});
+
+test("a list that held every thread loads the next page, with no press, when a refetch says there are more", async () => {
+  const next = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [commentThread("c-3", 3)],
+  });
+  try {
+    const client = seededClient({ comments: [commentThread("c-4", 4), commentThread("c-3", 3)] });
+    const list = hookOf("all", client);
+    expect(list.current.rows.map(entryRecord)).toEqual(["c-4", "c-3"]);
+
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page([commentThread("c-5", 5), commentThread("c-4", 4)], true)
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(next.mock.calls[0]?.[1]).toMatchObject({ before: CURSOR });
+    await waitFor(() => expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]));
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("Show more after a failed read loads the next page of the read that answered", async () => {
+  const lost = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const more = spyOn(api, "listMessageThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [],
+  });
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    client.setQueryData(
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      page(AGENT_MESSAGES, true)
+    );
+    const list = hookOf("all", client);
+    await waitFor(() => expect(list.current.more).toBeDefined());
+    expect(more).not.toHaveBeenCalled();
+
+    await act(async () => list.current.more?.());
+    await waitFor(() => expect(more).toHaveBeenCalledTimes(1));
+    expect(more.mock.calls[0]?.[1]).toMatchObject({ before: CURSOR });
+  } finally {
+    lost.mockRestore();
+    more.mockRestore();
+  }
+});
