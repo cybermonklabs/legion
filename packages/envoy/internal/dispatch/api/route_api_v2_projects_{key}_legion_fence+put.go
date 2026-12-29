@@ -22,11 +22,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"wait, or its wait for a server process's registration, passed 5 s, and 503 FENCE_NOT_CHECKED with Retry-After: 30, naming each process, while a server " +
 			"process of a build that does not check the fence may still serve: neither changes the fence, and a " +
 			"repeat under the same Idempotency-Key runs again. A raise of one project moves no other project's fence. " +
-			"Every other write of the daemon, to an issue of its own project or of another one, carries " +
-			"Legion-Epoch: <project>/<epoch>, which Dispatch compares with this fence before the write has any " +
+			"A daemon write uses a credential that proves legion-daemon:<project>, or proves another session and " +
+			"names that daemon in act. Every such write other than a raise carries Legion-Epoch: <project>/<epoch>, " +
+			"which Dispatch compares with the acting daemon's fence before the write has any " +
 			"effect and again before each of its transactions that wrote commits: 409 STALE_EPOCH below it, or with none once " +
 			"it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names " +
-			"another project.",
+			"another project. A borrowed token cannot raise the fence. The record of the subject session's person " +
+			"is part of a borrowed write and is stored after the first check, in its own fenced transaction; " +
+			"if the broker's answer expired during that record, Dispatch asks again before admitting content. " +
+			"A raise after the record commits leaves it and refuses later content. The daemon's own session " +
+			"record keeps its existing order before the fence.",
 		Handler:     s.putLegionFence,
 		GoingExempt: "the project's Legion daemon raises its own fence, which no agent's command does",
 		Resource:    "fence", Kind: kindSingleton,
