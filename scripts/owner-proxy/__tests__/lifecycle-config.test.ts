@@ -36,12 +36,24 @@ cat >> "$log"
           { mode: 0o700 }
         );
       }
+      writeFileSync(
+        join(directory, "agent-secrets"),
+        `#!/bin/sh
+case "$1" in
+  DATADOG_HOST_INTAKE=DD_API_KEY) cat >/dev/null ;;
+  FIXTURE_DOWNTIME=DD_DOWNTIME_TOKEN) ;;
+  *) exit 1 ;;
+esac
+`,
+        { mode: 0o700 }
+      );
       function call(action: string, session: string = parent) {
         const result = Bun.spawnSync([process.execPath, cli, action, "--config", configPath], {
           env: {
             ...process.env,
             OMP_SESSION_ID: session,
             PATH: `${directory}:${process.env.PATH}`,
+            OWNER_PROXY_DATADOG_DOWNTIME_SECRET: "FIXTURE_DOWNTIME",
             PROXY_FIXTURE_dispatch: join(directory, "dispatch.log"),
             PROXY_FIXTURE_envoy: join(directory, "envoy.log"),
             PROXY_FAIL_FIRST_NOTICE: failNotice ? "1" : "0",

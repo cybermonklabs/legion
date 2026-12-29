@@ -36,6 +36,8 @@ case "$1 $2" in
         cat "$FIXTURE_ITEM" ;;
       *) exit 92 ;;
     esac ;;
+  'DATADOG_HOST_INTAKE=DD_API_KEY --wait') cat >/dev/null ;;
+  'FIXTURE_DOWNTIME=DD_DOWNTIME_TOKEN --wait') ;;
   *) exit 91 ;;
 esac
 `;
@@ -129,6 +131,7 @@ for (const [loss, project] of [
             XDG_STATE_HOME: join(dir, "state"),
             DISPATCH_URL: "http://127.0.0.1:1",
             PATH: `${dir}:${process.env.PATH}`,
+            OWNER_PROXY_DATADOG_DOWNTIME_SECRET: "FIXTURE_DOWNTIME",
             FIXTURE_SELF: self,
             FIXTURE_PHASE: phase,
             FIXTURE_COMMANDS: commands,
