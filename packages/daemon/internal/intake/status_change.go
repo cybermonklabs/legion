@@ -3,18 +3,21 @@ package intake
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 type StatusChange struct {
-	Seq         int64
-	Changed     bool
-	Actor       dispatch.Actor
-	DaemonActor bool
-	WriteID     string
+	Seq               int64
+	Changed           bool
+	Actor             dispatch.Actor
+	DaemonActor       bool
+	Requester         claim.Role
+	CancelledCloseSeq int64
+	FoldedCloseSeq    int64
+	StatusRole        claim.Role
 }
 
 func (c StatusChange) Person() string {
@@ -38,34 +41,45 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		return change, nil
 	}
 	var issue struct {
-		Changed []string `json:"changed"`
-		WriteID string   `json:"write_id"`
+		Changed    []string              `json:"changed"`
+		Status     string                `json:"status"`
+		Close      issueCloseDisposition `json:"close"`
+		StatusRole string                `json:"status_role"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return StatusChange{}, fmt.Errorf("decode the issue payload of Dispatch event %d: %w", event.Seq, err)
 		}
 	}
-	change.WriteID = issue.WriteID
 	change.Changed = statusChanged(event.Type, issue.Changed)
+	change.CancelledCloseSeq = event.cancelledCloseSeq(issue.Status, issue.Close)
+	change.FoldedCloseSeq = event.foldedCloseSeq(issue.Status, issue.Close)
+	if change.Actor.Kind == "session" && !change.DaemonActor {
+		change.StatusRole = sessionStatusRole(change.Actor.ID, change.Changed, issue.StatusRole)
+	}
+	change.Requester = statusRequester(event, change.Changed, issue.StatusRole)
 	return change, nil
+}
+
+func sessionStatusRole(session string, moved bool, role string) claim.Role {
+	if session == "" || !moved || role != string(claim.RoleController) {
+		return ""
+	}
+	return claim.RoleController
+}
+
+// statusRequester names the controller as the author of a status change that Dispatch marked
+// status_role controller, when the controller's own session wrote it.
+func statusRequester(event dispatchEvent, changed bool, role string) claim.Role {
+	if changed && role == string(claim.RoleController) && event.Actor.Kind == "session" &&
+		event.Actor.ID != "" && !event.daemonActor() {
+		return claim.RoleController
+	}
+	return ""
 }
 
 func statusChanged(typ string, changed []string) bool {
 	return typ == "issue.closed" || typ == "issue.updated" && slices.Contains(changed, "status")
-}
-
-func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, error) {
-	for _, raw := range events {
-		change, err := StatusChangeOf(raw)
-		if err != nil {
-			return nil, err
-		}
-		if change.Changed && change.DaemonActor == byDaemon {
-			return &change, nil
-		}
-	}
-	return nil, nil
 }
 
 func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, error) {
@@ -97,8 +111,8 @@ type StatusChangeTo struct {
 	Status string
 }
 
-func NewestStatusChangeTo(events []json.RawMessage) (*StatusChangeTo, error) {
-	change, err := NewestStatusChange(events, math.MaxInt64)
+func NewestStatusChangeUpTo(events []json.RawMessage, upTo int64) (*StatusChangeTo, error) {
+	change, err := NewestStatusChange(events, upTo)
 	if err != nil || change == nil {
 		return nil, err
 	}
@@ -111,6 +125,49 @@ func NewestStatusChangeTo(events []json.RawMessage) (*StatusChangeTo, error) {
 		}
 	}
 	return nil, fmt.Errorf("Dispatch event %d changed the issue's status, and the issue events of its page hold no event of that sequence", change.Seq)
+}
+
+// TodoPeriodOpenedUpTo is the sequence of the event that opened the todo the issue stands at by upTo:
+// its newest status change up to upTo where that change is to todo, or else its creation at todo.
+// It is 0 where the issue does not stand at todo by upTo.
+func TodoPeriodOpenedUpTo(events []json.RawMessage, upTo int64) (int64, error) {
+	change, err := NewestStatusChangeUpTo(events, upTo)
+	if err != nil || change != nil {
+		if change != nil && change.Status == "todo" {
+			return change.Seq, err
+		}
+		return 0, err
+	}
+	for event, err := range walkIssueEvents(events) {
+		if err != nil {
+			return 0, err
+		}
+		if event.Seq > upTo {
+			break
+		}
+		if event.Type == issueCreatedType && event.Status == "todo" {
+			return event.Seq, nil
+		}
+	}
+	return 0, nil
+}
+
+// StopNoticeBetween reports whether the event log holds a stop notice (issue.stopped) after after and
+// up to upTo.
+func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error) {
+	for i, raw := range events {
+		var head struct {
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return false, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+		}
+		if head.Type == StopReachedEventType && head.Seq > after && head.Seq <= upTo {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (a DispatchArtifact) NeedsEventLog() bool {

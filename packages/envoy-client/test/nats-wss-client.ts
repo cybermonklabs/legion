@@ -47,6 +47,9 @@ async function open(server: string): Promise<NatsConnection> {
             noRandomize: true,
           }
         : {}),
+      ...(process.env.NATS_TEST_RECONNECT === "1"
+        ? { reconnectTimeWait: 100, reconnectJitter: 0, reconnectJitterTLS: 0 }
+        : {}),
       timeout: 5_000,
     },
     { ...NATS_DIAL_PLAN, budgetMs: 5_000 }

@@ -63,6 +63,7 @@ func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.O
 	token := idleOnTheLadder(t, h)
 	conn := connected(h, token)
 	release := conn.HoldCompact()
+	defer release()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
@@ -83,6 +84,7 @@ func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.O
 
 	recorder := testwait.Receive(t, "the compaction's answer", answered)
 	settled(h, token)
+	requireOneCompaction(t, conn)
 	if observation.Kind == runtime.StaleAddress {
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("the compaction over the process the repoint replaces = %d, want the 200 of a claim given back; body %s",
@@ -270,6 +272,7 @@ func workingAfterTheRelaunchWasRefused(t *testing.T, h *harness, cause refusedRe
 	token := idleOnTheLadder(t, h)
 	conn := connected(h, token)
 	release := conn.HoldCompact()
+	defer release()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/compact", nil)
@@ -292,6 +295,7 @@ func workingAfterTheRelaunchWasRefused(t *testing.T, h *harness, cause refusedRe
 
 	recorder := testwait.Receive(t, "the compaction's answer", answered)
 	settled(h, token)
+	requireOneCompaction(t, conn)
 	if cause.processGone {
 		if recorder.Code != http.StatusConflict {
 			t.Fatalf("the compaction whose claim lost its process = %d, want the 409 of a claim not given back; body %s",
@@ -605,8 +609,7 @@ func workingController(t *testing.T, h *harness) claim.Token {
 
 func deadControllerRefusal(token claim.Token) string {
 	return string(token) + " is stored working over a process that is no longer running, so it runs no " +
-		"Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only " +
-		"once its turn has been open longer than controller_turn_bound_minutes, so the operator starts it again now: " +
+		"Oh My Pi session to compact. The operator starts it again: " +
 		"`legion claims stop --claim " + string(token) + "`, after which the keeper launches the queued controller"
 }
 

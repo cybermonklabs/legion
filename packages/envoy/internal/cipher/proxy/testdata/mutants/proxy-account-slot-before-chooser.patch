@@ -2,9 +2,9 @@
 # must fail: TestVariablesTheDocumentDoesNotUseNameNoAccount
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -528,3 +528,4 @@
- 	}
--	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
+@@ -364,3 +364,4 @@
+ 	// A bound App's call takes the slot of the account it names, which its GraphQL body may say.
+-	picksAccount := holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
 +	_, pathNamed := pathName(info.host, r.URL.Path)
-+	if pathNamed && holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
- 		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
++	picksAccount := pathNamed && holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
+ 		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host
