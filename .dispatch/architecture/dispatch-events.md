@@ -7,6 +7,7 @@ depends_on:
   dispatch-lib: build
   dispatch-model: build
   dispatch-store: build
+  envoy: build
   envoy-listener: build
 paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy]
 ---
