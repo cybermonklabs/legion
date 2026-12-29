@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -91,7 +92,7 @@ func TestAnotherListConsumesOnlyAnUnchangedFinishedLook(t *testing.T) {
 	t.Parallel()
 	const login = 10 * time.Minute
 	olderLogin := func(t *testing.T, s Store) {
-		exec(t, s, holdBeforeTheStamp, session, newID(), held.Access, held.projects(), held.Identity, time.Minute)
+		exec(t, s, holdBeforeTheStamp, session, logindb.NewID(), held.Access, held.projects(), held.Identity, time.Minute)
 	}
 	for name, run := range map[string]func(t *testing.T, s Store){
 		"a-finished-look-admits-one-list": func(t *testing.T, s Store) {

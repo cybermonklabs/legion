@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
@@ -127,7 +128,7 @@ func TestEachAdmissionToAListAloneMovesItsStamp(t *testing.T) {
 		},
 		"an-older-release": func(t *testing.T, s Store, l List, lasts time.Duration) string {
 			var id string
-			err := s.Pool.QueryRow(t.Context(), holdBeforeTheStamp, session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
+			err := s.Pool.QueryRow(t.Context(), holdBeforeTheStamp, session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				t.Fatal(err)
 			}

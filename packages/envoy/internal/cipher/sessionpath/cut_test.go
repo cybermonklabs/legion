@@ -46,7 +46,7 @@ func TestAPathByWhichNobodyIsConnectedLeavesNoRow(t *testing.T) {
 	step := ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}
 	lapsed := func(t *testing.T, s Store) {
 		connect(t, s, session, Legacy)
-		away(t, s, session, "32 days")
+		away(t, s, session, "34 days")
 	}
 	for name, row := range map[string]struct {
 		before func(*testing.T, Store)

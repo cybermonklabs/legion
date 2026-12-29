@@ -25,3 +25,4 @@ create table session_list_looks (
 	finished_at timestamptz,
 	check ((found_at is null) = (stamp is null))
 );
+create index session_list_looks_open on session_list_looks (session) where found_at is not null and finished_at is null;
