@@ -1119,7 +1119,7 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	}
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
-		reader.text(&answer.MarkdownTree, answer.Markdown)
+		reader.text(&answer.MarkdownTree, answer.Markdown+"\n\nPlanted.")
 		shapeTextAsks(reader, answer.Asks)
 		reader.resolve()
 	}
