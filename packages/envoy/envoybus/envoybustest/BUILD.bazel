@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "envoybustest",
     testonly = True,
@@ -8,6 +10,7 @@ go_library(
         "doc.go",
         "fixture.go",
         "kvwatch.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus/envoybustest",
     visibility = ["//visibility:public"],

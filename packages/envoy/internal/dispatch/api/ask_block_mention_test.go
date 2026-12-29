@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // ask_block_mention_test.go holds the one source of a mention written inside an ask block: the
 // document. An ask a document block holds indexes only its answer - its question and its options
 // are the block's text, which the document's version scan and its block index own - so a key the

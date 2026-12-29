@@ -200,9 +200,7 @@ func (c *Client) Sever() {
 	if current.dialer != nil {
 		current.dialer.sever()
 	}
-	if reset := severResetHook.Load(); reset != nil {
-		(*reset)()
-	}
+	afterSeverReset()
 	markClosing(current.conn)
 	current.conn.Close()
 }

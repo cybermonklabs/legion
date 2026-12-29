@@ -11,7 +11,7 @@ import (
 )
 
 type docsTestOptions struct {
-	documentTestHooks     bool
+	documentTestHooks     docs.TestHooks
 	deferBlockIndexBlocks int
 	persistence           func(*store.Store) docs.VersionedStore
 	documentSocket        bool
