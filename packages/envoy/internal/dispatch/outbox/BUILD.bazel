@@ -80,6 +80,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/listenerwire",
@@ -125,6 +126,7 @@ go_test(
         "delivery_intents_pass_order_test.go",
         "delivery_intents_retry_test.go",
         "delivery_intents_rig_test.go",
+        "delivery_intents_search_order_test.go",
         "delivery_intents_side_by_side_hooks_test.go",
         "delivery_intents_side_by_side_test.go",
         "delivery_intents_unpublished_order_test.go",
@@ -177,6 +179,7 @@ go_test(
         "role_expiry_terminal_test.go",
         "role_expiry_test.go",
         "role_forward_late_test.go",
+        "role_handover_order_test.go",
         "role_keep_next_test.go",
         "role_keep_test.go",
         "role_kept_again_test.go",
@@ -290,6 +293,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

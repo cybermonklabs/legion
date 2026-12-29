@@ -44,21 +44,31 @@ func holds(session string, capabilities ...string) http.HandlerFunc {
 // postRig relays posts to a role that nobody holds and that a daemon answers for, so the listener keeps
 // each one. The listener runs during before it answers.
 type postRig struct {
-	handler  http.Handler
-	database *store.Store
-	server   *server
-	issue    string
-	during   func()
+	handler     http.Handler
+	database    *store.Store
+	server      *server
+	issue       string
+	during      func()
+	publishKeys chan string
 }
 
 func newPostRig(t *testing.T) *postRig {
 	t.Helper()
-	rig := &postRig{}
+	rig := &postRig{publishKeys: make(chan string, 16)}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no holder for role ` + servedRole + `","reason":"unclaimed","answering":true}`))
 			return
+		}
+		var body listenerwire.MessageBody
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode the listener publish: %v", err)
+		}
+		select {
+		case rig.publishKeys <- body.IdempotencyKey:
+		default:
+			t.Error("the listener received more than 16 publish requests")
 		}
 		if rig.during != nil {
 			rig.during()
@@ -316,37 +326,34 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		lookFirst = rolesend.MayHaveArrivedAdvice
 	)
 	for _, row := range []struct {
-		name    string
-		arrange func(*testing.T, *postRig, listenerwire.DispatchPost)
-		want    string
+		name      string
+		arrange   func(*testing.T, *postRig, listenerwire.DispatchPost)
+		want      string
+		wantState string
 	}{
-		{"kept, and nobody took it", keptUntilItsEnd(false),
-			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+		{name: "kept, and nobody took it", arrange: keptUntilItsEnd(false),
+			want: "Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"no session took it in time (`expired`). " + sendAgain},
-		{"kept, and forwarded without an answer", keptUntilItsEnd(true),
-			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+		{name: "kept, and forwarded without an answer", arrange: keptUntilItsEnd(true),
+			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
-		{"never tried routine delivery", func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+		{name: "never tried routine delivery", arrange: func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
 			if post.Kind == listenerwire.DispatchPostMessage {
 				rig.exec(t, `update message_deliveries set requested_by = '{"kind":"system","id":"dispatch"}' where message_id = $1`, post.ID)
 			} else {
 				rig.exec(t, `update comment_deliveries set requested_by = '{"kind":"system","id":"dispatch"}' where comment_id = $1`, post.ID)
 			}
 			pastTheLimit(0, "")(t, rig, post)
-		},
-			"Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
-				"it could not be sent within 72 hours of its write. " + sendAgain},
-		{"first tried in its first day, and never answered", neverAnswered("25 hours", "24 hours"),
-			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no try was answered within 24 hours of its write. " + lookFirst},
-		{"first tried after its first day, and never answered", neverAnswered("73 hours", "40 hours"),
-			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no try was answered within 72 hours of its write. " + lookFirst},
-		{"tried by a build that did not record when", pastTheLimit(3, "envoy listener: no answer"),
-			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
+		}, want: "Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
+			"it could not be sent within 24 hours of its write. " + sendAgain},
+		{name: "first tried in its first day, and never answered", arrange: neverAnswered("25 hours", "24 hours"), wantState: model.IntentQueued},
+		{name: "first tried after its first day, and never answered", arrange: neverAnswered("73 hours", "40 hours"), wantState: model.IntentQueued},
+		{name: "first try with no answer beyond the duplicate window", arrange: neverAnswered("110 hours", "75 hours"), wantState: model.IntentPending},
+		{name: "tried by a build that did not record when", arrange: pastTheLimit(3, "envoy listener: no answer"),
+			want: "Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"envoy listener: no answer. " + sendAgain},
-		{"a try that may have arrived, then the limit", pastTheLimit(3, receiptTimeout),
-			"Dispatch does not know whether POST reached the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
+		{name: "a try that may have arrived, then the limit", arrange: pastTheLimit(3, receiptTimeout),
+			want: "Dispatch does not know whether POST reached the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
 	} {
 		for _, place := range []string{"comment", "message", "comment on a document"} {
@@ -361,9 +368,40 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 					owner, about = document.ID, "dispatch://TEST/artifact/"+document.Slug
 				}
 				row.arrange(t, rig, post)
-				requireRelayed(t, rig.server, post.ID)
+				before := intentOfPost(t, rig.database, post.ID)
+				if row.wantState == model.IntentPending {
+					if _, err := rig.server.relayIntent(t.Context(), before, nil, model.Fence{}); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					requireRelayed(t, rig.server, post.ID)
+				}
 
 				intent := intentOfPost(t, rig.database, post.ID)
+				if row.wantState != "" {
+					attempt := attemptOfPost(t, rig.database, post, 1)
+					if before.FirstTriedAt == nil || intent.FirstTriedAt == nil || !before.FirstTriedAt.Equal(*intent.FirstTriedAt) {
+						t.Fatalf("first try changed during recovery: before=%v after=%v", before.FirstTriedAt, intent.FirstTriedAt)
+					}
+					if intent.State != row.wantState {
+						t.Fatalf("intent %s has state %s, want %s", before.DedupeID, intent.State, row.wantState)
+					}
+					if row.wantState == model.IntentQueued {
+						if attempt.state != model.DeliveryStateQueued || intent.SettledAt == nil || len(rig.publishKeys) != 1 {
+							t.Fatalf("intent %s was kept with attempt %+v and %d publishes", before.DedupeID, attempt, len(rig.publishKeys))
+						}
+						if key := <-rig.publishKeys; key != before.DedupeID {
+							t.Fatalf("listener kept key %q, want the original %q", key, before.DedupeID)
+						}
+					} else if attempt.state != model.DeliveryStatePending || intent.SettledAt != nil || len(rig.publishKeys) != 0 {
+						t.Fatalf("unconfirmed intent %s after the duplicate window: %+v, attempt %+v, publishes %d",
+							before.DedupeID, intent, attempt, len(rig.publishKeys))
+					}
+					if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
+						t.Fatalf("a bare first try wrote an undelivered comment: %q", comments)
+					}
+					return
+				}
 				if intent.SettledAt == nil {
 					t.Fatalf("the intent is %+v, want it ended", intent)
 				}

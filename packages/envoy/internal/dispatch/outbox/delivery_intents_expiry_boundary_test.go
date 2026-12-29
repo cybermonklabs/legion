@@ -18,11 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Both outbox paths settle an expired routine, tried or adopted intent without sending.
-// The failure names the applicable deadline: 24 hours from commit, or 72 hours from
-// the original attempt when that window ends first. A fresh deliberate intent proves
-// that the path under test can send.
-func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
+// Both outbox paths keep a bare native stamp pending past the duplicate window.
+// Routine work, recorded retries, and adopted attempts still expire at their bounds.
+func TestOutboxPathsApplyRetryExpiry(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"event batch", "intent pass"} {
 		for _, prior := range []struct {
@@ -87,8 +85,9 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 					}
 				}
 				box := holding(t, rig.deps(t))
+				unknown := prior.tried && prior.opened == 0 && prior.lastError == nil
 				if path == "event batch" {
-					if end := box.scan(context.Background(), unfenced{}); end.failed || end.fenced || end.natsLost {
+					if end := box.scan(context.Background(), unfenced{}); (!unknown && end.failed) || end.fenced || end.natsLost {
 						t.Fatalf("the event scan ended %+v", end)
 					}
 				} else {
@@ -111,6 +110,14 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 				}
 				got := intentByID(t, rig.database, expired.ID)
 				attempt := commentAttempt(t, rig.database, expiredPost, "session:"+expiredSession, 1)
+				if unknown {
+					if got.State != model.IntentPending || got.FirstTriedAt == nil || got.AttemptCount != 0 ||
+						got.LastError != nil || attempt.state != model.DeliveryStatePending || attempt.failure != nil ||
+						commentReceipts(t, rig.database, expiredPost, "session:"+expiredSession, 1) != 0 {
+						t.Fatalf("expired intent = %+v, attempt = %+v; want the stamp preserved and both rows pending without a receipt", got, attempt)
+					}
+					return
+				}
 				if got.State != model.IntentFailed || got.LastError == nil || attempt.state != model.DeliveryStateFailed ||
 					attempt.failure == nil || *attempt.failure != *got.LastError {
 					t.Fatalf("expired intent = %+v, attempt = %+v; want both failed with the same reason", got, attempt)
@@ -212,9 +219,9 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 	}
 }
 
-// A message whose send landed but whose settlement lost the hold must not be sent again after
-// expiry. A fresh message proves the intent pass and listener are active in the same run.
-func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
+// An acknowledged message whose settlement lost the hold has no durable relay result.
+// After the duplicate window the successor preserves the pending intent and its original stamp.
+func TestExpiredPreviouslyTriedMessageRetainsUncertainOutcome(t *testing.T) {
 	t.Parallel()
 	const expiredSession, freshSession = "s-expired-message", "s-fresh-message"
 	listener := newStandInListener(t, map[string]string{expiredSession: answersStored, freshSession: answersStored}, nil)
@@ -259,11 +266,10 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	}
 	got := intentByID(t, rig.database, expired.ID)
 	attempt := messageAttempt(t, rig.database, expiredPost, 1)
-	if got.State != model.IntentFailed || got.LastError == nil ||
-		!strings.Contains(*got.LastError, "may already have been delivered") ||
-		attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != *got.LastError ||
+	if got.State != model.IntentPending || got.FirstTriedAt == nil || got.AttemptCount != 0 || got.LastError != nil ||
+		attempt.state != model.DeliveryStatePending || attempt.failure != nil ||
 		attempt.sessionID == nil || *attempt.sessionID != expiredSession {
-		t.Fatalf("expired intent = %+v, attempt = %+v; want the prior recipient and the same uncertain failure", got, attempt)
+		t.Fatalf("expired intent = %+v, attempt = %+v; want the prior recipient and both rows still pending", got, attempt)
 	}
 	var receipts int
 	if err := rig.database.Pool.QueryRow(t.Context(), `
@@ -273,8 +279,8 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	`, expiredPost).Scan(&receipts); err != nil {
 		t.Fatalf("count the message's failed receipts: %v", err)
 	}
-	if receipts != 1 {
-		t.Fatalf("the expired message has %d failed receipts, want one", receipts)
+	if receipts != 0 {
+		t.Fatalf("the expired message has %d failed receipts, want none", receipts)
 	}
 }
 

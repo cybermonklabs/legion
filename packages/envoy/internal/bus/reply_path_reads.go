@@ -68,6 +68,16 @@ func (rp *ReplyPath) ReadKeptRoleCursor(ctx context.Context, role string) (Store
 	return rp.client.ReadKeptRoleCursor(ctx, role)
 }
 
+// ReadKeptClaim is Client.ReadKeptClaim on the reply path's connection.
+func (rp *ReplyPath) ReadKeptClaim(ctx context.Context, cursor StoredKeptRoleCursor) (StoredMessage, error) {
+	return rp.client.ReadKeptClaim(ctx, cursor)
+}
+
+// ReadKeptPredecessors is Client.ReadKeptPredecessors on the reply path's connection.
+func (rp *ReplyPath) ReadKeptPredecessors(ctx context.Context, after uint64, candidate StoredMessage) ([]StoredMessage, error) {
+	return rp.client.ReadKeptPredecessors(ctx, after, candidate)
+}
+
 // StreamID is Client.StreamID on the reply path's connection.
 func (rp *ReplyPath) StreamID(ctx context.Context) (string, error) {
 	return rp.client.StreamID(ctx)

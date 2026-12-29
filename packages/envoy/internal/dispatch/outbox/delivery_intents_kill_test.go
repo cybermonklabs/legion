@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,6 +34,7 @@ type relayKillMarker struct {
 	Database string `json:"database"`
 	Listener string `json:"listener"`
 	Point    string `json:"point"`
+	Intent   string `json:"intent"`
 }
 
 // The points a copy's relay kills itself at.
@@ -38,7 +42,8 @@ const (
 	// killAtFirstRelay: the copy holds the publisher hold and its first pass has reached the
 	// intent, and the relay is killed as the outbox calls it, before it does anything: after the
 	// write's commit, before the relay's first act on the intent.
-	killAtFirstRelay = "the relay's first call"
+	killAtFirstRelay       = "the relay's first call"
+	killAfterFirstTryStamp = "after the first-try stamp committed"
 	// killAfterSend: the listener has answered the relay's send, and its settle has not run
 	// (Outbox.afterIntentSend).
 	killAfterSend = "afterIntentSend"
@@ -71,7 +76,7 @@ func TestAKillAfterTheCommitDeliversTheMentionOnce(t *testing.T) {
 		relayUntilKilled(t, encoded)
 		return
 	}
-	killTheRelay(t, "TestAKillAfterTheCommitDeliversTheMentionOnce", killAtFirstRelay, []string{sendStored})
+	killTheRelay(t, "TestAKillAfterTheCommitDeliversTheMentionOnce", killAtFirstRelay, false, false, []string{sendStored})
 }
 
 // TestAKillAfterTheSendBeforeItsOutcomeDeliversTheMentionOnce: a process killed after the listener
@@ -85,7 +90,7 @@ func TestAKillAfterTheSendBeforeItsOutcomeDeliversTheMentionOnce(t *testing.T) {
 		relayUntilKilled(t, encoded)
 		return
 	}
-	killTheRelay(t, "TestAKillAfterTheSendBeforeItsOutcomeDeliversTheMentionOnce", killAfterSend, []string{sendStored, sendDuplicate})
+	killTheRelay(t, "TestAKillAfterTheSendBeforeItsOutcomeDeliversTheMentionOnce", killAfterSend, false, false, []string{sendStored, sendDuplicate})
 }
 
 // TestAKillAfterTheOutcomeSendsNothingMore: a process killed after its relay's settle committed a
@@ -98,7 +103,30 @@ func TestAKillAfterTheOutcomeSendsNothingMore(t *testing.T) {
 		relayUntilKilled(t, encoded)
 		return
 	}
-	killTheRelay(t, "TestAKillAfterTheOutcomeSendsNothingMore", killAfterSettle, []string{sendStored})
+	killTheRelay(t, "TestAKillAfterTheOutcomeSendsNothingMore", killAfterSettle, false, false, []string{sendStored})
+}
+
+func TestAKillAfterTheFirstTryStampDeliversTheAgedMentionOnce(t *testing.T) {
+	t.Parallel()
+	if encoded := os.Getenv(relayKillCopyEnv); encoded != "" {
+		relayUntilKilled(t, encoded)
+		return
+	}
+	for _, tc := range []struct {
+		name           string
+		point          string
+		recoveryOutage bool
+		sends          []string
+	}{
+		{name: killAtFirstRelay, point: killAtFirstRelay, sends: []string{sendStored}},
+		{name: killAfterFirstTryStamp, point: killAfterFirstTryStamp, sends: []string{sendStored}},
+		{name: killAfterSend, point: killAfterSend, sends: []string{sendStored, sendDuplicate}},
+		{name: "503 during recovery", point: killAfterSend, recoveryOutage: true, sends: []string{sendStored, sendOutage, sendDuplicate}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			killTheRelay(t, "TestAKillAfterTheFirstTryStampDeliversTheAgedMentionOnce", tc.point, true, tc.recoveryOutage, tc.sends)
+		})
+	}
 }
 
 // killTheRelay is the parent's run of one kill test, named test: a person's comment mentioning
@@ -112,19 +140,24 @@ func TestAKillAfterTheOutcomeSendsNothingMore(t *testing.T) {
 // fresh relay has settled the intent and published the comment's event, s-kill's subject holds the
 // mention once, under the mention's key; the log holds one comment.delivery receipt of the
 // attempt; and the attempt and the intent are sent.
-func killTheRelay(t *testing.T, test, point string, wantSends []string) {
+func killTheRelay(t *testing.T, test, point string, aged, recoveryOutage bool, wantSends []string) {
 	t.Helper()
 	listener := newStandInListener(t, map[string]string{"s-kill": answersStored}, nil)
 	rig := newRelayRig(t, listener)
 	comment := rig.mention(t, "A mention whose relay is killed at "+point+" ("+uuid.NewString()+")", nil, "session:s-kill")
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	if aged {
+		ageIntent(t, rig.database, intent.ID, model.IntentMaxRetryAge)
+	}
 	rig.requireRelay(t)
 	key := model.CommentMentionIdempotencyKey(comment, "session:s-kill", "steer", 1)
 	if intent.DedupeID != key {
 		t.Fatalf("the mention's intent carries the dedupe id %q, want the attempt's own key %q (plan v9, D2)", intent.DedupeID, key)
 	}
 
-	encoded, err := json.Marshal(relayKillMarker{Database: rig.database.Pool.Config().ConnString(), Listener: listener.url, Point: point})
+	encoded, err := json.Marshal(relayKillMarker{
+		Database: rig.database.Pool.Config().ConnString(), Listener: listener.url, Point: point, Intent: intent.ID,
+	})
 	if err != nil {
 		t.Fatalf("encode the copy's marker: %v", err)
 	}
@@ -138,17 +171,68 @@ func killTheRelay(t *testing.T, test, point string, wantSends []string) {
 		t.Fatalf("the copy was killed at %q, want %q:\nstdout:\n%s\nstderr:\n%s", killed, want, stdout, stderr)
 	}
 	t.Logf("the copy's relay was killed at %s holding intent %s; the stand-in took %v", point, intent.ID, listener.allSends())
-
-	_, atRest := rig.runRelay(t, nil)
+	stamped := intentByID(t, rig.database, intent.ID)
+	if aged {
+		attempt := commentAttempt(t, rig.database, comment, "session:s-kill", 1)
+		wire := listener.sendsUnder(key)
+		wantBefore := 0
+		if point == killAfterSend {
+			wantBefore = 1
+		}
+		if stamped.State != model.IntentPending || stamped.AttemptCount != 0 ||
+			(stamped.FirstTriedAt != nil) != (point != killAtFirstRelay) ||
+			attempt.state != model.DeliveryStatePending || len(wire) != wantBefore ||
+			(wantBefore == 1 && wire[0].answered != sendStored) {
+			t.Fatalf("did not reach %s with the expected pending rows and number of sends: intent=%+v attempt=%+v wire=%v",
+				point, stamped, attempt, wire)
+		}
+		t.Logf("key=%s after SIGKILL: first_tried_at=%v intent=%s attempt=%s wire_requests=%d",
+			key, stamped.FirstTriedAt, stamped.State, attempt.state, len(wire))
+	}
+	var timers *clocktest.Fake
+	if recoveryOutage {
+		listener.answer("s-kill", answersOutage)
+		timers = clocktest.New(time.Time{})
+	}
+	_, atRest := rig.runRelay(t, timers)
+	if recoveryOutage {
+		awaitFiring(t, timers, "the successor's request during the listener outage", func() bool {
+			return len(listener.sendsUnder(key)) >= 2
+		})
+		atRest("the successor resting after the temporary refusal")
+		pending := intentByID(t, rig.database, intent.ID)
+		attempt := commentAttempt(t, rig.database, comment, "session:s-kill", 1)
+		wire := listener.sendsUnder(key)
+		if len(wire) != 2 || wire[1].answered != sendOutage || pending.State != model.IntentPending ||
+			attempt.state != model.DeliveryStatePending || pending.AttemptCount != 0 || pending.LastError != nil ||
+			pending.FirstTriedAt == nil || stamped.FirstTriedAt == nil || !pending.FirstTriedAt.Equal(*stamped.FirstTriedAt) ||
+			pending.NextAttemptAt == nil {
+			t.Fatalf("recovery 503 changed unresolved send evidence: intent=%+v attempt=%+v requests=%v", pending, attempt, wire)
+		}
+		t.Logf("recovery 503 left both rows pending, the original stamp unchanged and another try due under %s", key)
+		listener.answer("s-kill", answersStored)
+		dueIntent(t, rig.database, intent.ID)
+		awaitFiring(t, timers, "the successor reconciling the stored mention after the outage", func() bool {
+			return intentByID(t, rig.database, intent.ID).State != model.IntentPending
+		})
+	}
 	event := eventOfPost(t, rig.database, "comment.created", comment)
 	settled := awaitIntentSettled(t, rig.database, intent.ID)
 	waitFor(t, fmt.Sprintf("the comment's event %d published by the fresh relay", event), func() bool {
 		return publishedAt(t, rig.database, event) != nil
 	})
 	atRest("the fresh relay resting once it published the comment's event")
+	if aged {
+		attempt := commentAttempt(t, rig.database, comment, "session:s-kill", 1)
+		t.Logf("key=%s successor: intent=%s attempt=%s failure=%v wire_requests=%d",
+			key, settled.State, attempt.state, columnText(attempt.failure), len(listener.sendsUnder(key)))
+	}
 
 	var answered []string
-	for _, send := range listener.sendsUnder(key) {
+	for _, send := range listener.allSends() {
+		if send.key != key {
+			t.Fatalf("the listener got a send under an unexpected key: %v, want all sends under %q", send, key)
+		}
 		answered = append(answered, send.answered)
 	}
 	if fmt.Sprint(answered) != fmt.Sprint(wantSends) {
@@ -184,14 +268,6 @@ func relayUntilKilled(t *testing.T, encoded string) {
 		t.Fatalf("open the parent's database: %v", err)
 	}
 	t.Cleanup(database.Pool.Close)
-	broker := events.NewBroker()
-	_, background := relayAPI(t, database, broker, marker.Listener)
-	if background.RelayIntent == nil {
-		if _, err := fmt.Fprintln(os.Stdout, relayKillNoRelay); err != nil {
-			t.Errorf("print the missing relay for the parent: %v", err)
-		}
-		t.Fatal("the API server's Background has no RelayIntent: the relay is dispatch://INFRA-7343's W4")
-	}
 	kill := func(intent model.DeliveryIntent) {
 		if _, err := fmt.Fprintf(os.Stdout, "%s%s %s\n", relayKillAt, marker.Point, intent.ID); err != nil {
 			t.Errorf("print the kill point for the parent: %v", err)
@@ -200,6 +276,19 @@ func relayUntilKilled(t *testing.T, encoded string) {
 			t.Errorf("send the copy SIGKILL: %v", err)
 		}
 		select {}
+	}
+	if marker.Point == killAfterFirstTryStamp {
+		database = tracedStore(t, database, firstTryKillTracer{
+			id: marker.Intent, kill: func() { kill(model.DeliveryIntent{ID: marker.Intent}) },
+		})
+	}
+	broker := events.NewBroker()
+	_, background := relayAPI(t, database, broker, marker.Listener)
+	if background.RelayIntent == nil {
+		if _, err := fmt.Fprintln(os.Stdout, relayKillNoRelay); err != nil {
+			t.Errorf("print the missing relay for the parent: %v", err)
+		}
+		t.Fatal("the API server's Background has no RelayIntent: the relay is dispatch://INFRA-7343's W4")
 	}
 	relay := background.RelayIntent
 	if marker.Point == killAtFirstRelay {
@@ -220,4 +309,25 @@ func relayUntilKilled(t *testing.T, encoded string) {
 	}
 	t.Cleanup(runOn(t, outbox))
 	testwait.Receive(t, "the copy's relay to reach its kill point, "+marker.Point, make(chan struct{}))
+}
+
+type firstTryKillTracer struct {
+	id   string
+	kill func()
+}
+
+type firstTryKillQuery struct{}
+
+func (tr firstTryKillTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "update delivery_intents set first_tried_at = coalesce(first_tried_at, now())") &&
+		len(data.Args) > 0 && data.Args[0] == tr.id {
+		return context.WithValue(ctx, firstTryKillQuery{}, true)
+	}
+	return ctx
+}
+
+func (tr firstTryKillTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(firstTryKillQuery{}) == true && data.Err == nil && data.CommandTag.RowsAffected() == 1 {
+		tr.kill()
+	}
 }

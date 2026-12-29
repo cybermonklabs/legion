@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -84,8 +85,12 @@ type unreadableFirstSend struct{ error }
 func (e *unreadableFirstSend) Unwrap() error { return e.error }
 
 func unreadableIntentRefusal(intent model.DeliveryIntent, err error) string {
-	return fmt.Sprintf("not sent: Dispatch could not decode %s %s attempt %d for %s: %v",
-		intent.PostKind, intent.PostID, intent.Attempt, intent.Target, err)
+	outcome := "not sent"
+	if intent.FirstTriedAt != nil {
+		outcome = "earlier delivery unconfirmed"
+	}
+	return fmt.Sprintf("%s: Dispatch could not decode %s %s attempt %d for %s: %v",
+		outcome, intent.PostKind, intent.PostID, intent.Attempt, intent.Target, err)
 }
 
 func readBeforeIntentSend[T any](
@@ -93,7 +98,7 @@ func readBeforeIntentSend[T any](
 ) (T, error) {
 	value, err := read(ctx)
 	if !isUndecodable(err) || intent.GivesUp() || intent.ControllerDelivery != contracts.ControllerDeliveryDeliberate ||
-		intent.FirstTriedAt != nil || intent.AttemptCount != 0 {
+		intent.AttemptCount != 0 || deref(intent.LastError) != "" {
 		return value, err
 	}
 	now, clockErr := s.relayNow(ctx)
@@ -159,6 +164,7 @@ func (s *server) tryIntent(
 		}
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
+	intent.FirstTriedAt = state.firstTried
 
 	resolved, err := readBeforeIntentSend(ctx, s, intent, func(ctx context.Context) (preparedIntent, error) {
 		send, instead, err := attempt.prepare(ctx, state)
@@ -211,7 +217,12 @@ func (s *server) tryIntent(
 		}
 		return model.IntentOutcome{}, err
 	}
-	limit := state.deadline(intent, attempt.createdAt(), now)
+	created := attempt.createdAt()
+	limit := state.deadline(intent, created, now)
+	reconciling := state.hasUnconfirmedSend(intent, created)
+	if reconciling && !now.Add(dispatchenvoy.CallWindow).Before(limit) {
+		return s.deferUnconfirmedSend(ctx, intent, now, fence)
+	}
 	if !now.Before(limit) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
@@ -239,7 +250,7 @@ func (s *server) tryIntent(
 		}
 		return model.IntentOutcome{}, errors.Join(err, cleanupErr)
 	}
-	if !now.Before(limit) {
+	if !now.Before(limit) || (reconciling && !now.Add(dispatchenvoy.CallWindow).Before(limit)) {
 		return s.endUnsentTry(ctx, intent, attempt, state, firstTryWritten, limit, sendBy, fence)
 	}
 	if outcome.failure == "" {
@@ -269,8 +280,19 @@ func (s *server) tryIntent(
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
-		deadline := state.deadline(intent, attempt.createdAt(), now)
-		if s.intentShouldRetry(intent, attempt.createdAt(), deadline, outcome, now) {
+		if reconciling {
+			// Failure on this request cannot establish whether the previous publisher sent it.
+			delay := retry.Delay(intent.AttemptCount + 1)
+			if _, err := s.deferHeldIntent(ctx, intent, now.Add(delay), fence); err != nil {
+				return model.IntentOutcome{}, err
+			}
+			return model.IntentOutcome{Retry: true, Error: outcome.failure, AwaitsRoleService: outcome.answer != nil}, nil
+		}
+		// A failed first try is evidence for the retry cutoff.
+		attempted := intent
+		attempted.AttemptCount++
+		deadline := state.deadline(attempted, created, now)
+		if s.intentShouldRetry(intent, created, deadline, outcome, now) {
 			return s.recordIntentRetry(ctx, intent, outcome, fence)
 		}
 	}
@@ -328,7 +350,11 @@ func (s *server) endUnsentTry(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
-	if !now.Before(state.deadline(intent, attempt.createdAt(), now)) {
+	deadline := state.deadline(intent, attempt.createdAt(), now)
+	if state.hasUnconfirmedSend(intent, attempt.createdAt()) && !now.Add(dispatchenvoy.CallWindow).Before(deadline) {
+		return s.deferUnconfirmedSend(cleanup, intent, now, fence)
+	}
+	if !now.Before(deadline) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
 	processNow := time.Now()
@@ -381,6 +407,11 @@ func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedA
 		return day
 	}
 	return bound
+}
+
+func (s relayAttemptState) hasUnconfirmedSend(intent model.DeliveryIntent, attemptCreatedAt time.Time) bool {
+	intent.FirstTriedAt = s.firstTried
+	return s.firstTried != nil && !s.connectedOnly && !intent.RetryAgeApplies(intent.ControllerDelivery, attemptCreatedAt)
 }
 
 func laterReleaseThenDone(
@@ -716,10 +747,17 @@ func (s *server) deferHeldIntent(
 	return model.IntentOutcome{}, nil
 }
 
+func (s *server) deferUnconfirmedSend(ctx context.Context, intent model.DeliveryIntent, now time.Time, fence model.Fence) (model.IntentOutcome, error) {
+	return s.deferHeldIntent(ctx, intent, now.Add(retry.MaxDelay), fence)
+}
+
 func (s *server) settlePastBoundIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, state relayAttemptState, now time.Time,
 	fence model.Fence,
 ) (model.IntentOutcome, error) {
+	if state.hasUnconfirmedSend(intent, attempt.createdAt()) {
+		return s.deferUnconfirmedSend(ctx, intent, now, fence)
+	}
 	var failure string
 	var known rolesend.Account
 	if intent.LastError != nil && *intent.LastError != "" {

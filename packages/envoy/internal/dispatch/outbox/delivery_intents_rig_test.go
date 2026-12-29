@@ -706,6 +706,9 @@ func newStandInListenerWithRefusal(
 			l.writeRole(w, strings.TrimPrefix(r.URL.Path, "/v1/roles/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			l.writeSend(t, w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send/search-v1":
+			w.Header().Set("Envoy-Search-Send", "1")
+			l.writeSend(t, w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
 			l.writePublish(t, w, r)
 		default:
@@ -782,6 +785,12 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 	var send listenerwire.SendRequest
 	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
 		t.Errorf("decode a send at the stand-in listener: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if r.URL.Path == "/v1/messages/send/search-v1" &&
+		(!send.SearchIntake || send.ControllerDelivery != contracts.ControllerDeliverySearch) {
+		t.Errorf("the versioned Search route received a send with a different class")
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

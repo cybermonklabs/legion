@@ -731,11 +731,13 @@ type KeptRoleProgress struct {
 
 // KeptRoleOwedCopy names a source copy that still needs parking or its original notice.
 type KeptRoleOwedCopy struct {
-	Sequence           uint64 `json:"sequence"`
-	ExpiryClaim        string `json:"expiry_claim,omitempty"`
-	DroppedAt          int64  `json:"dropped_at,omitempty"`
-	DroppedWithHolder  bool   `json:"dropped_with_holder,omitempty"`
-	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
+	Sequence           uint64          `json:"sequence"`
+	ExpiryClaim        string          `json:"expiry_claim,omitempty"`
+	DroppedAt          int64           `json:"dropped_at,omitempty"`
+	DroppedWithHolder  bool            `json:"dropped_with_holder,omitempty"`
+	ForwardUnconfirmed bool            `json:"forward_unconfirmed,omitempty"`
+	ExpiryNotice       *KeptCopyExpiry `json:"expiry_notice,omitempty"`
+	ExpiryUnconfirmed  bool            `json:"expiry_unconfirmed,omitempty"`
 }
 
 // Finished reports whether a cursor ended a copy, including one it ended while earlier work waited.
@@ -781,6 +783,15 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 		for _, copy := range progress.Owed {
 			if copy.Sequence <= previous || copy.Sequence > progress.Through {
 				return StoredKeptRoleCursor{}, fmt.Errorf("role %s's kept-lane cursor at %d records an out-of-order owed copy at %d", role, stored.Sequence, copy.Sequence)
+			}
+			if notice := copy.ExpiryNotice; notice != nil &&
+				(copy.ExpiryClaim == "" || notice.Role != role || notice.Sequence != copy.Sequence || notice.DroppedAt != copy.DroppedAt) {
+				return StoredKeptRoleCursor{}, fmt.Errorf("role %s's kept-lane cursor at %d records a mismatched expiry notice for copy %d",
+					role, stored.Sequence, copy.Sequence)
+			}
+			if copy.ExpiryUnconfirmed && copy.ExpiryNotice == nil {
+				return StoredKeptRoleCursor{}, fmt.Errorf("role %s's kept-lane cursor at %d has no payload for the unconfirmed expiry of copy %d",
+					role, stored.Sequence, copy.Sequence)
 			}
 			previous = copy.Sequence
 		}

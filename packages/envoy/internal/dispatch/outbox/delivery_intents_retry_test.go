@@ -222,6 +222,26 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 	})
 }
 
+// takeLapsedMentionAsPerson reproduces the rows an older writer can leave when
+// it takes a pending attempt. The current Retry endpoint opens a new attempt.
+func takeLapsedMentionAsPerson(t *testing.T, rig *relayRig, intent model.DeliveryIntent) {
+	t.Helper()
+	written, err := rig.database.Pool.Exec(t.Context(), `
+		with claimed as (
+			update comment_deliveries set claimed_at = now(), requested_by = '{"kind":"user","id":"alice"}'
+			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
+			  and claimed_at < now() - $5::interval
+			returning claimed_at
+		)
+		update delivery_intents set claimed_at = claimed.claimed_at, next_attempt_at = null
+		from claimed
+		where id = $4 and state = 'pending'
+	`, intent.PostID, intent.Target, intent.Attempt, intent.ID, model.DeliveryClaimLapse)
+	if err != nil || written.RowsAffected() != 1 {
+		t.Fatalf("take the lapsed mention claim: %v, wrote %d intent rows", err, written.RowsAffected())
+	}
+}
+
 func TestDeliberateIntentWaitsForAnEarlierMentionRetriedBeforeClaim(t *testing.T) {
 	t.Parallel()
 	const session = "s-mention-promoted-before-claim"
@@ -311,14 +331,11 @@ func TestDeliberateIntentWaitsForAnEarlierMentionRetriedBeforeClaim(t *testing.T
 			go func() { finished <- run() }()
 			testwait.Receive(t, "earlier routine admission before claim", firstEntered)
 			testwait.Receive(t, "later deliberate admission before claim", nextEntered)
-			response := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+firstPost+"/deliveries",
-				map[string]any{"target": target, "delivery": first.Delivery})
-			if attempt := createdAttempt(t, "the earlier mention's Retry", response); attempt != first.Attempt {
-				t.Fatalf("Retry opened attempt %d, want the original attempt %d", attempt, first.Attempt)
-			}
+			takeLapsedMentionAsPerson(t, rig, first)
 			retried := requireCommittedIntents(t, rig.database, firstPost, 1)[0]
-			if retried.ID != first.ID || retried.DedupeID != first.DedupeID || retried.ClaimedAt == nil {
-				t.Fatalf("the Retry left %+v, want the same pending intent and dedupe key", retried)
+			if retried.ID != first.ID || retried.DedupeID != first.DedupeID || retried.ClaimedAt == nil ||
+				retried.ControllerDelivery != contracts.ControllerDeliveryDeliberate {
+				t.Fatalf("the older writer left %+v, want the same pending intent and key in the deliberate lane", retried)
 			}
 			close(resumeNext)
 			waitFor(t, "the later relay to return or renew its claim while the earlier relay is paused", func() bool {

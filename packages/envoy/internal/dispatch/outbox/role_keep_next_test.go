@@ -45,7 +45,12 @@ func keptItem(role, event string) contracts.Envelope {
 
 func (l keptLanes) keep(t *testing.T, role, event string) uint64 {
 	t.Helper()
-	data, err := json.Marshal(keptItem(role, event))
+	return l.keepItem(t, role, keptItem(role, event))
+}
+
+func (l keptLanes) keepItem(t *testing.T, role string, item contracts.Envelope) uint64 {
+	t.Helper()
+	data, err := json.Marshal(item)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +174,9 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			lanes.end(t, "first", lanes.keep(t, "first", "1"), 0)
 			s.cursor = lanes.end(t, role, lanes.keep(t, role, "2"), 0)
 			lanes.endedOnOtherRoles(t, "other", between)
-			s.kept = lanes.keep(t, role, "3")
+			item := keptItem(role, "3")
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			s.kept = lanes.keepItem(t, role, item)
 			walk := &slicedWalk{KeptLaneReader: lanes.client, reads: lanes.reads, crosses: crosses}
 			if row.after != nil {
 				walk.after = func(slice int) { row.after(t, s, slice) }
@@ -177,7 +184,7 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			sender := &sentForwards{}
 			before := len(lanes.reads.Reads())
 
-			err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, role, keptItem(role, "3"), time.Now(), newKeptHandovers())
+			err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, role, item, time.Now(), newKeptHandovers())
 
 			if err != nil || !slices.Equal(sender.sent, row.want) {
 				t.Fatalf("the handover sent %v in %d slices of its walk (%v), want %v", sender.sent, walk.slices, err, row.want)

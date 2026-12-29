@@ -342,7 +342,16 @@ func TestAnUnreadableMentionPastItsDayFreesTheSessionsOwnCopy(t *testing.T) {
 
 	rig.runRelay(t, nil)
 
-	awaitIntentSettled(t, rig.database, unreadable.ID)
+	refused := awaitIntentSettled(t, rig.database, unreadable.ID)
+	attempt := commentAttempt(t, rig.database, comment, "session:"+named, 1)
+	namedRefusal := "earlier delivery unconfirmed: Dispatch could not decode comment " + comment + " attempt 1 for session:" + named
+	if refused.State != model.IntentRefused || refused.LastError == nil || !strings.HasPrefix(*refused.LastError, namedRefusal) ||
+		attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != *refused.LastError {
+		t.Fatalf("unreadable intent %s and attempt: %+v, %+v, want the same named refusal", unreadable.ID, refused, attempt)
+	}
+	if sends := rig.listener.sendsUnder(unreadable.DedupeID); len(sends) != 0 {
+		t.Fatalf("unreadable copy %s made requests: %v", unreadable.DedupeID, sends)
+	}
 	waitFor(t, "the edit's event to be published", func() bool { return publishedAt(t, rig.database, *unreadable.EventID) != nil })
 	awaitIntentSettled(t, rig.database, next.ID)
 	lane := rig.listener.lanes.of(named)

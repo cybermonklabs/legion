@@ -61,11 +61,9 @@ type DeliveryIntent struct {
 	// ClaimedAt is the claim on the attempt row that the relay keeps while it holds the intent:
 	// the same value the attempt row's claimed_at carries.
 	ClaimedAt *time.Time
-	// FirstTriedAt is when the relay first tried the intent: the try that finds it null writes it
-	// right before its send. An unsent try clears only the time it wrote while its publisher hold
-	// still stands. A try includes looking up the session, so one that the look-up's answer ends has
-	// a first try and no send. The listener take-over window is counted from it, which an intent
-	// held behind an earlier event of its owner reaches long after its creation.
+	// FirstTriedAt is written immediately before the first send. A crash can leave it behind
+	// before a request leaves Dispatch. A definite no-send clears only the stamp that try wrote,
+	// while the publisher still holds its fence.
 	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string
@@ -96,10 +94,11 @@ func (intent DeliveryIntent) PastRetryBound(now time.Time, class string, attempt
 		(!now.Before(intent.DayEnd()) || !now.Before(intent.WindowBound(attemptCreatedAt)))
 }
 
-// RetryAgeApplies reports whether commit age may end this delivery. A prior attempt may be
-// recorded by its timestamp, by a retry count from an older writer, or by adoption of an older attempt.
+// RetryAgeApplies reports whether commit age may end this delivery. A deliberate copy needs
+// evidence of a retry or adoption of an older attempt. Its pre-send stamp is not that evidence.
 func (intent DeliveryIntent) RetryAgeApplies(class string, attemptCreatedAt time.Time) bool {
-	return intent.FirstTriedAt != nil || intent.AttemptCount > 0 || class != contracts.ControllerDeliveryDeliberate ||
+	return class != contracts.ControllerDeliveryDeliberate || intent.AttemptCount > 0 ||
+		(intent.FirstTriedAt != nil && intent.LastError != nil && *intent.LastError != "") ||
 		(!attemptCreatedAt.IsZero() && attemptCreatedAt.Before(intent.CreatedAt))
 }
 
@@ -114,9 +113,9 @@ func IntentPastBoundSQL(row string) string {
 	return fmt.Sprintf(`(
 		(%[1]s.created_at <= now() - interval '%[2]d seconds'
 		 or least(%[1]s.created_at, %[5]s) <= now() - interval '%[6]d seconds')
-		and (%[1]s.first_tried_at is not null
+		and (%[3]s <> '%[4]s'
 		     or %[1]s.attempt_count > 0
-		     or %[3]s <> '%[4]s'
+		     or (%[1]s.first_tried_at is not null and nullif(%[1]s.last_error, '') is not null)
 		     or coalesce(%[5]s < %[1]s.created_at, false))
 	)`, row, IntentMaxRetryAge/time.Second, IntentDeliveryClassSQL(row), contracts.ControllerDeliveryDeliberate,
 		attemptCreated, IntentSendWindow/time.Second)
@@ -182,6 +181,9 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 	window := intent.WindowBound(attemptCreatedAt)
 	if intent.ControllerDelivery != "" {
 		if !intent.RetryAgeApplies(intent.ControllerDelivery, attemptCreatedAt) {
+			if intent.FirstTriedAt != nil {
+				return intent.FirstTriedAt.Add(IntentSendWindow)
+			}
 			return now.Add(IntentSendWindow)
 		}
 		if day := intent.DayEnd(); day.Before(window) {

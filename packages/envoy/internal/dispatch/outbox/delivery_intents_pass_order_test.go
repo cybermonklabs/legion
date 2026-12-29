@@ -405,11 +405,7 @@ func TestMentionRetryReplansAnIntentSelectedUnderItsOldClass(t *testing.T) {
 				t.Fatalf("UNKNOWN: selected mention = %+v; want class %q, a lapsed claim, and past bound = %t",
 					stale, wantBefore, tc.pastBound)
 			}
-			response := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+first.PostID+"/deliveries",
-				map[string]any{"target": target, "delivery": first.Delivery})
-			if attempt := createdAttempt(t, "the mention Retry", response); attempt != first.Attempt {
-				t.Fatalf("Retry returned attempt %d, want it to reuse %d", attempt, first.Attempt)
-			}
+			takeLapsedMentionAsPerson(t, rig, first)
 			retried := requireCommittedIntents(t, rig.database, first.PostID, 1)[0]
 			attempt := commentAttempt(t, rig.database, first.PostID, target, first.Attempt)
 			if retried.ID != first.ID || retried.DedupeID != first.DedupeID ||

@@ -44,6 +44,79 @@ type SequenceResult struct {
 	Err      error
 }
 
+// ReadKeptClaim reads the exact claimed message. A not-found result requires a
+// membership proof that also covers the cursor which records the claim.
+func (c *Client) ReadKeptClaim(ctx context.Context, cursor StoredKeptRoleCursor) (StoredMessage, error) {
+	sequence := cursor.Cursor.Claiming
+	stored, err := c.StoredCopyAt(ctx, sequence)
+	if !errors.Is(err, nats.ErrMsgNotFound) {
+		return stored, err
+	}
+	state, err := c.NotificationStreamInfo(ctx)
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	result := c.ReadSequencePresence(ctx, SequenceBinding{Epoch: state.Epoch}, []SequenceTarget{
+		{Sequence: sequence, ReceiptSequence: cursor.Sequence},
+	})[0]
+	if result.Presence == SequenceAbsent {
+		return StoredMessage{}, nats.ErrMsgNotFound
+	}
+	if result.Err != nil {
+		return StoredMessage{}, result.Err
+	}
+	stored, err = c.StoredCopyAt(ctx, sequence)
+	if err != nil {
+		return StoredMessage{}, sequenceUnknown(sequence, err)
+	}
+	return stored, nil
+}
+
+// ReadKeptPredecessors reads the retained predecessors on the candidate's
+// subject. A skipped sequence must have exact evidence of retention or deletion.
+func (c *Client) ReadKeptPredecessors(ctx context.Context, after uint64, candidate StoredMessage) ([]StoredMessage, error) {
+	state, err := c.NotificationStreamInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if state.FirstSeq == 0 || state.LastSeq < candidate.Sequence {
+		return nil, sequenceUnknown(candidate.Sequence, errors.New("stream does not cover the handover candidate"))
+	}
+	var predecessors []StoredMessage
+	var missed []SequenceTarget
+	for seq := max(after+1, state.FirstSeq); seq < candidate.Sequence; seq++ {
+		stored, err := c.storedMessage(ctx, struct {
+			Seq uint64 `json:"seq"`
+		}{Seq: seq}, leaderReadTry)
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+			missed = append(missed, SequenceTarget{Sequence: seq, ReceiptSequence: candidate.Sequence})
+		case err != nil:
+			return nil, sequenceUnknown(seq, err)
+		case stored.Sequence != seq:
+			return nil, otherSequence(seq, stored.Sequence)
+		case stored.Subject == candidate.Subject:
+			predecessors = append(predecessors, stored)
+		}
+	}
+	for _, result := range c.ReadSequencePresence(ctx, SequenceBinding{Epoch: state.Epoch}, missed) {
+		if result.Err != nil {
+			return nil, result.Err
+		}
+		if result.Presence != SequenceAbsent {
+			return nil, sequenceUnknown(result.Sequence, errors.New("an earlier read omitted a retained sequence"))
+		}
+	}
+	current, err := c.StoredCopyAt(ctx, candidate.Sequence)
+	if err != nil {
+		return nil, sequenceUnknown(candidate.Sequence, err)
+	}
+	if current.Subject != candidate.Subject || !current.Time.Equal(candidate.Time) || !bytes.Equal(current.Data, candidate.Data) {
+		return nil, sequenceUnknown(candidate.Sequence, errors.New("candidate changed during the handover scan"))
+	}
+	return predecessors, nil
+}
+
 // ReadSequencePresence collects exact reads before one final absence observation; no observation is reusable by another invocation.
 func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBinding, targets []SequenceTarget) []SequenceResult {
 	results := make([]SequenceResult, len(targets))

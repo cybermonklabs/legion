@@ -420,13 +420,11 @@ func TestLegacyMessageAdoptionKeepsTheOriginalDeliveryWindow(t *testing.T) {
 			if !adopted {
 				return
 			}
-			var bounded bool
+			var originalCreated, now time.Time
 			if err := rig.database.Pool.QueryRow(ctx, `
-				select i.created_at + $2::interval <= d.created_at + $3::interval
-				from delivery_intents i join message_deliveries d on d.message_id = i.post_id
-				where i.post_id = $1
-			`, message, model.IntentMaxRetryAge, contracts.DeliveryDuplicateWindow).Scan(&bounded); err != nil || !bounded {
-				t.Fatalf("adopted intent's deadline still within original window = %t, %v; want true", bounded, err)
+				select created_at, now() from message_deliveries where message_id = $1 and attempt = 1
+			`, message).Scan(&originalCreated, &now); err != nil {
+				t.Fatalf("read the older writer's attempt time: %v", err)
 			}
 			load := func() model.DeliveryIntent {
 				t.Helper()
@@ -436,9 +434,12 @@ func TestLegacyMessageAdoptionKeepsTheOriginalDeliveryWindow(t *testing.T) {
 				}
 				return selected[0]
 			}
-			if got := load(); got.GivesUp() || got.FirstTriedAt != nil ||
-				got.ControllerDelivery != contracts.ControllerDeliveryDeliberate {
-				t.Fatalf("within the old sender's window, the pass selected %+v; want a deliberate intent still eligible to send", got)
+			first := load()
+			if first.GivesUp() || first.FirstTriedAt != nil || first.ControllerDelivery != contracts.ControllerDeliveryDeliberate {
+				t.Fatalf("within the old sender's window, the pass selected %+v; want a deliberate intent still eligible to send", first)
+			}
+			if got, want := first.RetryDeadline(originalCreated, now), originalCreated.Add(contracts.DeliveryDuplicateWindow); !got.Equal(want) {
+				t.Fatalf("the adopted intent's send deadline = %s, want the original duplicate window ending at %s", got, want)
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `
 				with age_intent as (
