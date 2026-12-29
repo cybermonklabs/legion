@@ -305,7 +305,9 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 4. the HTTP server shuts down within what is left of the budget;
 
-5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s), the cache watchers stop, and the NATS client drains (13 s).
+5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s), the cache watchers stop, and the NATS client drains while the lease's own connection closes (13 s for both);
+
+6. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
 
 The process exits 1.
 A runtime must allow about 28 s after SIGTERM; give it 30 s.
