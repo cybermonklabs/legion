@@ -769,8 +769,12 @@ take first has been published, so the recipient takes them in order. The recipie
 or, for a mention of a role, that role: such a mention waits behind an earlier event the outbox
 still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
 mention for a role no live session holds, the first session that holds the role live takes the
-role's kept copies in the order they were kept. The wait ends a day after the mention was written
-at the latest: the mention then ends `failed`. The cause of a long wait is what keeps the earlier
+role's kept copies in the order they were kept. The wait ends at the mention's send limit at the
+latest, and the mention then ends `failed`. The limit is 72 hours after the commit of its delivery
+intent or the creation of its delivery attempt, whichever is earlier. If a process first tries to
+send the mention within 24 hours of that commit, the limit is the end of those 24 hours instead,
+unless the 72 hours end sooner (`model.DeliveryIntent.RetryDeadline`).
+The cause of a long wait is what keeps the earlier
 event unpublished: a failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a wait for its role's
 holder, which logs at INFO (above), or a mention of the earlier comment that is still being sent,
