@@ -213,7 +213,7 @@ func messageArgs(message IntakeMessage) []any {
 	if payload == nil {
 		payload = []byte{}
 	}
-	return []any{message.Project, message.Consumer, []byte(message.Subject), int64(message.StreamSeq),
+	return []any{message.Project, message.Consumer, []byte(storetext.Text(message.Subject)), int64(message.StreamSeq),
 		message.StoredAt.Truncate(time.Microsecond), message.Headers, payload}
 }
 
