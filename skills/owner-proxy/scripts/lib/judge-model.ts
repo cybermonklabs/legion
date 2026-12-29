@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, openSync } from "node:fs";
 import { join } from "node:path";
-import { asObject, field, stringField } from "./json.ts";
+import { asObject, field, parseModelReply, stringField } from "./json.ts";
 import type { JudgeVerdict } from "./judge-stages.ts";
 
 export const ATTRIBUTION = "The owner's proxy wrote this.";
@@ -202,8 +202,7 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
       if (type !== "prompt_result" || field(frame, "id") !== id) continue;
       if (field(frame, "status") !== "completed" || !answer)
         throw new Error("Judgement produced no completed response");
-      const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(answer.trim());
-      return JSON.parse(fence?.[1] ?? answer.trim());
+      return parseModelReply(answer);
     }
   }
   return {
