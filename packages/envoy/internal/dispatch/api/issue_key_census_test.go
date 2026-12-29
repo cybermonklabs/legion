@@ -727,6 +727,8 @@ func issueKeyBodyRows() []issueKeyRow {
 			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
+		refused("PATCH /api/v1/issues/{key}", "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"})),
+		refused("PATCH /api/v2/issues/{key}", "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"})),
 	)
 	return rows
 }
@@ -741,6 +743,46 @@ func withVerification(base func(*testing.T, *routeTour, apiRoute) (string, tourR
 }
 
 func noProject(tourRequest) string { return "" }
+
+// foldTargetBase folds a child into its parent as the parent's published, proven architect, whose
+// token names the fold's own project, so that the write passes authorizeChildFold and reaches the
+// fold's own target check.
+func foldTargetBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
+	t.Helper()
+	const foldArchitect = "ses-the-census-fold-architect"
+	project := tour.project(t)
+	create := func(body map[string]any) string {
+		created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create %v: %d %s", body, created.Code, created.Body.String())
+		}
+		issue := decodeBody[tourIssue](t, created)
+		awaitSettled(t, tour.database, issue.Document)
+		return issue.Key
+	}
+	parent := create(map[string]any{"project": project, "title": "A parent that manages a child",
+		"spec": "# Spec\n\nA passage the fold reads.", "labels": []any{"legion"}})
+	child := create(map[string]any{"project": project, "title": "A child the census folds",
+		"spec": "# Spec\n\nA passage the fold reads.", "parent": parent})
+	daemon := outageByItsDaemon(t, tour, project, nil).As
+	published := tour.serve(tour.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPut,
+		Pattern: "/api/v1/issues/" + parent + "/role-holders"}},
+		tourRequest{As: daemon, Body: map[string]any{"holders": []any{map[string]any{"role": "architect", "session": foldArchitect}}}}, ""))
+	if published.Code != http.StatusOK {
+		t.Fatalf("publish the parent's architect: %d %s", published.Code, published.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Session, answer.Projects = foldArchitect, []string{project}
+	token := "a-tour-fold-architect-token-" + child
+	tour.brokerSays(token, answer)
+	return project, tourRequest{
+		Path: map[string]string{"key": child},
+		Body: map[string]any{"status": "done", "folded_into": parent,
+			"fold_reason": "The census folds this child into its parent.", "expected_sequence": issueLastSeq(t, tour.database, child)},
+		As: tourCaller{Token: token, Broker: caller},
+	}
+}
 
 func inboxBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
 	t.Helper()
