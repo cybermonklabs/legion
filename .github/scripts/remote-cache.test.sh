@@ -10,9 +10,7 @@ work=$(realpath "$(mktemp -d)")
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
 export RUNNER_TEMP="$work/temp" HOME="$work/home"
-export LEGION_CACHE_R2_ENDPOINT=endpoint.example LEGION_CACHE_R2_BUCKET=private-bucket
-export LEGION_CACHE_R2_ACCESS_KEY_ID=example LEGION_CACHE_R2_SECRET_ACCESS_KEY=example
-export BUILDS=true REQUIRE_REMOTE_CACHE=true HEAD_REPOSITORY=example/legion REPOSITORY=example/legion ACTOR=example
+export BUILDS=true HEAD_REPOSITORY=example/legion REPOSITORY=example/legion ACTOR=example
 export GITHUB_OUTPUT="$work/github-output"
 export BAZEL_REMOTE_WAIT_SECONDS=2
 export BAZEL_REMOTE_GRPC_ADDRESS=127.0.0.1:0 BAZEL_REMOTE_HTTP_ADDRESS=127.0.0.1:0
@@ -43,12 +41,48 @@ drain() {
   output=$(bash "$cache" "${1:-drain}" 2>&1) || status=$?
 }
 
-bash "$cache" decide
-check "a caller supplying all old inputs goes local" "$(is "$(cat "$GITHUB_OUTPUT")" "use=false")"
+disk="$work/disk-cache"
+
+decide_with() {
+  : > "$GITHUB_OUTPUT"
+  BAZEL_DISK_CACHE=${1-} BAZEL_DISK_CACHE_KEY=${2-} bash "$cache" decide
+}
+
+decide_with "" ""
+check "a job that restores no disk cache goes local" "$(is "$(cat "$GITHUB_OUTPUT")" "use=false")"
+
+decide_with "$disk" ""
+check "a restore that matched no entry goes local" "$(is "$(cat "$GITHUB_OUTPUT")" "use=false")"
+
+mkdir -p "$disk"
+decide_with "$disk" bazel-disk-Linux-X64-abc
+check "a matched key whose directory holds no cache goes local" \
+  "$(is "$(cat "$GITHUB_OUTPUT")" "use=false")"
+
+mkdir -p "$disk/ac/aa" "$disk/cas/aa"
+: > "$disk/ac/aa/$(printf 'a%.0s' {1..64})"
+decide_with "$disk" bazel-disk-Linux-X64-abc
+check "a matched key with a restored cache uses it" "$(is "$(cat "$GITHUB_OUTPUT")" "use=true")"
+
+: > "$HOME/.bazelrc"
 status=0
-bash "$cache" start "$work/bazel-remote" 2.6.4 || status=$?
-check "an explicit old start is refused" "$(is "$status" 1)"
-check "the old proxy was never launched" "$([ ! -e "$RUNNER_TEMP/proxy-started" ] && echo true || echo false)"
+BAZEL_DISK_CACHE="$disk" bash "$cache" start || status=$?
+check "start passes with a restored cache" "$(is "$status" 0)"
+check "start points Bazel at the cache" \
+  "$(is "$(cat "$HOME/.bazelrc")" "common --disk_cache=$disk")"
+status=0
+output=$(BAZEL_DISK_CACHE="$disk" bash "$cache" start 2>&1) || status=$?
+check "a second start in one job is refused" "$(is "$status" 1)"
+check "and says why" "$(contains "$output" 'already names a disk cache')"
+: > "$HOME/.bazelrc"
+status=0
+output=$(BAZEL_DISK_CACHE="$work/not-a-cache" bash "$cache" start 2>&1) || status=$?
+check "start is refused where no cache was restored" "$(is "$status" 1)"
+check "and names the directory" "$(contains "$output" 'holds no ac and cas directory')"
+check "and writes no rc line" "$(is "$(cat "$HOME/.bazelrc")" "")"
+status=0
+bash "$cache" start extra || status=$?
+check "start takes no argument" "$(is "$status" 2)"
 bash "$cache" stop
 
 # Retained drain diagnostics operate on process state from an older setup.
@@ -72,7 +106,7 @@ printf '2026/12/28 10:00:00 GRPC BYTESTREAM WRITE COMPLETED: uploads/u/blobs/%s/
 (
   sleep 2
   fill "$proxy/later" 7
-  printf '2026/12/28 10:00:02 S3 UPLOAD %s cas.v2/aa/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$hash" >> "$log"
+  printf '2026/12/28 10:00:02 S3 UPLOAD %s cas.v2/aa/%s OK\n' private-bucket "$hash" >> "$log"
 ) &
 upload_pid=$!
 drain

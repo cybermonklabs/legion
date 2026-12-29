@@ -6,8 +6,18 @@ description: >-
   and `bazel-diff`, or their `-aarch64` rows on an arm64 runner), fetched with
   .github/scripts/ci-tools.sh and held to the row's digest.
 
-  Sets up the repository cache and Linux sandbox.
+  Sets up the repository cache, the shared Bazel disk cache and the Linux sandbox.
+
+  The shared cache is the one .github/workflows/disk-cache.yaml writes on main. A job that
+  restores an entry builds against it and says so; a job that restores none builds uncached and
+  says that. Nothing here saves a cache: ci.yaml's job sets `cache-mode: read`.
 inputs:
+  restore-disk-cache:
+    description: >-
+      Restore the shared Bazel disk cache and build against it. A job that writes the cache itself,
+      or one that must measure an uncached build, sets this to 'false'.
+    required: false
+    default: "true"
   restore-repository-cache:
     description: Restore the shared repository cache. Disable this when the job restores its own repository cache.
     required: false
@@ -104,6 +114,30 @@ runs:
         path: /tmp/legion-bazel/repository-cache
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Restore the shared Bazel disk cache
+      id: disk-cache
+      if: inputs.restore-disk-cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/disk-cache
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-
+
+    - id: remote-cache
+      name: Decide whether this job has the shared cache
+      shell: bash
+      env:
+        BAZEL_DISK_CACHE: ${{ inputs.restore-disk-cache == 'true' && '/tmp/legion-bazel/disk-cache' || '' }}
+        BAZEL_DISK_CACHE_KEY: ${{ steps.disk-cache.outputs.cache-matched-key }}
+      run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
+
+    - if: steps.remote-cache.outputs.use == 'true'
+      name: Build against the shared cache
+      shell: bash
+      env:
+        BAZEL_DISK_CACHE: /tmp/legion-bazel/disk-cache
+      run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" start
 
     # Use the same Go SDK for the job's scripts and Bazel's builds.
     - if: inputs.host-go == 'true'

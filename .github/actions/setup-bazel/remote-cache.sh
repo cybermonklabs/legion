@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Refuse proxy startup and retain diagnostics and cleanup for an existing proxy.
+# Decide whether this job has the shared Bazel cache, point Bazel at it, and retain diagnostics
+# and cleanup for a proxy an older setup started.
+#
+# The shared cache is a Bazel disk cache that .github/workflows/disk-cache.yaml writes on main and
+# actions/cache restores here. A job that restored one builds against it; a job that did not builds
+# as it does now. Nothing here writes to the Actions cache: ci.yaml's job sets `cache-mode: read`.
 set -euo pipefail
 
 usage() {
-  echo "::error::usage: remote-cache.sh decide | start <bazel-remote> <version> | drain | stop" >&2
+  echo "::error::usage: remote-cache.sh decide | start | drain | stop" >&2
   exit 2
 }
 
@@ -22,9 +27,28 @@ require() {
   done
 }
 
+# A restored cache holds Bazel's action results under ac/ and their blobs under cas/. An empty
+# directory, or one the restore did not fill, is no cache: say so rather than pointing Bazel at it.
 decide() {
   require GITHUB_OUTPUT
-  echo "use=false" >> "$GITHUB_OUTPUT"
+  local cache=${BAZEL_DISK_CACHE:-} matched=${BAZEL_DISK_CACHE_KEY:-}
+  if [ -z "$cache" ]; then
+    echo "setup-bazel: no shared cache: this job restores none"
+    echo "use=false" >> "$GITHUB_OUTPUT"
+    return
+  fi
+  if [ -z "$matched" ]; then
+    echo "setup-bazel: no shared cache: the disk cache restore matched no entry"
+    echo "use=false" >> "$GITHUB_OUTPUT"
+    return
+  fi
+  if [ ! -d "$cache/ac" ] || [ ! -d "$cache/cas" ]; then
+    echo "::warning::setup-bazel: the restore matched $matched, and $cache holds no ac and cas directory, so this job builds uncached" >&2
+    echo "use=false" >> "$GITHUB_OUTPUT"
+    return
+  fi
+  echo "setup-bazel: the shared Bazel cache is $matched, at $cache"
+  echo "use=true" >> "$GITHUB_OUTPUT"
 }
 
 # A PID can be reused between Actions steps. Keep Linux's process start time with it, and never
@@ -87,8 +111,21 @@ cache_prefix() {
   fi
 }
 
+# Point every Bazel command of this job at the restored cache. A locally executed action writes
+# its result here too, which costs a local copy and serves a later command of the same job; the
+# runner discards the directory when the job ends, and `cache-mode: read` keeps it from being
+# saved. --experimental_remote_cache_eviction_retries is not set: nothing evicts a local
+# directory while the job runs.
 start() {
-  fail "the Cloudflare R2 cache has been retired"
+  require HOME BAZEL_DISK_CACHE
+  [ -d "$BAZEL_DISK_CACHE/ac" ] && [ -d "$BAZEL_DISK_CACHE/cas" ] ||
+    fail "$BAZEL_DISK_CACHE holds no ac and cas directory, so it is no Bazel disk cache"
+  if grep -qF -- "--disk_cache=" "$HOME/.bazelrc" 2>/dev/null; then
+    fail "$HOME/.bazelrc already names a disk cache: an earlier start in this job wrote one"
+  fi
+  printf 'common --disk_cache=%s\n' "$BAZEL_DISK_CACHE" >> "$HOME/.bazelrc"
+  printf 'setup-bazel: Bazel reads and writes the disk cache at %s (%s action results)\n' \
+    "$BAZEL_DISK_CACHE" "$(find "$BAZEL_DISK_CACHE/ac" -type f | wc -l)"
 }
 
 # An object key in bazel-remote's log is [<prefix>/]<ac or cas.v2>/<hash prefix>/<hash>.
@@ -195,7 +232,7 @@ capture() {
 verb=${1:-}
 case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
-  start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
+  start) [ "$#" -eq 1 ] || usage; start ;;
   drain) [ "$#" -eq 1 ] || usage; drain; report ;;
   capture) [ "$#" -eq 1 ] || usage; capture ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;
