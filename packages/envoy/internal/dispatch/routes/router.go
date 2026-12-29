@@ -141,6 +141,7 @@ type AppContextOptions struct {
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
+	CodegraphOwnerProject    string
 	APIV1End                 time.Time
 	Telemetry                *telemetry.Reader
 	TrustedProxyRanges       []netip.Prefix
@@ -210,6 +211,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Identity:                 opts.Identity,
 		IdentityCache:            opts.IdentityCache,
 		AgentTokens:              opts.AgentTokens,
+		CodegraphOwnerProject:    opts.CodegraphOwnerProject,
 		ServerURL:                opts.ServerURL,
 		ServedOrigins:            opts.ServedOrigins,
 		FormerOrigins:            opts.FormerOrigins,

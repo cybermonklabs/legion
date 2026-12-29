@@ -69,10 +69,24 @@ The three share one module, which pins their dependency versions, and one image;
   Platform owns reusable routing primitives, not the application assembly or its domain dependencies.
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
-  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role is a member of room sync and serves its health and metrics routes.
+  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet.
+  These three roles take part in room sync and serve health and metrics routes.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The keyword fill and the BM25 counts fill run in `api`, where the latency they pause on is measured.
+
+- The standalone `codegraph-bases` role serves health and metrics and runs the scheduler on a dedicated database pool and lease.
+  The scheduler submits builder Jobs only after every Job kind passes a server-side admission dry run.
+  The workers that process GitHub pushes mark matching chains due in Postgres, and the scheduler repairs missed pushes by reading branch tips and usable bases.
+  It records the Job name and rendered manifest before submitting to Kubernetes, then saves the returned Job UID with the creation mark.
+  It checks ownership immediately before an outbound create, and a request already in flight can reach Kubernetes after the lease ends.
+  The successor checks the sealed manifest hash and the observed specification before it adopts a Job, and reads status only from that verified object.
+  It records a specification mismatch before it requests a deletion conditioned on the observed UID and resource version.
+  It writes mismatch intent, creation and closure on the advisory-lock session in transactions that check the current lease generation.
+  Private-source Jobs normally fetch from GitHub with a repository-scoped token from the broker.
+  With bundle fallback enabled for a repository, the scheduler seals an object address derived from the repository, commit, engine and bundle format, and stages the pinned source in a dedicated bucket using a repository-scoped GitHub App token.
+  One staging task can run while the lease holder continues reconciliation, and lease loss cancels that task.
+  The holder verifies the staged object before submitting the builder Job or closing the attempt, and the builder reads the bundle using its own storage identity.
 
 - Each module's dependency fields, server state and test fixtures live in files its component note claims, so changes of different modules edit different files.
   The shared assembly (`NewDeps`, `register` and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization and log lines.
@@ -910,5 +924,7 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
 
 - [`envoy-infra.md`](../../.dispatch/architecture/envoy-infra.md) describes the Pulumi components and `envoy-infra` command, which have their own [architecture guide](infra/ARCHITECTURE.md).
+
+- [`codegraph-bases.md`](../../.dispatch/architecture/codegraph-bases.md) describes the shared CodeGraph base store and its command.
 
 - `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.

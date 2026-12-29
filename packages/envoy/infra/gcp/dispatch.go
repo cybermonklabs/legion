@@ -3,6 +3,7 @@ package gcp
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"net"
@@ -145,6 +146,8 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	CodegraphOwnerProject     string             `pulumi:"codegraphOwnerProject,optional"`
+	CodegraphAPIEnv           map[string]string  `pulumi:"codegraphApiEnv,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -410,6 +413,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"oidcAudience", args.OidcAudience},
 		{"oidcIssuer", args.OidcIssuer},
 		{"projectOwnerFallback", args.ProjectOwnerFallback},
+		{"codegraphOwnerProject", args.CodegraphOwnerProject},
 		{"appClientId", args.AppClientId},
 		{"appId", args.AppId},
 		{"appPrivateKeySecretName", args.AppPrivateKeySecretName},
@@ -425,6 +429,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	} {
 		if bus.HoldsSeed(value.value) {
 			return value.input, true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(args.CodegraphAPIEnv)) {
+		if bus.HoldsSeed(name) || bus.HoldsSeed(args.CodegraphAPIEnv[name]) {
+			return "codegraphApiEnv", true
 		}
 	}
 	for _, f := range tailnetIdentitySeedFields(args.TailnetIdentity) {
@@ -598,6 +607,22 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		}
 		if entry.Memory != nil && bus.HoldsSeed(*entry.Memory) {
 			return fmt.Sprintf("roles[%d].memory", i), true
+		}
+		if account := entry.ServiceAccount; account != nil {
+			if bus.HoldsSeed(account.Name) {
+				return fmt.Sprintf("roles[%d].serviceAccount.name", i), true
+			}
+			if bus.HoldsSeed(account.GoogleServiceAccount) {
+				return fmt.Sprintf("roles[%d].serviceAccount.googleServiceAccount", i), true
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(entry.Env)) {
+			if bus.HoldsSeed(name) {
+				return fmt.Sprintf("roles[%d].env", i), true
+			}
+			if bus.HoldsSeed(entry.Env[name]) {
+				return fmt.Sprintf("roles[%d].env.%s", i, name), true
+			}
 		}
 	}
 	if b := args.ConnectionBudget; b != nil {
@@ -958,6 +983,8 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"codegraphOwnerProject", args.CodegraphOwnerProject != ""},
+		{"codegraphApiEnv", len(args.CodegraphAPIEnv) > 0},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1927,6 +1954,14 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
+	}
+	if args.CodegraphOwnerProject != "" && !dispatchProjectKey.MatchString(args.CodegraphOwnerProject) {
+		return dispatchSettings{}, core.InputErrorf("codegraphOwnerProject", "codegraphOwnerProject must be a Dispatch project key: %s", contracts.ProjectKeyRule)
+	}
+	for _, name := range slices.Sorted(maps.Keys(args.CodegraphAPIEnv)) {
+		if !dispatchCodegraphAPISetting(name) {
+			return dispatchSettings{}, core.InputErrorf("codegraphApiEnv", "%s is not a CodeGraph API setting", name)
+		}
 	}
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err

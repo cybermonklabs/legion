@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "default_branch": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "default_branch"
+  ],
+  "type": "object"
+}

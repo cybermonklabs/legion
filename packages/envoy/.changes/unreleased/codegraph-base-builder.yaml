@@ -1,0 +1,5 @@
+kind: Added
+body: Build Jobs can publish verified CodeGraph base indexes to two regional Cloud Storage buckets for consumers to share.
+time: 2026-12-29T03:21:50Z
+custom:
+  Issue: INFRA-6812

@@ -2,6 +2,7 @@ package duty_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 var tickDue = time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
@@ -157,6 +160,152 @@ func TestLeaseExitLetsThePoolCloseWhileTheCallbackStillHoldsItsLock(t *testing.T
 	waitForRelease(t, other, name)
 	if !duty.Exclusive(observer, nil, otherLeases, name, tickDue, period, func(context.Context) {}) {
 		t.Fatal("the surviving process could not run the same period after the callback returned")
+	}
+}
+
+func TestExclusiveWatchedCancelsWhenASuccessorTakesTheLease(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	other := storetest.SecondProcess(t, database)
+	leases := leasesOf(t, database)
+	ctx, stop := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+	defer stop()
+	queryCtx := testwait.Context(t)
+	const name, period = "watched-owner-loss", time.Hour
+
+	unrelated := watchedTestSession(t, other)
+	successor := watchedTestSession(t, other)
+	reader := gatedWatchReader{
+		LeaseReader: database.Pool,
+		checks:      make(chan chan struct{}),
+	}
+	entered, returned := make(chan context.Context, 1), make(chan struct{})
+	var ran bool
+	go func() {
+		defer close(returned)
+		ran = duty.ExclusiveWatched(ctx, nil, leases, reader, name, tickDue, period,
+			func(passCtx context.Context, _ func(context.Context) error) time.Time {
+				tx, err := database.Pool.Begin(passCtx)
+				if err != nil {
+					t.Errorf("begin a transaction in the watched callback: %v", err)
+					return time.Time{}
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				entered <- passCtx
+				<-passCtx.Done()
+				return tickDue
+			})
+	}()
+	defer func() {
+		stop()
+		testwait.Receive(t, "the watched pass to return", returned)
+	}()
+	close(testwait.Receive(t, "the ownership check before the callback", reader.checks))
+	passCtx := testwait.Receive(t, "the verified callback to start", entered)
+	var ownerPID int32
+	if err := other.Pool.QueryRow(queryCtx, `
+		select pid from pg_locks
+		where locktype = 'advisory' and granted and mode = 'ExclusiveLock' and objsubid = 2
+			and database = (select oid from pg_database where datname = current_database())
+			and classid = $1::oid and objid = hashtext($2)::oid`,
+		duty.LeaseNamespace, name).Scan(&ownerPID); err != nil {
+		t.Fatalf("read the watched lease owner's process ID: %v", err)
+	}
+
+	next := testwait.Receive(t, "the first periodic ownership check", reader.checks)
+	terminateWatchedTestSession(t, other, int32(unrelated.PgConn().PID()))
+	close(next)
+	afterLoss := testwait.Receive(t, "another periodic check after the unrelated session ended", reader.checks)
+	if err := passCtx.Err(); err != nil {
+		t.Fatalf("unrelated session loss cancelled the watched callback: %v", context.Cause(passCtx))
+	}
+
+	terminateWatchedTestSession(t, other, ownerPID)
+	if _, err := successor.Exec(queryCtx, `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name); err != nil {
+		t.Fatalf("successor could not take the lease before the next check: %v", err)
+	}
+	if held, err := duty.LeaseHeld(queryCtx, other.Pool, name); err != nil || !held {
+		t.Fatalf("the same lease name held by the successor reads as held = %t, %v", held, err)
+	}
+	close(afterLoss)
+	select {
+	case <-returned:
+	case <-reader.checks:
+		t.Fatal("the callback stayed active after checking the successor's lease")
+	case <-queryCtx.Done():
+		t.Fatalf("wait for the watched pass to return after losing its lease: %v", queryCtx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("the root context ended before the watcher detected owner loss: %v", err)
+	}
+	if cause := context.Cause(passCtx); !errors.Is(cause, duty.ErrLeaseOwnerLostForTest) {
+		t.Fatalf("the watched callback ended with %v, want lease loss", cause)
+	}
+	if ran {
+		t.Error("the pass whose lease was lost reported serving the period")
+	}
+	if got := recordedPasses(t, other, name); got != 0 {
+		t.Errorf("the pass whose lease was lost recorded %d rows, want none", got)
+	}
+}
+
+func TestExclusiveWatchedRecordsTheLatestCompletedTick(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	const name, period = "watched-latest-tick", time.Hour
+	latest := tickDue.Add(period)
+	if !duty.ExclusiveWatched(t.Context(), nil, leases, database.Pool, name, tickDue, period,
+		func(ctx context.Context, checkOwner func(context.Context) error) time.Time {
+			if err := checkOwner(ctx); err != nil {
+				t.Fatalf("fresh ownership check during a healthy pass: %v", err)
+			}
+			return latest
+		}) {
+		t.Fatal("the watched pass did not report serving the latest completed tick")
+	}
+	if boundary, _ := previousBuildsRow(t, database, name); !boundary.Equal(latest) {
+		t.Fatalf("recorded boundary = %s, want %s", boundary, latest)
+	}
+	if served, err := duty.PeriodServed(t.Context(), database.Pool, name, latest, period); err != nil || !served {
+		t.Fatalf("the latest tick reads as served = %t, %v", served, err)
+	}
+}
+
+type gatedWatchReader struct {
+	duty.LeaseReader
+	checks chan chan struct{}
+}
+
+func (r gatedWatchReader) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	resume := make(chan struct{})
+	select {
+	case r.checks <- resume:
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	case <-ctx.Done():
+	}
+	return r.LeaseReader.QueryRow(ctx, sql, args...)
+}
+
+func watchedTestSession(t *testing.T, database *store.Store) *pgx.Conn {
+	t.Helper()
+	pooled, err := database.Pool.Acquire(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("acquire a test PostgreSQL session: %v", err)
+	}
+	conn := pooled.Hijack()
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+func terminateWatchedTestSession(t *testing.T, database *store.Store, pid int32) {
+	t.Helper()
+	var ended bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `select pg_terminate_backend($1, 4000)`, pid).Scan(&ended); err != nil || !ended {
+		t.Fatalf("terminate test backend %d: ended %t, %v", pid, ended, err)
 	}
 }
 

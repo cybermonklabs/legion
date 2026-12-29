@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -56,6 +57,11 @@ func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
 
 func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 	t.Helper()
+	return pushEnvelopeWithRepositoryID(t, owner, name, ref, 0)
+}
+
+func pushEnvelopeWithRepositoryID(t *testing.T, owner, name, ref string, repositoryID int64) contracts.Envelope {
+	t.Helper()
 	raw, err := os.ReadFile(pushFixture)
 	if err != nil {
 		t.Fatalf("read the push fixture: %v", err)
@@ -65,9 +71,13 @@ func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 		t.Fatalf("decode the push fixture: %v", err)
 	}
 	body["ref"] = ref
-	body["repository"] = map[string]any{
+	repository := map[string]any{
 		"name": name, "full_name": owner + "/" + name, "owner": map[string]any{"login": owner},
 	}
+	if repositoryID > 0 {
+		repository["id"] = json.Number(strconv.FormatInt(repositoryID, 10))
+	}
+	body["repository"] = repository
 	delivery := testID(t)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
@@ -140,6 +150,53 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 	})
 	if mints := fake.tokenMints.Load(); mints != 0 {
 		t.Fatalf("minted %d installation tokens, want none: no envelope of this test is one the intake reads GitHub for", mints)
+	}
+}
+
+func TestTheIntakeHandsOnlyVerifiedBranchPushIdentityToCodegraph(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	natsClient := intakeTestClient(t)
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	type push struct {
+		repo, branch string
+		repositoryID int64
+	}
+	forwarded := make(chan push, 3)
+	intake.codegraphPush = func(_ context.Context, repo, branch string, repositoryID int64) error {
+		forwarded <- push{repo, branch, repositoryID}
+		return nil
+	}
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+	const repositoryID int64 = 9007199254740993
+	unverified := pushEnvelopeWithRepositoryID(t, "acme", "widgets", "refs/heads/release/1.2", repositoryID)
+	unverified.Source = "agent"
+	for _, delivery := range []contracts.Envelope{
+		pushEnvelopeWithRepositoryID(t, "acme", "widgets", "refs/heads/release/1.2", repositoryID),
+		pushEnvelope(t, "acme", "widgets", "refs/heads/release/1.2"),
+		pushEnvelopeWithRepositoryID(t, "acme", "widgets", "refs/tags/v1.2", repositoryID),
+		unverified,
+	} {
+		if err := natsClient.Publish(delivery); err != nil {
+			t.Fatal(err)
+		}
+		awaitAcknowledged(t, natsClient)
+	}
+	want := push{"acme/widgets", "release/1.2", repositoryID}
+	select {
+	case got := <-forwarded:
+		if got != want {
+			t.Fatalf("forwarded push = %+v, want %+v", got, want)
+		}
+	default:
+		t.Fatal("no push with verified identity reached CodeGraph")
+	}
+	select {
+	case got := <-forwarded:
+		t.Fatalf("unidentified push or tag reached CodeGraph: %+v", got)
+	default:
 	}
 }
 

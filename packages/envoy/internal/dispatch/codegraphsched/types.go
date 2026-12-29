@@ -1,0 +1,232 @@
+// Package codegraphsched keeps the scheduler's decisions in Dispatch's Postgres store.
+package codegraphsched
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	TickInterval   = 30 * time.Second
+	RepairInterval = 5 * time.Minute
+	uncreatedLimit = 23 * time.Hour
+	retireAfter    = 7 * 24 * time.Hour
+	gcInterval     = 24 * time.Hour
+)
+
+var (
+	ErrInvalid    = errors.New("invalid CodeGraph scheduler input")
+	ErrNotFound   = errors.New("CodeGraph scheduler record not found")
+	ErrConflict   = errors.New("CodeGraph scheduler operation conflicts with the current state")
+	ErrJobRefused = errors.New("CodeGraph scheduler job permanently refused")
+	ErrJobMissing = errors.New("CodeGraph scheduler Job absent from the manager")
+)
+
+type queries interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+type DB interface {
+	queries
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}
+
+type Source struct {
+	Repo              string `json:"repo"`
+	RepositoryID      int64  `json:"repositoryId"`
+	DefaultBranch     string `json:"defaultBranch"`
+	Test              bool   `json:"test"`
+	Enabled           bool   `json:"enabled"`
+	AuthorizationOnly bool   `json:"authorizationOnly,omitempty"`
+}
+
+type SourceList struct {
+	Revision int64    `json:"revision"`
+	Sources  []Source `json:"sources"`
+}
+
+type EngineState string
+
+const (
+	Preparing EngineState = "preparing"
+	Active    EngineState = "active"
+	Retired   EngineState = "retired"
+	Broken    EngineState = "broken"
+)
+
+type Engine struct {
+	Hash          string            `json:"hash"`
+	Release       string            `json:"release"`
+	ArchiveSHA256 string            `json:"archiveSHA256"`
+	JSON          json.RawMessage   `json:"engine"`
+	Settings      map[string]string `json:"settings"`
+	Test          bool              `json:"test"`
+	State         EngineState       `json:"state"`
+	Version       int64             `json:"version"`
+	ActivatedAt   *time.Time        `json:"activatedAt,omitempty"`
+	RetireAt      *time.Time        `json:"retireAt,omitempty"`
+}
+
+type Fault struct {
+	Kind         string     `json:"kind,omitempty"`
+	Bucket       string     `json:"bucket,omitempty"`
+	Seconds      int        `json:"seconds,omitempty"`
+	EveryAttempt bool       `json:"everyAttempt,omitempty"`
+	Until        *time.Time `json:"until,omitempty"`
+}
+
+// String encodes the fault the test builder reads from its environment.
+func (f Fault) String() string {
+	switch f.Kind {
+	case "hold-publish-until":
+		if f.Until != nil {
+			return f.Kind + ":" + f.Until.UTC().Format(time.RFC3339Nano)
+		}
+		return ""
+	case "hold-publish":
+		return strings.Join([]string{f.Kind, f.Bucket, strconv.Itoa(f.Seconds)}, ":")
+	case "fail-upload":
+		return f.Kind + ":" + f.Bucket
+	default:
+		return f.Kind
+	}
+}
+
+type Chain struct {
+	ID     string
+	Source Source
+	Engine Engine
+}
+
+type ChainFailure struct {
+	Chain  Chain
+	Reason string
+}
+
+type Entry struct {
+	Generation  string
+	Commit      string
+	RunSequence int64
+}
+
+// BucketState distinguishes an answer from an unreachable bucket. Empty requires a
+// completed generation-object listing, and HighestRunSequence includes unusable entries.
+// Generations includes IDs of listed and retired entries.
+type BucketState struct {
+	Readable           bool
+	Newest             *Entry
+	Withdrawn          []string
+	Generations        []string
+	Empty              bool
+	HighestRunSequence int64
+}
+
+type JobKind string
+
+const (
+	KindUpdate     JobKind = "update"
+	KindFull       JobKind = "full"
+	KindList       JobKind = "list"
+	KindWithdraw   JobKind = "withdraw"
+	KindBucketGC   JobKind = "bucket-gc"
+	KindRetire     JobKind = "retire"
+	KindFetchProbe JobKind = "fetch-probe"
+)
+
+type JobRequest struct {
+	Kind            JobKind
+	Name            string
+	ChainID         string
+	RunID           string
+	Attempt         int
+	RunSequence     int64
+	Test            bool
+	Source          Source `json:",omitzero"`
+	Engine          Engine `json:",omitzero"`
+	Target          string
+	Predecessor     string
+	Generation      string
+	Worker          string
+	ComputeClass    string
+	ExpectedCluster string
+	List            SourceList
+	Fault           Fault
+	Bundle          *SourceBundle    `json:",omitempty"`
+	BundleEvidence  *BundleEvidence  `json:",omitempty"`
+	JobManifest     json.RawMessage  `json:",omitempty"`
+	JobUID          string           `json:",omitempty"`
+	JobMismatch     *JobSpecMismatch `json:",omitempty"`
+}
+
+type ProbeStatus struct {
+	Job     string  `json:"job"`
+	State   string  `json:"state"`
+	Outcome string  `json:"outcome,omitempty"`
+	Result  *Result `json:"result,omitempty"`
+}
+
+type Job struct {
+	UID      string
+	Finished bool
+}
+
+// JobSpecMismatch describes a Job owned by the attempt whose observed spec differs from the expected spec.
+type JobSpecMismatch struct {
+	UID, ExpectedHash, ObservedHash, ObservedAnnotation string
+}
+
+func (m *JobSpecMismatch) Error() string {
+	return fmt.Sprintf("%s: expected %s, observed %s (annotation %q)", jobSpecMismatchOutcome, m.ExpectedHash, m.ObservedHash, m.ObservedAnnotation)
+}
+
+type BucketResult struct {
+	Result  string `json:"result"`
+	Entry   string `json:"entry,omitempty"`
+	Receipt string `json:"receipt,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type Result struct {
+	Outcome                  string                  `json:"outcome,omitempty"`
+	Buckets                  map[string]BucketResult `json:"buckets"`
+	Pods                     []string                `json:"pods,omitempty"`
+	Receipts                 map[string]int64        `json:"receipts,omitempty"`
+	Parent                   string                  `json:"parent,omitempty"`
+	ParentBucket             string                  `json:"parentBucket,omitempty"`
+	Cluster                  string                  `json:"cluster,omitempty"`
+	KubernetesServiceAccount string                  `json:"kubernetesServiceAccount,omitempty"`
+	GoogleAccount            string                  `json:"googleAccount,omitempty"`
+	Reason                   string                  `json:"reason,omitempty"`
+}
+
+// Ports keeps repository, object store and Kubernetes access outside the scheduler's transactions.
+// RenderJob returns the manifest to persist before submission.
+// CreateJob checks ownership at submission and verifies the existing spec on AlreadyExists.
+// AdoptJob checks the current Job's spec and returns the status of that same object.
+// Both return ErrJobRefused for a terminal refusal or JobSpecMismatch for a same-owner spec mismatch.
+// DeleteMismatchedJob uses the persisted intent and returns nil once the recorded Job no longer needs deletion.
+// RunResult returns nil, nil only after proving absence in both buckets.
+type Ports interface {
+	Head(context.Context, Source) (string, error)
+	ReadState(context.Context, Chain) ([2]BucketState, error)
+	ListJobs(context.Context) (map[string]struct{}, error)
+	PrepareProbe(context.Context, JobRequest) (JobRequest, error)
+	RenderJob(JobRequest) (json.RawMessage, error)
+	CreateJob(context.Context, JobRequest, func() error) (Job, error)
+	AdoptJob(context.Context, JobRequest, func() error) (Job, error)
+	DeleteMismatchedJob(context.Context, JobRequest, func() error) error
+	RunResult(context.Context, JobRequest) (*Result, error)
+	ObserveLag(context.Context, Chain, string, [2]BucketState) error
+	ObserveFailure(Chain, string)
+	ObserveFailures([]ChainFailure)
+}

@@ -5,9 +5,11 @@ import {
   dispatchToolSpecs,
   zodSchemaApi,
 } from "@legion/contracts";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
+import { runDispatchCli } from "../dispatch-cli";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlags,
@@ -33,6 +35,38 @@ const noFiles = {
     throw new Error(`unexpected read ${path}`);
   },
 };
+
+test("codegraph operator CLI stops polling a queued probe on cancellation", async () => {
+  const controller = new AbortController();
+  const requests: string[] = [];
+  const out: string[] = [];
+  const err: string[] = [];
+  const fetchImpl: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+    const path = new URL(String(input)).pathname;
+    requests.push(path);
+    if (path === "/api/v2/codegraph-fetch-probes") {
+      return Response.json({ job: "cgb-fixture" }, { status: 202 });
+    }
+    return Response.json({ job: "cgb-fixture", state: "open" });
+  }, { preconnect: fetch.preconnect });
+  const status = await runDispatchCli(
+    ["codegraph-source", "probe", "--test", "--repo", "github.com/example/fixture", "--worker", "fixture-worker"],
+    { DISPATCH_URL: "https://dispatch.example", DISPATCH_TOKEN: fixtureSecret("dsp") },
+    {
+      ...noFiles,
+      cwd: process.cwd(),
+      fetchImpl,
+      signal: controller.signal,
+      sleep: async () => controller.abort(new Error("fixture cancelled")),
+      stdout: (text) => out.push(text),
+      stderr: (text) => err.push(text),
+    },
+  );
+  expect(status).not.toBe(0);
+  expect(out).toEqual([]);
+  expect(err.join("")).toContain("fetch probe cgb-fixture: fixture cancelled");
+  expect(requests).toEqual(["/api/v2/codegraph-fetch-probes", "/api/v2/codegraph-fetch-probes/cgb-fixture"]);
+});
 
 function shellWords(line: string): string[] {
   const words: string[] = [];
@@ -399,7 +433,13 @@ describe("the dispatch command surface", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
-    expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
+    expect(outside).toEqual([
+      "proxy",
+      "login",
+      "codegraph-source",
+      "codegraph-engine",
+      "envoy-credential",
+    ]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
     const rows = commandsHelp(hostlessTools)
       .split("\n")

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Dispatch can run a dedicated CodeGraph base scheduler. It publishes and maintains shared bases in
+  two regional buckets and verifies each builder Job's result before recording the attempt.
+time: 2026-12-29T16:53:21Z
+custom:
+    Issue: INFRA-6812

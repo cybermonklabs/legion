@@ -1,0 +1,402 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+const (
+	codegraphAdminFixtureRepo          = "github.com/example/codegraph-fixture"
+	codegraphAdminFixtureID      int64 = 471001
+	codegraphOperatorFixtureRepo       = "github.com/example/private-fixture"
+	codegraphOperatorFixtureID   int64 = 471002
+)
+
+func codegraphIdentityGitHub(t *testing.T, handle http.HandlerFunc) githubTestOptions {
+	t.Helper()
+	return githubTestOptions{
+		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
+		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: handle}),
+	}
+}
+
+func codegraphFixtureGitHub(t *testing.T) githubTestOptions {
+	t.Helper()
+	return codegraphIdentityGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		id := map[string]int64{
+			codegraphAdminFixtureRepo:    codegraphAdminFixtureID,
+			codegraphOperatorFixtureRepo: codegraphOperatorFixtureID,
+		}["github.com/"+strings.TrimPrefix(r.URL.Path, "/repos/")]
+		if r.Method != http.MethodGet || id == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "full_name": strings.TrimPrefix(r.URL.Path, "/repos/"), "default_branch": "main"})
+	})
+}
+
+func TestCodegraphOperatorRoutesRefuseUnauthorizedCallers(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		admins: []string{"alice"}, codegraphOwnerProject: brokerTestProject,
+		githubTestOptions: codegraphFixtureGitHub(t),
+	})
+	handler := rig.handler
+	seedProject(t, rig, brokerTestProject, "CodeGraph fixture")
+	seedProject(t, rig, "OTHER", "Unrelated fixture")
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = $1`, brokerTestProject); err != nil {
+		t.Fatal(err)
+	}
+	caller := newBrokerCaller(t)
+	admin := signInApproveAnswer(caller.jkt)
+	admin.Projects = []string{brokerTestProject}
+	rig.broker.Says("fixture-owner-admin", admin)
+	otherProject := admin
+	otherProject.Projects = []string{"OTHER"}
+	rig.broker.Says("fixture-other-admin", otherProject)
+	nonAdmin := admin
+	nonAdmin.Person, nonAdmin.Session = "bob", "ses_7c37eb42b12b"
+	rig.broker.Says("fixture-non-admin", nonAdmin)
+	const repo = codegraphOperatorFixtureRepo
+	hash := strings.Repeat("a", 64)
+	assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", "/api/v2/codegraph-sources", map[string]any{
+		"repo": repo, "branch": "main",
+	}, "alice"), http.StatusNoContent)
+	const path = "/api/v2/codegraph-sources"
+	const requestKey = "fixture-codegraph-operator"
+	input := map[string]any{"repo": repo, "branch": "test/pin", "test": true}
+	send := func(method, target, token string, body any) *httptest.ResponseRecorder {
+		request := caller.presenting(t, method, target, token, body)
+		if method == http.MethodPost {
+			request.Header.Set("Idempotency-Key", requestKey)
+		}
+		return rig.serve(request)
+	}
+	assertCodegraphStatus(t, send("POST", path, "fixture-owner-admin", input), http.StatusNoContent)
+	replay := send("POST", path, "fixture-owner-admin", input)
+	assertCodegraphStatus(t, replay, http.StatusNoContent)
+	if replay.Header().Get("Idempotency-Replayed") != "?1" {
+		t.Fatalf("the listed administrator did not replay their write: %v", replay.Header())
+	}
+	read := send("GET", path+"?test=true", "fixture-owner-admin", nil)
+	assertCodegraphStatus(t, read, http.StatusOK)
+	if !strings.Contains(read.Body.String(), repo) {
+		t.Fatalf("the scoped administrator did not see the source they added: %s", read.Body)
+	}
+	for _, token := range []string{"fixture-other-admin", "fixture-non-admin"} {
+		answer := send("POST", path, token, input)
+		assertCodegraphStatus(t, answer, http.StatusForbidden)
+		refusal := decodeBody[struct {
+			Code string `json:"code"`
+		}](t, answer)
+		if refusal.Code != "ADMIN_REQUIRED" {
+			t.Fatalf("%s got %q before the administrator check: %s", token, refusal.Code, answer.Body)
+		}
+		if answer.Header().Get("Idempotency-Replayed") != "" {
+			t.Fatalf("%s reached another credential's response", token)
+		}
+	}
+	const probes = "/api/v2/codegraph-fetch-probes"
+	assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", "/api/v2/codegraph-engines", codegraphTestEngine(true), "alice"), http.StatusNoContent)
+	probe := dispatchRequest(t, handler, "POST", probes, codegraphProbeInput{Repo: repo, Worker: "fixture-worker", Test: true}, "alice")
+	assertCodegraphStatus(t, probe, http.StatusAccepted)
+	job := decodeBody[codegraphProbeReceipt](t, probe).Job
+	if job == "" {
+		t.Fatalf("scheduler request returned no Job name: %s", probe.Body)
+	}
+	statusPath := probes + "/" + job
+	assertCodegraphStatus(t, send("GET", statusPath, "fixture-owner-admin", nil), http.StatusOK)
+	for _, call := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{"GET", "/api/v2/codegraph-sources", nil},
+		{"GET", "/api/v2/codegraph-engines", nil},
+		{"GET", statusPath, nil},
+		{"POST", "/api/v2/codegraph-sources", map[string]any{"repo": repo, "branch": "other"}},
+		{"POST", "/api/v2/codegraph-source-removals", map[string]any{"repo": repo}},
+		{"POST", "/api/v2/codegraph-source-faults", map[string]any{"repo": repo, "kind": "invariant"}},
+		{"POST", "/api/v2/codegraph-withdrawals", map[string]any{"generation": "e264ab63-9a6f-4371-a0d5-890ba4d316f8"}},
+		{"POST", "/api/v2/codegraph-engines", map[string]any{
+			"hash": hash, "release": "v1.2.3-fork.1", "archive_sha256": hash,
+			"engine": map[string]any{"cliVersion": "1.2.3-fork.1"}, "settings": map[string]string{},
+		}},
+		{"POST", "/api/v2/codegraph-engine-activations", map[string]any{"hash": hash}},
+		{"POST", "/api/v2/codegraph-engine-retries", map[string]any{"hash": hash}},
+		{"POST", "/api/v2/codegraph-engine-retirements", map[string]any{"hash": hash}},
+		{"POST", probes, codegraphProbeInput{Repo: repo, Worker: "fixture-worker", Test: true}},
+	} {
+		t.Run(call.method+" "+call.path, func(t *testing.T) {
+			for _, answer := range []*httptest.ResponseRecorder{
+				dispatchRequest(t, handler, call.method, call.path, call.body, "bob"),
+				agentRequest(t, handler, call.method, call.path, call.body, "agent-token"),
+				rig.serve(caller.presenting(t, call.method, call.path, "fixture-other-admin", call.body)),
+				rig.serve(caller.presenting(t, call.method, call.path, "fixture-non-admin", call.body)),
+			} {
+				assertCodegraphStatus(t, answer, http.StatusForbidden)
+				if strings.Contains(answer.Body.String(), repo) || strings.Contains(answer.Body.String(), job) {
+					t.Fatalf("refusal exposed the repository or probe receipt: %s", answer.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestCodegraphOperatorRoutesKeepTestRowsSeparate(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		admins: []string{"alice"}, codegraphOwnerProject: "CGB", githubTestOptions: codegraphFixtureGitHub(t),
+	})
+	createTestProject(t, handler, "CGB")
+	const repo = codegraphAdminFixtureRepo
+	const sources = "/api/v2/codegraph-sources"
+	const engines = "/api/v2/codegraph-engines"
+	const fault = "/api/v2/codegraph-source-faults"
+	const probes = "/api/v2/codegraph-fetch-probes"
+	call := func(method, path string, body any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		answer := dispatchRequest(t, handler, method, path, body, "alice")
+		assertCodegraphStatus(t, answer, status)
+		return answer
+	}
+	type listedSources struct {
+		Revision int64 `json:"revision"`
+		Sources  []struct {
+			Repo         string `json:"repo"`
+			RepositoryID int64  `json:"repositoryId"`
+			Branch       string `json:"default_branch"`
+		} `json:"sources"`
+	}
+	read := func(path string) listedSources {
+		return decodeBody[listedSources](t, call("GET", path, nil, http.StatusOK))
+	}
+	beforeProd, beforeTest := read(sources), read(sources+"?test=true")
+	call("POST", sources, map[string]any{"repo": repo, "branch": "main"}, http.StatusNoContent)
+	prod := read(sources)
+	if prod.Revision != beforeProd.Revision+1 || len(prod.Sources) != 1 || prod.Sources[0].Repo != repo || prod.Sources[0].RepositoryID != codegraphAdminFixtureID {
+		t.Fatalf("production list after production add: %+v", prod)
+	}
+	if got := read(sources + "?test=true"); !reflect.DeepEqual(got, beforeTest) {
+		t.Fatalf("production add changed test list: %+v", got)
+	}
+	call("POST", fault, map[string]any{"repo": repo, "kind": "invariant"}, http.StatusNotFound)
+	if count := countRows(t, database, "select count(*) from codegraph_sources where repo = $1 and fault is not null", repo); count != 0 {
+		t.Fatalf("refused fault changed the production-only source: %d faulted rows", count)
+	}
+	productionEngine := codegraphTestEngine(false)
+	call("POST", engines, productionEngine, http.StatusNoContent)
+	prodEngines := call("GET", engines, nil, http.StatusOK).Body.String()
+	probeInput := codegraphProbeInput{Repo: repo, Worker: "fixture-worker", Test: true}
+	call("POST", probes, probeInput, http.StatusNotFound)
+	if count := countRows(t, database, "select count(*) from codegraph_runs where kind = 'fetch-probe'"); count != 0 {
+		t.Fatalf("a production-only chain queued %d fetch probes", count)
+	}
+
+	body := map[string]any{"repo": repo, "branch": "feature/test-pin", "test": true}
+	const requestKey = "e264ab63-9a6f-4371-a0d5-890ba4d316f8"
+	for attempt := range 2 {
+		request := newDispatchRequest(t, "POST", sources, body, "alice")
+		request.Header.Set("Idempotency-Key", requestKey)
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		assertCodegraphStatus(t, answer, http.StatusNoContent)
+		if attempt == 1 && answer.Header().Get("Idempotency-Replayed") != "?1" {
+			t.Fatalf("the second submission did not replay the request key: %v", answer.Header())
+		}
+	}
+	if count := countRows(t, database, "select count(*) from request_keys where idempotency_key = $1 and committed_at is not null", requestKey); count != 1 {
+		t.Fatalf("the write did not commit its request key: %d committed rows", count)
+	}
+	test := read(sources + "?test=true")
+	if test.Revision != beforeTest.Revision+1 || len(test.Sources) != 1 || test.Sources[0].Repo != repo ||
+		test.Sources[0].Branch != "feature/test-pin" || test.Sources[0].RepositoryID != codegraphAdminFixtureID {
+		t.Fatalf("test list after keyed addition and replay: %+v", test)
+	}
+	call("POST", fault, map[string]any{"repo": repo, "kind": "invariant"}, http.StatusNoContent)
+	if count := countRows(t, database, "select count(*) from codegraph_sources where repo = $1 and not test and fault is not null", repo); count != 0 {
+		t.Fatalf("fault on the test row also set the production row: %d faulted production rows", count)
+	}
+	if got := read(sources + "?test=true"); !reflect.DeepEqual(got, test) {
+		t.Fatalf("fault changed the list revision or branch: %+v", got)
+	}
+	probeInput.Test = false
+	call("POST", probes, probeInput, http.StatusBadRequest)
+	probeInput.Test = true
+	call("POST", probes, probeInput, http.StatusNotFound)
+	testEngine := codegraphTestEngine(true)
+	hash := testEngine.Hash
+	testEngine.Hash = strings.Repeat("c", 64)
+	call("POST", engines, testEngine, http.StatusBadRequest)
+	testEngine.Hash = hash
+	call("POST", engines, testEngine, http.StatusNoContent)
+	probe := call("POST", probes, probeInput, http.StatusAccepted)
+	job := decodeBody[codegraphProbeReceipt](t, probe).Job
+	if job == "" {
+		t.Fatalf("scheduler request returned no Job name: %s", probe.Body)
+	}
+	if count := countRows(t, database, "select count(*) from codegraph_runs where test and kind = 'fetch-probe'"); count != 1 {
+		t.Fatalf("the authorized request queued %d test fetch probes, want 1", count)
+	}
+	call("GET", probes+"/cgb-absent", nil, http.StatusNotFound)
+	status := decodeBody[struct {
+		Job   string `json:"job"`
+		State string `json:"state"`
+	}](t, call("GET", probes+"/"+job, nil, http.StatusOK))
+	if status.Job != job || status.State != "open" {
+		t.Fatalf("probe status = %+v, want an open probe for %s", status, job)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		with attempt as (
+			update codegraph_attempts set finished_at = now(), outcome = 'ok', result = $2::jsonb
+			where job_name = $1 returning run_id
+		)
+		update codegraph_runs set state = 'done', finished_at = now(), outcome = 'ok'
+		where run_id in (select run_id from attempt)`,
+		job, `{"cluster":"fixture-cluster","buckets":{}}`); err != nil {
+		t.Fatal(err)
+	}
+	finished := decodeBody[struct {
+		State   string `json:"state"`
+		Outcome string `json:"outcome"`
+		Result  struct {
+			Cluster string `json:"cluster"`
+		} `json:"result"`
+	}](t, call("GET", probes+"/"+job, nil, http.StatusOK))
+	if finished.State != "done" || finished.Outcome != "ok" || finished.Result.Cluster != "fixture-cluster" {
+		t.Fatalf("probe GET did not return the stored completion: %+v", finished)
+	}
+	if got := call("GET", engines, nil, http.StatusOK).Body.String(); got != prodEngines {
+		t.Fatalf("test engine registration changed production engines: %s", got)
+	}
+	if got := call("GET", engines+"?test=true", nil, http.StatusOK).Body.String(); !strings.Contains(got, hash) {
+		t.Fatalf("test list did not contain test engine: %s", got)
+	}
+	if count := countRows(t, database, "select count(*) from codegraph_chains"); count != 2 {
+		t.Fatalf("one repo and engine in each scope made %d chains, want 2", count)
+	}
+	call("POST", "/api/v2/codegraph-source-removals", map[string]any{"repo": repo, "test": true}, http.StatusNoContent)
+	if got := read(sources + "?test=true"); got.Revision != test.Revision+1 || len(got.Sources) != 0 {
+		t.Fatalf("test list after removal: %+v", got)
+	}
+	if got := read(sources); !reflect.DeepEqual(got, prod) {
+		t.Fatalf("test operations changed production list: %+v", got)
+	}
+}
+
+func TestCodegraphSourceEnrollmentRequiresLiveGitHubIdentityEvenWithBranch(t *testing.T) {
+	t.Parallel()
+	upstream := codegraphIdentityGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		repo := strings.ToLower(strings.TrimPrefix(r.URL.Path, "/repos/"))
+		switch repo {
+		case "example/verified":
+			fmt.Fprint(w, `{"id":471003,"full_name":"Example/Verified","default_branch":"github-default"}`)
+		case "example/missing-id":
+			fmt.Fprint(w, `{"full_name":"Example/Missing-ID","default_branch":"main"}`)
+		case "example/obsolete-name":
+			fmt.Fprint(w, `{"id":471004,"full_name":"Example/Renamed","default_branch":"main"}`)
+		default:
+			t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	handler, _, _ := newTestServer(t, testServerOptions{
+		admins: []string{"alice"}, codegraphOwnerProject: "CGB", githubTestOptions: upstream,
+	})
+	createTestProject(t, handler, "CGB")
+	const path = "/api/v2/codegraph-sources"
+	for _, input := range []map[string]any{
+		{"repo": "github.com/example/verified", "branch": "explicit", "repositoryId": 471005},
+		{"repo": "github.com/example/missing-id", "branch": "explicit"},
+		{"repo": "github.com/example/obsolete-name", "branch": "explicit"},
+	} {
+		response := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
+		if response.Code < 400 || response.Code >= 500 {
+			t.Fatalf("unverified enrollment %+v returned %d: %s", input, response.Code, response.Body)
+		}
+	}
+	assertCodegraphStatus(t, dispatchRequest(t, handler, http.MethodPost, path, map[string]any{"repo": "github.com/Example/Verified"}, "alice"), http.StatusNoContent)
+	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	assertCodegraphStatus(t, response, http.StatusOK)
+	list := decodeBody[codegraphSourceList](t, response)
+	if list.Revision != 1 || len(list.Sources) != 1 || list.Sources[0] != (codegraphSourceView{
+		Repo: "github.com/example/verified", RepositoryID: 471003, DefaultBranch: "github-default",
+	}) {
+		t.Fatalf("GitHub-verified source list = %+v", list)
+	}
+}
+
+func TestCodegraphAuthorizationOnlyEnrollmentRequiresGuardAndApprovedIdentity(t *testing.T) {
+	t.Parallel()
+	const repo = "github.com/example/authorization-private"
+	const repositoryID int64 = 471006
+	upstream := codegraphIdentityGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("authorization-only enrollment reached GitHub: %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	})
+	for _, fixture := range []struct {
+		name                    string
+		guard                   func(context.Context) error
+		id                      int64
+		test, authorizationOnly bool
+		status                  int
+	}{
+		{name: "missing guard", id: repositoryID, test: true, authorizationOnly: true, status: http.StatusServiceUnavailable},
+		{name: "failing guard", guard: func(context.Context) error { return errors.New("test bucket refused") }, id: repositoryID, test: true, authorizationOnly: true, status: http.StatusServiceUnavailable},
+		{name: "wrong id", guard: func(context.Context) error { return nil }, id: repositoryID + 1, test: true, authorizationOnly: true, status: http.StatusBadRequest},
+		{name: "production", guard: func(context.Context) error { return nil }, id: repositoryID, authorizationOnly: true, status: http.StatusBadRequest},
+		{name: "ordinary add", guard: func(context.Context) error { return nil }, id: repositoryID, test: true, status: http.StatusBadRequest},
+		{name: "approved", guard: func(context.Context) error { return nil }, id: repositoryID, test: true, authorizationOnly: true, status: http.StatusNoContent},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			handler, database, _ := newTestServer(t, testServerOptions{
+				admins: []string{"alice"}, codegraphOwnerProject: "CGB", githubTestOptions: upstream,
+				codegraphTestGuard: fixture.guard, codegraphAuthorizationOnlySources: map[string]int64{repo: repositoryID},
+			})
+			createTestProject(t, handler, "CGB")
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/codegraph-sources", map[string]any{
+				"repo": "github.com/Example/Authorization-Private", "repositoryId": fixture.id,
+				"test": fixture.test, "authorization_only": fixture.authorizationOnly,
+			}, "alice")
+			source, err := codegraphsched.NewAdmin(database.Pool, nil).LookupSource(t.Context(), repo, repositoryID, true)
+			assertCodegraphStatus(t, response, fixture.status)
+			if fixture.status == http.StatusNoContent {
+				if err != nil || !source.AuthorizationOnly {
+					t.Fatalf("approved exact hosted lookup = %+v, %v", source, err)
+				}
+			} else if !errors.Is(err, codegraphsched.ErrNotFound) {
+				t.Fatalf("refused enrollment left row %+v, %v", source, err)
+			}
+			if count := countRows(t, database, "select count(*) from codegraph_runs"); count != 0 {
+				t.Fatalf("authorization-only enrollment queued %d jobs", count)
+			}
+		})
+	}
+}
+
+func codegraphTestEngine(test bool) codegraphEngineInput {
+	engine := json.RawMessage(`{"cli":"1.2.3-fork.1","extraction":3,"schema":4,"search":1,"resolutionInputs":2,"overlay":1,"ambiguousNameCeiling":500,"settings":{"CODEGRAPH_PARSE_TIMEOUT_MS":20000,"CODEGRAPH_VALUE_REFS":true}}`)
+	return codegraphEngineInput{
+		Hash: fmt.Sprintf("%x", sha256.Sum256(engine)), Release: "v1.2.3-fork.1",
+		ArchiveSHA256: strings.Repeat("b", 64), Engine: engine, Settings: map[string]string{}, Test: test,
+	}
+}
+
+func assertCodegraphStatus(t *testing.T, answer *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if answer.Code != want {
+		t.Fatalf("answered %d, want %d: %s", answer.Code, want, answer.Body)
+	}
+}

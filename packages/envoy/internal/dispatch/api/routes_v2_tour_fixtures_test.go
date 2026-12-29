@@ -103,6 +103,7 @@ var routeTourTestHooks bool
 const tourAccessAccount = "system:serviceaccount:agent-secrets:broker"
 
 const tourContentWriteInstructions = "Shorten the route probe question."
+const codegraphTourProject = "CGTOUR"
 
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
@@ -157,6 +158,7 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
 		admins:                   []string{"alice"},
+		codegraphOwnerProject:    codegraphTourProject,
 		tracer:                   tracer,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,

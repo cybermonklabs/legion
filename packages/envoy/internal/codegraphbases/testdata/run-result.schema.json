@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeGraph builder run result v1",
+  "type": "object",
+  "required": ["job", "attempt", "cluster", "kubernetesServiceAccount", "googleAccount", "pods", "parent", "buckets", "phases", "bytes", "reason"],
+  "properties": {
+    "job": {"type": "string"},
+    "attempt": {"type": "integer"},
+    "cluster": {"type": "string"},
+    "kubernetesServiceAccount": {"type": "string"},
+    "googleAccount": {"type": "string"},
+    "pods": {"type": "array", "items": {"$ref": "#/$defs/generation"}},
+    "parent": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["generation", "bucket"],
+          "properties": {
+            "generation": {"$ref": "#/$defs/generation"},
+            "bucket": {"type": "string"}
+          }
+        }
+      ]
+    },
+    "buckets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["result"],
+        "properties": {
+          "result": {"enum": ["ok", "skipped", "superseded", "upload", "held"]},
+          "entry": {"$ref": "#/$defs/generation"}
+        }
+      }
+    },
+    "outcome": {"enum": ["source", "preempted", "invariant", "engine-mismatch", "parent-missing"]},
+    "phases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["step", "start", "end"],
+        "properties": {
+          "step": {"type": "string"},
+          "start": {"type": "string", "format": "date-time"},
+          "end": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "bytes": {"type": "integer", "minimum": 0},
+    "reason": {"type": "string"}
+  },
+  "$defs": {
+    "generation": {"type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "repo": {
+      "type": "string"
+    },
+    "test": {
+      "type": "boolean"
+    },
+    "worker": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "worker",
+    "test"
+  ],
+  "type": "object"
+}

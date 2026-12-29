@@ -194,48 +194,52 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 type testServerOptions struct {
-	testHooks              bool
-	servedOrigins          []string
-	formerOrigins          []string
-	pushPublicKey          string
-	pushEndpointOrigins    []string
-	store                  *store.Store
-	telemetry              *telemetry.Reader
-	settle                 time.Duration
-	documentClock          clock.Clock
-	identity               identity.Identity
-	identityCache          *identity.Cache
-	identityCacheOff       bool
-	envoyURL               string
-	envoyTimeout           time.Duration
-	logger                 *slog.Logger
-	files                  files.Store
-	largeFileStorage       string
-	lifetime               context.Context
-	clock                  clock.Clock
-	credentialCheck        time.Duration
-	takeoverWindow         time.Duration
-	defineBound            time.Duration
-	tracer                 pgx.QueryTracer
-	liveSocketAge          func() time.Duration
-	liveSocketClock        clock.Clock
-	liveSocketPingClock    clock.Clock
-	goingStreamPollClock   clock.Clock
-	bodyDrainClock         clock.Clock
-	horizonClock           clock.Clock
-	routeRequests          *routeRequests
-	liveKinds              map[string]liveKind
-	dashboardEntry         string
-	rewriteDefine          *RewriteDefine
-	testModels             map[string]reviewer.Model
-	buildCommit            string
-	dashboardAssets        DashboardAssets
-	relay                  bool
-	metrics                *metrics.Registry
-	shares                 *accesslog.Shares
-	listenerRosterUncached bool
-	notices                *pglisten.Hub
-	outboxPublisher        outbox.Publisher
+	testHooks                         bool
+	codegraphOwnerProject             string
+	codegraphAuthorizationOnlySources map[string]int64
+	codegraphTestGuard                func(context.Context) error
+	codegraphRegistration             CodegraphRegistrationConfig
+	servedOrigins                     []string
+	formerOrigins                     []string
+	pushPublicKey                     string
+	pushEndpointOrigins               []string
+	store                             *store.Store
+	telemetry                         *telemetry.Reader
+	settle                            time.Duration
+	documentClock                     clock.Clock
+	identity                          identity.Identity
+	identityCache                     *identity.Cache
+	identityCacheOff                  bool
+	envoyURL                          string
+	envoyTimeout                      time.Duration
+	logger                            *slog.Logger
+	files                             files.Store
+	largeFileStorage                  string
+	lifetime                          context.Context
+	clock                             clock.Clock
+	credentialCheck                   time.Duration
+	takeoverWindow                    time.Duration
+	defineBound                       time.Duration
+	tracer                            pgx.QueryTracer
+	liveSocketAge                     func() time.Duration
+	liveSocketClock                   clock.Clock
+	liveSocketPingClock               clock.Clock
+	goingStreamPollClock              clock.Clock
+	bodyDrainClock                    clock.Clock
+	horizonClock                      clock.Clock
+	routeRequests                     *routeRequests
+	liveKinds                         map[string]liveKind
+	dashboardEntry                    string
+	rewriteDefine                     *RewriteDefine
+	testModels                        map[string]reviewer.Model
+	buildCommit                       string
+	dashboardAssets                   DashboardAssets
+	relay                             bool
+	metrics                           *metrics.Registry
+	shares                            *accesslog.Shares
+	listenerRosterUncached            bool
+	notices                           *pglisten.Hub
+	outboxPublisher                   outbox.Publisher
 	issuesTestOptions
 	deploysTestOptions
 	documentsTestOptions
@@ -419,54 +423,58 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	identityInput := identityTestInput(t, options.identityTestOptions, brokerTokens)
 	graphInput := graphTestInput(options.graphTestOptions)
 	deps, err := NewDeps(DepsInput{
-		Store:                  database,
-		Identity:               people,
-		IdentityCache:          options.identityCache,
-		IdentityCacheOff:       options.identityCacheOff,
-		AgentTokens:            sharedAgentTokens(t, "agent-token"),
-		ChecksDepsInput:        checksTestInput(options.checksTestOptions),
-		Telemetry:              options.telemetry,
-		IssuesDepsInput:        issuesTestInput(options.issuesTestOptions),
-		DocumentsDepsInput:     documentsTestInput(t, options.documentsTestOptions, origins, documentService),
-		ServerURL:              testServerURL,
-		PushPublicKey:          options.pushPublicKey,
-		PushEndpointOrigins:    options.pushEndpointOrigins,
-		ServedOrigins:          options.servedOrigins,
-		FormerOrigins:          options.formerOrigins,
-		Docs:                   documentService,
-		Events:                 broker,
-		DeliveryDepsInput:      deliveryTestInput(options.deliveryTestOptions),
-		GitHubDepsInput:        githubTestInput(options.githubTestOptions),
-		TestHooksEnabled:       options.testHooks,
-		CredentialCheck:        options.credentialCheck,
-		EnvoyURL:               options.envoyURL,
-		EnvoyTimeout:           options.envoyTimeout,
-		SafeDeleteHooks:        safeDeleteHooks,
-		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
-		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
-		DefineBound:            options.defineBound,
-		HorizonStallAfter:      horizontest.StallWarning,
-		HorizonWarnEvery:       horizontest.StallWarning,
-		IdentityDepsInput:      identityInput,
-		AgentsDepsInput:        agentsTestInput(options.agentsTestOptions),
-		PostsDepsInput:         postsInput,
-		SearchDepsInput:        searchTestInput(options.searchTestOptions),
-		GoingDepsInput:         goingTestInput(options.goingTestOptions),
-		Files:                  options.files,
-		LargeFileStorage:       options.largeFileStorage,
-		DashboardEntry:         options.dashboardEntry,
-		RewriteDefine:          options.rewriteDefine,
-		TestModels:             options.testModels,
-		BuildCommit:            options.buildCommit,
-		GraphDepsInput:         graphInput,
-		DashboardAssets:        options.dashboardAssets,
-		Metrics:                options.metrics,
-		Shares:                 options.shares,
-		DeploysDepsInput:       deploysTestInput(options.deploysTestOptions),
-		ProjectsDepsInput:      projectsTestInput(options.projectsTestOptions),
-		ListenerRosterUncached: options.listenerRosterUncached,
-		Clock:                  serverClock,
-		Logger:                 cmp.Or(options.logger, logs),
+		Store:                             database,
+		CodegraphOwnerProject:             options.codegraphOwnerProject,
+		CodegraphAuthorizationOnlySources: options.codegraphAuthorizationOnlySources,
+		CodegraphTestGuard:                options.codegraphTestGuard,
+		CodegraphRegistration:             options.codegraphRegistration,
+		Identity:                          people,
+		IdentityCache:                     options.identityCache,
+		IdentityCacheOff:                  options.identityCacheOff,
+		AgentTokens:                       sharedAgentTokens(t, "agent-token"),
+		ChecksDepsInput:                   checksTestInput(options.checksTestOptions),
+		Telemetry:                         options.telemetry,
+		IssuesDepsInput:                   issuesTestInput(options.issuesTestOptions),
+		DocumentsDepsInput:                documentsTestInput(t, options.documentsTestOptions, origins, documentService),
+		ServerURL:                         testServerURL,
+		PushPublicKey:                     options.pushPublicKey,
+		PushEndpointOrigins:               options.pushEndpointOrigins,
+		ServedOrigins:                     options.servedOrigins,
+		FormerOrigins:                     options.formerOrigins,
+		Docs:                              documentService,
+		Events:                            broker,
+		DeliveryDepsInput:                 deliveryTestInput(options.deliveryTestOptions),
+		GitHubDepsInput:                   githubTestInput(options.githubTestOptions),
+		TestHooksEnabled:                  options.testHooks,
+		CredentialCheck:                   options.credentialCheck,
+		EnvoyURL:                          options.envoyURL,
+		EnvoyTimeout:                      options.envoyTimeout,
+		SafeDeleteHooks:                   safeDeleteHooks,
+		EnvoyAccountTokenFile:             testEnvoyAccountTokenFile(t, options.envoyURL),
+		ListenerTakeoverWindow:            cmp.Or(options.takeoverWindow, testTakeoverWindow),
+		DefineBound:                       options.defineBound,
+		HorizonStallAfter:                 horizontest.StallWarning,
+		HorizonWarnEvery:                  horizontest.StallWarning,
+		IdentityDepsInput:                 identityInput,
+		AgentsDepsInput:                   agentsTestInput(options.agentsTestOptions),
+		PostsDepsInput:                    postsInput,
+		SearchDepsInput:                   searchTestInput(options.searchTestOptions),
+		GoingDepsInput:                    goingTestInput(options.goingTestOptions),
+		Files:                             options.files,
+		LargeFileStorage:                  options.largeFileStorage,
+		DashboardEntry:                    options.dashboardEntry,
+		RewriteDefine:                     options.rewriteDefine,
+		TestModels:                        options.testModels,
+		BuildCommit:                       options.buildCommit,
+		GraphDepsInput:                    graphInput,
+		DashboardAssets:                   options.dashboardAssets,
+		Metrics:                           options.metrics,
+		Shares:                            options.shares,
+		DeploysDepsInput:                  deploysTestInput(options.deploysTestOptions),
+		ProjectsDepsInput:                 projectsTestInput(options.projectsTestOptions),
+		ListenerRosterUncached:            options.listenerRosterUncached,
+		Clock:                             serverClock,
+		Logger:                            cmp.Or(options.logger, logs),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

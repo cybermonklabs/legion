@@ -1,0 +1,476 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+
+	"cloud.google.com/go/storage"
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"google.golang.org/api/iterator"
+)
+
+func (b *codegraphBackend) Head(ctx context.Context, source codegraphsched.Source) (string, error) {
+	if _, err := b.buckets(source.Test); err != nil {
+		return "", err
+	}
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	owner, name, err := codegraphRepository(source.Repo)
+	if err != nil {
+		return "", err
+	}
+	token, err := b.repositoryToken(read, owner, name)
+	if err != nil {
+		return "", err
+	}
+	repository, err := b.github.Repository(read, token, owner, name)
+	if err != nil {
+		return "", err
+	}
+	if source.RepositoryID <= 0 || repository.ID != source.RepositoryID || !strings.EqualFold(repository.FullName, owner+"/"+name) {
+		return "", fmt.Errorf("GitHub repository %s (ID %d) does not match source %s (ID %d)", repository.FullName, repository.ID, source.Repo, source.RepositoryID)
+	}
+	return b.github.Branch(read, token, owner, name, source.DefaultBranch)
+}
+
+func (b *codegraphBackend) repositoryToken(ctx context.Context, owner, name string) (string, error) {
+	if b.github == nil {
+		return "", nil
+	}
+	token, err := b.github.RepositoryToken(ctx, owner, name)
+	if errors.Is(err, githubapp.ErrNoInstallation) {
+		return "", nil
+	}
+	return token, err
+}
+
+func codegraphRepository(repo string) (string, string, error) {
+	raw, ok := strings.CutPrefix(repo, "github.com/")
+	owner, name, found := strings.Cut(raw, "/")
+	if !ok || !found || owner == "" || name == "" || strings.Contains(name, "/") {
+		return "", "", errors.New("expected github.com/owner/repository")
+	}
+	return owner, name, nil
+}
+
+func (b *codegraphBackend) ReadState(ctx context.Context, chain codegraphsched.Chain) ([2]codegraphsched.BucketState, error) {
+	var states [2]codegraphsched.BucketState
+	buckets, err := b.buckets(chain.Source.Test)
+	if err != nil {
+		return states, err
+	}
+	var errs []error
+	for i, region := range codegraphRegions {
+		state, err := b.readBucketState(ctx, buckets[region], chain)
+		states[i] = state
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", region, err))
+		}
+	}
+	return states, errors.Join(errs...)
+}
+
+func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, chain codegraphsched.Chain) (codegraphsched.BucketState, error) {
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	var state codegraphsched.BucketState
+	index, _, err := b.store.ReadIndex(read, bucket, chain.Source.Repo, chain.Source.RepositoryID, chain.Engine.Hash)
+	if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
+		return state, err
+	}
+	state.Readable = true
+	state.Withdrawn = index.Withdrawn
+	for _, entry := range index.Entries {
+		state.HighestRunSequence = max(state.HighestRunSequence, entry.RunSequence)
+		state.Generations = append(state.Generations, entry.Generation)
+	}
+	for _, retired := range index.Retired {
+		state.Generations = append(state.Generations, retired.Generation)
+	}
+	for i := len(index.Entries) - 1; i >= 0; i-- {
+		entry := index.Entries[i]
+		if codegraphbases.EntryWithdrawn(index, entry) {
+			continue
+		}
+		err = b.store.CheckEntry(read, bucket, chain.Source.Repo, chain.Source.RepositoryID, chain.Engine.Hash, entry)
+		if errors.Is(err, storage.ErrObjectNotExist) || errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+			continue
+		}
+		if err != nil {
+			state.Readable = false
+			return state, err
+		}
+		state.Newest = &codegraphsched.Entry{Generation: entry.Generation, Commit: entry.Commit, RunSequence: entry.RunSequence}
+		break
+	}
+	if chain.Engine.State == codegraphsched.Retired && len(index.Entries) == 0 {
+		prefix, err := codegraphbases.GenerationsPrefix(chain.Source.Repo, chain.Source.RepositoryID, chain.Engine.Hash)
+		if err != nil {
+			state.Readable = false
+			return state, err
+		}
+		_, err = b.store.Client.Bucket(bucket).Objects(read, &storage.Query{Prefix: prefix}).Next()
+		switch {
+		case errors.Is(err, iterator.Done):
+			state.Empty = true
+		case err != nil:
+			state.Readable = false
+			return state, err
+		}
+	}
+	return state, nil
+}
+
+type codegraphTerminalReceipt struct {
+	name       string
+	generation int64
+	payload    codegraphbases.RunResult
+}
+
+type codegraphReceiptScan struct {
+	receipts []codegraphTerminalReceipt
+	unread   error
+	rejected error
+}
+
+func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched.JobRequest) (*codegraphsched.Result, error) {
+	buckets, err := b.buckets(request.Test)
+	if err != nil {
+		return nil, err
+	}
+	prefix, key, err := codegraphReceiptLocation(request)
+	if err != nil {
+		return nil, err
+	}
+	scans := make([]codegraphReceiptScan, len(codegraphRegions))
+	var listings sync.WaitGroup
+	for i, region := range codegraphRegions {
+		listings.Go(func() { scans[i] = b.readTerminalReceipts(ctx, buckets[region], request, prefix, key) })
+	}
+	listings.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	pods := make(map[string]codegraphTerminalReceipt)
+	conflicts := make(map[string]bool)
+	var problems []error
+	for i, scan := range scans {
+		if err := errors.Join(scan.unread, scan.rejected); err != nil {
+			problems = append(problems, fmt.Errorf("%s: %w", codegraphRegions[i], err))
+		}
+		for _, receipt := range scan.receipts {
+			pod := receipt.payload.PodUID
+			if old, ok := pods[pod]; ok && !reflect.DeepEqual(old.payload, receipt.payload) {
+				conflicts[pod] = true
+				problems = append(problems, fmt.Errorf("terminal receipts for Pod %s disagree", pod))
+				continue
+			}
+			if _, ok := pods[pod]; !ok {
+				pods[pod] = receipt
+			}
+		}
+	}
+	result := &codegraphsched.Result{
+		Buckets:  make(map[string]codegraphsched.BucketResult, len(codegraphRegions)),
+		Receipts: make(map[string]int64),
+	}
+	for pod := range pods {
+		if !conflicts[pod] {
+			result.Pods = append(result.Pods, pod)
+		}
+	}
+	if len(result.Pods) == 0 {
+		return nil, errors.Join(problems...)
+	}
+	slices.Sort(result.Pods)
+	for _, scan := range scans {
+		for _, receipt := range scan.receipts {
+			if !conflicts[receipt.payload.PodUID] {
+				result.Receipts[receipt.name] = receipt.generation
+			}
+		}
+	}
+	var selected, failure, wrongWorker codegraphbases.RunResult
+	for _, pod := range result.Pods {
+		receipt := pods[pod].payload
+		if request.Kind == codegraphsched.KindFetchProbe && receipt.Cluster != request.ExpectedCluster {
+			wrongWorker = receipt
+		}
+		if selected.PodUID == "" || (selected.Outcome != "" && receipt.Outcome == "") {
+			selected = receipt
+		}
+		switch receipt.Outcome {
+		case "source", "invariant", "engine-mismatch", "parent-missing":
+			if failure.PodUID == "" || failure.Outcome == "preempted" {
+				failure = receipt
+			}
+		case "preempted":
+			if failure.PodUID == "" {
+				failure = receipt
+			}
+		}
+	}
+	successes := 0
+	for i, region := range codegraphRegions {
+		var regional codegraphsched.BucketResult
+		if scans[i].unread != nil {
+			regional = codegraphsched.BucketResult{Result: "unresolved", Reason: scans[i].unread.Error()}
+		} else {
+			regional = b.joinReceiptRegion(ctx, buckets[region], region, request, result.Pods, pods)
+		}
+		if codegraphReceiptSuccess(regional.Result) {
+			successes++
+			selected = pods[regionalReceiptPod(regional.Receipt, prefix)].payload
+		}
+		result.Buckets[region] = regional
+	}
+	switch {
+	case wrongWorker.PodUID != "":
+		selected = wrongWorker
+		result.Outcome = "source"
+		selected.Reason = fmt.Sprintf("probe ran on cluster %q, expected %q", wrongWorker.Cluster, request.ExpectedCluster)
+	case successes < len(codegraphRegions) && failure.PodUID != "" &&
+		(failure.Outcome != "preempted" || successes == 0 && len(problems) == 0):
+		selected = failure
+		result.Outcome = failure.Outcome
+	}
+	result.Cluster = selected.Cluster
+	result.KubernetesServiceAccount = selected.KubernetesServiceAccount
+	result.GoogleAccount = selected.GoogleAccount
+	result.Reason = selected.Reason
+	if selected.Parent != nil {
+		result.Parent, result.ParentBucket = selected.Parent.Generation, selected.Parent.Bucket
+	}
+	return result, ctx.Err()
+}
+
+func codegraphReceiptLocation(request codegraphsched.JobRequest) (string, func(string) (string, error), error) {
+	if request.Kind == codegraphsched.KindList {
+		if request.Source.Repo != "" || request.Source.RepositoryID != 0 || request.Engine.Hash != "" {
+			return "", nil, errors.New("list Job carries a repository or engine identity")
+		}
+		prefix, err := codegraphbases.ListRunResultsPrefix(request.RunID, request.Name)
+		key := func(pod string) (string, error) {
+			return codegraphbases.ListRunResultObjectName(request.RunID, request.Name, pod)
+		}
+		return prefix, key, err
+	}
+	const firstPodUID = "00000000-0000-4000-8000-000000000000"
+	key := func(pod string) (string, error) {
+		return codegraphbases.RunResultObjectName(request.Source.Repo, request.Source.RepositoryID, request.Engine.Hash, request.Name, pod)
+	}
+	firstKey, err := key(firstPodUID)
+	return strings.TrimSuffix(firstKey, firstPodUID+".json"), key, err
+}
+
+func regionalReceiptPod(name, prefix string) string {
+	_, object, _ := strings.Cut(strings.TrimPrefix(name, "gs://"), "/")
+	return strings.TrimSuffix(strings.TrimPrefix(object, prefix), ".json")
+}
+
+func (b *codegraphBackend) readTerminalReceipts(ctx context.Context, bucket string, request codegraphsched.JobRequest, prefix string, key func(string) (string, error)) codegraphReceiptScan {
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	objects := b.store.Client.Bucket(bucket).Objects(read, &storage.Query{Prefix: prefix})
+	var scan codegraphReceiptScan
+	for {
+		attrs, err := objects.Next()
+		if errors.Is(err, iterator.Done) {
+			return scan
+		}
+		if err != nil {
+			scan.unread = errors.Join(scan.unread, err)
+			return scan
+		}
+		leaf, underPrefix := strings.CutPrefix(attrs.Name, prefix)
+		pod, jsonSuffix := strings.CutSuffix(leaf, ".json")
+		if !underPrefix || !jsonSuffix || !codegraphbases.ValidGeneration(pod) {
+			continue
+		}
+		canonical, err := key(pod)
+		if err != nil || canonical != attrs.Name {
+			continue
+		}
+		name := "gs://" + bucket + "/" + canonical
+		if attrs.Generation <= 0 {
+			scan.unread = errors.Join(scan.unread, fmt.Errorf("%s has no object generation", name))
+			continue
+		}
+		payload, err := b.readTerminalPayload(read, bucket, request, pod, attrs.Generation)
+		if err != nil {
+			scan.unread = errors.Join(scan.unread, fmt.Errorf("%s: %w", name, err))
+			continue
+		}
+		if payload.Job != request.Name || payload.Attempt != request.Attempt || payload.RepositoryID != request.Source.RepositoryID ||
+			payload.PodUID != pod || payload.Cluster == "" ||
+			(request.Kind != codegraphsched.KindList && !codegraphbases.ValidGeneration(payload.Generation)) ||
+			payload.KubernetesServiceAccount != b.config.namespace+"/"+b.config.serviceAccount || payload.GoogleAccount != b.config.googleAccount {
+			scan.rejected = errors.Join(scan.rejected, fmt.Errorf("%s does not name the expected attempt and builder identity", name))
+			continue
+		}
+		scan.receipts = append(scan.receipts, codegraphTerminalReceipt{name: name, generation: attrs.Generation, payload: payload})
+	}
+}
+
+func (b *codegraphBackend) readTerminalPayload(ctx context.Context, bucket string, request codegraphsched.JobRequest, pod string, generation int64) (codegraphbases.RunResult, error) {
+	if request.Kind != codegraphsched.KindList {
+		return b.store.ReadRunResultVersion(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, request.Engine.Hash, request.Name, pod, generation)
+	}
+	list, err := b.store.ReadListRunResult(ctx, bucket, request.RunID, request.Name, pod, generation)
+	if err != nil {
+		return codegraphbases.RunResult{}, err
+	}
+	if list.Run != request.RunID || list.ListRevision != request.List.Revision {
+		return codegraphbases.RunResult{}, fmt.Errorf("list receipt run %q revision %d differs from sealed run %q revision %d",
+			list.Run, list.ListRevision, request.RunID, request.List.Revision)
+	}
+	return codegraphbases.RunResult{
+		Job: list.Job, Attempt: list.Attempt, PodUID: list.PodUID, Cluster: list.Cluster,
+		KubernetesServiceAccount: list.KubernetesServiceAccount, GoogleAccount: list.GoogleAccount,
+		Outcome: list.Outcome, Reason: list.Reason, Buckets: list.Buckets, Phases: list.Phases, Bytes: list.Bytes,
+	}, nil
+}
+
+func codegraphReceiptSuccess(outcome string) bool {
+	return outcome == "ok" || outcome == "skipped" || outcome == "superseded"
+}
+
+func (b *codegraphBackend) joinReceiptRegion(ctx context.Context, bucket, region string, request codegraphsched.JobRequest, orderedPods []string, pods map[string]codegraphTerminalReceipt) codegraphsched.BucketResult {
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	fallback := codegraphsched.BucketResult{Result: "unresolved"}
+	var problems []error
+	for _, pod := range orderedPods {
+		receipt := pods[pod]
+		status := receipt.payload.Buckets[region]
+		joined := codegraphsched.BucketResult{Result: status.Result, Entry: status.Entry, Receipt: receipt.name}
+		switch status.Result {
+		case "held", "upload":
+			if fallback.Receipt == "" || fallback.Result == "held" {
+				fallback = joined
+			}
+		case "ok", "skipped", "superseded":
+			if request.Kind == codegraphsched.KindList {
+				verified, err := b.verifyReceiptList(read, bucket, request.List)
+				if err == nil {
+					joined.Result = verified
+					return joined
+				}
+				problems = append(problems, fmt.Errorf("%s: %w", receipt.name, err))
+				continue
+			}
+			entry, err := b.verifyTerminalRegion(read, bucket, request, receipt.payload, status)
+			if err == nil {
+				joined.Entry = entry
+				return joined
+			}
+			problems = append(problems, fmt.Errorf("%s: %w", receipt.name, err))
+		}
+	}
+	if err := errors.Join(problems...); err != nil {
+		return codegraphsched.BucketResult{Result: "unresolved", Reason: err.Error()}
+	}
+	return fallback
+}
+
+func (b *codegraphBackend) verifyTerminalRegion(ctx context.Context, bucket string, request codegraphsched.JobRequest, receipt codegraphbases.RunResult, status codegraphbases.BucketResult) (string, error) {
+	switch request.Kind {
+	case codegraphsched.KindFetchProbe:
+		if status.Result != "ok" || receipt.Cluster != request.ExpectedCluster {
+			return "", errors.New("receipt did not prove a fetch on the pinned cluster")
+		}
+		return "", nil
+	case codegraphsched.KindWithdraw, codegraphsched.KindBucketGC:
+		if status.Result != "ok" {
+			return "", fmt.Errorf("unexpected %s outcome %q", request.Kind, status.Result)
+		}
+		return "", nil
+	case codegraphsched.KindRetire:
+		if status.Result != "ok" {
+			return "", fmt.Errorf("unexpected retirement outcome %q", status.Result)
+		}
+		index, _, err := b.store.ReadIndex(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, request.Engine.Hash)
+		if errors.Is(err, storage.ErrObjectNotExist) || (err == nil && len(index.Entries) == 0) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return "", errors.New("retirement left listed generations")
+	case codegraphsched.KindUpdate, codegraphsched.KindFull:
+		return b.verifyReceiptPublication(ctx, bucket, request, receipt, status)
+	default:
+		return "", fmt.Errorf("unknown terminal Job kind %q", request.Kind)
+	}
+}
+
+func (b *codegraphBackend) verifyReceiptPublication(ctx context.Context, bucket string, request codegraphsched.JobRequest, receipt codegraphbases.RunResult, status codegraphbases.BucketResult) (string, error) {
+	if status.Result == "ok" && status.Entry != receipt.Generation {
+		return "", fmt.Errorf("published generation %q differs from Pod generation %q", status.Entry, receipt.Generation)
+	}
+	index, _, err := b.store.ReadIndex(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, request.Engine.Hash)
+	if err != nil {
+		return "", err
+	}
+	for i := len(index.Entries) - 1; i >= 0; i-- {
+		entry := index.Entries[i]
+		if codegraphbases.EntryWithdrawn(index, entry) || (status.Entry != "" && entry.Generation != status.Entry) {
+			continue
+		}
+		if status.Result == "superseded" && entry.RunSequence <= request.RunSequence {
+			continue
+		}
+		err := b.store.CheckEntry(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, request.Engine.Hash, entry)
+		if errors.Is(err, storage.ErrObjectNotExist) || errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if status.Result != "superseded" && entry.Commit != request.Target {
+			return "", fmt.Errorf("indexed generation %s is for %s, expected %s", entry.Generation, entry.Commit, request.Target)
+		}
+		if status.Result == "ok" && (entry.Run != request.RunID || entry.RunSequence != request.RunSequence || entry.Kind != string(request.Kind)) {
+			return "", fmt.Errorf("indexed generation %s does not match the publishing run", entry.Generation)
+		}
+		return entry.Generation, nil
+	}
+	return "", fmt.Errorf("no usable indexed generation proves %s for Job %s", status.Result, request.Name)
+}
+
+func (b *codegraphBackend) verifyReceiptList(ctx context.Context, bucket string, expected codegraphsched.SourceList) (string, error) {
+	published, _, err := b.store.ReadSources(ctx, bucket)
+	if err != nil {
+		return "", err
+	}
+	if published.Sources == nil {
+		return "", fmt.Errorf("source list revision %d omitted its sources", published.Revision)
+	}
+	found := make(map[int64]codegraphbases.Source, len(published.Sources))
+	for _, source := range published.Sources {
+		if _, duplicate := found[source.RepositoryID]; duplicate || source.RepositoryID <= 0 ||
+			!codegraphbases.ValidRepo(source.Repo) || source.DefaultBranch == "" {
+			return "", fmt.Errorf("invalid repository %q ID %d at source list revision %d", source.Repo, source.RepositoryID, published.Revision)
+		}
+		found[source.RepositoryID] = source
+	}
+	switch {
+	case published.Revision > expected.Revision:
+		return "superseded", nil
+	case published.Revision < expected.Revision || len(found) != len(expected.Sources):
+		return "", fmt.Errorf("source list revision %d or its contents does not match sealed revision %d", published.Revision, expected.Revision)
+	}
+	for _, source := range expected.Sources {
+		if found[source.RepositoryID] != (codegraphbases.Source{Repo: source.Repo, RepositoryID: source.RepositoryID, DefaultBranch: source.DefaultBranch}) {
+			return "", fmt.Errorf("source list revision %d differs for repository %s ID %d", published.Revision, source.Repo, source.RepositoryID)
+		}
+	}
+	return "ok", nil
+}

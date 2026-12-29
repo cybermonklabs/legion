@@ -237,6 +237,19 @@ nss_wrapper(
     url = "https://ports.ubuntu.com/ubuntu-ports/pool/universe/n/nss-wrapper/libnss-wrapper_1.1.15-2_arm64.deb",
 )
 
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "codegraph_builder_zstd",
+    build_file_content = 'exports_files(["control.tar.xz", "data.tar.xz"])',
+    sha256 = "6da09b6aad171ef9b50d6a2bb4c62f756b3561aac5e05b452b80516223e5e0f5",
+    type = "deb",
+    urls = [
+        "https://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/libz/libzstd/zstd_1.5.7%2bdfsg-1_amd64.deb",
+        "https://deb.debian.org/debian/pool/main/libz/libzstd/zstd_1.5.7%2bdfsg-1_amd64.deb",
+    ],
+)
+
 debian_image_debs = use_repo_rule("//bazel/images:debian.bzl", "debian_image_debs")
 
 debian_image_debs(

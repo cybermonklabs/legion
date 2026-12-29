@@ -414,7 +414,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, apicode.OAuthScopeRequired)
 				}
 				expectAdmitted(t, route, withSettings)
-			case callerAdmin, callerAdminApprove:
+			case callerAdmin, callerAdminApprove, CallerCodegraphRegistration:
 				expectRefusedWith(t, route, bearer, http.StatusForbidden, apicode.OAuthScopeRequired)
 				if rule.Kind == callerAdminApprove {
 					expectRefusedWith(t, route, personOnly, http.StatusForbidden, apicode.OAuthScopeRequired)

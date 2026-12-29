@@ -1,0 +1,254 @@
+package builder
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/storage"
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"google.golang.org/api/googleapi"
+)
+
+func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	fake.advance(now)
+	for _, bucket := range []string{publicationWest, publicationCentral} {
+		t.Run(bucket, func(t *testing.T) {
+			for sequence := 1; sequence <= 2; sequence++ {
+				stopped := publicationEntry(2*sequence-1, sequence, now)
+				stoppedCommit := stopped.Commit
+				leftover := publicationObject(engine, stopped.Generation, "manifest.json")
+				database := publicationObject(engine, stopped.Generation, "codegraph.db.zst")
+				stop, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				fake.beforeWrite(bucket, database, func() {
+					if _, exists := fake.object(bucket, leftover); !exists {
+						t.Error("the first generation object was absent when the pod stopped")
+					}
+					cancel()
+				})
+				result, _, err := store.PublishPreparedGeneration(stop, bucket, publicationRepo, engine, stopped, preparePublicationFixture(t, stopped, "first pod bytes"), nil)
+				if !errors.Is(err, context.Canceled) || result != "upload" {
+					t.Fatalf("stopped publication = (%q, %v), want upload canceled", result, err)
+				}
+				before, exists := fake.object(bucket, leftover)
+				if !exists {
+					t.Fatal("interrupted publication left no manifest")
+				}
+				idx, _, err := store.ReadIndex(t.Context(), bucket, publicationRepo, engine.Hash)
+				if sequence == 1 && !errors.Is(err, storage.ErrObjectNotExist) || sequence > 1 && (err != nil || len(idx.Entries) != sequence-1) {
+					t.Fatalf("interrupted publication changed the index: %+v, %v", idx, err)
+				}
+				result, _, err = store.PublishPreparedGeneration(t.Context(), bucket, publicationRepo, engine, stopped, preparePublicationFixture(t, stopped, "different retry bytes"), nil)
+				var collision *googleapi.Error
+				if result != "upload" || !errors.As(err, &collision) || collision.Code != 412 {
+					t.Fatalf("reusing the first pod's name = (%q, %v), want an immutable-write collision", result, err)
+				}
+				retry := publicationEntry(2*sequence, sequence, now.Add(time.Duration(sequence)*time.Minute))
+				retry.Commit = stoppedCommit
+				publishFixture(t, store, bucket, retry, "different retry bytes")
+				if after, exists := fake.object(bucket, leftover); !exists || before.generation != after.generation {
+					t.Fatalf("retry replaced the earlier pod's object: %+v -> %+v", before, after)
+				}
+				entries := readPublicationIndex(t, store, bucket, engine).Entries
+				if len(entries) != sequence || entries[sequence-1].Generation != retry.Generation || entries[sequence-1].Run != stopped.Run {
+					t.Fatalf("retry index = %+v", entries)
+				}
+			}
+			late := publicationEntry(5, 3, now.Add(3*time.Minute))
+			next := publicationEntry(6, 4, now.Add(4*time.Minute))
+			nextPrepared := preparePublicationFixture(t, next, "newer run")
+			fake.beforeWrite(bucket, publicationIndex(engine), func() {
+				result, _, err := store.PublishPreparedGeneration(t.Context(), bucket, publicationRepo, engine, next, nextPrepared, nil)
+				if err != nil || result != "ok" {
+					t.Errorf("newer run publication = (%q, %v)", result, err)
+				}
+			})
+			result, _, err := store.PublishPreparedGeneration(t.Context(), bucket, publicationRepo, engine, late, preparePublicationFixture(t, late, "older run"), nil)
+			if err != nil || result != "superseded" {
+				t.Fatalf("late publication = (%q, %v), want superseded", result, err)
+			}
+			want := []string{publicationGeneration(2), publicationGeneration(4), next.Generation}
+			if ids := publicationIDs(readPublicationIndex(t, store, bucket, engine).Entries); !reflect.DeepEqual(ids, want) {
+				t.Fatalf("late publication moved index to %v, want %v", ids, want)
+			}
+			if got := fake.preconditions(bucket, publicationIndex(engine)); got != 1 {
+				t.Fatalf("index write conflicts = %d, want 1", got)
+			}
+			equal := publicationEntry(7, 4, now.Add(5*time.Minute))
+			result, _, err = store.PublishPreparedGeneration(t.Context(), bucket, publicationRepo, engine, equal, preparePublicationFixture(t, equal, "different target, equal sequence"), nil)
+			if err != nil || result != "superseded" {
+				t.Fatalf("equal-sequence publication = (%q, %v), want superseded", result, err)
+			}
+			if _, exists := fake.object(bucket, publicationObject(engine, equal.Generation, "manifest.json")); exists {
+				t.Fatal("equal-sequence publication wrote a manifest")
+			}
+			for _, at := range []time.Time{now.Add(24 * time.Hour), now.Add(24*time.Hour + time.Second)} {
+				if _, err := BucketGC(t.Context(), store, bucket, publicationRepo, engine, at); err != nil {
+					t.Fatal(err)
+				}
+				for _, id := range []int{1, 3, 5} {
+					name := publicationObject(engine, publicationGeneration(id), "manifest.json")
+					if _, exists := fake.object(bucket, name); exists != at.Equal(now.Add(24*time.Hour)) {
+						t.Fatalf("unlisted object %s at %v exists = %v", name, at, exists)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAppendedGenerationKeepsSuccessWhenPruningFails(t *testing.T) {
+	t.Parallel()
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	old := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	publishFixture(t, store, publicationWest, publicationEntry(1, 1, old), "old base")
+	target := publicationEntry(2, 2, old.Add(time.Minute))
+	indexName := publicationIndex(engine)
+	fake.beforeWrite(publicationWest, indexName, func() {
+		fake.beforeWrite(publicationWest, indexName, func() { fake.refuseWrite(publicationWest, indexName) })
+	})
+	var diag bytes.Buffer
+	b := jobStorage{store: store, request: Request{Repo: publicationRepo, Engine: engine}, stderr: &diag}
+	prepared := preparePublicationFixture(t, target, "appended base")
+	result, written, err := b.publish(t.Context(), publicationWest, "example-build", preparedBuild{entry: target, generation: prepared})
+	if err != nil || result.Result != "ok" || result.Entry != target.Generation || written <= 0 {
+		t.Errorf("completed append reported as %+v, %d bytes, %v", result, written, err)
+	}
+	if got := readPublicationIndex(t, store, publicationWest, engine).Entries; len(got) != 2 || got[1].Generation != target.Generation {
+		t.Fatalf("fixture failed to append the target before pruning: %+v", got)
+	}
+	if !strings.Contains(diag.String(), "prune") || !strings.Contains(diag.String(), publicationWest) {
+		t.Errorf("retention failure missing from diagnostics: %q", &diag)
+	}
+}
+
+func TestSkippedPublicationLeavesIndexUntouched(t *testing.T) {
+	t.Parallel()
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	old := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	publishFixture(t, store, publicationWest, publicationEntry(1, 1, old), "old base")
+	head := publishFixture(t, store, publicationWest, publicationEntry(2, 2, old.Add(time.Minute)), "current base")
+	before, ok := fake.object(publicationWest, publicationIndex(engine))
+	if !ok {
+		t.Fatal("fixture has no index")
+	}
+	b := jobStorage{store: store, request: Request{Repo: publicationRepo, Engine: engine}, stderr: &bytes.Buffer{}}
+	target := publicationEntry(3, 3, old.Add(2*time.Minute))
+	target.Commit = head.Commit
+	prepared := preparePublicationFixture(t, target, "recreated base")
+	result, written, err := b.publish(t.Context(), publicationWest, "example-build", preparedBuild{entry: target, generation: prepared})
+	if err != nil || result.Result != "skipped" || result.Entry != "" || written != 0 {
+		t.Fatalf("unchanged target reported as %+v, %d bytes, %v", result, written, err)
+	}
+	after, ok := fake.object(publicationWest, publicationIndex(engine))
+	if !ok || after.generation != before.generation {
+		t.Fatalf("unchanged target rewrote the index: %d to %d", before.generation, after.generation)
+	}
+}
+
+func TestPublicationUnchangedHeadRequiresUsableNamedGenerations(t *testing.T) {
+	for _, scenario := range []string{"usable", "withdrawn", "lost named database"} {
+		t.Run(scenario, func(t *testing.T) {
+			fake, store := newPublicationStore(t)
+			engine := publicationEngine()
+			now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+			head := publishFixture(t, store, publicationWest, publicationEntry(1, 1, now), "head")
+			newEntry := publicationEntry(2, 2, now.Add(time.Minute))
+			newEntry.Commit = head.Commit
+			want := "ok"
+			switch scenario {
+			case "usable":
+				want = "skipped"
+			case "withdrawn":
+				if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, engine, head.Generation); err != nil {
+					t.Fatal(err)
+				}
+			case "lost named database":
+				fake.put(publicationWest, head.Database.Object, make([]byte, int(head.Database.Size)), now)
+			}
+			result, _, err := store.PublishPreparedGeneration(t.Context(), publicationWest, publicationRepo, engine, newEntry, preparePublicationFixture(t, newEntry, "rebuilt head"), nil)
+			if err != nil || result != want {
+				t.Fatalf("unchanged head publication = (%q, %v), want %q", result, err, want)
+			}
+			wantIDs := []string{head.Generation}
+			if want == "ok" {
+				wantIDs = append(wantIDs, newEntry.Generation)
+			}
+			if got := publicationIDs(readPublicationIndex(t, store, publicationWest, engine).Entries); !reflect.DeepEqual(got, wantIDs) {
+				t.Fatalf("listed generations = %v, want %v", got, wantIDs)
+			}
+			name := publicationObject(engine, newEntry.Generation, "manifest.json")
+			if _, exists := fake.object(publicationWest, name); exists != (want == "ok") {
+				t.Fatalf("replacement manifest exists = %v for %q", exists, result)
+			}
+		})
+	}
+}
+
+func TestPublicationRereadsWithdrawalOnFirstIndexWrite(t *testing.T) {
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	entry := publicationEntry(1, 1, fake.now())
+	fake.beforeWrite(publicationWest, publicationIndex(engine), func() {
+		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, engine, entry.Generation); err != nil {
+			t.Errorf("withdraw before first publication: %v", err)
+		}
+	})
+	written := publishFixture(t, store, publicationWest, entry, "database")
+	index := readPublicationIndex(t, store, publicationWest, engine)
+	if !written.Withdrawn || len(index.Entries) != 1 || !index.Entries[0].Withdrawn || !reflect.DeepEqual(index.Withdrawn, []string{entry.Generation}) {
+		t.Fatalf("racing publication lost the withdrawal: entry = %+v, index = %+v", written, index)
+	}
+	if got := fake.preconditions(publicationWest, publicationIndex(engine)); got != 1 {
+		t.Fatalf("first index write conflicts = %d, want 1", got)
+	}
+}
+
+func TestPublicationSourcesRevisionRaceThenEqualAndDelayedList(t *testing.T) {
+	fake, store := newPublicationStore(t)
+	name := "v1/sources.json"
+	publish := func(revision int64, branch string) (bool, error) {
+		list := codegraphbases.Sources{Revision: revision}
+		if branch != "" {
+			list.Sources = []codegraphbases.Source{{Repo: publicationRepo, DefaultBranch: branch}}
+		}
+		return store.PublishSources(t.Context(), publicationWest, list)
+	}
+	if changed, err := publish(3, "main"); !changed || err != nil {
+		t.Fatalf("initial list publication = (%v, %v)", changed, err)
+	}
+	fake.beforeWrite(publicationWest, name, func() {
+		if changed, err := publish(5, "revision-five"); !changed || err != nil {
+			t.Errorf("newer list publication = (%v, %v)", changed, err)
+		}
+	})
+	for _, revision := range []int64{4, 5, 4} {
+		if changed, err := publish(revision, "delayed-revision"); changed || err != nil {
+			t.Fatalf("revision %d replaced the current list: (%v, %v)", revision, changed, err)
+		}
+	}
+	list, _, err := store.ReadSources(t.Context(), publicationWest)
+	if err != nil || list.Revision != 5 || len(list.Sources) != 1 || list.Sources[0].DefaultBranch != "revision-five" {
+		t.Fatalf("current list = %+v, %v", list, err)
+	}
+	if got := fake.preconditions(publicationWest, name); got != 1 {
+		t.Fatalf("sources list write conflicts = %d, want 1", got)
+	}
+	if changed, err := publish(6, ""); !changed || err != nil {
+		t.Fatalf("empty list publication = (%v, %v)", changed, err)
+	}
+	list, _, err = store.ReadSources(t.Context(), publicationWest)
+	if err != nil || list.Revision != 6 || len(list.Sources) != 0 {
+		t.Fatalf("empty list = %+v, %v", list, err)
+	}
+}

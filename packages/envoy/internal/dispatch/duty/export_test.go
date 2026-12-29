@@ -21,6 +21,8 @@ const (
 
 var ErrLockNotHeld = errLockNotHeld
 
+var ErrLeaseOwnerLostForTest = errLeaseOwnerLost
+
 var PeriodBoundary = periodBoundary
 
 var JitterN = &jitterN

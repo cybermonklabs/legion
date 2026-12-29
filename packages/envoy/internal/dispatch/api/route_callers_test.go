@@ -853,14 +853,15 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 	}
 	early := false
 	lateParts := s.gateControllerRule(route, s.gateCallerRuleLate(route, func(http.ResponseWriter, *http.Request) { admits = true }))
-	s.gateCallerRule(route, func(w http.ResponseWriter, r *http.Request) {
+	routed := s.gateCallerRule(route, func(w http.ResponseWriter, r *http.Request) {
 		early = true
 		if _, read := viewerFrom(r.Context()); !read && s.deps.Store != nil {
 			r = requestWithViewer(r, actor)
 			_, _ = s.requestViewer(r.Context())
 		}
 		lateParts(w, r)
-	})(httptest.NewRecorder(), r)
+	})
+	withMountedRoute(route, loneCRWarner{}, routed)(httptest.NewRecorder(), r)
 	return admits, early && !admits
 }
 

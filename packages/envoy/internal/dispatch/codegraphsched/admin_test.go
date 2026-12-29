@@ -1,0 +1,205 @@
+package codegraphsched
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestSourceRevisionAndListJobRollbackTogether(t *testing.T) {
+	f := setup(t)
+	tx, err := f.db.BeginTx(f.ctx, pgx.TxOptions{})
+	requireOK(t, err)
+	defer tx.Rollback(f.ctx)
+	admin := NewAdminTx(tx, f.clock)
+	if err := admin.AddSource(f.ctx, Source{Repo: testRepo, RepositoryID: testRepositoryID, DefaultBranch: "main~1", Test: true}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("revision syntax accepted as a literal branch: %v", err)
+	}
+	requireOK(t, admin.AddSource(f.ctx, Source{Repo: testRepo, RepositoryID: testRepositoryID, DefaultBranch: "main", Test: true}))
+	inside, err := admin.ListSources(f.ctx, true)
+	requireOK(t, err)
+	if inside.Revision != 1 || len(inside.Sources) != 1 {
+		t.Fatalf("transaction did not see its source and revision: %+v", inside)
+	}
+	outside, err := f.admin.ListSources(f.ctx, true)
+	requireOK(t, err)
+	if outside.Revision != 0 || len(outside.Sources) != 0 {
+		t.Fatalf("source or revision visible before commit: %+v", outside)
+	}
+	requireOK(t, tx.Rollback(f.ctx))
+	f.tick()
+	if len(f.ports.created) != 0 {
+		t.Fatalf("rolled-back list job reached the manager: %+v", f.ports.created)
+	}
+}
+
+func TestVerifiedSourceRenameAndReplacementKeepSeparateChains(t *testing.T) {
+	f := setup(t)
+	const renamed = "github.com/example/renamed"
+	const replacementID int64 = 223456789
+	f.add(true, engineA)
+	f.tick()
+	first := f.latest()
+	f.ports.publish(t, first)
+	f.tick()
+
+	for _, id := range []int64{0, -1, replacementID} {
+		count, err := f.admin.MarkDue(f.ctx, testRepo, "main", id)
+		requireOK(t, err)
+		if count != 0 {
+			t.Fatalf("push with ID %d marked %d chains", id, count)
+		}
+	}
+	if err := f.admin.AddSource(f.ctx, Source{Repo: testRepo, DefaultBranch: "main", Test: true}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("source without an ID returned %v", err)
+	}
+	if err := f.admin.AddSource(f.ctx, Source{Repo: testRepo, RepositoryID: replacementID, DefaultBranch: "main", Test: true}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("replacement took over an enabled source name: %v", err)
+	}
+	requireOK(t, f.admin.AddSource(f.ctx, Source{Repo: "Example/Renamed", RepositoryID: testRepositoryID, DefaultBranch: "main", Test: true}))
+	requireOK(t, f.admin.AddSource(f.ctx, Source{Repo: testRepo, RepositoryID: replacementID, DefaultBranch: "main", Test: true}))
+	list, err := f.admin.ListSources(f.ctx, true)
+	requireOK(t, err)
+	if list.Revision != 3 || len(list.Sources) != 2 ||
+		list.Sources[0].Repo != renamed || list.Sources[0].RepositoryID != testRepositoryID ||
+		list.Sources[1].Repo != testRepo || list.Sources[1].RepositoryID != replacementID {
+		t.Fatalf("list after rename and replacement = %+v", list)
+	}
+	for _, push := range []struct {
+		repo string
+		id   int64
+		want int64
+	}{
+		{testRepo, testRepositoryID, 0},
+		{renamed, replacementID, 0},
+		{"Example/Renamed", testRepositoryID, 1},
+		{"Example/Source", replacementID, 1},
+	} {
+		got, err := f.admin.MarkDue(f.ctx, push.repo, "main", push.id)
+		requireOK(t, err)
+		if got != push.want {
+			t.Fatalf("push to %s with ID %d marked %d chains, want %d", push.repo, push.id, got, push.want)
+		}
+	}
+	published := f.storedRequest(first.Name)
+	if published.Source.Repo != testRepo || published.Source.RepositoryID != testRepositoryID {
+		t.Fatalf("rename changed sealed identity: %+v", published.Source)
+	}
+	rows, err := readChains(f.ctx, f.db, `where c.test`)
+	requireOK(t, err)
+	if len(rows) != 2 || rows[0].ID != first.ChainID || rows[1].ID == first.ChainID {
+		t.Fatalf("rename and replacement moved chains: %+v", rows)
+	}
+}
+
+func TestSourceRenameDuringHeadReadRequiresFreshInputs(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	const renamed = "github.com/example/renamed"
+	f.ports.onHead = func() {
+		requireOK(t, f.admin.AddSource(f.ctx, Source{Repo: renamed, RepositoryID: testRepositoryID, DefaultBranch: "main", Test: true}))
+		f.ports.head = commitB
+	}
+	f.tick()
+	if builds := f.ports.builds(); len(builds) != 0 {
+		t.Fatalf("proposed a build from a head read under the retired name: %+v", builds)
+	}
+	f.tick()
+	job := f.latest()
+	if job.Source.Repo != renamed || job.Source.RepositoryID != testRepositoryID || job.Target != commitB {
+		t.Fatalf("fresh build did not use the renamed source and its new head: %+v", job)
+	}
+}
+
+func TestAuthorizationOnlySourceLookupWithoutSchedulerSideEffects(t *testing.T) {
+	f := setup(t)
+	const authorizationID int64 = 323456789
+	const authorizationRepo = "github.com/example/authorization-fixture"
+	f.add(true, engineA)
+	source := Source{Repo: authorizationRepo, RepositoryID: authorizationID, DefaultBranch: "main", AuthorizationOnly: true}
+	if err := f.admin.AddSource(f.ctx, source); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("production authorization-only source returned %v", err)
+	}
+	source.Test = true
+	requireOK(t, f.admin.AddSource(f.ctx, source))
+	requireOK(t, f.admin.AddEngine(f.ctx, engine(engineB, true)))
+	list, err := f.admin.ListSources(f.ctx, true)
+	requireOK(t, err)
+	if list.Revision != 1 || len(list.Sources) != 1 || list.Sources[0].RepositoryID != testRepositoryID {
+		t.Fatalf("authorization-only addition changed the published list: %+v", list)
+	}
+	lookup, err := f.admin.LookupSource(f.ctx, "Example/Authorization-Fixture", authorizationID, true)
+	requireOK(t, err)
+	if !lookup.Enabled || !lookup.AuthorizationOnly || lookup.RepositoryID != authorizationID {
+		t.Fatalf("exact hosted lookup = %+v", lookup)
+	}
+	for _, missed := range []struct {
+		repo string
+		id   int64
+		test bool
+	}{
+		{authorizationRepo, testRepositoryID, true},
+		{testRepo, authorizationID, true},
+		{authorizationRepo, authorizationID, false},
+	} {
+		if _, err := f.admin.LookupSource(f.ctx, missed.repo, missed.id, missed.test); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("hosted lookup %+v returned %v", missed, err)
+		}
+	}
+	if _, err := f.admin.EnqueueFetchProbe(f.ctx, authorizationRepo, "worker-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("authorization-only source qualified for a fetch probe: %v", err)
+	}
+	if err := f.admin.SetFault(f.ctx, authorizationRepo, Fault{Kind: "invariant"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("authorization-only source qualified for a fault: %v", err)
+	}
+	marked, err := f.admin.MarkDue(f.ctx, authorizationRepo, "main", authorizationID)
+	requireOK(t, err)
+	if marked != 0 {
+		t.Fatalf("authorization-only push marked %d chains", marked)
+	}
+	for i, target := range []string{commitA, commitB} {
+		f.ports.head = target
+		if i == 1 {
+			f.repair()
+		}
+		f.tick()
+		for _, job := range f.latestPair(target, int64(i+1)) {
+			if job.Source.RepositoryID != testRepositoryID {
+				t.Fatalf("build carried the wrong identity: %+v", job.Source)
+			}
+			f.ports.publish(t, job)
+		}
+		f.tick()
+	}
+	chains, err := readChains(f.ctx, f.db, `where c.test`)
+	requireOK(t, err)
+	if len(chains) != 2 || len(f.ports.builds()) != 4 {
+		t.Fatalf("ordinary control should build once per engine in both passes: chains=%+v jobs=%+v", chains, f.ports.created)
+	}
+	for _, job := range f.ports.created {
+		if job.Kind == KindList {
+			if job.Source.Repo != "" || job.Source.RepositoryID != 0 || job.Engine.Hash != "" {
+				t.Fatalf("list job carried repository or engine identity: %+v", job)
+			}
+		} else if job.Source.RepositoryID != testRepositoryID {
+			t.Fatalf("authorization-only source reached the manager: %+v", job)
+		}
+	}
+	var listRuns, listRunsWithIdentity int
+	requireOK(t, f.db.QueryRow(f.ctx, `
+		select count(*), count(*) filter (where request ? 'Source' or request ? 'Engine')
+		from codegraph_runs where test and kind = 'list'`).Scan(&listRuns, &listRunsWithIdentity))
+	if listRuns != 1 || listRunsWithIdentity != 0 {
+		t.Fatalf("stored list requests = %d total, %d with repository or engine identity", listRuns, listRunsWithIdentity)
+	}
+	requireOK(t, f.admin.RemoveSource(f.ctx, authorizationRepo, true))
+	after, err := f.admin.ListSources(f.ctx, true)
+	requireOK(t, err)
+	if after.Revision != list.Revision {
+		t.Fatalf("removing the authorization-only row changed revision from %d to %d", list.Revision, after.Revision)
+	}
+	if _, err := f.admin.LookupSource(f.ctx, authorizationRepo, authorizationID, true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removed authorization-only row is visible: %v", err)
+	}
+}

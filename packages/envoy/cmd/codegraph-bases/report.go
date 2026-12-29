@@ -1,0 +1,155 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/lag"
+)
+
+func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Consumer, out io.Writer) error {
+	if o.withdraw != "" {
+		return consumer.WithdrawFixture(ctx, o.repo, o.engine, o.withdraw)
+	}
+	if o.list == "" {
+		row, err := readFixtureEngineRow(o.engineRow)
+		if err != nil {
+			return fmt.Errorf("read engine row: %w", err)
+		}
+		result, err := consumer.PublishFixture(ctx, o.repo, o.engineStore, o.generation, row)
+		return errors.Join(err, json.NewEncoder(out).Encode(result))
+	}
+	var list struct {
+		codegraphbases.Sources
+		Test bool `json:"test"`
+	}
+	if err := readFixtureJSON(o.list, &list); err != nil {
+		return fmt.Errorf("read source list: %w", err)
+	}
+	if !list.Test {
+		return errors.New(`source list requires "test": true`)
+	}
+	var failures []error
+	for _, region := range consumer.Buckets.Regions() {
+		bucket := consumer.Buckets[region]
+		updated, err := consumer.Objects.PublishSources(ctx, bucket, list.Sources)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
+			continue
+		}
+		_, _ = fmt.Fprintf(out, "%s revision=%d updated=%t\n", region, list.Revision, updated)
+	}
+	return errors.Join(failures...)
+}
+
+func readFixtureEngineRow(path string) (*codegraphbases.Engine, error) {
+	if path == "" {
+		return nil, nil
+	}
+	var input struct {
+		Hash     string             `json:"hash"`
+		Release  string             `json:"release"`
+		Settings map[string]*string `json:"settings"`
+	}
+	if err := readFixtureJSON(path, &input); err != nil {
+		return nil, err
+	}
+	row := &codegraphbases.Engine{Hash: input.Hash, Release: input.Release}
+	if input.Settings != nil {
+		row.Settings = make(map[string]string, len(input.Settings))
+		for key, value := range input.Settings {
+			if value == nil {
+				return nil, fmt.Errorf("setting %q must be a string", key)
+			}
+			row.Settings[key] = *value
+		}
+	}
+	return row, nil
+}
+
+func readFixtureJSON(path string, out any) error {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	body = bytes.Trim(body, " \t\r\n")
+	if len(body) == 0 || body[0] != '{' {
+		return errors.New("expected one JSON object")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil {
+		return err
+	}
+	if decoder.InputOffset() != int64(len(body)) {
+		return errors.New("expected one JSON object")
+	}
+	return nil
+}
+
+func reportLag(ctx context.Context, c codegraphbases.Consumer, repo, engine string, interval time.Duration, out io.Writer) error {
+	client := newLagClient()
+	if interval == 0 {
+		return lagSample(ctx, c, client, repo, engine, out)
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		err := lagSample(ctx, c, client, repo, engine, out)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-ticker.C:
+		}
+	}
+}
+
+func lagSample(ctx context.Context, c codegraphbases.Consumer, client *lag.Client, repo, engine string, out io.Writer) error {
+	now := time.Now().UTC()
+	var failures []error
+	for _, region := range c.Buckets.Regions() {
+		bucket := c.Buckets[region]
+		entry, behind, err := lagInBucket(ctx, c.Objects, client, bucket, repo, engine, now)
+		switch {
+		case err != nil:
+			_, _ = fmt.Fprintf(out, "%s %s %s %s unavailable %v\n", now.Format(time.RFC3339), repo, engine, region, err)
+			failures = append(failures, fmt.Errorf("%s: %w", region, err))
+		default:
+			_, _ = fmt.Fprintf(out, "%s %s %s %s %s %s %d\n", now.Format(time.RFC3339), repo, engine, region, entry.Generation, entry.Commit, int64(behind/time.Second))
+			if behind >= lag.Window {
+				failures = append(failures, fmt.Errorf("%s: base %s is behind by %s", region, entry.Generation, behind))
+			}
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func lagInBucket(ctx context.Context, store codegraphbases.Store, client *lag.Client, bucket, repo, engine string, now time.Time) (codegraphbases.Entry, time.Duration, error) {
+	list, _, err := store.ReadSources(ctx, bucket)
+	if err != nil {
+		return codegraphbases.Entry{}, 0, err
+	}
+	var branch string
+	for _, source := range list.Sources {
+		if source.Repo == repo {
+			branch = source.DefaultBranch
+			break
+		}
+	}
+	if branch == "" {
+		return codegraphbases.Entry{}, 0, fmt.Errorf("%s has no default branch in the source list", repo)
+	}
+	entry, err := store.NewestUsable(ctx, bucket, repo, engine)
+	if err != nil {
+		return codegraphbases.Entry{}, 0, err
+	}
+	behind, err := client.Behind(ctx, repo, branch, entry.Commit, now)
+	return entry, behind, err
+}

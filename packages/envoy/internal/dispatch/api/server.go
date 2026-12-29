@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -98,6 +99,12 @@ type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.Wr
 // deps_<module>.go.
 type Deps struct {
 	ProcessRoles roles.Set
+
+	CodegraphOwnerProject             string
+	CodegraphAuthorizationOnlySources map[string]int64
+	CodegraphRegistration             CodegraphRegistrationConfig
+	CodegraphTestGuard                func(context.Context) error
+	CodegraphBuildProfile             func(int64, string) error
 
 	Store    *store.Store
 	Identity identity.Identity
@@ -401,8 +408,13 @@ const defaultSocketCheckBound = 3 * time.Second
 // DepsInput contains raw boot values used to construct API dependencies. A module's new field goes
 // in its part, in deps_<module>.go.
 type DepsInput struct {
-	Store    *store.Store
-	Identity identity.Identity
+	CodegraphOwnerProject             string
+	CodegraphAuthorizationOnlySources map[string]int64
+	CodegraphRegistration             CodegraphRegistrationConfig
+	CodegraphTestGuard                func(context.Context) error
+	CodegraphBuildProfile             func(int64, string) error
+	Store                             *store.Store
+	Identity                          identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
@@ -593,58 +605,63 @@ func NewDeps(input DepsInput) (Deps, error) {
 		identityCache = identity.NewCache(input.Clock)
 	}
 	deps := Deps{
-		Store:                    input.Store,
-		Identity:                 input.Identity,
-		IdentityCache:            identityCache,
-		AgentTokens:              input.AgentTokens,
-		checksDeps:               checksDeps(input.ChecksDepsInput),
-		projectsDeps:             projectsDeps(input.ProjectsDepsInput),
-		issuesDeps:               issues,
-		documentsDeps:            documents,
-		Origins:                  origins,
-		WhoamiOrigins:            input.WhoamiOrigins,
-		PushPublicKey:            input.PushPublicKey,
-		PushEndpointOrigins:      input.PushEndpointOrigins,
-		pushCanonicalOrigin:      pushCanonicalOrigin,
-		pushFormerOrigins:        input.FormerOrigins,
-		Docs:                     input.Docs,
-		Embedder:                 input.Embedder,
-		searchDeps:               newSearchDeps(input.SearchDepsInput),
-		goingDeps:                goingDeps(input.GoingDepsInput),
-		RewriteDefine:            input.RewriteDefine,
-		TestModels:               input.TestModels,
-		Envoy:                    envoyClient,
-		Events:                   input.Events,
-		ResolveWriteDestinations: input.ResolveWriteDestinations,
-		githubDeps:               gitHub,
-		architectureDeps:         newArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
-		deliveryDeps:             newDeliveryDeps(input.DeliveryDepsInput),
-		identityDeps:             identityPart,
-		agentsDeps:               agentsDeps(input.AgentsDepsInput),
-		postsDeps:                postsDeps(input.PostsDepsInput),
-		deploysDeps:              deploysDeps(input.DeploysDepsInput),
-		Files:                    input.Files,
-		LargeFileStorage:         input.LargeFileStorage,
-		TestHooksEnabled:         input.TestHooksEnabled,
-		SafeDeleteHooks:          input.SafeDeleteHooks,
-		BeforeDeliveryCommit:     input.BeforeDeliveryCommit,
-		Notices:                  input.Notices,
-		CredentialCheck:          check,
-		RouteRosterTTL:           input.RouteRosterTTL,
-		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
-		DefineBound:              input.DefineBound,
-		HorizonStallAfter:        input.HorizonStallAfter,
-		HorizonWarnEvery:         input.HorizonWarnEvery,
-		ListenerRosterUncached:   input.ListenerRosterUncached,
-		Metrics:                  input.Metrics,
-		Shares:                   input.Shares,
-		DashboardEntry:           input.DashboardEntry,
-		BuildCommit:              input.BuildCommit,
-		graphDeps:                graphDeps(input.GraphDepsInput),
-		DashboardAssets:          input.DashboardAssets,
-		Clock:                    input.Clock,
-		Telemetry:                input.Telemetry,
-		Logger:                   input.Logger,
+		Store:                             input.Store,
+		Identity:                          input.Identity,
+		IdentityCache:                     identityCache,
+		AgentTokens:                       input.AgentTokens,
+		CodegraphOwnerProject:             strings.TrimSpace(input.CodegraphOwnerProject),
+		CodegraphAuthorizationOnlySources: maps.Clone(input.CodegraphAuthorizationOnlySources),
+		CodegraphRegistration:             input.CodegraphRegistration.cloned(),
+		CodegraphTestGuard:                input.CodegraphTestGuard,
+		CodegraphBuildProfile:             input.CodegraphBuildProfile,
+		checksDeps:                        checksDeps(input.ChecksDepsInput),
+		projectsDeps:                      projectsDeps(input.ProjectsDepsInput),
+		issuesDeps:                        issues,
+		documentsDeps:                     documents,
+		Origins:                           origins,
+		WhoamiOrigins:                     input.WhoamiOrigins,
+		PushPublicKey:                     input.PushPublicKey,
+		PushEndpointOrigins:               input.PushEndpointOrigins,
+		pushCanonicalOrigin:               pushCanonicalOrigin,
+		pushFormerOrigins:                 input.FormerOrigins,
+		Docs:                              input.Docs,
+		Embedder:                          input.Embedder,
+		searchDeps:                        newSearchDeps(input.SearchDepsInput),
+		goingDeps:                         goingDeps(input.GoingDepsInput),
+		RewriteDefine:                     input.RewriteDefine,
+		TestModels:                        input.TestModels,
+		Envoy:                             envoyClient,
+		Events:                            input.Events,
+		ResolveWriteDestinations:          input.ResolveWriteDestinations,
+		githubDeps:                        gitHub,
+		architectureDeps:                  newArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
+		deliveryDeps:                      newDeliveryDeps(input.DeliveryDepsInput),
+		identityDeps:                      identityPart,
+		agentsDeps:                        agentsDeps(input.AgentsDepsInput),
+		postsDeps:                         postsDeps(input.PostsDepsInput),
+		deploysDeps:                       deploysDeps(input.DeploysDepsInput),
+		Files:                             input.Files,
+		LargeFileStorage:                  input.LargeFileStorage,
+		TestHooksEnabled:                  input.TestHooksEnabled,
+		SafeDeleteHooks:                   input.SafeDeleteHooks,
+		BeforeDeliveryCommit:              input.BeforeDeliveryCommit,
+		Notices:                           input.Notices,
+		CredentialCheck:                   check,
+		RouteRosterTTL:                    input.RouteRosterTTL,
+		ListenerTakeoverWindow:            input.ListenerTakeoverWindow,
+		DefineBound:                       input.DefineBound,
+		HorizonStallAfter:                 input.HorizonStallAfter,
+		HorizonWarnEvery:                  input.HorizonWarnEvery,
+		ListenerRosterUncached:            input.ListenerRosterUncached,
+		Metrics:                           input.Metrics,
+		Shares:                            input.Shares,
+		DashboardEntry:                    input.DashboardEntry,
+		BuildCommit:                       input.BuildCommit,
+		graphDeps:                         graphDeps(input.GraphDepsInput),
+		DashboardAssets:                   input.DashboardAssets,
+		Clock:                             input.Clock,
+		Telemetry:                         input.Telemetry,
+		Logger:                            input.Logger,
 	}
 	deps.setMergeBot(input.Store)
 	return deps, nil
@@ -1226,6 +1243,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	if route.Method == http.MethodGet && route.Pattern == codegraphRegistrationPath {
+		handler = s.decideCodegraphRegistrationToken(handler)
+	}
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}

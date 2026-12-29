@@ -1,0 +1,182 @@
+package codegraphbases
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+// ReadManifest checks the manifest's bytes and identity against the named index entry.
+func (s Store) ReadManifest(ctx context.Context, bucket, repo, engineHash string, entry Entry) (Manifest, error) {
+	return s.readObjectManifest(ctx, bucket, repo, engineHash, entry, io.Discard)
+}
+
+func (s Store) readObjectManifest(ctx context.Context, bucket, repo, engineHash string, entry Entry, dst io.Writer) (_ Manifest, err error) {
+	prefix, err := GenerationPrefix(repo, engineHash, entry.Generation)
+	if err != nil {
+		return Manifest{}, err
+	}
+	ref := entry.Manifest
+	if err := validateObjectRef(ref, prefix+"manifest.json"); err != nil {
+		return Manifest{}, err
+	}
+	r, err := s.exactReader(ctx, bucket, ref)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer func() { err = errors.Join(err, r.Close()) }()
+	h := sha256.New()
+	bounded := &io.LimitedReader{R: r, N: ref.Size}
+	manifest, err := decodeObjectManifest(io.TeeReader(bounded, io.MultiWriter(dst, h)))
+	if err != nil {
+		return Manifest{}, fmt.Errorf("read manifest gs://%s/%s: %w", bucket, ref.Object, err)
+	}
+	if err := checkStreamEnd(r, "manifest"); err != nil {
+		return Manifest{}, err
+	}
+	got := Digest{Size: ref.Size - bounded.N, SHA256: hex.EncodeToString(h.Sum(nil))}
+	if err := compareDigest("manifest", ref.digest(), got); err != nil {
+		return Manifest{}, err
+	}
+	if err := matchManifest(manifest, repo, engineHash, entry); err != nil {
+		return Manifest{}, err
+	}
+	return manifest, nil
+}
+
+func decodeObjectManifest(r io.Reader) (Manifest, error) {
+	var manifest Manifest
+	decoder := json.NewDecoder(r)
+	if err := decoder.Decode(&manifest); err != nil {
+		return Manifest{}, err
+	}
+	var trailing json.RawMessage
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			err = errors.New("unexpected data after manifest")
+		}
+		return Manifest{}, err
+	}
+	return manifest, nil
+}
+
+// Download verifies a generation into an existing reserved directory. The caller owns the
+// directory, including cleanup on failure and renaming it into the base store on success.
+func (s Store) Download(ctx context.Context, bucket, repo, engineHash string, entry Entry, stagingDir string) (int64, error) {
+	prefix, err := GenerationPrefix(repo, engineHash, entry.Generation)
+	if err != nil {
+		return 0, err
+	}
+	if err := validateObjectRef(entry.Database, prefix+"codegraph.db.zst"); err != nil {
+		return 0, err
+	}
+	if err := validateObjectDigest(entry.Raw, "raw database"); err != nil {
+		return 0, err
+	}
+	if err := createSyncedBaseFile(stagingDir, "manifest.json", 0600, func(dst io.Writer) error {
+		_, err := s.readObjectManifest(ctx, bucket, repo, engineHash, entry, dst)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	if err := createSyncedBaseFile(stagingDir, "codegraph.db", 0400, func(dst io.Writer) error {
+		return s.downloadDatabase(ctx, bucket, entry, dst)
+	}); err != nil {
+		return 0, err
+	}
+	if err := createSyncedBaseFile(stagingDir, "lease", 0600, func(io.Writer) error { return nil }); err != nil {
+		return 0, err
+	}
+	if err := createSyncedBaseFile(stagingDir, "source-bucket", 0600, func(dst io.Writer) error {
+		_, err := io.WriteString(dst, bucket+"\n")
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	if err := syncDirectory(stagingDir); err != nil {
+		return 0, fmt.Errorf("sync staging directory %s: %w", stagingDir, err)
+	}
+	return entry.Database.Size, nil
+}
+
+func createSyncedBaseFile(dir, leaf string, mode fs.FileMode, write func(io.Writer) error) error {
+	path := filepath.Join(dir, leaf)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	err = write(f)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("stage %s: %w", path, err)
+	}
+	return nil
+}
+
+func (s Store) downloadDatabase(ctx context.Context, bucket string, entry Entry, dst io.Writer) (err error) {
+	ref := entry.Database
+	r, err := s.exactReader(ctx, bucket, ref)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, r.Close()) }()
+	compressedHash := sha256.New()
+	bounded := &io.LimitedReader{R: r, N: ref.Size + 1}
+	compressed := io.TeeReader(bounded, compressedHash)
+	decoder, err := zstd.NewReader(compressed, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return fmt.Errorf("open compressed database: %w", err)
+	}
+	defer decoder.Close()
+	rawHash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, rawHash), io.LimitReader(decoder, entry.Raw.Size))
+	if err != nil {
+		return fmt.Errorf("decompress database: %w", err)
+	}
+	if err := checkStreamEnd(decoder, "raw database"); err != nil {
+		return err
+	}
+	if err := compareDigest("raw database", entry.Raw, Digest{Size: n, SHA256: hex.EncodeToString(rawHash.Sum(nil))}); err != nil {
+		return err
+	}
+	if _, err := io.Copy(io.Discard, compressed); err != nil {
+		return fmt.Errorf("read compressed database: %w", err)
+	}
+	gotCompressed := Digest{Size: ref.Size + 1 - bounded.N, SHA256: hex.EncodeToString(compressedHash.Sum(nil))}
+	return compareDigest("compressed database", ref.digest(), gotCompressed)
+}
+
+func checkStreamEnd(r io.Reader, name string) error {
+	_, err := io.CopyN(io.Discard, r, 1)
+	if err == io.EOF {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("finish reading %s: %w", name, err)
+	}
+	return fmt.Errorf("%w: %s exceeds the expected size", ErrObjectIntegrity, name)
+}
+
+func compareDigest(name string, want, got Digest) error {
+	if got.Size != want.Size {
+		return fmt.Errorf("%w: %s has %d bytes, expected %d", ErrObjectIntegrity, name, got.Size, want.Size)
+	}
+	if got.SHA256 != want.SHA256 {
+		return fmt.Errorf("%w: %s SHA-256 is %s, expected %s", ErrObjectIntegrity, name, got.SHA256, want.SHA256)
+	}
+	return nil
+}

@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/components/schemas/CodegraphSourceView"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "revision",
+    "sources"
+  ],
+  "type": "object"
+}

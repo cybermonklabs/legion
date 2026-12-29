@@ -1,0 +1,1060 @@
+package codegraphsched
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+
+const (
+	testRepo                      = "github.com/example/source"
+	testRepositoryID        int64 = 123456789
+	anotherTestRepositoryID int64 = 123456790
+)
+
+var (
+	commitA = strings.Repeat("a", 40)
+	commitB = strings.Repeat("b", 40)
+	commitC = strings.Repeat("c", 40)
+	commitD = strings.Repeat("d", 40)
+	commitE = strings.Repeat("e", 40)
+	commitF = strings.Repeat("f", 40)
+	engineA = strings.Repeat("a", 64)
+	engineB = strings.Repeat("b", 64)
+	errStop = errors.New("simulated process stop")
+)
+
+type fakePorts struct {
+	head              string
+	onHead            func()
+	jobs              map[string]Job
+	results           map[string]*Result
+	indexes           map[string]*[2][]Entry
+	withdrawn         map[string]*[2][]string
+	missing           map[string]bool
+	created           []JobRequest
+	blockingResult    bool
+	blind             [2]bool
+	failWrites        [2]bool
+	stop              string
+	failures          []string
+	failureSnapshot   []ChainFailure
+	probePrepareCalls int
+	probePrepareErr   error
+	probeCreateErr    error
+	adoptErr          error
+	adoptHook         func(JobRequest) error
+	deleteMismatch    func(context.Context, JobRequest) error
+	builderImage      string
+	omitListedJob     string
+	afterList         func()
+	beforeCreate      func(JobRequest)
+}
+
+func (f *fakePorts) Head(_ context.Context, _ Source) (string, error) {
+	head := f.head
+	if f.onHead != nil {
+		onHead := f.onHead
+		f.onHead = nil
+		onHead()
+	}
+	return head, nil
+}
+
+func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, error) {
+	var state [2]BucketState
+	entries := f.indexes[chain.ID]
+	marks := f.withdrawn[chain.ID]
+	for i := range state {
+		if f.blind[i] {
+			continue
+		}
+		state[i].Readable = true
+		if marks != nil {
+			state[i].Withdrawn = marks[i]
+		}
+		if entries == nil {
+			state[i].Empty = true
+			continue
+		}
+		state[i].Empty = len(entries[i]) == 0
+		for _, entry := range entries[i] {
+			state[i].Generations = append(state[i].Generations, entry.Generation)
+			state[i].HighestRunSequence = max(state[i].HighestRunSequence, entry.RunSequence)
+			if !f.missing[entry.Generation] && !slices.Contains(state[i].Withdrawn, entry.Generation) {
+				state[i].Newest = &entry
+			}
+		}
+	}
+	return state, nil
+}
+
+func (f *fakePorts) ListJobs(context.Context) (map[string]struct{}, error) {
+	jobs := make(map[string]struct{}, len(f.jobs))
+	for name := range f.jobs {
+		if name == f.omitListedJob {
+			continue
+		}
+		jobs[name] = struct{}{}
+	}
+	if f.afterList != nil {
+		afterList := f.afterList
+		f.afterList = nil
+		afterList()
+	}
+	return jobs, nil
+}
+
+func (f *fakePorts) AdoptJob(_ context.Context, request JobRequest, _ func() error) (Job, error) {
+	job, exists := f.jobs[request.Name]
+	if !exists {
+		return Job{}, ErrJobMissing
+	}
+	if f.adoptHook != nil {
+		return job, f.adoptHook(request)
+	}
+	return job, f.adoptErr
+}
+
+func (f *fakePorts) PrepareProbe(ctx context.Context, request JobRequest) (JobRequest, error) {
+	f.probePrepareCalls++
+	if f.probePrepareErr != nil {
+		return JobRequest{}, f.probePrepareErr
+	}
+	if request.Worker != "worker-1" {
+		return JobRequest{}, fmt.Errorf("%w: worker %s is outside the inventory", ErrJobRefused, request.Worker)
+	}
+	request.ComputeClass = "pinned-class"
+	request.ExpectedCluster = "pinned-cluster"
+	head, err := f.Head(ctx, request.Source)
+	request.Target = head
+	return request, err
+}
+
+func (f *fakePorts) RenderJob(request JobRequest) (json.RawMessage, error) {
+	return json.RawMessage(fmt.Sprintf(`{"name":%q,"image":%q}`, request.Name, f.builderImage)), nil
+}
+
+func (f *fakePorts) CreateJob(ctx context.Context, request JobRequest, ownsLease func() error) (Job, error) {
+	if err := ownsLease(); err != nil {
+		return Job{}, err
+	}
+	if f.beforeCreate != nil {
+		f.beforeCreate(request)
+	}
+	if request.Kind == KindFetchProbe && f.probeCreateErr != nil {
+		err := f.probeCreateErr
+		f.probeCreateErr = nil
+		return Job{}, err
+	}
+	stop := ""
+	if request.Kind == KindFull || request.Kind == KindUpdate {
+		stop, f.stop = f.stop, ""
+	}
+	if stop == "before-create" {
+		return Job{}, errStop
+	}
+	if _, exists := f.jobs[request.Name]; exists {
+		return f.AdoptJob(ctx, request, ownsLease)
+	}
+	f.created = append(f.created, request)
+	job := Job{UID: request.Name + "-uid"}
+	f.jobs[request.Name] = job
+	if stop == "after-create" {
+		return Job{}, errStop
+	}
+	return job, nil
+}
+
+func (f *fakePorts) DeleteMismatchedJob(ctx context.Context, request JobRequest, ownsLease func() error) error {
+	if err := ownsLease(); err != nil {
+		return err
+	}
+	if f.deleteMismatch != nil {
+		return f.deleteMismatch(ctx, request)
+	}
+	return errors.New("unexpected mismatched Job deletion")
+}
+
+func TestListedJobWithWrongSpecDoesNotMarkAttemptCreated(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.stop = "after-create"
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
+		t.Fatalf("did not reproduce a create whose response was lost: %v", err)
+	}
+	job := f.latest()
+	f.restart()
+	f.ports.adoptErr = fmt.Errorf("%w: Job has a different spec", ErrJobRefused)
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, f.ports.adoptErr) {
+		t.Fatalf("the listed Job's spec refusal was lost: %v", err)
+	}
+	var created, finished *time.Time
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select job_created_at, finished_at, outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&created, &finished, &outcome))
+	if created != nil || finished == nil || outcome != "refused" || len(f.ports.builds()) != 1 {
+		t.Fatalf("wrong Job was adopted: created=%v finished=%v outcome=%q builds=%+v", created, finished, outcome, f.ports.builds())
+	}
+}
+
+func TestReplacementJobMustBeVerifiedEvenAfterCreatedMark(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	requireOK(t, f.scheduler().Tick(f.ctx))
+	job := f.latest()
+	f.restart()
+	f.ports.adoptErr = fmt.Errorf("%w: job-spec-mismatch", ErrJobRefused)
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, f.ports.adoptErr) {
+		t.Fatalf("replacement of recorded Job %s was trusted: %v", job.Name, err)
+	}
+	var finished *time.Time
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select finished_at, outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&finished, &outcome))
+	if finished == nil || outcome != "refused" {
+		t.Fatalf("replacement Job was not failed: finished=%v outcome=%q", finished, outcome)
+	}
+}
+
+func TestAdoptionUsesStatusFromTheVerifiedJob(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.stop = "after-create"
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
+		t.Fatalf("did not reproduce a lost create response: %v", err)
+	}
+	job := f.latest()
+	f.restart()
+	f.ports.jobs[job.Name] = Job{UID: "listed-uid", Finished: true}
+	f.ports.afterList = func() {
+		f.ports.jobs[job.Name] = Job{UID: "direct-get-uid"}
+	}
+	requireOK(t, f.scheduler().Tick(f.ctx))
+	var stored JobRequest
+	var created, finished *time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select request, job_created_at, finished_at from codegraph_attempts where job_name = $1`, job.Name).Scan(&stored, &created, &finished))
+	if created == nil || finished != nil || stored.JobUID != "direct-get-uid" {
+		t.Fatalf("reconciled from deleted Job's status or UID: created=%v finished=%v UID=%q", created, finished, stored.JobUID)
+	}
+}
+
+func TestSchedulerRejectsDifferentJobUIDWithoutDeletingReplacement(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("spec-mismatch=%t", mismatch), func(t *testing.T) {
+			f := setup(t)
+			f.add(true, engineA)
+			f.tick()
+			job := f.latest()
+			original := f.ports.jobs[job.Name]
+			f.ports.finish(t, job, &Result{Outcome: "source"})
+			f.ports.jobs[job.Name] = Job{UID: "replacement-uid", Finished: true}
+			if mismatch {
+				f.ports.adoptHook = func(request JobRequest) error {
+					if request.Name != job.Name {
+						return nil
+					}
+					return &JobSpecMismatch{UID: "replacement-uid", ExpectedHash: engineA, ObservedHash: engineB}
+				}
+			}
+			f.ports.deleteMismatch = func(context.Context, JobRequest) error {
+				t.Fatal("scheduler tried to delete an object with a different UID")
+				return nil
+			}
+			f.restart()
+			if err := f.scheduler().Tick(f.ctx); !errors.Is(err, ErrJobRefused) {
+				t.Fatalf("scheduler did not refuse the replacement: %v", err)
+			}
+			var stored JobRequest
+			var outcome string
+			requireOK(t, f.db.QueryRow(f.ctx, `select request, outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&stored, &outcome))
+			if outcome != "refused" || stored.JobUID != original.UID || stored.JobMismatch != nil {
+				t.Fatalf("replacement changed the original attempt: outcome=%q UID=%q mismatch=%v", outcome, stored.JobUID, stored.JobMismatch)
+			}
+		})
+	}
+}
+
+func TestJobManifestSurvivesRestartAndBuilderRollout(t *testing.T) {
+	for _, stop := range []string{"before-create", "after-create"} {
+		t.Run(stop, func(t *testing.T) {
+			f := setup(t)
+			f.add(true, engineA)
+			f.ports.builderImage = "builder:v1"
+			f.ports.stop = stop
+			if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
+				t.Fatalf("did not stop during create: %v", err)
+			}
+			name, created := f.openBuild()
+			sealed := f.storedRequest(name)
+			var manifest struct{ Image string }
+			requireOK(t, json.Unmarshal(sealed.JobManifest, &manifest))
+			if manifest.Image != "builder:v1" || created != nil || sealed.JobUID != "" {
+				t.Fatalf("attempt after lost create response: manifest=%s mark=%v UID=%q", sealed.JobManifest, created, sealed.JobUID)
+			}
+			f.ports.builderImage = "builder:v2"
+			f.ports.adoptHook = func(request JobRequest) error {
+				if request.Name == name && string(request.JobManifest) != string(sealed.JobManifest) {
+					t.Fatalf("adoption used %s, want %s", request.JobManifest, sealed.JobManifest)
+				}
+				return nil
+			}
+			f.restart()
+			f.tick()
+			if builds := f.ports.builds(); len(builds) != 1 || builds[0].Name != name || string(builds[0].JobManifest) != string(sealed.JobManifest) {
+				t.Fatalf("rollout changed the attempt sent to Kubernetes: %+v", builds)
+			}
+			_, marked := f.openBuild()
+			uid := f.storedRequest(name).JobUID
+			if marked == nil || uid != name+"-uid" {
+				t.Fatalf("attempt after recovery: mark=%v UID=%q", marked, uid)
+			}
+		})
+	}
+}
+
+func TestLegacyCreatedJobReceivesUIDOnAdoption(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.tick()
+	job := f.latest()
+	_, err := f.db.Exec(f.ctx, `update codegraph_attempts set request = request - 'JobManifest' - 'JobUID' where job_name = $1`, job.Name)
+	requireOK(t, err)
+	f.restart()
+	f.tick()
+	got := f.storedRequest(job.Name)
+	if got.JobUID != f.ports.jobs[job.Name].UID || len(got.JobManifest) == 0 || len(f.ports.builds()) != 1 {
+		t.Fatalf("legacy attempt was not bound to its existing Job: UID=%q manifest=%s builds=%d", got.JobUID, got.JobManifest, len(f.ports.builds()))
+	}
+}
+
+func TestJobOmittedByListStillNeedsVerificationBeforeReceipt(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	requireOK(t, f.scheduler().Tick(f.ctx))
+	job := f.latest()
+	f.ports.finish(t, job, &Result{Outcome: "source"})
+	f.restart()
+	f.ports.omitListedJob = job.Name
+	f.ports.adoptErr = fmt.Errorf("%w: Job exists with another owner", ErrJobRefused)
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, f.ports.adoptErr) {
+		t.Fatalf("the result was trusted for a Job omitted by the list filter: %v", err)
+	}
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&outcome))
+	if outcome != "refused" {
+		t.Fatalf("attempt was closed from an unverified receipt: outcome=%q", outcome)
+	}
+}
+
+func TestLostMismatchDeleteResponseCannotRecreateAnAttempt(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.stop = "after-create"
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
+		t.Fatalf("did not reproduce a lost create response: %v", err)
+	}
+	job := f.latest()
+	f.restart()
+	errLost := errors.New("mismatched Job deleted but the response was lost")
+	mismatch := JobSpecMismatch{
+		UID: f.ports.jobs[job.Name].UID, ExpectedHash: engineA, ObservedHash: engineB, ObservedAnnotation: engineB,
+	}
+	f.ports.adoptHook = func(request JobRequest) error {
+		if request.Name == job.Name {
+			return &mismatch
+		}
+		return nil
+	}
+	var deletes int
+	f.ports.deleteMismatch = func(_ context.Context, request JobRequest) error {
+		deletes++
+		stored := f.storedRequest(request.Name)
+		if request.JobMismatch == nil || *request.JobMismatch != mismatch ||
+			stored.JobMismatch == nil || *stored.JobMismatch != mismatch {
+			t.Fatalf("mismatch deletion lacks committed intent: sent=%v stored=%v", request.JobMismatch, stored.JobMismatch)
+		}
+		if _, exists := f.ports.jobs[request.Name]; exists {
+			delete(f.ports.jobs, request.Name)
+			return errLost
+		}
+		return nil
+	}
+	if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errLost) {
+		t.Fatalf("did not reproduce a lost mismatch DELETE response: %v", err)
+	}
+	f.restart()
+	f.tick()
+	var creates int
+	for _, created := range f.ports.builds() {
+		if created.Name == job.Name {
+			creates++
+		}
+	}
+	var outcome string
+	var finished *time.Time
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome, finished_at from codegraph_attempts where job_name = $1`, job.Name).Scan(&outcome, &finished))
+	if creates != 1 || deletes != 2 || finished == nil || outcome != "job-spec-mismatch" {
+		t.Fatalf("mismatched attempt after restart: creates=%d deletes=%d finished=%v outcome=%q", creates, deletes, finished, outcome)
+	}
+}
+
+func (f *fakePorts) RunResult(_ context.Context, job JobRequest) (*Result, error) {
+	if f.blockingResult && f.results[job.Name] == nil {
+		return nil, errors.New("bucket result read did not finish")
+	}
+	return f.results[job.Name], nil
+}
+
+func (*fakePorts) ObserveLag(context.Context, Chain, string, [2]BucketState) error { return nil }
+func (f *fakePorts) ObserveFailure(_ Chain, reason string)                         { f.failures = append(f.failures, reason) }
+func (f *fakePorts) ObserveFailures(snapshot []ChainFailure)                       { f.failureSnapshot = snapshot }
+
+func (f *fakePorts) finish(t *testing.T, job JobRequest, result *Result) {
+	t.Helper()
+	current, exists := f.jobs[job.Name]
+	if !exists {
+		t.Fatalf("job %s was never created", job.Name)
+	}
+	current.Finished = true
+	f.jobs[job.Name] = current
+	f.results[job.Name] = result
+}
+
+var regions = [2]string{"us-west1", "us-central1"}
+
+func (f *fakePorts) publish(t *testing.T, job JobRequest) *Result {
+	t.Helper()
+	result := &Result{Buckets: make(map[string]BucketResult)}
+	if job.Kind != KindUpdate && job.Kind != KindFull {
+		t.Fatalf("unexpected publication kind %s", job.Kind)
+	}
+	state, err := f.ReadState(context.Background(), Chain{ID: job.ChainID})
+	requireOK(t, err)
+	if job.Kind == KindUpdate {
+		for i, bucket := range state {
+			if bucket.Newest != nil && bucket.Newest.Generation == job.Predecessor {
+				result.Parent, result.ParentBucket = bucket.Newest.Generation, regions[i]
+				break
+			}
+		}
+		if result.Parent == "" {
+			var sequence int64
+			for i, bucket := range state {
+				if bucket.Newest != nil && bucket.Newest.RunSequence > sequence {
+					result.Parent, result.ParentBucket = bucket.Newest.Generation, regions[i]
+					sequence = bucket.Newest.RunSequence
+				}
+			}
+		}
+		if result.Parent == "" {
+			result.Outcome = "parent-missing"
+			f.finish(t, job, result)
+			return result
+		}
+	}
+	entries := f.indexes[job.ChainID]
+	if entries == nil {
+		entries = new([2][]Entry)
+		f.indexes[job.ChainID] = entries
+	}
+	for i, region := range regions {
+		if f.failWrites[i] || f.blind[i] {
+			result.Buckets[region] = BucketResult{Result: "upload"}
+			continue
+		}
+		if state[i].Newest != nil && state[i].Newest.Commit == job.Target {
+			result.Buckets[region] = BucketResult{Result: "skipped"}
+			continue
+		}
+		entry := Entry{Generation: fmt.Sprintf("%s-%d", job.Name, i), Commit: job.Target, RunSequence: job.RunSequence}
+		entries[i] = append(entries[i], entry)
+		result.Buckets[region] = BucketResult{Result: "ok", Entry: entry.Generation}
+	}
+	f.finish(t, job, result)
+	return result
+}
+
+func (f *fakePorts) builds() []JobRequest {
+	var builds []JobRequest
+	for _, job := range f.created {
+		if job.Kind == KindFull || job.Kind == KindUpdate {
+			builds = append(builds, job)
+		}
+	}
+	return builds
+}
+
+type fixture struct {
+	t       *testing.T
+	ctx     context.Context
+	db      DB
+	admin   *Admin
+	ports   *fakePorts
+	now     time.Time
+	current *Scheduler
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, ctx: t.Context(), db: storetest.Open(t).Pool, now: time.Unix(1000000, 0).UTC(), ports: &fakePorts{
+		head:         commitA,
+		jobs:         make(map[string]Job),
+		results:      make(map[string]*Result),
+		indexes:      make(map[string]*[2][]Entry),
+		withdrawn:    make(map[string]*[2][]string),
+		missing:      make(map[string]bool),
+		builderImage: "builder:v1",
+	}}
+	f.admin = NewAdmin(f.db, f.clock)
+	f.restart()
+	f.ports.beforeCreate = func(request JobRequest) {
+		var stored JobRequest
+		var created *time.Time
+		err := f.db.QueryRow(f.ctx, `select request, job_created_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&stored, &created)
+		if err != nil || created != nil || len(stored.JobManifest) == 0 || string(stored.JobManifest) != string(request.JobManifest) {
+			t.Fatalf("create %s lacks the committed uncreated manifest: sent=%s stored=%s stamp=%v error=%v", request.Name, request.JobManifest, stored.JobManifest, created, err)
+		}
+	}
+	return f
+}
+
+func (f *fixture) clock() time.Time      { return f.now }
+func (f *fixture) scheduler() *Scheduler { return f.current }
+func (f *fixture) restart()              { f.current = New(f.db, f.ports, f.clock) }
+func (f *fixture) tick()                 { f.t.Helper(); requireOK(f.t, f.scheduler().Tick(f.ctx)) }
+func (f *fixture) repair()               { f.t.Helper(); requireOK(f.t, f.scheduler().Repair(f.ctx)) }
+
+func requireOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func engine(hash string, test bool) Engine {
+	return Engine{Hash: hash, ArchiveSHA256: strings.Repeat("1", 64), Release: "v1.0.0-fork.1", JSON: []byte(`{"version":"1.0.0"}`), Test: test}
+}
+
+func (f *fixture) add(test bool, hashes ...string) {
+	f.t.Helper()
+	requireOK(f.t, f.admin.AddSource(f.ctx, Source{Repo: testRepo, RepositoryID: testRepositoryID, DefaultBranch: "main", Test: test}))
+	for _, hash := range hashes {
+		requireOK(f.t, f.admin.AddEngine(f.ctx, engine(hash, test)))
+	}
+}
+
+func (f *fixture) push(commit string) {
+	f.t.Helper()
+	f.ports.head = commit
+	count, err := f.admin.MarkDue(f.ctx, "Example/Source", "main", testRepositoryID)
+	requireOK(f.t, err)
+	if count == 0 {
+		f.t.Fatal("push marked no configured chain")
+	}
+}
+
+func (f *fixture) latest() JobRequest {
+	f.t.Helper()
+	builds := f.ports.builds()
+	if len(builds) == 0 {
+		f.t.Fatal("scheduler created no build")
+	}
+	return builds[len(builds)-1]
+}
+
+func (f *fixture) storedRequest(name string) JobRequest {
+	f.t.Helper()
+	var request JobRequest
+	requireOK(f.t, f.db.QueryRow(f.ctx, `select request from codegraph_attempts where job_name = $1`, name).Scan(&request))
+	return request
+}
+
+func (f *fixture) openBuild() (name string, created *time.Time) {
+	f.t.Helper()
+	requireOK(f.t, f.db.QueryRow(f.ctx, `select a.job_name, a.job_created_at from codegraph_attempts a join codegraph_runs r using (run_id) where a.finished_at is null and r.kind in ('full','update')`).Scan(&name, &created))
+	return name, created
+}
+
+func (f *fixture) runState(name string) string {
+	f.t.Helper()
+	var state string
+	requireOK(f.t, f.db.QueryRow(f.ctx, `select r.state from codegraph_runs r join codegraph_attempts a using (run_id) where a.job_name = $1`, name).Scan(&state))
+	return state
+}
+
+func (f *fixture) latestPair(target string, sequence int64) []JobRequest {
+	f.t.Helper()
+	builds := f.ports.builds()
+	if len(builds) < 2 {
+		f.t.Fatalf("need two builds, saw %d", len(builds))
+	}
+	pair := builds[len(builds)-2:]
+	if pair[0].Engine.Hash == pair[1].Engine.Hash {
+		f.t.Fatalf("scheduler created two jobs of one engine: %+v", pair)
+	}
+	for _, job := range pair {
+		if job.Target != target || job.RunSequence != sequence || job.Source.Repo != testRepo {
+			f.t.Fatalf("job %s: commit %s sequence %d repo %s, want %s/%d/%s", job.Name, job.Target, job.RunSequence, job.Source.Repo, target, sequence, testRepo)
+		}
+	}
+	return pair
+}
+
+func TestC_R17RestartAdoptsAndComparesAttempts(t *testing.T) {
+	for _, tc := range []struct {
+		stop string
+		age  bool
+	}{
+		{}, {stop: "before-create"}, {stop: "after-create"}, {stop: "after-create", age: true}, {age: true},
+	} {
+		t.Run(fmt.Sprintf("%s/aged=%t", tc.stop, tc.age), func(t *testing.T) {
+			f := setup(t)
+			f.add(false, engineA)
+			f.ports.stop = tc.stop
+			err := f.scheduler().Tick(f.ctx)
+			if tc.stop != "" && !errors.Is(err, errStop) || tc.stop == "" && err != nil {
+				t.Fatalf("initial create: %v", err)
+			}
+			name, stamp := f.openBuild()
+			if (stamp == nil) != (tc.stop != "") {
+				t.Fatalf("unexpected created mark %v", stamp)
+			}
+			if tc.stop != "" || tc.age {
+				f.restart()
+			}
+			if tc.age {
+				f.now = f.now.Add(25 * time.Hour)
+				delete(f.ports.jobs, name)
+			} else {
+				f.tick()
+				adopted, created := f.openBuild()
+				if adopted != name || created == nil {
+					t.Fatalf("adopted %s (%v), want %s with created mark", adopted, created, name)
+				}
+				f.ports.finish(t, f.latest(), nil)
+			}
+			f.tick()
+			if len(f.ports.builds()) != 1 {
+				t.Fatalf("restart created another job before retry: %+v", f.ports.builds())
+			}
+			f.now = f.now.Add(time.Minute)
+			f.tick()
+			retry := f.latest()
+			if retry.Attempt != 2 || retry.RunSequence != 1 || retry.Target != commitA || retry.Name == name {
+				t.Fatalf("retry %+v, want attempt 2 of original run with a fresh name", retry)
+			}
+			f.ports.publish(t, retry)
+			f.tick()
+			if got := f.runState(name); got != "done" || len(f.ports.builds()) != 2 {
+				t.Fatalf("uninterrupted/reset equivalence: state %q, %d builds; want done and 2 builds", got, len(f.ports.builds()))
+			}
+		})
+	}
+}
+
+func TestC_R17NeverRecreatesAnOldUnsubmittedAttempt(t *testing.T) {
+	for _, last := range []bool{false, true} {
+		t.Run(fmt.Sprintf("last=%t", last), func(t *testing.T) {
+			f := setup(t)
+			f.add(false, engineA)
+			if last {
+				f.tick()
+				waits := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}
+				for index, delay := range waits {
+					f.ports.finish(t, f.latest(), nil)
+					f.tick()
+					f.now = f.now.Add(delay - time.Second)
+					f.tick()
+					if got := f.latest().Attempt; got != index+1 {
+						t.Fatalf("attempt %d started before delay %v", got, delay)
+					}
+					f.now = f.now.Add(time.Second)
+					if index == len(waits)-1 {
+						break
+					}
+					f.tick()
+				}
+			}
+			f.ports.stop = "before-create"
+			if err := f.scheduler().Tick(f.ctx); !errors.Is(err, errStop) {
+				t.Fatalf("expected stop before creation: %v", err)
+			}
+			name, _ := f.openBuild()
+			f.now = f.now.Add(23 * time.Hour)
+			f.restart()
+			f.tick()
+			if _, exists := f.ports.jobs[name]; exists {
+				t.Fatalf("created stale attempt %s", name)
+			}
+			if last {
+				if got := f.runState(name); got != "failed" || len(f.ports.failures) != 1 {
+					t.Fatalf("last attempt state=%s alerts=%v", got, f.ports.failures)
+				}
+				f.repair()
+				f.tick()
+				if got := f.latest(); got.Attempt != 1 || got.RunSequence != 2 {
+					t.Fatalf("repair did not start a new run: %+v", got)
+				}
+			} else {
+				f.now = f.now.Add(time.Minute)
+				f.tick()
+				if got := f.latest(); got.Attempt != 2 || got.RunSequence != 1 {
+					t.Fatalf("old attempt did not consume one retry: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestC_R4ChainsPushRepairAndRegionalFailure(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA, engineB)
+	f.tick()
+	initial := f.latestPair(commitA, 1)
+	f.push(commitB)
+	for _, job := range initial {
+		f.ports.publish(t, job)
+	}
+	f.now = f.now.Add(30 * time.Second)
+	f.tick()
+	current := f.latestPair(commitB, 2)
+	f.ports.failWrites[1] = true
+	f.push(commitC)
+	for _, job := range current {
+		f.ports.publish(t, job)
+	}
+	f.tick()
+	current = f.latestPair(commitC, 3)
+	for _, job := range current {
+		if got := f.ports.publish(t, job).Buckets[regions[0]].Result; got != "ok" {
+			t.Fatalf("west did not publish: %s", got)
+		}
+	}
+	f.tick()
+	f.ports.failWrites[1] = false
+	f.push(commitD)
+	f.tick()
+	for _, job := range current {
+		if got := f.runState(job.Name); got != "superseded" {
+			t.Fatalf("run state = %s, want superseded", got)
+		}
+	}
+	for _, job := range f.latestPair(commitD, 4) {
+		f.ports.publish(t, job)
+	}
+	f.tick()
+	f.ports.failWrites[0] = true
+	f.push(commitE)
+	f.tick()
+	for _, job := range f.latestPair(commitE, 5) {
+		f.ports.publish(t, job)
+	}
+	f.tick()
+	f.ports.blind[1] = true
+	f.ports.failWrites[0] = false
+	f.push(commitF)
+	f.tick()
+	for _, job := range f.latestPair(commitF, 6) {
+		if job.Predecessor == "" {
+			t.Fatal("scheduler lost the usable west predecessor")
+		}
+		result := f.ports.publish(t, job)
+		if result.ParentBucket != regions[0] || result.Buckets[regions[0]].Result != "ok" {
+			t.Fatalf("regional fallback: %+v", result)
+		}
+	}
+	f.ports.blind[1] = false
+	f.restart()
+	f.tick()
+	f.now = f.now.Add(time.Minute)
+	f.tick()
+	for _, job := range f.latestPair(commitF, 6) {
+		if job.Attempt != 2 {
+			t.Fatalf("regional failure did not retry after restart: %+v", job)
+		}
+		if job.Engine.Hash == engineA {
+			f.ports.finish(t, job, &Result{Outcome: "source"})
+			continue
+		}
+		f.ports.publish(t, job)
+	}
+	f.tick()
+	f.restart()
+	f.now = f.now.Add(2 * time.Minute)
+	f.tick()
+	if got := f.latest(); got.Engine.Hash != engineA || got.Attempt != 3 || got.RunSequence != 6 {
+		t.Fatalf("the successful engine should be idle while the failed engine retries: %+v", got)
+	}
+	f.ports.publish(t, f.latest())
+	f.tick()
+	for chain, indexes := range f.ports.indexes {
+		for i, index := range indexes {
+			if len(index) == 0 || index[len(index)-1].Commit != commitF {
+				t.Fatalf("chain %s did not reach the newest commit in %s: %+v", chain, regions[i], index)
+			}
+		}
+	}
+	for chain, entries := range f.ports.indexes {
+		f.ports.withdrawn[chain] = &[2][]string{{entries[0][len(entries[0])-1].Generation}, {entries[1][len(entries[1])-1].Generation}}
+	}
+	f.repair()
+	f.tick()
+	for _, job := range f.latestPair(commitF, 7) {
+		if result := f.ports.publish(t, job); result.Parent == "" {
+			t.Fatalf("repair did not use an older usable parent: %+v", result)
+		}
+	}
+	f.tick()
+	for _, entries := range f.ports.indexes {
+		for _, bucket := range entries {
+			f.ports.missing[bucket[len(bucket)-1].Generation] = true
+		}
+	}
+	f.repair()
+	f.tick()
+	for _, job := range f.latestPair(commitF, 8) {
+		result := f.ports.publish(t, job)
+		if result.Parent == "" || result.Buckets[regions[0]].Result != "ok" || result.Buckets[regions[1]].Result != "ok" {
+			t.Fatalf("repair did not replace missing objects: %+v", result)
+		}
+	}
+}
+
+func TestPushDuringHeadReadSurvivesAndMatchesExactBranch(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA)
+	for _, other := range []struct{ repo, branch string }{{"example/source-other", "main"}, {testRepo, "MAIN"}} {
+		count, err := f.admin.MarkDue(f.ctx, other.repo, other.branch, testRepositoryID)
+		requireOK(t, err)
+		if count != 0 {
+			t.Fatalf("push for %+v marked %d chains", other, count)
+		}
+	}
+	f.ports.onHead = func() { f.push(commitB) }
+	f.tick()
+	job := f.latest()
+	if job.Target != commitA {
+		t.Fatalf("first target = %s", job.Target)
+	}
+	f.ports.publish(t, job)
+	f.tick()
+	if got := f.latest(); got.Target != commitB || got.RunSequence != 2 {
+		t.Fatalf("push read race dropped next run: %+v", got)
+	}
+}
+
+func TestCodeGraphTenantsAndStableSourceKeys(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA)
+	before, err := f.admin.ListSources(f.ctx, false)
+	requireOK(t, err)
+	if err := f.admin.SetFault(f.ctx, testRepo, Fault{Kind: "invariant"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("fault on production-only source returned %v", err)
+	}
+	f.add(true, engineA)
+	requireOK(t, f.admin.SetFault(f.ctx, testRepo, Fault{Kind: "invariant"}))
+	f.tick()
+	builds := f.ports.builds()
+	if len(builds) != 2 {
+		t.Fatalf("two tenants and one engine hash should create two jobs, got %d", len(builds))
+	}
+	var testJob JobRequest
+	for _, job := range builds {
+		if job.Source.Test != job.Engine.Test || job.Source.Test != job.Test || (job.Fault.Kind != "") != job.Test || len(job.List.Sources) != 1 || job.List.Sources[0].Test != job.Test {
+			t.Fatalf("job crosses tenants: %+v", job)
+		}
+		if job.Test {
+			testJob = job
+		}
+		f.ports.publish(t, job)
+	}
+	f.tick()
+	requireOK(t, f.admin.RemoveSource(f.ctx, testRepo, true))
+	empty, err := f.admin.ListSources(f.ctx, true)
+	requireOK(t, err)
+	if empty.Revision != 2 || len(empty.Sources) != 0 {
+		t.Fatalf("removed test source list = %+v", empty)
+	}
+	f.tick()
+	if !slices.ContainsFunc(f.ports.created, func(j JobRequest) bool {
+		return j.Kind == KindList && j.Test && j.List.Revision == 2 && len(j.List.Sources) == 0
+	}) {
+		t.Fatal("scheduler did not submit the new empty test list")
+	}
+	f.add(true)
+	f.tick()
+	if got := f.latest(); got.ChainID != testJob.ChainID || got.RunSequence != 2 || got.Fault.Kind != "" {
+		t.Fatalf("reenrollment lost history or kept consumed fault: %+v", got)
+	}
+	after, err := f.admin.ListSources(f.ctx, false)
+	requireOK(t, err)
+	if after.Revision != before.Revision || !slices.Equal(before.Sources, after.Sources) {
+		t.Fatalf("test writes changed production list: %v -> %v", before, after)
+	}
+	if _, err := f.admin.EnqueueFetchProbe(f.ctx, testRepo, ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad probe returned %v", err)
+	}
+	name, err := f.admin.EnqueueFetchProbe(f.ctx, testRepo, "worker-1")
+	requireOK(t, err)
+	f.tick()
+	if !slices.ContainsFunc(f.ports.created, func(j JobRequest) bool {
+		return j.Kind == KindFetchProbe && j.Test && j.ChainID == testJob.ChainID && j.Name == name && j.Worker == "worker-1" && j.ExpectedCluster == "pinned-cluster" && j.ComputeClass == "pinned-class" && j.Target == commitA
+	}) {
+		t.Fatal("scheduler did not send the pinned test probe to the job adapter")
+	}
+}
+
+func TestNoResultReadErrorPreservesAttempt(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA)
+	f.tick()
+	job := f.latest()
+	delete(f.ports.jobs, job.Name)
+	f.ports.blockingResult = true
+	if err := f.scheduler().Tick(f.ctx); err == nil {
+		t.Fatal("read failure was swallowed")
+	}
+	if name, _ := f.openBuild(); name != job.Name {
+		t.Fatal("unknown result settled the attempt")
+	}
+	f.ports.blockingResult = false
+	f.tick()
+	var outcome string
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome from codegraph_attempts where job_name = $1`, job.Name).Scan(&outcome))
+	if outcome != "no result" {
+		t.Fatalf("confirmed absence saved %q", outcome)
+	}
+}
+
+func TestAllHeldOnlyCompletesTestRunsUntilDeadline(t *testing.T) {
+	for _, test := range []bool{true, false} {
+		t.Run(fmt.Sprintf("test=%t", test), func(t *testing.T) {
+			f := setup(t)
+			f.add(test, engineA)
+			if test {
+				requireOK(t, f.admin.SetFault(f.ctx, testRepo, Fault{Kind: "hold-publish-until", Seconds: 7200}))
+			}
+			deadline := f.now.Add(2 * time.Hour)
+			f.tick()
+			held := &Result{Buckets: map[string]BucketResult{regions[0]: {Result: "held"}, regions[1]: {Result: "held"}}}
+			first := f.latest()
+			f.ports.finish(t, first, held)
+			f.tick()
+			if !test {
+				if got := f.runState(first.Name); got == "done" {
+					t.Fatal("production all-held result counted as done")
+				}
+				retryAt := f.now.Add(time.Minute)
+				f.now = retryAt
+				f.tick()
+				second := f.latest()
+				if second.Attempt != 2 {
+					t.Fatalf("production held outcome did not retry: %+v", second)
+				}
+				f.ports.finish(t, second, &Result{Outcome: "held"})
+				f.tick()
+				if got := f.runState(second.Name); got == "done" {
+					t.Fatal("unrecognized whole-Job held outcome counted as done")
+				}
+				return
+			}
+			for i := 1; i <= 2; i++ {
+				job := f.latest()
+				if job.RunSequence != int64(i) || job.Fault.Until == nil || !job.Fault.Until.Equal(deadline) {
+					t.Fatalf("run %d did not carry hold deadline: %+v", i, job)
+				}
+				if got := f.runState(job.Name); got != "done" {
+					t.Fatalf("test hold ended in %q", got)
+				}
+				f.now = f.now.Add(time.Hour)
+				f.repair()
+				f.tick()
+				if i < 2 {
+					f.ports.finish(t, f.latest(), held)
+					f.tick()
+				}
+			}
+			job := f.latest()
+			if job.RunSequence != 3 || job.Fault.Kind != "" {
+				t.Fatalf("hold leaked past its deadline: %+v", job)
+			}
+			f.ports.publish(t, job)
+			f.tick()
+			if got := f.runState(job.Name); got != "done" {
+				t.Fatalf("publication after hold ended in %q", got)
+			}
+		})
+	}
+}
+
+func TestTestOnlySchedulerLeavesProductionStateUntouched(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA)
+	f.add(true, engineA)
+	scheduler := NewTestOnly(f.db, f.ports, f.clock)
+	requireOK(t, scheduler.Tick(f.ctx))
+	requireOK(t, scheduler.Repair(f.ctx))
+	if builds := f.ports.builds(); len(builds) != 1 || !builds[0].Test {
+		t.Fatalf("test scheduler did not build only the test chain: %+v", builds)
+	}
+	for _, job := range f.ports.created {
+		if !job.Test {
+			t.Fatalf("test scheduler sent production Job %s", job.Name)
+		}
+	}
+	var sequence int64
+	requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains where not test`).Scan(&sequence))
+	if sequence != 0 {
+		t.Fatalf("test scheduler advanced production sequence to %d", sequence)
+	}
+	f.tick()
+	if builds := f.ports.builds(); len(builds) != 2 || builds[1].Test || builds[1].RunSequence != 1 {
+		t.Fatalf("ordinary scheduler did not recover untouched production work: %+v", builds)
+	}
+}
+
+func TestChainFailureGaugeSurvivesRestartAndClearsOnSuccess(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA)
+	f.tick()
+	f.ports.finish(t, f.latest(), &Result{Outcome: "engine-mismatch"})
+	f.tick()
+	f.ports.failureSnapshot = nil
+	f.restart()
+	f.tick()
+	if got := f.ports.failureSnapshot; len(got) != 1 || got[0].Reason != "engine-mismatch" {
+		t.Fatalf("fresh observer did not read persisted failure: %+v", got)
+	}
+	requireOK(t, f.admin.RetryEngine(f.ctx, engineA, false))
+	f.tick()
+	f.ports.publish(t, f.latest())
+	f.tick()
+	if got := f.ports.failureSnapshot; len(got) != 1 || got[0].Reason != "" {
+		t.Fatalf("successful rebuild did not clear failure: %+v", got)
+	}
+}
+
+func TestSeededIndexRaisesSequenceAboveAnUnusableEntry(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA)
+	var chainID string
+	requireOK(t, f.db.QueryRow(f.ctx, `select chain_id::text from codegraph_chains`).Scan(&chainID))
+	f.ports.indexes[chainID] = &[2][]Entry{
+		{{Generation: "usable", Commit: commitB, RunSequence: 40}, {Generation: "missing", Commit: commitC, RunSequence: 42}},
+		{},
+	}
+	f.ports.missing["missing"] = true
+	f.tick()
+	if got := f.latest(); got.Kind != KindUpdate || got.Predecessor != "usable" || got.RunSequence != 43 {
+		t.Fatalf("new run did not advance past the unusable index entry: %+v", got)
+	}
+}

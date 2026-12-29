@@ -1,0 +1,368 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"cloud.google.com/go/storage"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/procgroup"
+	"google.golang.org/api/googleapi"
+	"google.golang.org/api/iterator"
+)
+
+const (
+	codegraphBundleTimeout     = 5 * time.Minute
+	codegraphBundleContentType = "application/x-git-bundle"
+	codegraphBundleRef         = "refs/heads/codegraph-source"
+)
+
+var (
+	codegraphSourceBucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+	codegraphSourceCommit     = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	codegraphBundleCRC        = crc32.MakeTable(crc32.Castagnoli)
+)
+
+func (c codegraphConfig) validateSourceBundleBucket() error {
+	if c.testOnly || !codegraphSourceBucketName.MatchString(c.sourceBundleBucket) {
+		return errors.New("DISPATCH_CODEGRAPH_SOURCE_BUNDLE_BUCKET requires a bare bucket name on the real scheduler")
+	}
+	for _, pair := range []codegraphbases.BucketPair{c.production, c.test} {
+		for _, bucket := range pair {
+			if bucket == c.sourceBundleBucket {
+				return errors.New("DISPATCH_CODEGRAPH_SOURCE_BUNDLE_BUCKET must be separate from the regional base buckets")
+			}
+		}
+	}
+	return nil
+}
+
+func validCodegraphBundleRepo(repo string) bool {
+	owner, name, err := codegraphRepository(repo)
+	return err == nil && codegraphbases.ValidRepo(repo) && repo == strings.ToLower(repo) &&
+		githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name) && !strings.HasSuffix(name, ".git")
+}
+
+func (b *codegraphBackend) BundleBucket(request codegraphsched.JobRequest) string {
+	if b.config.testOnly || !request.Source.Enabled || request.Source.Test != request.Test ||
+		!slices.Contains(b.config.privateSources, request.Source.Repo) || !slices.Contains(b.config.sourceBundleFallback, request.Source.Repo) {
+		return ""
+	}
+	switch request.Kind {
+	case codegraphsched.KindFull, codegraphsched.KindUpdate:
+		return b.config.sourceBundleBucket
+	case codegraphsched.KindFetchProbe:
+		if request.Test && b.config.matchesProbeWorker(request) {
+			return b.config.sourceBundleBucket
+		}
+	}
+	return ""
+}
+
+func (b *codegraphBackend) validateSourceBundle(request codegraphsched.JobRequest) error {
+	if b.BundleBucket(request) == "" {
+		return fmt.Errorf("%w: source bundle must match the opted-in repository and pinned attempt", codegraphsched.ErrJobRefused)
+	}
+	return b.validateSourceBundleAddress(request)
+}
+
+func (b *codegraphBackend) validateSourceBundleAddress(request codegraphsched.JobRequest) error {
+	object := codegraphsched.SourceBundleObjectName(request)
+	if request.Bundle == nil || b.config.validateSourceBundleBucket() != nil ||
+		request.Bundle.Bucket != b.config.sourceBundleBucket ||
+		object == "" || request.Bundle.Object != object ||
+		!validCodegraphBundleRepo(request.Source.Repo) || !codegraphSourceCommit.MatchString(request.Target) {
+		return fmt.Errorf("%w: source bundle must match the dedicated bucket and pinned attempt", codegraphsched.ErrJobRefused)
+	}
+	return nil
+}
+
+func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphsched.JobRequest) (func(context.Context) error, error) {
+	if err := b.validateSourceBundle(request); err != nil {
+		return nil, err
+	}
+	if request.Test {
+		if err := testguard.ValidateTargets(b.config.test, b.config.test, b.config.production); err != nil {
+			return nil, fmt.Errorf("verify test scope before staging %s: %w", request.Name, err)
+		}
+		check, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+		err := testguard.VerifyMarkers(check, b.store.Client, b.config.test)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("verify test buckets before staging %s: %w", request.Name, err)
+		}
+	}
+	owner, repo, err := codegraphRepository(request.Source.Repo)
+	if err != nil {
+		return nil, err
+	}
+	mint, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	token, repositoryID, err := b.github.RepositoryContentsAccess(mint, owner, repo)
+	if err != nil || token == "" {
+		if mint.Err() != nil {
+			return nil, mint.Err()
+		}
+		return nil, errors.New("could not mint a scoped GitHub App contents token for the source")
+	}
+	if repositoryID != request.Source.RepositoryID {
+		return nil, fmt.Errorf("%w: GitHub App access names repository ID %d, expected %d", codegraphsched.ErrJobRefused, repositoryID, request.Source.RepositoryID)
+	}
+	return func(ctx context.Context) error {
+		return b.stageBundle(ctx, request, token)
+	}, nil
+}
+
+func (b *codegraphBackend) stageBundle(ctx context.Context, request codegraphsched.JobRequest, token string) error {
+	stage, cancel := context.WithTimeout(ctx, codegraphBundleTimeout)
+	defer cancel()
+	var work string
+	defer func() {
+		if work != "" {
+			_ = os.RemoveAll(work)
+		}
+	}()
+	return b.ensureSourceBundle(stage, request, func(ctx context.Context) (string, error) {
+		var err error
+		work, err = os.MkdirTemp("", "codegraph-source-")
+		if err != nil {
+			return "", fmt.Errorf("create source workspace: %w", err)
+		}
+		return writeCodegraphSourceBundle(ctx, work, request.Source.Repo, request.Target, token)
+	})
+}
+
+func writeCodegraphSourceBundle(ctx context.Context, work, repo, commit, token string) (string, error) {
+	if !filepath.IsAbs(work) || !validCodegraphBundleRepo(repo) || !codegraphSourceCommit.MatchString(commit) || token == "" {
+		return "", errors.New("source bundle requires an absolute workspace, normalized GitHub repository, full commit and scoped token")
+	}
+	command := func(dir string, env []string, args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		procgroup.Prepare(cmd)
+		cmd.WaitDelay = time.Second
+		cmd.Env, cmd.Dir = env, dir
+		cmd.Stderr = io.Discard
+		out, err := cmd.Output()
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil {
+			return "", fmt.Errorf("source bundle git %s: %w", args[0], err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	env := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + work, "XDG_CONFIG_HOME=" + work, "LC_ALL=C",
+		"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=https",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false",
+	}
+	repository := filepath.Join(work, "repository")
+	if _, err := command(work, env, "init", "--quiet", "--bare", "--template=", "--object-format=sha1", repository); err != nil {
+		return "", err
+	}
+	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	fetchEnv := append(slices.Clone(env), "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_1=http.https://github.com/.extraHeader", "GIT_CONFIG_VALUE_1=Authorization: Basic "+auth)
+	if _, err := command(repository, fetchEnv, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--depth=1", "--", "https://"+repo, commit+":"+codegraphBundleRef); err != nil {
+		return "", err
+	}
+	commits, err := command(repository, env, "rev-list", "--max-count=2", codegraphBundleRef)
+	if err != nil {
+		return "", err
+	}
+	if commits != commit {
+		return "", errors.New("source bundle fetch did not yield exactly the pinned commit at depth one")
+	}
+	path := filepath.Join(work, "source.bundle")
+	if _, err := command(repository, env, "bundle", "create", path, codegraphBundleRef); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func (b *codegraphBackend) ensureSourceBundle(ctx context.Context, request codegraphsched.JobRequest, prepare func(context.Context) (string, error)) error {
+	bundle := *request.Bundle
+	attrs, err := b.findSourceBundle(ctx, bundle)
+	if err != nil {
+		return fmt.Errorf("locate staged source bundle: %w", err)
+	}
+	if attrs != nil {
+		return verifyStagedSourceBundle(attrs, request)
+	}
+	path, err := prepare(ctx)
+	if err != nil {
+		return err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	hash := crc32.New(codegraphBundleCRC)
+	size, err := io.Copy(hash, file)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	crc := hash.Sum32()
+	attrs, writeErr := b.createSourceBundle(ctx, request, file, size, crc)
+	if writeErr != nil {
+		attrs, err = b.findSourceBundle(ctx, bundle)
+		if err != nil {
+			return fmt.Errorf("confirm created source bundle: %w", errors.Join(codegraphsched.ErrSourceBundleWriteUnconfirmed, writeErr, err))
+		}
+		if attrs == nil {
+			if !sourceBundleCreateRejected(writeErr) {
+				writeErr = errors.Join(codegraphsched.ErrSourceBundleWriteUnconfirmed, writeErr)
+			}
+			return fmt.Errorf("create source bundle: %w", writeErr)
+		}
+	}
+	if err := verifyStagedSourceBundle(attrs, request); err != nil {
+		return err
+	}
+	if attrs.Size != size || attrs.CRC32C != crc {
+		return errors.New("staged source bundle size or checksum differs from the uploaded bundle")
+	}
+	return nil
+}
+
+func sourceBundleCreateRejected(err error) bool {
+	var response *googleapi.Error
+	if !errors.As(err, &response) {
+		return false
+	}
+	switch response.Code {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *codegraphBackend) createSourceBundle(ctx context.Context, request codegraphsched.JobRequest, body io.Reader, size int64, crc uint32) (*storage.ObjectAttrs, error) {
+	bundle := request.Bundle
+	object := b.store.Client.Bucket(bundle.Bucket).Object(bundle.Object).If(storage.Conditions{DoesNotExist: true})
+	write, cancel := context.WithCancel(ctx)
+	defer cancel()
+	writer := object.NewWriter(write)
+	writer.ChunkSize = 0
+	writer.ContentType = codegraphBundleContentType
+	writer.Metadata = map[string]string{
+		"repo": request.Source.Repo, "commit": request.Target,
+		"repository-id": strconv.FormatInt(request.Source.RepositoryID, 10),
+		"size":          strconv.FormatInt(size, 10), "crc32c": strconv.FormatUint(uint64(crc), 10),
+	}
+	writer.CRC32C, writer.SendCRC32C = crc, true
+	if _, err := io.Copy(writer, body); err != nil {
+		cancel()
+		return nil, errors.Join(err, writer.Close())
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return writer.Attrs(), nil
+}
+
+func verifyStagedSourceBundle(attrs *storage.ObjectAttrs, request codegraphsched.JobRequest) error {
+	if attrs == nil || attrs.Bucket != request.Bundle.Bucket || attrs.Name != request.Bundle.Object ||
+		attrs.Generation <= 0 || attrs.Size <= 0 || attrs.ContentType != codegraphBundleContentType ||
+		attrs.Metadata["repo"] != request.Source.Repo || attrs.Metadata["commit"] != request.Target ||
+		attrs.Metadata["repository-id"] != strconv.FormatInt(request.Source.RepositoryID, 10) {
+		return errors.New("staged source bundle does not match the pinned repository and commit")
+	}
+	if attrs.Metadata["size"] != strconv.FormatInt(attrs.Size, 10) ||
+		attrs.Metadata["crc32c"] != strconv.FormatUint(uint64(attrs.CRC32C), 10) {
+		return errors.New("staged source bundle size or checksum differs from its upload metadata")
+	}
+	return nil
+}
+
+func (b *codegraphBackend) InspectBundle(ctx context.Context, request codegraphsched.JobRequest) (codegraphsched.BundleEvidence, error) {
+	if err := b.validateSourceBundleAddress(request); err != nil {
+		return codegraphsched.BundleEvidence{}, err
+	}
+	attrs, err := b.findSourceBundle(ctx, *request.Bundle)
+	if err != nil || attrs == nil {
+		return codegraphsched.BundleEvidence{}, err
+	}
+	if err := verifyStagedSourceBundle(attrs, request); err != nil {
+		if attrs.Bucket == request.Bundle.Bucket && attrs.Name == request.Bundle.Object && attrs.Generation > 0 {
+			return codegraphsched.BundleEvidence{}, fmt.Errorf("%w: %w", codegraphsched.ErrSourceBundleInvalid, err)
+		}
+		return codegraphsched.BundleEvidence{}, err
+	}
+	return codegraphsched.BundleEvidence{Generation: attrs.Generation, Size: attrs.Size, CRC32C: attrs.CRC32C}, nil
+}
+
+func (b *codegraphBackend) findSourceBundle(ctx context.Context, bundle codegraphsched.SourceBundle) (*storage.ObjectAttrs, error) {
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	objects := b.store.Client.Bucket(bundle.Bucket).Objects(read, &storage.Query{Prefix: bundle.Object})
+	for {
+		attrs, err := objects.Next()
+		if errors.Is(err, iterator.Done) {
+			return nil, nil
+		}
+		if err != nil || attrs.Name == bundle.Object {
+			return attrs, err
+		}
+	}
+}
+
+func (b *codegraphBackend) ListBundles(ctx context.Context) ([]codegraphsched.BundleObject, error) {
+	if err := b.config.validateSourceBundleBucket(); err != nil {
+		return nil, err
+	}
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	bucket := b.config.sourceBundleBucket
+	items := b.store.Client.Bucket(bucket).Objects(read, &storage.Query{Prefix: codegraphsched.SourceBundlePrefix})
+	var objects []codegraphsched.BundleObject
+	for {
+		attrs, err := items.Next()
+		if errors.Is(err, iterator.Done) {
+			return objects, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		objects = append(objects, codegraphsched.BundleObject{
+			SourceBundle: codegraphsched.SourceBundle{Bucket: bucket, Object: attrs.Name},
+			Generation:   attrs.Generation, Created: attrs.Created,
+		})
+	}
+}
+
+func (b *codegraphBackend) DeleteBundle(ctx context.Context, bundle codegraphsched.SourceBundle, generation int64) error {
+	if bundle.Bucket != b.config.sourceBundleBucket || !codegraphsched.ValidSourceBundleObject(bundle.Object) || generation <= 0 {
+		return errors.New("source bundle cleanup requires a repository-bound key and a verified generation")
+	}
+	if err := b.config.validateSourceBundleBucket(); err != nil {
+		return err
+	}
+	remove, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	err := b.store.Client.Bucket(bundle.Bucket).Object(bundle.Object).If(storage.Conditions{GenerationMatch: generation}).Delete(remove)
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		return nil
+	}
+	return err
+}

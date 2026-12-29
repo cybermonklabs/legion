@@ -91,12 +91,14 @@ const (
 	jobDeferredIndexMigrations
 	jobBootRepairs
 	jobCIIntake
+	jobCodegraphBases
 )
 
 const (
-	apiRole    = roles.Set(roles.API)
-	roomsRole  = roles.Set(roles.Rooms)
-	workerRole = roles.Set(roles.Worker)
+	apiRole       = roles.Set(roles.API)
+	roomsRole     = roles.Set(roles.Rooms)
+	workerRole    = roles.Set(roles.Worker)
+	codegraphRole = roles.Set(roles.CodegraphBases)
 )
 
 var jobs = [...]struct {
@@ -175,6 +177,7 @@ var jobs = [...]struct {
 	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
+	jobCodegraphBases:                 {"codegraph bases scheduler", codegraphRole, []string{"codegraph bases scheduler"}, []string{codegraphLease}},
 }
 
 func leaseCallersOf(set roles.Set) []string {

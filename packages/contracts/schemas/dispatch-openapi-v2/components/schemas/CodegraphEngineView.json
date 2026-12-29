@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "activated_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "archive_sha256": {
+      "type": "string"
+    },
+    "engine": {},
+    "hash": {
+      "type": "string"
+    },
+    "release": {
+      "type": "string"
+    },
+    "retire_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "settings": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "hash",
+    "release",
+    "archive_sha256",
+    "engine",
+    "settings",
+    "state",
+    "activated_at",
+    "retire_at"
+  ],
+  "type": "object"
+}

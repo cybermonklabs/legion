@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeGraph base index v1",
+  "type": "object",
+  "required": ["engine", "entries", "withdrawn", "retired"],
+  "properties": {
+    "engine": {
+      "type": "object",
+      "required": ["hash", "release", "settings"],
+      "properties": {
+        "hash": {"$ref": "#/$defs/sha256"},
+        "release": {"type": "string"},
+        "settings": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "entries": {"type": "array", "items": {"$ref": "#/$defs/entry"}},
+    "withdrawn": {"type": "array", "items": {"$ref": "#/$defs/generation"}},
+    "retired": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["generation", "leftAt"],
+        "properties": {
+          "generation": {"$ref": "#/$defs/generation"},
+          "leftAt": {"type": "string", "format": "date-time"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "generation": {"type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"},
+    "digest": {
+      "type": "object",
+      "required": ["size", "sha256"],
+      "properties": {
+        "size": {"type": "integer", "minimum": 1},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "objectRef": {
+      "allOf": [{"$ref": "#/$defs/digest"}],
+      "required": ["object", "objectGeneration"],
+      "properties": {
+        "object": {"type": "string"},
+        "objectGeneration": {"type": "integer", "minimum": 1}
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": ["generation", "parent", "commit", "tree", "created", "run", "runSequence", "kind", "manifest", "database", "raw", "withdrawn"],
+      "properties": {
+        "generation": {"$ref": "#/$defs/generation"},
+        "parent": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/generation"}]},
+        "commit": {"type": "string"},
+        "tree": {"type": "string"},
+        "created": {"type": "string", "format": "date-time"},
+        "run": {"type": "string"},
+        "runSequence": {"type": "integer", "minimum": 1},
+        "kind": {"enum": ["full", "update"]},
+        "manifest": {"$ref": "#/$defs/objectRef"},
+        "database": {"$ref": "#/$defs/objectRef"},
+        "raw": {"$ref": "#/$defs/digest"},
+        "withdrawn": {"type": "boolean"}
+      }
+    }
+  }
+}

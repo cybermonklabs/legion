@@ -1,0 +1,419 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/storage"
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"google.golang.org/api/option"
+)
+
+const (
+	receiptRepo      = "github.com/example/private-repo"
+	receiptRepoID    = 2617
+	receiptEngine    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	receiptCommit    = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	receiptJob       = "cgb-update-terminal-2"
+	receiptRun       = "aa8969aa-624e-40a8-af9a-06d76a6d2cef"
+	receiptPodWest   = "a87ad4bc-ce90-4c51-8bb7-eeca9a3b29f0"
+	receiptPodCenter = "72982b77-3588-4c17-afa1-4bf88a9af401"
+	receiptGenWest   = "33333333-3333-4333-8333-333333333333"
+	receiptGenCenter = "44444444-4444-4444-8444-444444444444"
+	receiptWest      = "proof-test-west"
+	receiptCenter    = "proof-test-central"
+	receiptPrefix    = "runs/v1/github.com/example/private-repo/repositories/2617/" + receiptEngine + "/" + receiptJob + "/"
+	receiptIndexRoot = "v1/github.com/example/private-repo/repositories/2617/engines/" + receiptEngine + "/"
+)
+
+func TestCodegraphTerminalReceiptJoin(t *testing.T) {
+	for _, row := range []struct {
+		name               string
+		change             func(*receiptStorage)
+		wantWest           string
+		wantCentral        string
+		wantCentralReceipt bool
+	}{
+		{"distinct pods across both regions", nil, "ok", "ok", true},
+		{"payload pod differs from listed key", func(f *receiptStorage) {
+			f.centralReceipt["podUID"] = receiptPodWest
+		}, "ok", "unresolved", false},
+		{"wrong repository ID in payload", func(f *receiptStorage) {
+			f.centralReceipt["repositoryId"] = 9027
+		}, "ok", "unresolved", false},
+		{"wrong attempt in payload", func(f *receiptStorage) {
+			f.centralReceipt["attempt"] = 1
+		}, "ok", "unresolved", false},
+		{"base update receipt omits its generation", func(f *receiptStorage) {
+			delete(f.centralReceipt, "generation")
+		}, "ok", "unresolved", false},
+		{"published generation differs from pod generation", func(f *receiptStorage) {
+			f.centralReceipt["generation"] = receiptGenWest
+		}, "ok", "unresolved", true},
+		{"exact object version is missing", func(f *receiptStorage) {
+			f.missingCentralVersion = true
+		}, "ok", "unresolved", true},
+		{"wrong pinned target", func(f *receiptStorage) {
+			f.centralCommit = strings.Repeat("c", 40)
+		}, "ok", "unresolved", true},
+		{"central listing refused", func(f *receiptStorage) {
+			f.refuseCentral = true
+		}, "ok", "unresolved", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newReceiptStorage(t)
+			if row.change != nil {
+				row.change(f)
+			}
+			result, err := f.backend.RunResult(t.Context(), receiptRequest())
+			if err != nil || result == nil {
+				t.Fatalf("terminal observation = %+v, %v", result, err)
+			}
+			if west, central := result.Buckets["us-west1"], result.Buckets["us-central1"]; west.Result != row.wantWest || central.Result != row.wantCentral {
+				t.Fatalf("regional results = %+v, want west=%s central=%s", result.Buckets, row.wantWest, row.wantCentral)
+			}
+			wantReceipts := map[string]int64{"gs://" + receiptWest + "/" + receiptPrefix + receiptPodWest + ".json": 17}
+			if row.wantCentralReceipt {
+				wantReceipts["gs://"+receiptCenter+"/"+receiptPrefix+receiptPodCenter+".json"] = 23
+			}
+			if !reflect.DeepEqual(result.Receipts, wantReceipts) || result.Outcome != "" {
+				t.Fatalf("receipts = %v, outcome = %q, want %v and regional outcomes", result.Receipts, result.Outcome, wantReceipts)
+			}
+		})
+	}
+}
+
+func TestCodegraphTerminalReceiptSupersession(t *testing.T) {
+	for _, row := range []struct {
+		name               string
+		sequence           int64
+		missing, withdrawn bool
+		want               string
+	}{
+		{"usable newer sequence", 8, false, false, "superseded"},
+		{"equal sequence", 7, false, false, "unresolved"},
+		{"withdrawn newer sequence", 8, false, true, "unresolved"},
+		{"missing newer sequence", 8, true, false, "unresolved"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newReceiptStorage(t)
+			f.centralReceipt["buckets"] = map[string]any{"us-central1": map[string]string{"result": "superseded"}}
+			f.centralSequence, f.centralCommit = row.sequence, strings.Repeat("c", 40)
+			f.missingCentralVersion, f.withdrawnCentral = row.missing, row.withdrawn
+			result, err := f.backend.RunResult(t.Context(), receiptRequest())
+			if err != nil || result == nil || result.Buckets["us-central1"].Result != row.want || result.Buckets["us-west1"].Result != "ok" {
+				t.Fatalf("superseded receipt = %+v, %v, want central %s and west ok", result, err, row.want)
+			}
+		})
+	}
+}
+
+func TestCodegraphTerminalReceiptUsesWholeJobFailureWhenNoPublicationResolved(t *testing.T) {
+	f := newReceiptStorage(t)
+	for _, row := range []struct {
+		body    map[string]any
+		outcome string
+	}{
+		{f.westReceipt, "invariant"},
+		{f.centralReceipt, "preempted"},
+	} {
+		row.body["outcome"] = row.outcome
+		row.body["buckets"] = map[string]any{}
+	}
+	result, err := f.backend.RunResult(t.Context(), receiptRequest())
+	if err != nil || result == nil || result.Outcome != "invariant" || len(result.Receipts) != 2 {
+		t.Fatalf("terminal failure = %+v, %v, want invariant with both receipt names", result, err)
+	}
+}
+
+func TestCodegraphTerminalReceiptRejectsLegacyNameOnly(t *testing.T) {
+	f := newReceiptStorage(t)
+	request := receiptRequest()
+	request.Source.RepositoryID = 0
+	result, err := f.backend.RunResult(t.Context(), request)
+	if result != nil || err == nil {
+		t.Fatalf("legacy name-only attempt = %+v, %v, want refusal", result, err)
+	}
+}
+
+func TestCodegraphListReceiptChecksRegionalSourceLists(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		westList string
+		wantWest string
+	}{
+		{"published empty list", `{"revision":12,"sources":[]}`, "ok"},
+		{"valid newer list", `{"revision":13,"sources":[{"repo":"github.com/example/new-source","repositoryId":513,"defaultBranch":"main"}]}`, "superseded"},
+		{"equal revision different contents", `{"revision":12,"sources":[{"repo":"github.com/example/new-source","repositoryId":513,"defaultBranch":"main"}]}`, "unresolved"},
+		{"newer name-only list", `{"revision":13,"sources":[{"repo":"github.com/example/new-source","defaultBranch":"main"}]}`, "unresolved"},
+		{"newer list missing contents", `{"revision":13}`, "unresolved"},
+		{"unreadable source list", "", "unresolved"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newReceiptStorage(t)
+			request := f.listRequest()
+			f.westList, f.centralList = row.westList, `{"revision":12,"sources":[]}`
+			result, err := f.backend.RunResult(t.Context(), request)
+			if err != nil || result == nil || result.Buckets["us-west1"].Result != row.wantWest ||
+				result.Buckets["us-central1"].Result != "ok" || len(result.Receipts) != 1 {
+				t.Fatalf("source list receipt = %+v, %v, want west %s and central ok", result, err, row.wantWest)
+			}
+		})
+	}
+}
+
+func TestCodegraphListReceiptRefusesBaseIdentity(t *testing.T) {
+	for field, value := range map[string]any{
+		"generation": receiptGenWest,
+		"parent":     map[string]string{"generation": receiptGenCenter, "bucket": receiptCenter},
+	} {
+		t.Run(field, func(t *testing.T) {
+			f := newReceiptStorage(t)
+			request := f.listRequest()
+			f.westList, f.centralList = `{"revision":12,"sources":[]}`, `{"revision":12,"sources":[]}`
+			f.westReceipt[field] = value
+			result, err := f.backend.RunResult(t.Context(), request)
+			if err == nil || result != nil {
+				t.Fatalf("list receipt carrying %s = %+v, %v; want refusal", field, result, err)
+			}
+		})
+	}
+}
+
+func (f *receiptStorage) listRequest() codegraphsched.JobRequest {
+	f.prefix = "runs/v1/list/" + receiptRun + "/" + receiptJob + "/"
+	f.centralReceipt = nil
+	delete(f.westReceipt, "repositoryId")
+	delete(f.westReceipt, "generation")
+	f.westReceipt["run"], f.westReceipt["listRevision"] = receiptRun, 12
+	f.westReceipt["phases"], f.westReceipt["bytes"], f.westReceipt["reason"] = []any{}, int64(0), ""
+	f.westReceipt["buckets"] = map[string]any{
+		"us-west1": map[string]string{"result": "ok"}, "us-central1": map[string]string{"result": "ok"},
+	}
+	request := receiptRequest()
+	request.Kind, request.Source, request.Engine = codegraphsched.KindList, codegraphsched.Source{}, codegraphsched.Engine{}
+	request.List = codegraphsched.SourceList{Revision: 12}
+	return request
+}
+
+func TestCodegraphRetireReceiptRequiresBothIndexesToHaveNoListedGenerations(t *testing.T) {
+	f := newReceiptStorage(t)
+	f.centralIndexEmpty = true
+	request := receiptRequest()
+	request.Kind = codegraphsched.KindRetire
+	for region, body := range map[string]map[string]any{"us-west1": f.westReceipt, "us-central1": f.centralReceipt} {
+		body["buckets"] = map[string]any{region: map[string]string{"result": "ok"}}
+	}
+	result, err := f.backend.RunResult(t.Context(), request)
+	if err != nil || result == nil || result.Buckets["us-west1"].Result != "unresolved" || result.Buckets["us-central1"].Result != "ok" {
+		t.Fatalf("retire receipt = %+v, %v, want west unresolved and central ok", result, err)
+	}
+}
+
+func TestCodegraphHeadRequiresTheEnrolledRepositoryIdentity(t *testing.T) {
+	for _, row := range []struct {
+		name, fullName string
+		repositoryID   int64
+		branchReadable bool
+	}{
+		{"enrolled repository", "example/private-repo", receiptRepoID, true},
+		{"same-name replacement", "example/private-repo", 9238, false},
+		{"redirected repository", "example/renamed-repo", receiptRepoID, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/repos/example/private-repo":
+					fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, row.repositoryID, row.fullName)
+				case "/repos/example/private-repo/git/ref/heads/main":
+					if !row.branchReadable {
+						t.Error("branch was read after the repository identity changed")
+					}
+					fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, receiptCommit)
+				default:
+					t.Errorf("unexpected GitHub request %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			f := newReceiptStorage(t)
+			reader, err := githubapp.NewRepositoryReader(server.URL, func(context.Context, string, string) (string, int64, time.Time, error) {
+				return "fixture-token", 1, time.Now().Add(time.Hour), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.backend.github = reader
+			source := codegraphsched.Source{Repo: receiptRepo, RepositoryID: receiptRepoID, DefaultBranch: "main", Test: true}
+			head, err := f.backend.Head(t.Context(), source)
+			if row.branchReadable && (err != nil || head != receiptCommit) || !row.branchReadable && (err == nil || head != "") {
+				t.Fatalf("head = %q, %v, want branch readable=%t", head, err, row.branchReadable)
+			}
+		})
+	}
+}
+
+func receiptRequest() codegraphsched.JobRequest {
+	return codegraphsched.JobRequest{
+		Kind: codegraphsched.KindUpdate, Name: receiptJob, RunID: receiptRun, Attempt: 2, RunSequence: 7, Test: true,
+		Source: codegraphsched.Source{Repo: receiptRepo, RepositoryID: receiptRepoID},
+		Engine: codegraphsched.Engine{Hash: receiptEngine}, Target: receiptCommit,
+	}
+}
+
+type receiptStorage struct {
+	backend                                                codegraphBackend
+	prefix, westList, centralList                          string
+	westReceipt, centralReceipt                            map[string]any
+	centralCommit                                          string
+	centralSequence                                        int64
+	refuseCentral, missingCentralVersion, withdrawnCentral bool
+	centralIndexEmpty                                      bool
+}
+
+func newReceiptStorage(t *testing.T) *receiptStorage {
+	t.Helper()
+	body := func(pod, region, generation string) map[string]any {
+		return map[string]any{
+			"job": receiptJob, "attempt": 2, "repositoryId": receiptRepoID, "podUID": pod, "generation": generation,
+			"cluster": "proof-worker", "kubernetesServiceAccount": "proof-builds/proof-builder", "googleAccount": "proof@example.iam.gserviceaccount.com",
+			"buckets": map[string]any{region: map[string]string{"result": "ok", "entry": generation}},
+		}
+	}
+	f := &receiptStorage{prefix: receiptPrefix, centralCommit: receiptCommit, centralSequence: 7,
+		westReceipt: body(receiptPodWest, "us-west1", receiptGenWest), centralReceipt: body(receiptPodCenter, "us-central1", receiptGenCenter),
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		bucket, path, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/storage/v1/b/"), "/o")
+		if !ok || r.Method != http.MethodGet || (bucket != receiptWest && bucket != receiptCenter) {
+			t.Errorf("unexpected storage request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		central := bucket == receiptCenter
+		pod, generation, number, result, commit, sequence := receiptPodWest, receiptGenWest, 17, f.westReceipt, receiptCommit, int64(7)
+		if central {
+			pod, generation, number, result, commit, sequence = receiptPodCenter, receiptGenCenter, 23, f.centralReceipt, f.centralCommit, f.centralSequence
+		}
+		write := func(value any) {
+			if err := json.NewEncoder(w).Encode(value); err != nil {
+				t.Error(err)
+			}
+		}
+		object := f.prefix + pod + ".json"
+		if path == "" {
+			if r.URL.Query().Get("prefix") != f.prefix {
+				t.Errorf("unexpected receipt prefix in %s", r.URL)
+				http.NotFound(w, r)
+				return
+			}
+			if central && f.refuseCentral {
+				w.WriteHeader(http.StatusForbidden)
+				write(map[string]any{"error": map[string]string{"message": "receipt listing refused"}})
+				return
+			}
+			if !central && r.URL.Query().Get("pageToken") == "" {
+				write(map[string]any{"nextPageToken": "terminal-page", "items": []map[string]string{
+					{"name": f.prefix + pod + ".phase-1.json", "generation": "13"},
+					{"name": f.prefix + pod + ".parse-trace.zst", "generation": "14"},
+					{"name": f.prefix + "nested/" + pod + ".json", "generation": "15"},
+				}})
+				return
+			}
+			if result == nil {
+				write(map[string]any{"items": []any{}})
+				return
+			}
+			write(map[string]any{"items": []map[string]string{{"name": object, "generation": fmt.Sprint(number)}}})
+			return
+		}
+		if path == "/"+object && r.URL.Query().Get("alt") == "media" {
+			if r.URL.Query().Get("generation") != fmt.Sprint(number) {
+				t.Errorf("terminal receipt was read without its listed object generation: %s", r.URL)
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("X-Goog-Generation", fmt.Sprint(number))
+			write(result)
+			return
+		}
+		if path == "/v1/sources.json" && r.URL.Query().Get("alt") == "media" {
+			body := f.westList
+			if central {
+				body = f.centralList
+			}
+			if body == "" {
+				w.WriteHeader(http.StatusForbidden)
+				write(map[string]any{"error": map[string]string{"message": "source list unreadable"}})
+				return
+			}
+			w.Header().Set("X-Goog-Generation", "41")
+			_, _ = fmt.Fprint(w, body)
+			return
+		}
+		manifest := receiptIndexRoot + "generations/" + generation + "/manifest.json"
+		database := receiptIndexRoot + "generations/" + generation + "/codegraph.db.zst"
+		if path == "/"+receiptIndexRoot+"index.json" && r.URL.Query().Get("alt") == "media" {
+			w.Header().Set("X-Goog-Generation", "31")
+			ref := func(name string, version int) map[string]any {
+				return map[string]any{"object": name, "objectGeneration": version, "size": 51, "sha256": receiptEngine}
+			}
+			entries := []map[string]any{{
+				"repositoryId": receiptRepoID, "generation": generation, "commit": commit, "tree": receiptCommit,
+				"parent": "39f5d31e-c451-4505-9db8-94d3638ecd2e", "created": "2026-01-10T00:00:00Z",
+				"run": receiptRun, "runSequence": sequence, "kind": "update", "manifest": ref(manifest, 33), "database": ref(database, 34),
+				"raw": map[string]any{"size": 51, "sha256": receiptEngine}, "withdrawn": central && f.withdrawnCentral,
+			}}
+			if central && f.centralIndexEmpty {
+				entries = []map[string]any{}
+			}
+			write(map[string]any{
+				"engine":  map[string]any{"hash": receiptEngine, "release": "v1.2.3", "settings": map[string]string{}},
+				"entries": entries, "withdrawn": []string{}, "retired": []string{},
+			})
+			return
+		}
+		if path == "/"+manifest || path == "/"+database {
+			wanted := "33"
+			if path == "/"+database {
+				wanted = "34"
+			}
+			if r.URL.Query().Get("generation") != wanted {
+				t.Errorf("object was read without its exact generation: %s", r.URL)
+				http.NotFound(w, r)
+				return
+			}
+			if path == "/"+database && central && f.missingCentralVersion {
+				w.WriteHeader(http.StatusNotFound)
+				write(map[string]any{"error": map[string]string{"message": "named database generation missing"}})
+				return
+			}
+			write(map[string]string{"bucket": bucket, "name": strings.TrimPrefix(path, "/"), "generation": wanted, "size": "51"})
+			return
+		}
+		t.Errorf("unexpected storage object read %s", r.URL)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	client, err := storage.NewClient(t.Context(), option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication(), storage.WithJSONReads())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	f.backend = codegraphBackend{store: codegraphbases.Store{Client: client}, config: codegraphConfig{
+		namespace: "proof-builds", serviceAccount: "proof-builder", googleAccount: "proof@example.iam.gserviceaccount.com",
+		test: codegraphbases.BucketPair{"us-west1": receiptWest, "us-central1": receiptCenter},
+	}}
+	return f
+}

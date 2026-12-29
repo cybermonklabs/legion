@@ -65,6 +65,7 @@ const (
 	CallerWorkflowWaitSession
 	CallerIssueCloser
 	CallerResultSupersession
+	CallerCodegraphRegistration
 )
 
 type callerRefusal func(s *server, r *http.Request, actor model.Actor, human bool) bool
@@ -272,6 +273,10 @@ func callerKindFactsOf(kind CallerKind) callerKindFacts {
 		return callerKindFacts{name: "callerResultSupersession", auth: "any", code: apicode.ResultSupersessionForbidden,
 			message: "a signed-in person or a credential that proves its session must record the explanation",
 			path:    "id", lateGate: (*server).gateResultSupersession}
+	case CallerCodegraphRegistration:
+		return callerKindFacts{name: "callerCodegraphRegistration", auth: "any", scopes: v2PersonScope, code: apicode.AdminRequired,
+			message:  "the CodeGraph registration requires the release gate's Google identity or an administrator of the owner project",
+			lateGate: (*server).gateCodegraphRegistration}
 	}
 	return callerKindFacts{}
 }
@@ -482,6 +487,10 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 	}
 	admitted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, _, _ := admittedCallerOf(r)
+		if route.Caller.Kind == CallerCodegraphRegistration && actor.Credential == codegraphGateCredential {
+			next(w, r)
+			return
+		}
 		timed := authTimeOf(r.Context())
 		timed.start()
 		lacked := -1
@@ -518,6 +527,9 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	facts := callerKindFactsOf(rule.Kind)
+	if route.ProjectOf == projectPathCodegraphOwner && rule.Kind != CallerCodegraphRegistration {
+		return s.carryViewer(s.refusingGate(route, refusesAllButAnAdmin, next))
+	}
 	if facts.ownSession {
 		if !addressesOneSession(route) {
 			return next
@@ -602,6 +614,10 @@ func (s *server) admittedCredential(w http.ResponseWriter, r *http.Request) (*mo
 }
 
 func (s *server) refuseCaller(w http.ResponseWriter, r *http.Request, rule callerRule) {
+	if route, ok := mountedRoute(r.Context()); ok && route.ProjectOf == projectPathCodegraphOwner {
+		writeError(w, r, apicode.AdminRequired, "this CodeGraph operation requires an administrator and a credential for its owner project or the administrator's own sign-in")
+		return
+	}
 	facts := callerKindFactsOf(rule.Kind)
 	if facts.refuse != nil {
 		facts.refuse(s, w, r, rule)
