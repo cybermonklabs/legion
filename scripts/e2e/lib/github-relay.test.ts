@@ -240,4 +240,4 @@ test("the relay delivers the original suite and workflow completion after unchan
     await relay.exited;
     server.stop(true);
   }
-}, 12_000);
+});

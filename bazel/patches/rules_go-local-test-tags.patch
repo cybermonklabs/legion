@@ -1,0 +1,200 @@
+diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
+index fd52786a..f94d4a86 100644
+--- a/go/private/actions/archive.bzl
++++ b/go/private/actions/archive.bzl
+@@ -41,7 +41,7 @@ load(
+     "same_mode_but_tags",
+ )
+ 
+-def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_deps = None, is_external_pkg = False):
++def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_deps = None, is_external_pkg = False, source_tags = None):
+     """See go/toolchains.rst#archive for full documentation."""
+ 
+     if source == None:
+@@ -152,6 +152,7 @@ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_d
+             ldflags = cgo.ldflags,
+             testfilter = testfilter,
+             is_external_pkg = is_external_pkg,
++            source_tags = source_tags,
+         )
+     else:
+         cgo_deps = depset()
+@@ -177,6 +178,7 @@ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_d
+             testfilter = testfilter,
+             recompile_internal_deps = recompile_internal_deps,
+             is_external_pkg = is_external_pkg,
++            source_tags = source_tags,
+         )
+ 
+     data = GoArchiveData(
+@@ -199,6 +201,7 @@ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_d
+         _embedsrcs = tuple(source.embedsrcs),
+         _x_defs = tuple(source.x_defs.items()),
+         _gc_goopts = tuple(source.gc_goopts),
++        _source_tags = tuple(go.mode.tags if source_tags == None else source_tags),
+         _cgo = source.cgo,
+         _cdeps = tuple(source.cdeps),
+         _cppopts = tuple(source.cppopts),
+diff --git a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
+index 6c22a312..ee7c2c5e 100644
+--- a/go/private/actions/compilepkg.bzl
++++ b/go/private/actions/compilepkg.bzl
+@@ -78,7 +78,8 @@ def emit_compilepkg(
+         gc_goopts = [],
+         testfilter = None,  # TODO: remove when test action compiles packages
+         recompile_internal_deps = [],
+-        is_external_pkg = False):
++        is_external_pkg = False,
++        source_tags = None):
+     """Compiles a complete Go package."""
+     if sources == None:
+         fail("sources is a required parameter")
+@@ -102,7 +103,7 @@ def emit_compilepkg(
+     inputs_transitive = [sdk.headers, sdk.tools, go.stdlib.libs, headers]
+     outputs = [out_lib, out_export, out_imports]
+ 
+-    shared_args = go.builder_args(go)
++    shared_args = go.builder_args(go, source_tags = source_tags)
+     shared_args.add_all(sources, before_each = "-src")
+ 
+     compile_args = go.tool_args(go)
+diff --git a/go/private/context.bzl b/go/private/context.bzl
+index 3fb201b0..cf31c82d 100644
+--- a/go/private/context.bzl
++++ b/go/private/context.bzl
+@@ -238,7 +238,7 @@ def _declare_directory(go, path = "", ext = "", name = ""):
+ def _dirname(file):
+     return file.dirname
+ 
+-def _builder_args(go, command = None):
++def _builder_args(go, command = None, source_tags = None):
+     args = go.actions.args()
+     args.use_param_file("-param=%s")
+     if command:
+@@ -262,7 +262,7 @@ def _builder_args(go, command = None):
+ 
+     mode = go.mode
+     args.add("-installsuffix", installsuffix(mode))
+-    args.add_joined("-tags", mode.tags, join_with = ",")
++    args.add_joined("-tags", mode.tags if source_tags == None else source_tags, join_with = ",")
+     return args
+ 
+ def _tool_args(go):
+diff --git a/go/private/rules/test.bzl b/go/private/rules/test.bzl
+index bb85b19c..7ef1f369 100644
+--- a/go/private/rules/test.bzl
++++ b/go/private/rules/test.bzl
+@@ -71,6 +71,10 @@ def _go_test_impl(ctx):
+         static = ctx.attr.static,
+     )
+ 
++    source_tags = None
++    if ctx.attr.local_test_tags:
++        source_tags = sorted({tag: None for tag in go.mode.tags + ctx.attr.local_test_tags})
++
+     validation_outputs = []
+     nogo_diagnosticss = []
+ 
+@@ -80,7 +84,7 @@ def _go_test_impl(ctx):
+         ctx.attr,
+         testfilter = "exclude",
+     )
+-    internal_archive = go.archive(go, internal_go_info)
++    internal_archive = go.archive(go, internal_go_info, source_tags = source_tags)
+     if internal_archive.data._validation_output:
+         validation_outputs.append(internal_archive.data._validation_output)
+     if internal_archive.data._nogo_diagnostics:
+@@ -101,8 +105,8 @@ def _go_test_impl(ctx):
+         importpath = internal_go_info.importpath + "_test",
+         testfilter = "only",
+     )
+-    external_go_info, internal_archive = _recompile_external_deps(go, external_go_info, internal_archive, [t.label for t in ctx.attr.embed])
+-    external_archive = go.archive(go, external_go_info, is_external_pkg = True)
++    external_go_info, internal_archive = _recompile_external_deps(go, external_go_info, internal_archive, [t.label for t in ctx.attr.embed], source_tags)
++    external_archive = go.archive(go, external_go_info, is_external_pkg = True, source_tags = source_tags)
+     if external_archive.data._validation_output:
+         validation_outputs.append(external_archive.data._validation_output)
+     if external_archive.data._nogo_diagnostics:
+@@ -123,7 +127,7 @@ def _go_test_impl(ctx):
+         run_dir = repo_relative_rundir
+ 
+     main_go = go.declare_file(go, path = "testmain.go")
+-    arguments = go.builder_args(go, "gentestmain")
++    arguments = go.builder_args(go, "gentestmain", source_tags = source_tags)
+     arguments.add("-output", main_go)
+     if go.coverage_enabled:
+         # Always use atomic mode as the "runtime/coverage" APIs require it
+@@ -446,6 +450,12 @@ _go_test_kwargs = {
+             conditional compilation.
+             """,
+         ),
++        "local_test_tags": attr.string_list(
++            doc = """Build tags used only to select sources for the package under test, its external
++            test package, and the generated test list. Tags named here stay local when also listed
++            in `gotags`. A tag supplied by the configuration can still apply globally.
++            """,
++        ),
+         "goos": attr.string(
+             default = "auto",
+             doc = """Forces a binary to be cross-compiled for a specific operating system. It's
+@@ -569,7 +579,7 @@ def go_test_nogo_rule():
+         cfg = go_transition,
+     )
+ 
+-def _recompile_external_deps(go, external_go_info, internal_archive, library_labels):
++def _recompile_external_deps(go, external_go_info, internal_archive, library_labels, source_tags):
+     """Recompiles some archives in order to split internal and external tests.
+ 
+     go_test, like 'go test', splits tests into two separate archives: an
+@@ -595,6 +605,7 @@ def _recompile_external_deps(go, external_go_info, internal_archive, library_lab
+         external_go_info: GoInfo for the external archive.
+         internal_archive: GoArchive for the internal archive.
+         library_labels: labels for embedded libraries under test.
++        source_tags: source tags for the test package, or None to use the configured tags.
+ 
+     Returns:
+         external_source: recompiled GoInfo for the external archive. If no
+@@ -721,7 +732,13 @@ def _recompile_external_deps(go, external_go_info, internal_archive, library_lab
+     attrs["deps"] = internal_deps
+     attrs["x_defs"] = x_defs
+     internal_go_info = GoInfo(**attrs)
+-    internal_archive = go.archive(go, internal_go_info, _recompile_suffix = ".recompileinternal", recompile_internal_deps = need_recompile_deps)
++    internal_archive = go.archive(
++        go,
++        internal_go_info,
++        _recompile_suffix = ".recompileinternal",
++        recompile_internal_deps = need_recompile_deps,
++        source_tags = source_tags,
++    )
+ 
+     # Build a map from labels to possibly recompiled GoArchives.
+     label_to_archive = {}
+@@ -777,7 +794,12 @@ def _recompile_external_deps(go, external_go_info, internal_archive, library_lab
+             # test's name: another go_test there may recompile the same
+             # dependency against its own internal archive.
+             recompile_suffix = ".recompile_%s_%d" % (go.label.name, i)
+-            archive = go.archive(go, go_info, _recompile_suffix = recompile_suffix)
++            archive = go.archive(
++                go,
++                go_info,
++                _recompile_suffix = recompile_suffix,
++                source_tags = arc_data._source_tags if source_tags != None else None,
++            )
+         else:
+             archive = GoArchive(
+                 source = go_info,
+diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
+index f78746a5..bd7ce169 100644
+--- a/go/private/rules/transition.bzl
++++ b/go/private/rules/transition.bzl
+@@ -129,6 +129,10 @@ def _go_transition_impl(settings, attr):
+ 
+     tags = getattr(attr, "gotags", [])
+     if tags:
++        local_tags = getattr(attr, "local_test_tags", [])
++        if local_tags:
++            configured_tags = settings["//go/config:tags"]
++            tags = [tag for tag in tags if tag not in local_tags or tag in configured_tags]
+         settings["//go/config:tags"] = _deduped_and_sorted(tags)
+ 
+     linkmode = getattr(attr, "linkmode", "auto")
