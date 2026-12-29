@@ -392,7 +392,7 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 		{"related-item check", func() (pgx.Tx, error) { return served.beginMeaningScan(ctx) }, "repeatable read", "on"},
 		{"keyword search at a cut", func() (pgx.Tx, error) {
 			return served.beginKeywordRead(asof.WithCut(ctx, cut), atCut, searchStatementBound)
-		}, "read committed", "on"},
+		}, "repeatable read", "on"},
 		{"control: a transaction with no options", func() (pgx.Tx, error) { return database.Pool.Begin(ctx) }, "read committed", "off"},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
