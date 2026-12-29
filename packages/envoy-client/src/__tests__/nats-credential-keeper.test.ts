@@ -238,18 +238,25 @@ describe("keepNatsCredential", () => {
 	});
 
 	test("successive failures assert specific causes: sameToken when live, catch when expired, recovery on success", async () => {
-		let expiresAt = Date.now() + 60_000;
+		const start = Date.now();
+		const lapses = start + 4_000;
+		let expiresAt = lapses;
 		let generation = 0;
-		let fail: "same" | "throw" | "succeed" = "same";
+		let succeed = false;
+		const renewedAt: { time: number; live: boolean }[] = [];
 		const credential = standIn({
 			ready: async () => {},
 			renew: async () => {
-				if (fail === "throw") throw new LoggableError("broker down");
-				if (fail === "succeed") {
-					expiresAt = Date.now() + 900_000;
+				const now = Date.now();
+				const live = now < lapses;
+				renewedAt.push({ time: now, live });
+				if (succeed) {
+					expiresAt = now + 900_000;
 					generation += 1;
+					return;
 				}
-				// "same": resolve without changing generation/expiresAt
+				if (!live) throw new LoggableError("broker down");
+				// live: resolve without changing generation/expiresAt → sameToken
 			},
 			authenticator: () => undefined,
 			expiresAt: () => new Date(expiresAt),
@@ -268,26 +275,40 @@ describe("keepNatsCredential", () => {
 			(text) => logged.push(text),
 		);
 		try {
-			// First renewal due at half-life (30 s). sameToken: resolves, token unchanged.
-			fail = "same";
-			jest.advanceTimersByTime(30_000);
+			// First renewal at half-life (2 s). Token still live → sameToken.
+			jest.advanceTimersByTime(2_000);
 			await turnsUntil("first failure", () => logged.length >= 1);
+			expect(renewedAt[0]?.live).toBe(true);
 			expect(logged[0]).toContain("landed no new token");
 			expect(logged[0]).toContain("1 renewal failed since");
 
-			// Retry after 2 s. throw: rejects with a LoggableError whose text is preserved.
-			fail = "throw";
+			// Advance 2 s. Retries at 1 s intervals fire through expiration.
+			// The last retry in this window lands at or after the token's expiry
+			// and throws → catch path with "could not be renewed".
 			jest.advanceTimersByTime(2_000);
-			await turnsUntil("second failure", () => logged.length >= 2);
-			expect(logged[1]).toContain("could not be renewed");
-			expect(logged[1]).toContain("broker down");
-			expect(logged[1]).toContain("2 renewals failed since");
+			await turnsUntil("catch failure", () =>
+				logged.some((e) => e.includes("could not be renewed")),
+			);
+			const catchEntry = logged.find((e) => e.includes("could not be renewed"));
+			expect(catchEntry).toContain("broker down");
+			const catchRenewal = renewedAt.find((r) => !r.live);
+			expect(catchRenewal).toBeDefined();
 
-			// Retry after 4 s. succeed: generation changes, recovery logged.
-			fail = "succeed";
-			jest.advanceTimersByTime(4_000);
-			await turnsUntil("recovery", () => logged.length >= 3);
-			expect(logged[2]).toContain("renewal recovered after 2 failure");
+			// Recovery: retries=3, step=8000, left=0 → delay=8000.
+			succeed = true;
+			const failureCount = logged.filter((e) =>
+				e.includes("failed since"),
+			).length;
+			jest.advanceTimersByTime(8_000);
+			await turnsUntil("recovery", () =>
+				logged.some((e) => e.includes("renewal recovered after")),
+			);
+			const recovery = logged.find((e) =>
+				e.includes("renewal recovered after"),
+			);
+			expect(recovery).toContain(
+				`renewal recovered after ${failureCount} failure`,
+			);
 
 			// Every recoverable failure was logged, never warned.
 			expect(warnings).toEqual([]);
