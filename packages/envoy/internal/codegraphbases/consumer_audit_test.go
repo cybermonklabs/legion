@@ -920,6 +920,141 @@ func TestFetchRefusesUnknownInstalledSupplier(t *testing.T) {
 	}
 }
 
+func TestFetchRequiresInstalledSupplierIndex(t *testing.T) {
+	t.Setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+	const mirrorBucket, otherBucket = "example-mirror-bases", "example-other-bases"
+	for _, tc := range []struct {
+		name       string
+		status     int
+		cause      string
+		configured bool
+		withdrawn  bool
+	}{
+		{name: "configured_supplier_403", status: http.StatusForbidden, cause: "forbidden", configured: true},
+		{name: "unconfigured_supplier_404", status: http.StatusNotFound, cause: "object doesn't exist"},
+		{name: "checked_supplier_reuse"},
+		{name: "checked_supplier_withdrawal", withdrawn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			supplier, store := newObjectTestStore(t)
+			mirror := publicationTimestampBucket(t, supplier, mirrorBucket)
+			routeMirror := supplier.handleRequest
+			other := publicationTimestampBucket(t, supplier, otherBucket)
+			routeOther := supplier.handleRequest
+			indexName := objectTestIndexName()
+			var injectFailure, sawFailure atomic.Bool
+			supplier.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				if routeMirror(w, r) || routeOther(w, r) {
+					return true
+				}
+				if injectFailure.Load() && r.Method == http.MethodGet && r.URL.Query().Get("alt") == "media" &&
+					r.URL.Path == "/storage/v1/b/"+objectTestBucket+"/o/"+indexName {
+					sawFailure.Store(true)
+					storageTestHTTPError(w, tc.status, http.StatusText(tc.status))
+					return true
+				}
+				return false
+			}
+
+			fixture := seedObjectTestGeneration(t, supplier)
+			entry := fixture.entry
+			entry.Run, entry.RunSequence, entry.Kind = "fixture", 1, "full"
+			entry.Created = time.Now().UTC()
+			entry.PublishedAt = entry.Created
+			offer := Index{Engine: fixture.engine, Entries: []Entry{entry}}
+			supplier.putJSON(indexName, offer)
+			putConsumerAuditSources(supplier, 1, objectTestRepositoryID)
+			c := Consumer{Root: t.TempDir(), Objects: store, Buckets: BucketPair{"fixture-a": objectTestBucket}}
+			engine, generation := fixture.engine.Hash, entry.Generation
+			engineDir := filepath.Join(c.Root, engine)
+			repoDir := prepareContractRepo(c, engine)
+			base := filepath.Join(repoDir, "bases", generation)
+			fetch := func() (Prepared, error) {
+				return c.Fetch(t.Context(), objectTestRepo, engine, generation)
+			}
+			if got, err := fetch(); err != nil || got != (Prepared{Generation: generation, Store: engineDir, DownloadedBytes: entry.Database.Size}) {
+				t.Fatalf("initial supplier Fetch = %+v, %v", got, err)
+			}
+			assertPrepareContractBase(t, base, fixture)
+			installed := make(map[string]os.FileInfo)
+			for _, path := range []string{base, filepath.Join(base, "source-bucket")} {
+				info, err := os.Lstat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				installed[path] = info
+			}
+			supplierRequests := len(supplier.history())
+
+			manifestVersion := mirror.put(entry.Manifest.Object, fixture.manifest)
+			databaseVersion := mirror.put(entry.Database.Object, fixture.compressed)
+			if manifestVersion != entry.Manifest.ObjectGeneration || databaseVersion != entry.Database.ObjectGeneration {
+				t.Fatalf("mirror must serve the same pinned versions, got manifest %d and database %d", manifestVersion, databaseVersion)
+			}
+			mirror.putJSON(indexName, offer)
+			putConsumerAuditSources(mirror, 1, objectTestRepositoryID)
+			other.putJSON(indexName, Index{Engine: fixture.engine})
+			c.Buckets = BucketPair{"fixture-a": mirrorBucket, "fixture-b": otherBucket}
+			if tc.configured {
+				c.Buckets["fixture-b"] = objectTestBucket
+			}
+			if tc.withdrawn {
+				offer.Withdrawn = []string{generation}
+				supplier.putJSON(indexName, offer)
+			}
+			injectFailure.Store(tc.status != 0)
+
+			got, err := fetch()
+			indexRead := storageTestRequest{kind: "media", name: indexName}
+			mirrorRequests := mirror.history()
+			sourceRead := slices.Index(mirrorRequests, storageTestRequest{kind: "media", name: SourcesObjectName})
+			if sourceRead < 0 || slices.Index(mirrorRequests, indexRead) <= sourceRead {
+				t.Fatalf("fixture missed the healthy mirror's source list or named index: %v", mirrorRequests)
+			}
+			if tc.status != 0 {
+				if !sawFailure.Load() {
+					t.Fatalf("fixture did not return HTTP %d for the installed supplier's named index", tc.status)
+				}
+			} else if !slices.Contains(supplier.history()[supplierRequests:], indexRead) {
+				t.Fatal("Fetch did not read the installed supplier's named index outside the configured pair")
+			}
+			if consumerAuditReadMedia(mirror, entry.Manifest.Object) || consumerAuditReadMedia(mirror, entry.Database.Object) {
+				t.Errorf("Fetch downloaded through the mirror: %v", mirrorRequests)
+			}
+			assertPrepareContractNoStaging(t, repoDir)
+
+			mark := repositoryWithdrawalPath(repoDir, generation, objectTestRepositoryID)
+			if tc.withdrawn {
+				if got != (Prepared{}) || !errors.Is(err, ErrBaseMissing) ||
+					!strings.Contains(err.Error(), "withdrawn") || !strings.Contains(err.Error(), objectTestBucket) {
+					t.Errorf("Fetch with observed supplier withdrawal = %+v, %v", got, err)
+				}
+				lifecycleExists(t, mark, true)
+				return
+			}
+			if tc.status != 0 {
+				if got != (Prepared{}) || err == nil {
+					t.Errorf("Fetch accepted an unavailable installed supplier index: %+v, %v", got, err)
+				} else if text := strings.ToLower(err.Error()); !strings.Contains(text, objectTestBucket) ||
+					(!strings.Contains(text, tc.cause) && !strings.Contains(text, "uncertain") && !strings.Contains(text, "unavailable")) {
+					t.Errorf("Fetch error does not identify the installed supplier and its index read failure: %v", err)
+				}
+			} else if err != nil || got != (Prepared{Generation: generation, Store: engineDir}) {
+				t.Errorf("Fetch with checked supplier reuse = %+v, %v", got, err)
+			}
+			for _, path := range []string{mark, filepath.Join(repoDir, "withdrawn", generation), filepath.Join(base, "withdrawn")} {
+				lifecycleExists(t, path, false)
+			}
+			assertPrepareContractBase(t, base, fixture)
+			for path, before := range installed {
+				if after, err := os.Lstat(path); err != nil || !os.SameFile(before, after) {
+					t.Errorf("Fetch replaced %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
 func TestFetchRefusesCorruptNamedOfferBesideHealthyMirror(t *testing.T) {
 	for _, state := range []string{"initial 404", "wrong index engine", "wrong object version"} {
 		t.Run(state, func(t *testing.T) {

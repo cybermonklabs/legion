@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -413,6 +415,131 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 	}
 	if index.Engine.Release != concurrentEngine.Release || index.Engine.Settings["CODEGRAPH_PARSE_TIMEOUT_MS"] != "2000" {
 		t.Fatalf("withdrawal replaced the concurrently published engine row: %+v", index.Engine)
+	}
+}
+
+func TestWithdrawDistinguishesInitialAbsenceFromAbsenceAfterPrecondition(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		retryStatus int
+	}{
+		{name: "first_open_404"},
+		{name: "initialized_winner", retryStatus: http.StatusOK},
+		{name: "initialized_reread_404", retryStatus: http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			engine, indexName := objectTestEngine(), objectTestIndexName()
+			var statuses []int
+			fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				response := httptest.NewRecorder()
+				fake.mu.Lock()
+				fake.serveLocked(response, r)
+				statuses = append(statuses, response.Code)
+				fake.mu.Unlock()
+				for name, values := range response.Header() {
+					w.Header()[name] = values
+				}
+				w.WriteHeader(response.Code)
+				_, _ = response.Body.WriteTo(w)
+				return true
+			}
+
+			var initialized []byte
+			var firstGeneration, winnerGeneration int64
+			if tc.retryStatus != 0 {
+				initialized = readObjectGolden(t, "index")
+				if tc.retryStatus == http.StatusNotFound {
+					firstGeneration = fake.put(indexName, initialized)
+				} else {
+					firstGeneration = fake.putJSON(indexName, Index{Engine: engine})
+				}
+				fake.beforeUpload = func(name string) {
+					if name != indexName || fake.live[name] != firstGeneration {
+						return
+					}
+					if tc.retryStatus == http.StatusNotFound {
+						delete(fake.live, name)
+					} else {
+						winnerGeneration = fake.putLocked(name, initialized)
+					}
+				}
+			}
+
+			err := store.Withdraw(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine, objectTestOtherGeneration)
+			fake.mu.Lock()
+			gotRequests, gotStatuses := slices.Clone(fake.requests), slices.Clone(statuses)
+			liveGeneration := fake.live[indexName]
+			liveBody := fake.objects[indexName][liveGeneration]
+			originalBody := fake.objects[indexName][firstGeneration]
+			fake.mu.Unlock()
+
+			read := storageTestRequest{"media", indexName, ""}
+			create := storageTestRequest{"upload", indexName, "0"}
+			wantRequests := []storageTestRequest{read, create}
+			wantStatuses := []int{http.StatusNotFound, http.StatusOK}
+			if tc.retryStatus != 0 {
+				wantRequests = []storageTestRequest{read, {"upload", indexName, strconv.FormatInt(firstGeneration, 10)}, read}
+				wantStatuses = []int{http.StatusOK, http.StatusPreconditionFailed, tc.retryStatus}
+				if tc.retryStatus == http.StatusOK {
+					wantRequests = append(wantRequests, storageTestRequest{"upload", indexName, strconv.FormatInt(winnerGeneration, 10)})
+					wantStatuses = append(wantStatuses, http.StatusOK)
+				}
+			}
+			if len(gotRequests) < len(wantRequests) || len(gotStatuses) < len(wantStatuses) ||
+				!slices.Equal(gotRequests[:len(wantRequests)], wantRequests) || !slices.Equal(gotStatuses[:len(wantStatuses)], wantStatuses) {
+				t.Fatalf("Withdraw sent %v with HTTP statuses %v, want it to reach %v with %v", gotRequests, gotStatuses, wantRequests, wantStatuses)
+			}
+			if len(gotRequests) != len(wantRequests) || len(gotStatuses) != len(wantStatuses) {
+				t.Errorf("Withdraw continued past the expected index requests: %v with HTTP statuses %v", gotRequests, gotStatuses)
+			}
+
+			if tc.retryStatus == http.StatusNotFound {
+				if liveGeneration != 0 {
+					if len(gotRequests) != 4 || len(gotStatuses) != 4 || gotRequests[3] != create || gotStatuses[3] != http.StatusOK {
+						t.Fatalf("unexpected live index generation %d after the retry read returned HTTP 404", liveGeneration)
+					}
+					var replacement Index
+					if decodeErr := jsonv2.Unmarshal(liveBody, &replacement); decodeErr != nil {
+						t.Fatalf("invalid JSON in the create-only replacement index: %v", decodeErr)
+					}
+					t.Errorf("Withdraw recreated the initialized index after HTTP 404 with a create-only write: generation %d, withdrawn %v, retired %v", liveGeneration, replacement.Withdrawn, replacement.Retired)
+				}
+				if !bytes.Equal(originalBody, initialized) {
+					t.Error("Withdraw changed the original version containing withdrawal and retirement records")
+				}
+				if err == nil || errors.Is(err, storage.ErrObjectNotExist) || storePreconditionFailed(err) {
+					t.Errorf("Withdraw returned %v after the retry read returned HTTP 404, want uncertainty about the initialized index", err)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Withdraw: %v", err)
+			}
+			index, generation, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
+			if err != nil || generation != liveGeneration || generation <= winnerGeneration {
+				t.Fatalf("ReadIndex returned generation %d, %v, want live generation %d after generation %d", generation, err, liveGeneration, winnerGeneration)
+			}
+			if tc.retryStatus == 0 {
+				if !slices.Equal(index.Withdrawn, []string{objectTestOtherGeneration}) || len(index.Entries) != 0 || len(index.Retired) != 0 {
+					t.Fatalf("first-open index = %+v, want just the requested withdrawal", index)
+				}
+				return
+			}
+
+			retired := RetiredEntry{
+				Generation:  "00000000-0000-4000-8000-000000000003",
+				RunSequence: 1,
+				LeftAt:      time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC),
+			}
+			if !slices.Equal(index.Withdrawn, []string{objectTestGeneration, objectTestOtherGeneration}) ||
+				!slices.Equal(index.Retired, []RetiredEntry{retired}) ||
+				len(index.Entries) != 2 || index.Entries[0].Generation != objectTestGeneration || !index.Entries[0].Withdrawn ||
+				index.Entries[1].Generation != objectTestOtherGeneration || !index.Entries[1].Withdrawn {
+				t.Fatalf("index after retry = %+v, want the winner's entries, prior withdrawal and retirement plus the requested withdrawal", index)
+			}
+		})
 	}
 }
 

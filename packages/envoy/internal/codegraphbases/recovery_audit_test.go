@@ -484,3 +484,126 @@ func TestRecoveryReservationHandoffHonorsCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveryHandoffValidatesSelectedSupplierBeforeAdvancingNewest(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		receipt string
+	}{
+		{name: "valid_supplier", receipt: objectTestBucket + "\n"},
+		{name: "legacy_absence"},
+		{name: "malformed_selected_supplier", receipt: "invalid bucket\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := Consumer{Root: t.TempDir()}
+				checkout := t.TempDir()
+				identity := prepareContractIdentity(1000)
+				engine := identity.index.Hash
+				repoDir := prepareContractRepo(c, engine)
+				prior := filepath.Join(repoDir, "bases", objectTestOtherGeneration)
+				rev := prepareContractRevision{commit: objectTestCommit, tree: objectTestTree}
+				publishedAt := time.Now()
+				writeNarrowAuditBase(t, repoDir, objectTestBucket, identity, rev, objectTestOtherGeneration, publishedAt.Add(-time.Minute))
+				priorManifest, err := readJSONFile[Manifest](filepath.Join(prior, "manifest.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				priorManifest.RepositoryID = 0
+				if err := writeJSONFile(filepath.Join(prior, "manifest.json"), priorManifest); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := localManifest(prior, objectTestRepo, objectTestRepositoryID, engine, objectTestOtherGeneration); !errors.Is(err, errUnboundInstalledManifest) {
+					t.Fatalf("prior newest must be structurally valid and unbound: %v", err)
+				}
+				newest := filepath.Join(repoDir, "newest")
+				lifecycleWrite(t, newest, objectTestOtherGeneration+"\n")
+
+				raw := []byte("sealed recovery graph")
+				entry := Entry{
+					RepositoryID: objectTestRepositoryID, Generation: objectTestGeneration, Commit: rev.commit, Tree: rev.tree,
+					Created: publishedAt.Add(-time.Minute), PublishedAt: publishedAt, Run: "fixture", RunSequence: 2, Kind: "full", Raw: objectTestDigest(raw),
+				}
+				stage, err := reserve(repoDir, entry, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stage.close()
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				lock, err := lockRepo(ctx, c.Root, objectTestRepo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+
+				type outcome struct {
+					prepared Prepared
+					resume   bool
+					err      error
+				}
+				done := make(chan outcome, 1)
+				go func() {
+					best := candidate{id: entry.Generation, bucket: objectTestBucket, entry: entry}
+					prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine, objectTestBucket, best, candidate{}, lock)
+					done <- outcome{prepared, resume, err}
+				}()
+				synctest.Wait()
+				select {
+				case got := <-done:
+					t.Fatalf("waiter returned before the owner released its recovery reservation: %+v", got)
+				default:
+				}
+				ownerLock, err := lockRepo(ctx, c.Root, objectTestRepo)
+				if err != nil {
+					t.Fatalf("waiter did not release the fetch lock: %v", err)
+				}
+				defer ownerLock.Close()
+				base := filepath.Join(repoDir, "bases", entry.Generation)
+				lifecycleExists(t, base, false)
+
+				manifest := Manifest{
+					Repo: objectTestRepo, RepositoryID: entry.RepositoryID, Generation: entry.Generation,
+					Commit: entry.Commit, Tree: entry.Tree, Engine: identity.manifest,
+				}
+				if err := writeJSONFile(filepath.Join(stage.dir, "manifest.json"), manifest); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(stage.dir, "codegraph.db"), raw, 0400); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleWrite(t, filepath.Join(stage.dir, "lease"), "")
+				if tc.receipt != "" {
+					lifecycleWrite(t, filepath.Join(stage.dir, "source-bucket"), tc.receipt)
+				}
+				if err := install(repoDir, entry, stage.dir); err != nil {
+					t.Fatal(err)
+				}
+				if err := ownerLock.Close(); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleRelease(t, stage.file)
+
+				got := <-done
+				body, err := os.ReadFile(newest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				registration := filepath.Join(repoDir, "overlays", prepareRegistrationName(checkout, entry.Generation))
+				if tc.name == "malformed_selected_supplier" {
+					if got.prepared != (Prepared{}) || got.resume || got.err == nil ||
+						!strings.Contains(got.err.Error(), "source-bucket") || string(body) != objectTestOtherGeneration+"\n" {
+						t.Fatalf("handoff accepted malformed selected supplier: prepared=%+v resume=%t err=%v newest=%q", got.prepared, got.resume, got.err, body)
+					}
+					lifecycleExists(t, registration, false)
+					return
+				}
+				want := Prepared{Generation: entry.Generation, Store: filepath.Join(c.Root, engine)}
+				if got.err != nil || got.resume || got.prepared != want || string(body) != entry.Generation+"\n" {
+					t.Fatalf("handoff of usable generation = %+v, want %+v and newest %q, got newest %q", got, want, entry.Generation, body)
+				}
+				lifecycleExists(t, registration, true)
+			})
+		})
+	}
+}

@@ -780,6 +780,92 @@ func TestMarksReportsUnreadableSupplierAuthority(t *testing.T) {
 	}
 }
 
+func TestMarksPreservesLocalAuthorityErrorsAlongsideSuccessfulRefresh(t *testing.T) {
+	for _, name := range []string{"healthy", "unreadable_identity_and_malformed_supplier"} {
+		t.Run(name, func(t *testing.T) {
+			const bucket = "fixture-west"
+			root := t.TempDir()
+			identity := prepareContractIdentity(1000)
+			engine := identity.index.Hash
+			repos := []string{lifecycleRepo, "forge.example/team/other", "forge.example/team/reachable"}
+			bases := make([]string, len(repos))
+			keys := make([]string, len(repos))
+			reads := make([]atomic.Int32, len(repos))
+			indexes := make(map[string]int, len(repos))
+			priorClock := make(map[string]map[string]int64, len(repos))
+			for i, repo := range repos {
+				id := objectTestRepositoryID + int64(i)
+				marksInstalledBase(t, root, identity, repo, lifecycleGeneration, bucket, id)
+				bases[i] = filepath.Join(root, engine, repo, "bases", lifecycleGeneration)
+				keys[i] = fmt.Sprintf("v1/%s/repositories/%d", repo, id)
+				indexes["/storage/v1/b/"+bucket+"/o/"+keys[i]+"/engines/"+engine+"/index.json"] = i
+				priorClock[keys[i]] = map[string]int64{bucket: 1234 + int64(i)}
+			}
+			if err := writeJSONFile(filepath.Join(root, engine, "marks-read"), priorClock); err != nil {
+				t.Fatal(err)
+			}
+
+			diagnostics := make([]string, len(repos))
+			if name != "healthy" {
+				path := filepath.Join(bases[0], "manifest.json")
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				diagnostics[0] = "UNKNOWN: installed identity for " + repos[0]
+				lifecycleWrite(t, filepath.Join(bases[1], "source-bucket"), "invalid bucket\n")
+				diagnostics[1] = "UNKNOWN: source bucket for " + repos[1]
+			}
+
+			client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				i, known := indexes[r.URL.Path]
+				if !known {
+					t.Errorf("unexpected request %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				reads[i].Add(1)
+				writeMarksIndex(w, engine, lifecycleGeneration)
+			})
+			var log bytes.Buffer
+			c := Consumer{Root: root, Objects: Store{Client: client}, Log: &log}
+			before := time.Now().UnixMilli()
+			err := c.Marks(t.Context())
+			after := time.Now().UnixMilli()
+			clock := marksClock(t, root, engine)
+
+			for i, diagnostic := range diagnostics {
+				fresh := diagnostic == ""
+				lifecycleExists(t, filepath.Join(bases[i], "withdrawn"), fresh)
+				readCount := reads[i].Load()
+				observation := clock[keys[i]][bucket]
+				if fresh {
+					if readCount != 1 || observation < before || observation > after {
+						t.Fatalf("reachable repository %s had %d index reads and clock %d, want one fresh observation", repos[i], readCount, observation)
+					}
+				} else {
+					if readCount != 0 || observation != priorClock[keys[i]][bucket] {
+						t.Fatalf("unreadable authority for %s had %d index reads and clock %d, want zero reads and unchanged clock", repos[i], readCount, observation)
+					}
+					if !strings.Contains(log.String(), diagnostic) {
+						t.Fatalf("did not reach local authority fault %q in %s", diagnostic, log.String())
+					}
+				}
+			}
+			if name == "healthy" && err != nil {
+				t.Fatalf("healthy Marks = %v", err)
+			}
+			for _, diagnostic := range diagnostics {
+				if diagnostic != "" && (err == nil || !strings.Contains(err.Error(), diagnostic)) {
+					t.Errorf("Marks lost the local authority error %q after a successful refresh: %v", diagnostic, err)
+				}
+			}
+		})
+	}
+}
+
 func TestMarksPreservesOpaqueClockWhileApplyingWithdrawal(t *testing.T) {
 	for _, state := range []string{"absent", "dangling", "linked"} {
 		t.Run(state, func(t *testing.T) {

@@ -12,11 +12,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/fixtureenv"
 )
 
@@ -383,6 +385,254 @@ func TestPrepareDistinguishesRemoteFailureFromAbsentBase(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPrepareDistinguishesManifestRangeRetry404FromFirstOpen404(t *testing.T) {
+	testPrepareNamedMedia404(t, true)
+}
+
+func TestPrepareDistinguishesFinalSupplierIndex404FromFirstOpen404(t *testing.T) {
+	for _, arm := range []string{"first_open_404", "healthy", "final_index_404"} {
+		t.Run(arm, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			checkout, rev := prepareContractCheckout(t)
+			engine := prepareContractIdentity(1000)
+			fixture := seedPrepareContractBase(t, fake, engine, 1, rev, []byte("supplier index recheck fixture"))
+			c := prepareLateAbsenceConsumer(t, fake, objects, checkout, engine)
+			indexName := prepareContractIndexName(engine.index.Hash)
+			if arm != "first_open_404" {
+				fake.putJSON(indexName, Index{Engine: engine.index, Entries: []Entry{fixture.entry}})
+			}
+
+			repoDir := prepareContractRepo(c, engine.index.Hash)
+			stage := filepath.Join(repoDir, "staging", fixture.entry.Generation)
+			indexPath := "/storage/v1/b/" + objectTestBucket + "/o/" + indexName
+			indexRequest := storageTestRequest{kind: "media", name: indexName}
+			databaseRequest := consumerAuditExactMedia(fixture.entry.Database)
+			var finalReads atomic.Int32
+			fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				query := r.URL.Query()
+				if r.Method != http.MethodGet || r.URL.Path != indexPath || query.Get("alt") != "media" {
+					return false
+				}
+				if query.Has("generation") || r.Header.Get("Range") != "" {
+					t.Errorf("supplier index request must open the live object: %s Range=%q", r.URL.RequestURI(), r.Header.Get("Range"))
+					storageTestHTTPError(w, http.StatusBadRequest, "unexpected supplier index request")
+					return true
+				}
+				history := fake.history()
+				if !slices.Contains(history, databaseRequest) {
+					return false
+				}
+				if _, err := os.Lstat(filepath.Join(repoDir, "bases", fixture.entry.Generation)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("generation reached the base store before the final supplier index read: %v", err)
+					storageTestHTTPError(w, http.StatusBadRequest, "generation already installed")
+					return true
+				}
+				for name, want := range map[string][]byte{
+					"manifest.json": fixture.manifest,
+					"codegraph.db":  fixture.raw,
+					"source-bucket": []byte(objectTestBucket + "\n"),
+				} {
+					if got, err := os.ReadFile(filepath.Join(stage, name)); err != nil || !bytes.Equal(got, want) {
+						t.Errorf("final supplier index requested before staging completed: %s = %q, want %q, err=%v", name, got, want, err)
+						storageTestHTTPError(w, http.StatusBadRequest, "generation not downloaded")
+						return true
+					}
+				}
+				finalReads.Add(1)
+				if arm == "final_index_404" {
+					storageTestHTTPError(w, http.StatusNotFound, "final supplying index disappeared")
+					return true
+				}
+				return false
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			result, err := c.Prepare(ctx, checkout)
+			history := fake.history()
+			initial, download := slices.Index(history, indexRequest), slices.Index(history, databaseRequest)
+			if initial < 0 {
+				t.Fatalf("fixture missed the initial live supplier index request: %v", history)
+			}
+			switch arm {
+			case "first_open_404":
+				if download >= 0 || finalReads.Load() != 0 {
+					t.Fatalf("initial supplier index 404 reached a download or final recheck: %v", history)
+				}
+				assertPrepareLateAbsenceNoInstall(t, repoDir, fixture.entry.Generation, result)
+				if !errors.Is(err, ErrBaseMissing) || errors.Is(err, ErrObjectIntegrity) {
+					t.Errorf("Prepare first-open supplier index 404 = %v, want base-missing", err)
+				}
+			case "healthy", "final_index_404":
+				if download <= initial || finalReads.Load() != 1 {
+					t.Fatalf("fixture missed the final supplier index read after offer and verified download: final reads=%d, history=%v", finalReads.Load(), history)
+				}
+				if arm == "healthy" {
+					assertPrepareLateAbsenceInstall(t, c.Root, checkout, fixture, result, err)
+					return
+				}
+				assertPrepareLateAbsenceNoInstall(t, repoDir, fixture.entry.Generation, result)
+				recheck := fmt.Sprintf("recheck withdrawal for %s from %s:", fixture.entry.Generation, objectTestBucket)
+				indexURI := "gs://" + objectTestBucket + "/" + indexName
+				if err == nil || errors.Is(err, ErrBaseMissing) || errors.Is(err, storage.ErrObjectNotExist) ||
+					!strings.Contains(err.Error(), recheck) || !strings.Contains(err.Error(), indexURI) {
+					t.Errorf("Prepare final supplier index 404 = %v, want uncertainty retaining %q and %s", err, recheck, indexURI)
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareDistinguishesDatabaseRangeRetry404FromFirstOpen404(t *testing.T) {
+	testPrepareNamedMedia404(t, false)
+}
+
+func testPrepareNamedMedia404(t *testing.T, estimateManifest bool) {
+	t.Helper()
+	for _, arm := range []string{"first_open_404", "healthy", "range_retry_404"} {
+		t.Run(arm, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			checkout, rev := prepareContractCheckout(t)
+			if estimateManifest {
+				rev.commit = objectTestCommit
+			}
+			engine := prepareContractIdentity(1000)
+			fixture := seedPrepareContractBase(t, fake, engine, 1, rev, []byte("pinned media retry fixture"))
+			c := prepareLateAbsenceConsumer(t, fake, objects, checkout, engine)
+			offer := fixture.entry
+			ref, body, action := &offer.Database, fixture.compressed, "download"
+			if estimateManifest {
+				ref, body, action = &offer.Manifest, fixture.manifest, "estimate"
+			}
+			if arm == "first_open_404" {
+				ref.ObjectGeneration = 999
+			}
+			indexName := prepareContractIndexName(engine.index.Hash)
+			fake.putJSON(indexName, Index{Engine: engine.index, Entries: []Entry{offer}})
+
+			repoDir := prepareContractRepo(c, engine.index.Hash)
+			stage := filepath.Join(repoDir, "staging", fixture.entry.Generation)
+			mediaPath := "/storage/v1/b/" + objectTestBucket + "/o/" + ref.Object
+			version := strconv.FormatInt(ref.ObjectGeneration, 10)
+			partial := body[:len(body)/2]
+			retryRange := fmt.Sprintf("bytes=%d-", len(partial))
+			var opens, retries atomic.Int32
+			fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				query := r.URL.Query()
+				if r.Method != http.MethodGet || r.URL.Path != mediaPath || query.Get("alt") != "media" {
+					return false
+				}
+				span := r.Header.Get("Range")
+				if query.Get("generation") != version || (span != "" && (arm != "range_retry_404" || span != retryRange || opens.Load() != 1)) {
+					t.Errorf("pinned media request = generation %q Range %q, want generation %s and initial open or retry %q", query.Get("generation"), span, version, retryRange)
+					storageTestHTTPError(w, http.StatusBadRequest, "unexpected pinned media request")
+					return true
+				}
+				if span != "" {
+					retries.Add(1)
+					storageTestHTTPError(w, http.StatusNotFound, "interrupted pinned media disappeared")
+					return true
+				}
+				if opens.Add(1) == 1 {
+					if !slices.Contains(fake.history(), storageTestRequest{kind: "media", name: indexName}) {
+						t.Error("pinned media requested before reading the live index offer")
+						storageTestHTTPError(w, http.StatusBadRequest, "offer not read")
+						return true
+					}
+					if estimateManifest {
+						if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+							t.Errorf("manifest estimation must open the object before staging: %s, err=%v", stage, err)
+							storageTestHTTPError(w, http.StatusBadRequest, "manifest requested after staging began")
+							return true
+						}
+					} else if got, err := os.ReadFile(filepath.Join(stage, "manifest.json")); err != nil || !bytes.Equal(got, fixture.manifest) {
+						t.Errorf("database opened before staging the verified manifest: %q, err=%v", got, err)
+						storageTestHTTPError(w, http.StatusBadRequest, "manifest not staged")
+						return true
+					}
+				}
+				if arm != "range_retry_404" {
+					return false
+				}
+				w.Header().Set("X-Goog-Generation", version)
+				w.Header().Set("Content-Length", strconv.FormatInt(ref.Size, 10))
+				if n, err := w.Write(partial); err != nil || n != len(partial) {
+					t.Errorf("partial pinned media response wrote %d of %d bytes: %v", n, len(partial), err)
+				}
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					t.Errorf("flush partial pinned media response: %v", err)
+				}
+				return true
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			result, err := c.Prepare(ctx, checkout)
+			var wantRetries int32
+			if arm == "range_retry_404" {
+				wantRetries = 1
+			}
+			if opens.Load() == 0 || (arm != "healthy" && opens.Load() != 1) || retries.Load() != wantRetries {
+				t.Fatalf("fixture missed the offer or pinned media exchange: history=%v, opens=%d, retries=%d, want retries=%d for %s generation %s Range %s",
+					fake.history(), opens.Load(), retries.Load(), wantRetries, ref.Object, version, retryRange)
+			}
+			if arm == "healthy" {
+				assertPrepareLateAbsenceInstall(t, c.Root, checkout, fixture, result, err)
+				return
+			}
+			assertPrepareLateAbsenceNoInstall(t, repoDir, fixture.entry.Generation, result)
+			if estimateManifest && consumerAuditReadMedia(fake, fixture.entry.Database.Object) {
+				t.Error("Prepare read the database after manifest estimation failed")
+			}
+			if arm == "first_open_404" {
+				if !errors.Is(err, ErrBaseMissing) || errors.Is(err, ErrObjectIntegrity) {
+					t.Errorf("Prepare first-open named media 404 for %s = %v, want base-missing", ref.Object, err)
+				}
+				return
+			}
+			failure := fmt.Sprintf("%s base %s from %s:", action, fixture.entry.Generation, objectTestBucket)
+			if err == nil || errors.Is(err, ErrBaseMissing) || errors.Is(err, storage.ErrObjectNotExist) || !strings.Contains(err.Error(), failure) {
+				t.Errorf("Prepare pinned media range retry 404 for %s = %v, want uncertainty retaining %q", ref.Object, err, failure)
+			}
+		})
+	}
+}
+
+func prepareLateAbsenceConsumer(t *testing.T, fake *objectTestServer, objects Store, checkout string, engine prepareContractEngine) Consumer {
+	t.Helper()
+	prepareContractGit(t, checkout, "remote", "add", "origin", "https://github.com/example/widget.git")
+	putConsumerAuditSources(fake, 1, objectTestRepositoryID)
+	c := Consumer{
+		Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"fixture": objectTestBucket},
+		CodeGraph: lifecycleCLI(t, fmt.Sprintf(`if [ "$*" = "base engine-id" ]; then printf '%%s\n' '{"engine":%s,"hash":%q}'; else test "$*" = "base gc --repo github.com/example/widget"; fi`, engine.manifest, engine.index.Hash)),
+	}
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(c.Root, "absent-image-list.json"))
+	return c
+}
+
+func assertPrepareLateAbsenceInstall(t *testing.T, root, checkout string, fixture objectTestGenerationFixture, result Prepared, err error) {
+	t.Helper()
+	if err != nil || result.Generation != fixture.entry.Generation ||
+		result.Store != filepath.Join(root, fixture.engine.Hash) || result.DownloadedBytes != fixture.entry.Database.Size {
+		t.Fatalf("Prepare healthy offer returned %+v, %v", result, err)
+	}
+	repoDir := filepath.Join(root, fixture.engine.Hash, objectTestRepo)
+	assertPrepareContractBase(t, filepath.Join(repoDir, "bases", fixture.entry.Generation), fixture)
+	assertPrepareContractRegistration(t, repoDir, checkout, fixture)
+	assertPrepareContractNoStaging(t, repoDir)
+}
+
+func assertPrepareLateAbsenceNoInstall(t *testing.T, repoDir, generation string, result Prepared) {
+	t.Helper()
+	if result.Generation != "" || result.Store != "" || result.DownloadedBytes != 0 {
+		t.Errorf("Prepare exposed a result after a failed read: %+v", result)
+	}
+	lifecycleExists(t, filepath.Join(repoDir, "bases", generation), false)
+	lifecycleExists(t, filepath.Join(repoDir, "overlays"), false)
+	lifecycleExists(t, filepath.Join(repoDir, "newest"), false)
+	assertPrepareContractNoStaging(t, repoDir)
 }
 
 func TestPrepareRefusesLocalFallbackWithdrawnInTheOtherBucket(t *testing.T) {
