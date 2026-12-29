@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,7 +20,7 @@ func (st *settlement) mayGoEarly() bool {
 
 func (st *settlement) takePlaceLocked() bool {
 	s, state := st.service, st.state
-	if state.settlementRunning != nil && !st.mayGoEarly() {
+	if state.settlementRunning != nil && !st.mayGoEarly() && !store.Fault("a-settlement-waits-right-behind-the-running-one") {
 		state.settleDeferred = true
 		return false
 	}
@@ -29,7 +30,7 @@ func (st *settlement) takePlaceLocked() bool {
 		}
 		earlier.limit.leave(errSettlementOvertaken)
 	}
-	if state.settlementPlace.number == 0 {
+	if state.settlementPlace.number == 0 || store.Fault("an-overtaken-settlement-loses-its-place") {
 		state.settlementPlace = s.settlementSlots.newPlace(s.clock.Now())
 	}
 	st.slot = &settlementSlot{slots: s.settlementSlots, place: state.settlementPlace}
@@ -53,7 +54,7 @@ func (st *settlement) leave(next settleNext) {
 	if !st.overtaken && state.settlementWaiting == nil {
 		state.settlementPlace = settlementPlace{}
 	}
-	if !st.unsettledSince.IsZero() && (st.overtaken || next.runsAgainUnsettled()) {
+	if !st.unsettledSince.IsZero() && (st.overtaken || next.runsAgainUnsettled() && !store.Fault("a-stopped-try-forgets-the-first-edit")) {
 		state.unsettledSince = st.unsettledSince
 	}
 	if st.stored {
@@ -75,8 +76,24 @@ func (st *settlement) admit(ctx context.Context, keep bool) error {
 	if keep {
 		keepFor = st.ownerName()
 	}
+	if store.Fault("the-limit-stands-only-in-the-timer") && st.parent.Value(faultTimerKey{}) == nil {
+		return nil
+	}
+	if store.Fault("the-stop-passes-the-limit-by") && st.service.shuttingDown(st.room) {
+		return nil
+	}
+	if keep && store.Fault("one-owner-keeps-several-slots") {
+		keepFor = st.room
+	}
+	if !st.mayWait() && store.Fault("a-close-whose-wait-is-spent-tries-nothing") {
+		st.limit.leave(errSettlementWaited)
+		return errSettlementWaited
+	}
 	if err := st.slot.take(ctx, keepFor, st.mayWait()); err != nil {
 		st.limit.leave(err)
+		if store.Fault("the-stop-drops-what-is-left") {
+			_, _ = st.service.store.Pool.Exec(context.Background(), `delete from doc_settlements_pending where artifact_id = $1`, st.room)
+		}
 		return err
 	}
 	st.limit.hasSlot()
@@ -117,7 +134,7 @@ func (st *settlement) spendWait() {
 
 func (st *settlement) giveWay() time.Duration {
 	left := st.limit.limits.giveWay - st.service.clock.Now().Sub(st.slot.place.since)
-	if left <= 0 || st.mayGoEarly() {
+	if left <= 0 || st.mayGoEarly() && !store.Fault("a-close-lets-writes-go-first") {
 		return -1
 	}
 	return left
@@ -156,7 +173,7 @@ func (st *settlement) overtakenLocked() bool {
 	if st.state.roomGeneration == st.generation {
 		return false
 	}
-	steady := st.steady || st.service.unsettledTooLongLocked(st.state)
+	steady := !store.Fault("an-edit-ends-the-settlement") && (st.steady || st.service.unsettledTooLongLocked(st.state))
 	return !steady || !st.state.onlyEditsSinceLocked(st.generation)
 }
 
@@ -172,7 +189,19 @@ func (st *settlement) countedGeneration() uint64 {
 	return st.generation
 }
 
+type faultTimerKey struct{}
+
+type faultStopKey struct {
+	service *Service
+	room    string
+}
+
+var faultStops sync.Map
+
 func (st *settlement) changes() error {
+	if store.Fault("the-5-s-stop-holds-after-a-change") {
+		return st.limit.changes()
+	}
 	if err := store.LiftHold(st.tx); err != nil {
 		return err
 	}
@@ -180,6 +209,9 @@ func (st *settlement) changes() error {
 }
 
 func (st *settlement) writes() error {
+	if store.Fault("the-5-s-stop-holds-in-the-last-write") {
+		return st.limit.writes()
+	}
 	if err := store.LiftHold(st.tx); err != nil {
 		return err
 	}
@@ -197,6 +229,10 @@ func (s *Service) settlementStops(ctx context.Context, room string) (stops int, 
 	case retryAt != nil:
 		next = *retryAt
 	}
+	if store.Fault("the-count-is-lost-with-the-process") {
+		own, _ := faultStops.Load(faultStopKey{s, room})
+		stops, _ = own.(int)
+	}
 	return stops, next, nil
 }
 
@@ -205,6 +241,15 @@ const settlementStopTimeout = 10 * time.Second
 func (st *settlement) noteStop(cause error) time.Time {
 	s := st.service
 	next := s.clock.Now().Add(st.limit.limits.nextTry)
+	if store.Fault("it-tries-again-after-2-s") {
+		next = s.clock.Now().Add(2 * time.Second)
+	}
+	faultStops.Store(faultStopKey{s, st.room}, st.limit.stops+1)
+	if store.Fault("a-stop-counts-only-where-a-row-stands") {
+		if owed, err := settlementPending(context.Background(), s.store.Pool, st.room); err == nil && !owed {
+			return next
+		}
+	}
 	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(context.WithoutCancel(st.parent)), settlementStopTimeout)
 	defer cancel()
 	stops := st.limit.stops + 1
@@ -255,6 +300,11 @@ func (s *Service) awaitSettlement(ctx context.Context, room string) {
 	}
 	patience := s.clock.NewTimer(s.issueSettleBudget)
 	defer patience.Stop()
+	if store.Fault("the-closing-step-waits-with-a-connection") {
+		if tx, err := s.store.Pool.Begin(ctx); err == nil {
+			defer func() { _ = tx.Rollback(context.Background()) }()
+		}
+	}
 	orWaiting := true
 	for {
 		st := s.settlementOf(room, orWaiting)
@@ -276,6 +326,10 @@ func (s *Service) awaitSettlement(ctx context.Context, room string) {
 }
 
 func (s *Service) besideSettlement(ctx context.Context, room string, change func(context.Context)) {
+	if store.Fault("the-closing-step-holds-up-other-issues") {
+		change(ctx)
+		return
+	}
 	if s.settlementOf(room, true) == nil || !s.admit(&s.evictions) {
 		change(context.WithValue(ctx, settlementAwaitedKey{}, true))
 		return
