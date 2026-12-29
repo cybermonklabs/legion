@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=3789e6172d0a9002c8bfe6f43cfe2f714d79f2555ed1c08276da991a61376738
+ARG OMP_SHA256=bf3c754612e00d65d6d8e447c8c06adfb6fb4b884aa6b3ce7da103404fda28e8
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -25,6 +25,7 @@ ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 ARG GO_VERSION=1.27.3
 ARG GO_SHA256=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
+# Held back: gopls v0.25.0 answers a rename sent right after an edit from the old text, https://go.dev/cl/865513
 ARG GOPLS_VERSION=0.23.0
 ARG UV_VERSION=0.13.5
 ARG UV_SHA256=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
@@ -74,6 +75,7 @@ COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/design/package.json packages/design/package.json
@@ -130,8 +132,10 @@ COPY packages/envoy-client packages/envoy-client
 COPY packages/pi-shared packages/pi-shared
 COPY packages/pi-envoy packages/pi-envoy
 COPY packages/pi-legion packages/pi-legion
+COPY plugins/pi-dispatch plugins/pi-dispatch
 COPY skills skills
 COPY scripts/pi-plugin-prepack.sh scripts/pi-plugin-prepack.sh
+COPY scripts/plugin-skills.ts scripts/plugin-skills.ts
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
@@ -152,6 +156,12 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-legion \
     && tar xzf ./*.tgz -C /out/pi-legion --strip-components=1
+WORKDIR /repo/plugins/pi-dispatch
+RUN jq '.omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
+    && mv tmp.json package.json \
+    && rm -f ./*.tgz && bun pm pack \
+    && mkdir -p /out/pi-dispatch \
+    && tar xzf ./*.tgz -C /out/pi-dispatch --strip-components=1
 
 COPY .bun-version /repo/.bun-version
 COPY bun.lock /repo/bun.lock
@@ -294,16 +304,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 
 FROM go-base AS gopls
 ARG GOPLS_VERSION
-COPY tools/pinned/gopls/go.mod tools/pinned/gopls/go.sum /src/gopls/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    set -eu; \
-    pinned=$(GOWORK=off sh /tmp/retry-fetch.sh go -C /src/gopls list -m -f '{{.Version}}' golang.org/x/tools/gopls); \
-    if [ "$pinned" != "v${GOPLS_VERSION}" ]; then \
-      echo "tools/pinned/gopls/go.mod builds gopls $pinned, and ARG GOPLS_VERSION is ${GOPLS_VERSION}: move the two together" >&2; \
-      exit 1; \
-    fi; \
-    mkdir -p /out; \
-    GOWORK=off CGO_ENABLED=0 sh /tmp/retry-fetch.sh go -C /src/gopls build -o /out/gopls golang.org/x/tools/gopls
+    CGO_ENABLED=0 GOBIN=/out sh /tmp/retry-fetch.sh go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
 
 FROM go-base AS go-modules
 ENV GOMODCACHE=/gomodcache
@@ -820,6 +822,7 @@ COPY --from=go-notices /out/go-notices-legion-toolwrap /in/go-notices-legion-too
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
 COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
+COPY --from=plugin /out/pi-dispatch/dist/THIRD_PARTY_NOTICES /in/pi-dispatch-notices
 COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
 COPY --from=plugin /out/claude-envoy/dist/THIRD_PARTY_NOTICES /in/claude-envoy-notices
 COPY --from=tar-checked /out/licenses/ /in/tar-licenses/
@@ -867,6 +870,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
+      "npm packages inlined into the pi-dispatch plugin, /opt/legion/pi-dispatch (also its dist/THIRD_PARTY_NOTICES)" /in/pi-dispatch-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
       "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
       "Bun ${BUN_VERSION}, /usr/local/bin/bun: LICENSE.md of github.com/oven-sh/bun at bun-v${BUN_VERSION}" /in/bun-LICENSE.md \
@@ -1128,6 +1132,7 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
     esac
 COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
+COPY --from=plugin /out/pi-dispatch /opt/legion/pi-dispatch
 COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
@@ -1208,7 +1213,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \
     done; \
-    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     echo "plugin and gh extension files not root's alone: ${plugins:-none}"; test -z "$plugins"; \
     kubectl="$(command -v kubectl)"; test "$kubectl" = /usr/local/bin/kubectl; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
@@ -1262,6 +1267,11 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
+    rm /tmp/dispatch-help; \
+    DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
+      /opt/legion/pi-dispatch/bin/dispatch --help > /tmp/dispatch-help; \
+    first="$(sed -n 1p /tmp/dispatch-help)"; echo "pi-dispatch dispatch: $first"; \
+    case "$first" in "Usage: dispatch "*) ;; *) exit 1 ;; esac; \
     rm /tmp/dispatch-help; \
     agent_secrets="$(command -v agent-secrets)"; test "$agent_secrets" = /opt/legion/bin/agent-secrets; \
     harness="$(command -v legion-harness)"; test "$harness" = /opt/legion/bin/legion-harness; \

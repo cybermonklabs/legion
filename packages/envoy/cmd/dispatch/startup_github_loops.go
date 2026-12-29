@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -110,6 +109,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			}
 		}
 	}
+	var mergeReadsStopped <-chan struct{}
 	if runner.allows(jobMergeStateReads) {
 		mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional)
 		if err != nil {
@@ -117,8 +117,8 @@ func (startup *startupState) startGitHubLoops() func() {
 			startup.exitBoot()
 		}
 		if mergeReads != nil {
-			slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID, "interval", mergeReads.MinGap)
-			runner.startJob(jobMergeStateReads, func() { duty.RunWoken(ctx, *mergeReads) })
+			slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID)
+			mergeReadsStopped = runner.startTrackedJob(jobMergeStateReads, func() { mergeReads.Run(ctx) })
 		} else {
 			slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
 		}
@@ -146,7 +146,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		broker, err := openBroker(boot, slog.Default())
 		if err != nil {
 			slog.Error("dispatch: open the session at the secrets broker", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls),
 			githubapp.WithConditionalReads(startup.gitHubConditional)}
@@ -158,7 +158,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		labels, err := newMergeWindowLabels(ctx, broker, appCfg, boot.GitHubAPIBase, boot.MergeWindowCIGate, writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge window's label writer", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
@@ -195,6 +195,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		})
 	}
 	startup.waitCancel = func() { waitForJob(cancelStopped) }
+	startup.waitMergeReads = func() { waitForJob(mergeReadsStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
 	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))

@@ -953,7 +953,7 @@ type goalTimerPublisher struct {
 	sent    []goalTimerPublication
 }
 
-func (p *goalTimerPublisher) Publish(_ context.Context, topic, _ string, payload any, _ string) (string, error) {
+func (p *goalTimerPublisher) Publish(_ context.Context, topic, _ string, payload any, _ string) (notify.Published, error) {
 	notice, ok := payload.(record.Notice)
 	if kept, isKept := payload.(json.RawMessage); isKept {
 		ok = json.Unmarshal(kept, &notice) == nil
@@ -962,11 +962,11 @@ func (p *goalTimerPublisher) Publish(_ context.Context, topic, _ string, payload
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.waiting {
-			return "", notify.ErrHolderUnresponsive
+			return notify.Published{}, notify.ErrHolderUnresponsive
 		}
 		p.sent = append(p.sent, goalTimerPublication{topic: topic, at: p.now(), notice: notice})
 	}
-	return "ses-goal-architect", nil
+	return notify.Published{Holder: "ses-goal-architect"}, nil
 }
 
 func (p *goalTimerPublisher) publications() []goalTimerPublication {

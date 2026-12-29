@@ -69,6 +69,10 @@ var (
 	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
 	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+	// UnsubscribeRequestMissing is an {event_id} of PUT
+	// /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report that is malformed,
+	// unknown, of another session, or not an unsubscribe request.
+	UnsubscribeRequestMissing = Condition{"unsubscribe request missing"}
 )
 
 var (
@@ -110,12 +114,14 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+// The conditions of an issue's tree.
 var (
 	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 
+// The conditions of a project's pod view.
 var (
 	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
@@ -216,9 +222,12 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
-	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
-	// request acts as, from a credential that does not hold the person scope.
-	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// UnsubscribeUnproven is the unsubscription of a session by a credential that neither proves
+	// that session nor holds the person scope.
+	UnsubscribeUnproven = Condition{"unsubscription by a credential that neither proves the session nor holds the person scope"}
+	// UnsubscribeFromEarlierPage is an unsubscription from a page that names its build and not the
+	// unsubscribe-request capability: that page would say "unsubscribed" for a request.
+	UnsubscribeFromEarlierPage = Condition{"unsubscription from a page that predates requests"}
 	// RequestKeyNotReceiving is the caller's key under which this process reads no body
 	// (receivingBodies).
 	RequestKeyNotReceiving = Condition{"request key receiving no body"}
@@ -235,6 +244,8 @@ var (
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
+	NoticeRefusalMalformed = Condition{"notice artifact refusal metadata is malformed"}
+	NoticeRenderingFailed  = Condition{"notice rendered source still holds a delivering party or decision block"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
 	// that carries an anchor or a suggestion, a reply_to or an ask_id naming nothing of the owner,
 	// a turn that is neither human nor agent, a quote or an occurrence of its reply_to_block's words
@@ -335,6 +346,7 @@ var (
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
 	RoleHolderNotTheDaemon           = Condition{"role holders from another than the project's daemon"}
+	NoticeCallerNotDaemon            = Condition{"notice caller is not the proven project daemon"}
 	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
 	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
 	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
@@ -379,6 +391,9 @@ var (
 	// DirectThreadOfAnotherSession is a direct conversation read as a session it is not addressed
 	// to and that has not replied in it.
 	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
+	// UnsubscribeRequestNotTheSession is a read or report of a session's unsubscribe requests
+	// from a person's cookie or from another session.
+	UnsubscribeRequestNotTheSession = Condition{"unsubscribe request read or report from a cookie or another session"}
 )
 
 // The conditions of the delivery attempt an accept names (PUT
@@ -824,8 +839,6 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
-	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
-	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	// FileStoreDown is a file the file store did not take or did not return.
 	FileStoreDown = Condition{"file store unavailable"}
 	// FileBytesMissing is a file version whose bytes the file store does not hold.
@@ -1032,6 +1045,12 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+	// RecoveryOfALaterBuild is a repeat of a keyed message write or broadcast whose recovery point
+	// names a post a later build wrote with no message side.
+	RecoveryOfALaterBuild = Condition{"recovery point of a later build"}
+	// PostOfALaterBuild is a session's take or answer of a direct post that a later build wrote as
+	// a comment with no issue and no document, which this build holds as no message.
+	PostOfALaterBuild = Condition{"direct post of a later build"}
 )
 
 // The conditions of who may see a project and who changes that: a project's access record, the

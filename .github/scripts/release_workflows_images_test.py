@@ -142,17 +142,17 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
                 run.assert_published(*(group for group in all_groups if group not in stopped))
 
     def test_checksums_and_local_worker_tags(self):
-        for filename, step_name, directory, assets in (
-            ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-            ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
-            ("release-envoy-infra.yaml", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
+        for filename, job, step_name, directory, assets in (
+            ("worker-image.yaml", "publish_worker", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
+            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and Dispatch grant", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+            ("release-envoy-infra.yaml", "publish", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
         ):
             root = self.work / filename
             target = root / directory
             target.mkdir(parents=True)
             for asset in assets:
                 (target / asset).write_text(asset)
-            [publish] = [step["run"] for step in load_workflow(filename)["jobs"]["publish"]["steps"] if step.get("name") == step_name]
+            [publish] = [step["run"] for step in load_workflow(filename)["jobs"][job]["steps"] if step.get("name") == step_name]
             [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
             subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
             self.assertEqual({line.split(maxsplit=1)[1] for line in (target / "SHA256SUMS").read_text().splitlines()}, assets)
@@ -170,7 +170,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
             path = directory / name
             path.write_text("#!/bin/bash\nset -eu\n" + body)
             path.chmod(0o755)
-        steps = {step["id"]: step for step in load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"] if "id" in step}
+        steps = {step["id"]: step for step in load_workflow("worker-image.yaml")["jobs"]["publish_worker"]["steps"] if "id" in step}
         sha, version = "1" * 40, "35.4.1"
         env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}", "RUNNER_TEMP": str(root), "GITHUB_WORKSPACE": str(root),
                             "GITHUB_SHA": sha, "WORKER_IMAGE": WORKER_IMAGE, "WORKER_DIGEST": IMAGE_DIGEST, "LEGION": version, "CALLS": str(calls)}

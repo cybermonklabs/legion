@@ -136,7 +136,7 @@ func (f *versionIndexFixture) index(ctx context.Context, version int, rendered r
 	if _, _, err := f.service.indexDocument(queued, tx, f.artifactID, version, f.versionAt, rendered.markdown, rendered, nil, false); err != nil {
 		return err
 	}
-	if err := ledger.runQueue(queued, nil); err != nil {
+	if err := ledger.writes.Send(queued); err != nil {
 		return err
 	}
 	return end(tx)
