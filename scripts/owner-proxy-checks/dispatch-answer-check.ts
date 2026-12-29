@@ -1,10 +1,27 @@
-import { matching, object, type Row, required, rows, SourceError, text } from "./record-model";
+import {
+  compareTime,
+  matching,
+  object,
+  type Row,
+  required,
+  rows,
+  SourceError,
+  text,
+  time,
+} from "./record-model";
 import { dispatchAnswerRoutes, judgeSessionId } from "./request-evidence";
 
 interface AttributionIdentities {
   owner: string;
   cover: string;
   senders: { session: string; token: string; credential: string }[];
+  brokerGrantLog: string | null;
+  dispatchGrantBindings: string | null;
+}
+
+interface Issuance {
+  releasedAt: string;
+  controlEvent: string;
 }
 
 function identities(value: unknown): AttributionIdentities {
@@ -20,7 +37,19 @@ function identities(value: unknown): AttributionIdentities {
       credential: required(entry.credential, "recorder credential label"),
     };
   });
-  return { owner: required(config.owner, "Dispatch owner"), cover, senders };
+  return {
+    owner: required(config.owner, "Dispatch owner"),
+    cover,
+    senders,
+    brokerGrantLog:
+      config.broker_grant_log == null
+        ? null
+        : required(config.broker_grant_log, "broker grant log path"),
+    dispatchGrantBindings:
+      config.dispatch_grant_bindings == null
+        ? null
+        : required(config.dispatch_grant_bindings, "Dispatch grant bindings path"),
+  };
 }
 
 async function readJsonLines(path: string, label: string) {
@@ -57,7 +86,73 @@ function byReceipt(requests: Row[]) {
   return index;
 }
 
-function attribute(source: Row, config: AttributionIdentities, index: ReadonlyMap<string, Row[]>) {
+function byIssuedCredential(grantLog: Row[], bindings: Row[]) {
+  const releases = new Map<number, Row | null>();
+  for (const release of grantLog) {
+    const id = release.id;
+    if (
+      release.kind !== "grant.used" ||
+      typeof id !== "number" ||
+      !Number.isSafeInteger(id) ||
+      id <= 0
+    )
+      continue;
+    releases.set(id, releases.has(id) ? null : release);
+  }
+
+  const candidates: { releaseKey: string; senderKey: string; proof: Issuance }[] = [];
+  const senderByRelease = new Map<string, string | null>();
+  for (const binding of bindings) {
+    const release =
+      typeof binding.release_id === "number" ? releases.get(binding.release_id) : undefined;
+    const grant = text(binding.grant_id);
+    const secret = text(binding.secret);
+    const credential = text(binding.credential);
+    const token = text(binding.token_id);
+    const controlEvent = text(binding.control_event_id);
+    if (
+      !release ||
+      !grant ||
+      release.grant_id !== grant ||
+      !secret ||
+      !credential ||
+      !token ||
+      !controlEvent ||
+      !/^[1-9][0-9]*$/.test(controlEvent) ||
+      release.raw == null ||
+      release.session == null
+    )
+      continue;
+    const names = object(release.raw, "broker release details").names;
+    const session = judgeSessionId(object(release.session, "broker release session").session_id);
+    if (!session || !Array.isArray(names) || !names.includes(secret)) continue;
+    const releasedAt = time(release.at, "broker release time");
+    const releaseKey = JSON.stringify([binding.release_id, secret]);
+    const senderKey = JSON.stringify([session, token, credential]);
+    const previous = senderByRelease.get(releaseKey);
+    senderByRelease.set(
+      releaseKey,
+      previous === undefined || previous === senderKey ? senderKey : null
+    );
+    candidates.push({ releaseKey, senderKey, proof: { releasedAt, controlEvent } });
+  }
+
+  const index = new Map<string, Issuance[]>();
+  for (const { releaseKey, senderKey, proof } of candidates) {
+    if (senderByRelease.get(releaseKey) !== senderKey) continue;
+    const hits = index.get(senderKey) ?? [];
+    hits.push(proof);
+    index.set(senderKey, hits);
+  }
+  return index;
+}
+
+function attribute(
+  source: Row,
+  config: AttributionIdentities,
+  receipts: ReadonlyMap<string, Row[]>,
+  issuances: ReadonlyMap<string, Issuance[]>
+) {
   const event = required(source.event_id, "Dispatch event ID");
   const item = required(source.item, "Dispatch ask ID");
   const at = text(source.answer_at);
@@ -77,15 +172,26 @@ function attribute(source: Row, config: AttributionIdentities, index: ReadonlyMa
   if (act.session === config.cover && act.has_personal_token === false && act.token_id === null)
     return { ...location, attribution: "cover" as const };
   if (act.has_personal_token !== true) return other;
-  const senders = config.senders.filter(
-    (entry) => entry.session === act.session && entry.token === act.token_id
-  );
-  const matches = index.get(JSON.stringify([item, at])) ?? [];
-  if (senders.length !== 1 || matches.length !== 1) return other;
-  const [sender] = senders;
+  const matches = receipts.get(JSON.stringify([item, at])) ?? [];
+  if (matches.length !== 1) return other;
   const [request] = matches;
-  if (request.credential !== sender.credential || request.judge_session !== sender.session)
-    return other;
+  const session = judgeSessionId(request.judge_session);
+  if (!session || (act.session != null && act.session !== session)) return other;
+  const senders = config.senders.filter(
+    (entry) => entry.session === session && entry.token === act.token_id
+  );
+  if (senders.length !== 1) return other;
+  const [sender] = senders;
+  if (request.credential !== sender.credential) return other;
+  if (act.session == null) {
+    const granted = issuances.get(JSON.stringify([session, sender.token, sender.credential])) ?? [];
+    if (
+      !granted.some(
+        (receipt) => receipt.controlEvent !== event && compareTime(receipt.releasedAt, at) <= 0
+      )
+    )
+      return other;
+  }
   return {
     ...location,
     attribution: "proxy" as const,
@@ -97,7 +203,8 @@ async function main() {
   const [configPath, sourcePath, requestPath] = process.argv.slice(2);
   if (!configPath || !sourcePath || !requestPath || process.argv.length !== 5)
     throw new SourceError(
-      "Usage: bun dispatch-answer-check.ts IDENTITIES.json SOURCE.jsonl REQUESTS.jsonl"
+      "Usage: bun dispatch-answer-check.ts IDENTITIES.json SOURCE.jsonl REQUESTS.jsonl\n" +
+        "For sessionless answers, set broker_grant_log and dispatch_grant_bindings in IDENTITIES.json."
     );
   const config = identities(await Bun.file(configPath).json());
   const sourceRows = await readJsonLines(sourcePath, "source evidence row");
@@ -107,7 +214,14 @@ async function main() {
   if (!sourceAnswers.length)
     throw new SourceError("No independent Dispatch answer events in the source evidence");
   const receipts = byReceipt(await readJsonLines(requestPath, "request evidence row"));
-  const answers = sourceAnswers.map((source) => attribute(source, config, receipts));
+  const issuances =
+    config.brokerGrantLog && config.dispatchGrantBindings
+      ? byIssuedCredential(
+          await readJsonLines(config.brokerGrantLog, "broker grant log row"),
+          await readJsonLines(config.dispatchGrantBindings, "Dispatch grant binding row")
+        )
+      : new Map<string, Issuance[]>();
+  const answers = sourceAnswers.map((source) => attribute(source, config, receipts, issuances));
   console.log(JSON.stringify({ checked: answers.length, answers }));
 }
 

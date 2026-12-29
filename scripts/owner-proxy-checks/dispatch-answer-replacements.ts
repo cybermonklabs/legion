@@ -1,0 +1,227 @@
+import { writeFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { DispatchRecorder } from "./record-dispatch.ts";
+import {
+  compareTime,
+  id,
+  matching,
+  object,
+  parseReadConfig,
+  ReadClient,
+  type Row,
+  required,
+  rows,
+  SourceError,
+  text,
+  time,
+} from "./record-model.ts";
+import { dispatchAnswerRoutes, judgeSessionId } from "./request-evidence.ts";
+
+interface NativeAnswer {
+  at: string;
+  user: string;
+  text: string | null;
+  selected: string[];
+  act: Row | null;
+}
+
+function expectedEvent(value: unknown, label: string) {
+  const row = object(value, `${label} expectation`);
+  return {
+    event_id: id(row.event_id, `${label} event id`),
+    request_id: row.request_id == null ? null : required(row.request_id, `${label} request id`),
+  };
+}
+
+function answerFields(value: unknown, label: string): NativeAnswer {
+  const row = object(value, label);
+  if (row.text !== null && typeof row.text !== "string") {
+    throw new SourceError(`${label} did not carry answer text or null`);
+  }
+  if (!Array.isArray(row.selected) || !row.selected.every((choice) => typeof choice === "string")) {
+    throw new SourceError(`${label} did not carry selected choices`);
+  }
+  return {
+    at: time(row.at, `${label} time`),
+    user: required(row.user, `${label} user`),
+    text: row.text,
+    selected: row.selected,
+    act: row.act == null ? null : object(row.act, `${label} act`),
+  };
+}
+
+function answerEvent(row: Row | undefined, issue: string, item: string, label: string) {
+  if (row === undefined) throw new SourceError(`Scoped Dispatch ${label} event was missing`);
+  if (row.type !== "ask.answered" || row.issue_key !== issue) {
+    throw new SourceError(`Scoped Dispatch ${label} event was not an answer on the expected issue`);
+  }
+  const payload = object(row.payload, `${label} event payload`);
+  if (payload.id !== item || payload.restored === true) {
+    throw new SourceError(`Scoped Dispatch ${label} event was not a write to the expected ask`);
+  }
+  const answer = answerFields(payload.answer, `${label} answer`);
+  const actor = object(row.actor, `${label} event actor`);
+  if (actor.kind !== "user" || !matching(actor.id, answer.user)) {
+    throw new SourceError(`Scoped Dispatch ${label} event actor did not match its answer`);
+  }
+  const event = {
+    event_id: id(row.id, `${label} event id`),
+    event_at: time(row.created_at, `${label} event time`),
+    seq: id(row.seq, `${label} event sequence`),
+    actor: {
+      kind: actor.kind,
+      id: required(actor.id, `${label} event actor id`),
+      owner: text(actor.owner),
+      proven: actor.proven === true,
+      act: actor.act == null ? null : object(actor.act, `${label} event actor act`),
+    },
+    answer,
+  };
+  if (!isDeepStrictEqual(event.actor.act, answer.act)) {
+    throw new SourceError(`Scoped Dispatch ${label} event and answer disagreed on the act`);
+  }
+  return { event, previousAnswer: payload.previous_answer };
+}
+
+function recordedRequest(
+  requests: readonly Row[],
+  item: string,
+  answer: NativeAnswer,
+  expected: string | null
+) {
+  const nativeSession = text(answer.act?.session);
+  const hits: { id: string; judge_session: string | null }[] = [];
+  for (const request of requests) {
+    if (
+      request.phase !== "response" ||
+      request.service !== "dispatch" ||
+      request.method !== "POST" ||
+      typeof request.status !== "number" ||
+      request.status < 200 ||
+      request.status >= 300 ||
+      typeof request.route !== "string" ||
+      !dispatchAnswerRoutes.includes(request.route) ||
+      request.reply == null
+    ) {
+      continue;
+    }
+    const reply = object(request.reply, "recorded Dispatch reply");
+    if (reply.schema !== "dispatch-answer" || (request.item !== item && reply.item !== item)) {
+      continue;
+    }
+    if (compareTime(time(reply.at, "recorded Dispatch reply time"), answer.at) !== 0) {
+      continue;
+    }
+    const session = judgeSessionId(request.judge_session);
+    if (
+      request.item !== item ||
+      reply.item !== item ||
+      (request.judge_session != null && session === null) ||
+      (nativeSession !== null && nativeSession !== session)
+    ) {
+      throw new SourceError("Dispatch answer did not have a matching recorded request");
+    }
+    hits.push({ id: required(request.id, "recorded Dispatch request id"), judge_session: session });
+  }
+  if (hits.length > 1 || (expected !== null && hits[0]?.id !== expected)) {
+    throw new SourceError("Dispatch answer did not have a unique matching recorded request");
+  }
+  return hits[0] ?? null;
+}
+
+export async function readDispatchAnswerReplacement(
+  readConfig: unknown,
+  expectation: unknown,
+  requests: readonly Row[] = []
+) {
+  const config = parseReadConfig(readConfig);
+  const expected = object(expectation, "replacement scope");
+  const issue = required(expected.issue, "issue key");
+  const item = required(expected.item, "ask id");
+  const original = expectedEvent(expected.original, "original");
+  const replacement = expectedEvent(expected.replacement, "replacement");
+  if (
+    original.event_id < 1 ||
+    replacement.event_id < 1 ||
+    original.event_id === replacement.event_id
+  ) {
+    throw new SourceError("Expected two distinct positive Dispatch event IDs");
+  }
+
+  await new DispatchRecorder(config).checkIdentity();
+  const client = new ReadClient(config, "dispatch");
+  const route = `/api/v1/issues/${encodeURIComponent(issue)}/events`;
+  const ids = `${original.event_id},${replacement.event_id}`;
+  const page = rows((await client.get(`${route}?ids=${ids}`)).body, "scoped Dispatch issue events");
+  if (page.length === 0) throw new SourceError("Scoped Dispatch issue read returned no events");
+  const byId = new Map<number, Row>();
+  for (const row of page) {
+    const eventId = id(row.id, "scoped Dispatch event id");
+    if ((eventId !== original.event_id && eventId !== replacement.event_id) || byId.has(eventId)) {
+      throw new SourceError("Scoped Dispatch issue read returned an unexpected or duplicate event");
+    }
+    byId.set(eventId, row);
+  }
+  const prior = answerEvent(byId.get(original.event_id), issue, item, "original").event;
+  const next = answerEvent(byId.get(replacement.event_id), issue, item, "replacement");
+  if (next.previousAnswer == null) {
+    throw new SourceError("Scoped Dispatch replacement event did not carry a previous answer");
+  }
+  const previous = answerFields(next.previousAnswer, "previous answer");
+  if (
+    prior.seq >= next.event.seq ||
+    compareTime(prior.answer.at, next.event.answer.at) >= 0 ||
+    !matching(next.event.answer.user, prior.answer.user) ||
+    compareTime(previous.at, prior.answer.at) !== 0 ||
+    !isDeepStrictEqual({ ...previous, at: prior.answer.at }, prior.answer)
+  ) {
+    throw new SourceError("Scoped Dispatch replacement did not match the original answer");
+  }
+
+  const priorRequest = recordedRequest(requests, item, prior.answer, original.request_id);
+  const nextRequest = recordedRequest(requests, item, next.event.answer, replacement.request_id);
+  if (priorRequest !== null && priorRequest.id === nextRequest?.id) {
+    throw new SourceError("Both Dispatch answers matched the same recorded request");
+  }
+  return {
+    issue,
+    item,
+    original: { ...prior, request: priorRequest },
+    replacement: { ...next.event, request: nextRequest },
+  };
+}
+
+const usage =
+  "Usage: bun dispatch-answer-replacements.ts CONFIG.json EXPECTED.json OUT.json [REQUESTS.jsonl]\n" +
+  "CONFIG.json uses the recorder's dispatch setting. EXPECTED.json names issue, item, original " +
+  "and replacement. Each event takes event_id and an optional request_id.";
+
+async function main(args: string[]) {
+  if (args.length === 1 && args[0] === "--help") {
+    console.log(usage);
+    return;
+  }
+  const [configPath, expectedPath, outputPath, requestPath] = args;
+  if (!configPath || !expectedPath || !outputPath || args.length > 4) throw new SourceError(usage);
+  const config = object(await Bun.file(configPath).json(), "recorder configuration");
+  const expectation: unknown = await Bun.file(expectedPath).json();
+  const requests = requestPath
+    ? (await Bun.file(requestPath).text())
+        .split("\n")
+        .filter((line) => line.trim() !== "")
+        .map((line) => object(JSON.parse(line), "recorded Dispatch request"))
+    : [];
+  const result = await readDispatchAnswerReplacement(config.dispatch, expectation, requests);
+  writeFileSync(outputPath, `${JSON.stringify(result)}\n`, { flag: "wx", mode: 0o600 });
+}
+
+if (import.meta.main) {
+  try {
+    await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(
+      error instanceof SourceError ? error.message : "Dispatch replacement capture failed"
+    );
+    process.exitCode = 2;
+  }
+}
