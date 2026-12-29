@@ -31,6 +31,9 @@ func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, 
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
 		return nil, err
 	}
+	if _, err := tx.Exec(ctx, `delete from flow_merge_observations where project = $1 and issue = $2`, issue.Project, issue.Key); err != nil {
+		return nil, err
+	}
 	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe, keptPulls{})
 }
 
