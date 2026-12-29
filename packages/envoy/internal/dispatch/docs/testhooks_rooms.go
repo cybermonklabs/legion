@@ -500,11 +500,10 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	}
 	for {
 		h.mu.Lock()
-		until := h.holds[artifactID]
+		wait := time.Until(h.holds[artifactID])
 		flushed := h.flushHolds[artifactID]
 		moved := h.holdMoves[artifactID]
 		h.mu.Unlock()
-		wait := time.Until(until)
 		if wait <= 0 {
 			return
 		}
