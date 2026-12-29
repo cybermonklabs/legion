@@ -190,6 +190,27 @@ bun_test(
         tags = ["cpu:2"],
     )
     for part in _HOST_RECORDS
+    if part != "attempts"
+]
+
+[
+    bun_test(
+        name = "bun_test_host_records_attempts_" + name,
+        size = "small",
+        srcs = ["src/host-records-attempts.test.ts"],
+        bun_args = _TIMEOUT + [
+            "-t",
+            pattern,
+        ],
+        data = _TEST_DATA,
+        overlay = API_GENERATED,
+        script = None,
+        tags = ["cpu:2"],
+    )
+    for name, pattern in [
+        ("concurrent", "'both come back at once'"),
+        ("ordered", "'^(?!.*both come back at once)'"),
+    ]
 ]
 
 bun_test(
@@ -212,7 +233,21 @@ bun_test(
     srcs = [_ENVOY],
     bun_args = _TIMEOUT + [
         "-t",
-        "'^%s'" % _ENVOY_A_ROWS,
+        "'^%s[a-r]'" % _ENVOY_A_ROWS,
+    ],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["resources:memory:2300"],
+)
+
+bun_test(
+    name = "bun_test_envoy_a_rows_rest",
+    size = "small",
+    srcs = [_ENVOY],
+    bun_args = [
+        "-t",
+        "'^%s[^a-r]'" % _ENVOY_A_ROWS,
     ],
     data = _TEST_DATA,
     overlay = API_GENERATED,

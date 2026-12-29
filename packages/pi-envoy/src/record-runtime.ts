@@ -89,7 +89,7 @@ export interface RecordRuntime {
   saveEntry(customType: string, data: object): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
   answering(): boolean;
-  silentMs(): number;
+  silentMs(since: number): number;
   untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
   takeBack(work: DeliveryWork<unknown>): boolean;
@@ -153,25 +153,36 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await pause(STORE_RETRY_MS);
   };
-  let silentBefore = 0;
+  const silentPeriods: { readonly from: number; readonly until: number }[] = [];
   let silentFrom: number | undefined;
-  const silentMs = (): number =>
-    silentBefore + (silentFrom === undefined ? 0 : Date.now() - silentFrom);
+  const silentMs = (since: number): number =>
+    silentPeriods.reduce(
+      (total, { from, until }) => total + Math.max(0, until - Math.max(since, from)),
+      0
+    ) + (silentFrom === undefined ? 0 : Math.max(0, Date.now() - Math.max(since, silentFrom)));
   const hold = createStoreHold({
     awaitRetry: waitOut,
-    refused: (answer) => {
-      silentFrom ??= Date.now();
-      options.outage.refused(answer, RECORDS_PLACE);
+    refused: (answer, askedAt) => {
+      silentFrom = Math.min(silentFrom ?? askedAt, askedAt);
+      for (
+        let previous = silentPeriods.at(-1);
+        previous !== undefined && previous.until >= silentFrom;
+        previous = silentPeriods.at(-1)
+      ) {
+        silentFrom = Math.min(silentFrom, previous.from);
+        silentPeriods.pop();
+      }
+      options.outage.refused(answer, RECORDS_PLACE, silentFrom);
     },
     answered: () => {
-      silentBefore = silentMs();
+      if (silentFrom !== undefined) silentPeriods.push({ from: silentFrom, until: Date.now() });
       silentFrom = undefined;
       options.outage.answered();
     },
   });
   const opening = createStoreHold({
     awaitRetry: (reason) => Promise.reject(new Error(reason)),
-    refused: (answer) => options.outage.openRefused(answer, RECORDS_PLACE),
+    refused: (answer, askedAt) => options.outage.openRefused(answer, RECORDS_PLACE, askedAt),
   });
   const settled = <Answer extends { readonly kind: string }>(
     ask: () => Promise<Answer | Unavailable>

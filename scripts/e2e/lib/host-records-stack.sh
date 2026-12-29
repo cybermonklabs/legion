@@ -108,7 +108,6 @@ if [ "${HOST_RECORDS_PLACEMENT:-local}" = local ] && [[ $selected_hosts == *,cla
   "$claude" --version >"$work/claude-version.txt" 2>"$work/logs/claude-version.log" || fail 'run the installed Claude'
   [ "$(cat "$work/claude-version.txt")" = "$claude_version (Claude Code)" ] || fail "the actual Claude executable is not $claude_version"
 fi
-bind=${HOST_RECORDS_BIND_HOST:-127.0.0.1}
 advertise=${HOST_RECORDS_ADVERTISE_HOST:-127.0.0.1}
 nats_config=()
 if [[ $selected_hosts == *,codex,* ]]; then
@@ -126,7 +125,7 @@ until_true 30 'NATS to report its monitor socket' reported_nats_monitor
 nats_monitor="http://$(reported_nats_monitor)"
 advertised_nats_port=$nats_port
 if [ "$advertise" != 127.0.0.1 ]; then
-  start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$bind" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
+  start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
 fi
 provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
@@ -148,7 +147,7 @@ if [[ $selected_hosts == *,codex,* ]]; then
 fi
 port_listener=$local_listener_port
 if [ "$advertise" != 127.0.0.1 ]; then
-  start_held listener_forward port_listener PROXY_LISTEN_FD --host "$bind" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_listener_port"
+  start_held listener_forward port_listener PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_listener_port"
 fi
 if [ -n "$access_broker" ]; then broker_listener_env+=(ENVOY_PUBLIC_URL="http://$advertise:$port_listener"); fi
 start_listener() {
@@ -188,7 +187,7 @@ start_dispatch() {
 }
 port_dispatch=$local_dispatch_port
 if [ "$advertise" != 127.0.0.1 ]; then
-  start_held dispatch_forward port_dispatch PROXY_LISTEN_FD --host "$bind" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_dispatch_port"
+  start_held dispatch_forward port_dispatch PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_dispatch_port"
 fi
 dispatch_origin="http://$advertise:$port_dispatch"
 gate_origins=$(printf ",http://127.0.0.%s:$port_dispatch" {2..32})

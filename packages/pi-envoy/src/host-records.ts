@@ -10,7 +10,7 @@ import {
   repeats,
   STILL_HELD,
 } from "@legion/envoy-client/host/identity";
-import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover";
+import { identityFromCard, legacyCardIdentity } from "@legion/envoy-client/host/legacy-takeover";
 import {
   type Binding,
   type ConfirmedHostRecords,
@@ -39,6 +39,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
+import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
 import {
   CONSUMER_STATE_ENTRY,
@@ -120,7 +121,16 @@ export function cardIdentity(sessionId: string, card: object): HandledIdentity |
   const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content));
   if (printed === undefined) return undefined;
   const dedupeKey = stringField(details, "dedupe_key");
-  return { ...printed, ...(dedupeKey === undefined ? {} : { dedupeKey }) };
+  return legacyCardIdentity(printed, dedupeKey);
+}
+
+function cardIdentities(sessionId: string, card: object): readonly HandledIdentity[] {
+  const identity = cardIdentity(sessionId, card);
+  if (identity === undefined) return [];
+  const members = HandledIdentitySchema.array().safeParse(identity.endedSubagentMessages);
+  return members.success
+    ? [identity, ...members.data.map((member) => ({ ...member, sessionId }))]
+    : [identity];
 }
 
 const field = (holder: unknown, key: string): unknown =>
@@ -143,12 +153,25 @@ const keysOf = ({ event, dedupe, publication, person }: CardKeys): readonly stri
 function storedCardKeys(card: object): readonly string[] {
   const { details, cardEvent } = storedFacts(card);
   const kept: unknown = details?.envoyIdentity;
-  return keysOf({
-    event: stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
-    dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
-    publication: stringField(kept, "publicationDigest"),
-    person: stringField(field(kept, "person"), "id"),
-  });
+  const members = HandledIdentitySchema.array().safeParse(field(kept, "endedSubagentMessages"));
+  return [
+    ...keysOf({
+      event: stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
+      dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
+      publication: stringField(kept, "publicationDigest"),
+      person: stringField(field(kept, "person"), "id"),
+    }),
+    ...(members.success
+      ? members.data.flatMap(({ eventId, dedupeKey, publicationDigest, person }) =>
+          keysOf({
+            event: eventId,
+            dedupe: dedupeKey,
+            publication: publicationDigest,
+            person: person?.id,
+          })
+        )
+      : []),
+  ];
 }
 
 export function hostRecord<Kind extends HostRecordKind>(
@@ -250,8 +273,6 @@ interface WrittenBatch {
   readonly records: readonly HostRecord[];
   row: RowReference | undefined;
 }
-
-const SAVE_LIMIT_MS = 10_000;
 
 export function createEntryRecords(host: RecordHost, manager: SessionManager): EntryRecords {
   const sessionId = manager.getSessionId();
@@ -446,10 +467,9 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       person: identity.person?.id,
     });
     const cards = new Set(keys.flatMap((key) => into.cardsByKey.get(key) ?? []));
-    return [...cards].flatMap((stored): ShownRow[] => {
-      const shown = cardIdentity(binding.sessionId, stored.entry);
-      return shown === undefined ? [] : [{ shown, stored }];
-    });
+    return [...cards].flatMap((stored): ShownRow[] =>
+      cardIdentities(binding.sessionId, stored.entry).map((shown) => ({ shown, stored }))
+    );
   };
 
   const search = async (
@@ -524,19 +544,12 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   };
   const untilSaved = async (): Promise<Exclude<HostRead<undefined>, { kind: "absent" }>> => {
     if (manager.flushSyncThenConfirm === undefined) return { kind: "found", value: undefined };
-    const limit = Promise.withResolvers<never>();
-    const timer = setTimeout(
-      () => limit.reject(new Error(`no save within ${SAVE_LIMIT_MS / 1_000} seconds`)),
-      SAVE_LIMIT_MS
-    );
     try {
-      await Promise.race([save(), limit.promise]);
+      await confirmSessionSave(manager, save);
       if (!isOpen()) return unavailable("the session changed while its store saved");
       return { kind: "found", value: undefined };
     } catch (error) {
       return unavailable(messageFor(error));
-    } finally {
-      clearTimeout(timer);
     }
   };
 

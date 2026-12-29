@@ -47,7 +47,11 @@ async function early(
     await until("the harness to queue the person's message", async () =>
       (await host.state()).queued > queued ? true : undefined
     );
-  else await scenarios.boundary(host, "before-hand", from, JSON.parse(delivery.data).event_id);
+  else {
+    const eventId = JSON.parse(delivery.data).event_id;
+    await host.control("before-hand", "hold", eventId);
+    await scenarios.boundary(host, "before-hand", from, eventId);
+  }
   await keep(`${label}-session`, (mail) => relay.agent(host.id, mail));
   await keep(`${label}-comment`, (mail) => relay.commentIssue(issue, `@${host.id} ${mail}`));
   const stopped = await relay.interrupt(host.id, turnId);
@@ -119,7 +123,7 @@ async function recordsUnreadable(scenarios: PiScenarios, host: PiHost): Promise<
 }
 
 async function late(scenarios: PiScenarios, dir: string): Promise<void> {
-  const { model, relay } = scenarios;
+  const { door, model, relay } = scenarios;
   const host = scenarios.pi(join(dir, "late"), { storage: "sql" });
   await host.start();
   const stopWatch = relay.watchTurns(host.id);
@@ -133,6 +137,7 @@ async function late(scenarios: PiScenarios, dir: string): Promise<void> {
     const release = await host.holdDatabase();
     let answer: Promise<Json>;
     try {
+      model.hold(words);
       model.release(busy);
       await until("the harness to take the message", async () =>
         (await host.state()).queued === 0 ? true : undefined
@@ -141,6 +146,9 @@ async function late(scenarios: PiScenarios, dir: string): Promise<void> {
         (await scenarios.rows(host, words)).length,
         0,
         "The message was saved while PostgreSQL held the session's row"
+      );
+      await until("the turn to ask the model about the message", () =>
+        door.requests(words).length > 0 ? true : undefined
       );
       answer = relay
         .interrupt(host.id, turnId)
@@ -151,11 +159,13 @@ async function late(scenarios: PiScenarios, dir: string): Promise<void> {
       await release();
     }
     const stopped = await answer;
+    model.release(words);
     await relay.done(delivery);
     const outcome = (await scenarios.outcome(host, id))?.payload.outcome.kind;
     const rows = (await scenarios.rows(host, words)).length;
     scenarios.note(host, "late-stop", { id, stopped, outcome, rows });
     assert.equal(stopped.unanswered, undefined, "The late Stop got no answer");
+    assert.equal(stopped.outcome, "stopped", JSON.stringify(stopped));
     assert.equal(
       stopped.withdrawn?.includes(id) === true,
       outcome === "withdrawn",

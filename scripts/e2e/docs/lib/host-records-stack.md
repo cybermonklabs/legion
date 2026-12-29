@@ -12,14 +12,14 @@ Claude packaging and installation run only when Claude is selected.
 Local Claude runs select the `linux-x64` or `linux-arm64` optional-package binary directly; the main package's command remains a placeholder with install scripts disabled.
 `HOST_RECORDS_BASE` unpacks and installs the exact base tree for upgrade schedules and builds its Dispatch binary.
 The [local startup command](../host-records-relay.md#local-keeper-startup-check) uses this same installation and packing path.
-It selects Claude alone and uses the source-matched `legion` binary for its real loopback launcher and keeper.
+With `--host claude` it selects Claude alone and uses the source-matched `legion` binary for its real loopback launcher and keeper.
 
 NATS, two listeners, a development identity issuer and scratch Dispatch run under the shared rig's process tracking.
 The listener is built with a two-second cycle in place of one minute (`presenceIntervalBuild`), so that its expiry walk keeps ahead of the mail that a schedule lets expire.
 Pi or Codex selection also starts the loopback fixture broker and configures broker verification.
 Codex selection adds NATS auth-callout keys and `calloutd`; no-auth proof peers remain separate from token-authenticated sessions.
 Dispatch also accepts calls signed for its port at `127.0.0.2` to `127.0.0.32`, where a schedule can put a [route](host-records-dispatch-gate.md) before it.
-Bind and advertised host settings expose only the required forwarding endpoints for pod runs.
+In a pod run NATS, the listener and Dispatch get a forward each on `HOST_RECORDS_ADVERTISE_HOST`, and the services themselves stay on loopback.
 The helper atomically publishes service URLs, private DSN file paths, executable paths and broker/monitor locations in `<work>/rig.json`.
 The session and Dispatch DSN files contain `postgres://` URLs, which the TypeScript readers, Oh My Pi and pod launcher parse as URLs.
 The helper derives each database with `run_database_url_env`, reads its fields with `host_and_keywords` from the [loopback DSN helper](loopback-dsn.md), and serializes the URL.

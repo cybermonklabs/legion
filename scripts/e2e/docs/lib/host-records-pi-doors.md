@@ -3,7 +3,7 @@
 HTTP observation and hold points around real dependencies in the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
 They do not replace Oh My Pi, its packed plugin or the listener's decisions.
 
-`PiModelDoor(model, evidence, hostname, advertise)` stands before the scripted Messages backend.
+`PiModelDoor(model, evidence, hostname)` stands before the scripted Messages backend and listens on that address alone.
 It supplies explicitly requested offered tools.
 `counted(mark)` gives the words that ask the agent for one `bash` call, which adds one to the count of that mark.
 The door makes the call only when the message does not say that it may be a repeat, as an agent does that checks first.

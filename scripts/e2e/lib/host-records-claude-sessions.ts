@@ -6,6 +6,7 @@ import { follow, handed, handled, interests, repeated, tag } from "./host-record
 import { DatabaseGate } from "./host-records-database-gate";
 import type { Host } from "./host-records-host";
 import {
+  driverAddress,
   hostRecords,
   type Json,
   jsonl,
@@ -129,8 +130,7 @@ export async function clearedSession(scenarios: Scenarios, host: Host): Promise<
 
 export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promise<void> {
   const { relay } = scenarios;
-  const advertised = process.env.HOST_RECORDS_ADVERTISE_HOST;
-  assert(advertised, "The replacement needs an address of this machine for its database route");
+  const address = driverAddress(host.placement);
   const before = await handled(scenarios, host, "before-the-replacement");
   const typed = tag("only-in-the-transcript");
   await host.prompt(typed);
@@ -146,12 +146,13 @@ export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promi
   assert.equal(await rows(host, words), 0, "The old pod saved the message before its replacement");
 
   const gate = await DatabaseGate.open(
-    new URL(readFileSync(scenarios.rig.databaseFile, "utf8").trim())
+    new URL(readFileSync(scenarios.rig.databaseFile, "utf8").trim()),
+    address
   );
   try {
     const next = scenarios.host(join(host.dir, "replacement"), false, host.id, host.run);
     next.generation = host.generation;
-    next.sessionDatabase = { host: advertised, port: gate.port };
+    next.sessionDatabase = { host: address, port: gate.port };
     gate.holdAfterReading(typed);
     const starting = next.start(true);
     await Promise.race([

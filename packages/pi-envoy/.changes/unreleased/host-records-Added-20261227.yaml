@@ -21,6 +21,14 @@ body: |-
   command that the session could not start within 60 seconds does not run.
   A Retry of a message that the session took before this update does not show for 72 hours after
   that, and its person is told so.
+  A fork keeps the newest follows and unfollows without copying the original session's mail position.
+  A task subagent's message waits for its own journal save, and a refused save retries no message.
+  A saved parent notice identifies each message of an ended child and is not repeated after a restart.
+  A late side-question card and a card after a refused take retain the possible-repeat warning.
+  That card keeps its warning even where Dispatch would accept a new take after the restart.
+  A Stop also takes a recovered card back while its picture loads.
+  The command deadline and outage notice count from the unanswered store question.
+  A late command that Dispatch never accepted is shown as a card and is not falsely refused as closed.
 time: 2026-12-27T09:15:00Z
 custom:
   Issue: INFRA-8612

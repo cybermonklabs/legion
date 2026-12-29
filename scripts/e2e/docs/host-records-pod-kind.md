@@ -7,7 +7,8 @@ It creates its own cluster and PostgreSQL container, deletes only its own resour
 
 Run the [local keeper startup check](host-records-relay.md#local-keeper-startup-check) before building the worker image.
 The same command runs in an issue pod and in the scratch job.
-It uses the real pinned Claude install, production keeper, scripted model and isolated SQL without a cluster.
+It uses the real pinned host, the packed plugin and a scripted model without a cluster.
+`--host claude` checks the production keeper and isolated SQL too.
 
 ## Candidate image
 
@@ -59,7 +60,7 @@ Claude pods install the committed pinned Claude npm lockfile into a disposable d
 
 ## Selectors and pod cases
 
-Options are `--host pi|claude`, `--case conformance|handled|upgrade|lost-record|follows|rollback|receipt-time|all`, optional `--schedule`, `--base-image` and `--evidence-dir`.
+Options are `--host pi|claude`, `--case conformance|handled|upgrade|lost-record|follows|stop|rollback|receipt-time|all`, optional `--schedule`, `--base-image` and `--evidence-dir`.
 Omitting `--host` runs every applicable host for the selected case and schedule.
 Codex has no pod placement and is refused with exit 2.
 Unknown and inapplicable schedules are refused with exit 2 before cluster creation.
@@ -70,6 +71,8 @@ The launcher is the production `legion launcher`, controlled through its real la
 Resume reads the transcript or journal and HostRecords from the isolated PostgreSQL database alone.
 The root PostgreSQL connection remains loopback on the VM.
 Pods reach the forwarded services through the host gateway in the PostgreSQL container's `NetworkSettings.Networks.kind.Gateway` endpoint field.
+The driver's own servers and forwards listen on that address alone, because the scratch Dispatch takes the person's name from a header.
+`HOST_RECORDS_ADVERTISE_HOST` gives the address to the driver, which refuses a pod run (exit 2) where it is missing, no IPv4 address or `0.0.0.0`.
 The SQL session store uses that container's kind-network IP.
 For `old-pod-saves`, the replacement reaches the store through a [route on the VM](lib/host-records-database-gate.md) that can hold it.
 For scoped Pi schedules, the [host helper](lib/host-records-host.md) mounts each phase's `token.json` and `key.pem` read-only at `/credentials`.
@@ -111,6 +114,8 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 - `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-behind-a-proxy`.
 
 - `follows`: `restart-backlog`, `new-session`, `session-switch`, `listener-only-topic`, `role-kept`, `role-moved`, `role-released`, `access-changed`, `access-changed-role-moved`.
+
+- `stop`: `still-in-envoy`.
 
 - `rollback`: `new-old-new`.
 

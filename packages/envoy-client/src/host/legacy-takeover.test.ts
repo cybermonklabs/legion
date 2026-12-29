@@ -10,6 +10,7 @@ import {
   decideCommand,
   identityFromCard,
   type LegacyTakeoverInput,
+  legacyCardIdentity,
   needsLegacyTakeover,
 } from "./legacy-takeover";
 import { type CommandPayload, type HostRecord, projectRecords, type RecordView } from "./records";
@@ -69,6 +70,50 @@ describe("legacy takeover computation", () => {
     ).toBe("unseen");
     expect(savedFollows(view).state).toEqual({ topics: ["X"] });
   });
+
+  test.each(["github", "slack"])(
+    "a pre-read %s identity retains its event key after takeover",
+    (source) => {
+      const identity = legacyCardIdentity(
+        { sessionId: BINDING.sessionId, source, eventId: "first-envelope" },
+        `${source}.source-event`
+      );
+      const result = found(
+        computeLegacyTakeover({
+          binding: BINDING,
+          view: empty(),
+          now: T0,
+          checkpoint: { sources },
+          follows: { kind: "retain" },
+          rows: [{ identity, effect: EFFECT }],
+          people: [],
+          commands: [],
+        })
+      );
+      const view = found(projectRecords(BINDING, result));
+      expect(
+        decideDelivery(
+          view,
+          { ...identity, eventId: "second-envelope", sourceEventId: "source-event" },
+          undefined,
+          T0
+        ).kind
+      ).toBe("handled");
+      expect(
+        decideDelivery(
+          view,
+          {
+            ...identity,
+            eventId: "unrelated-envelope",
+            sourceEventId: "another-event",
+            dedupeKey: `${source}.another-event`,
+          },
+          undefined,
+          T0
+        ).kind
+      ).toBe("unseen");
+    }
+  );
 
   test("imports exact attributed person evidence but never promotes acceptance alone", () => {
     const result = found(

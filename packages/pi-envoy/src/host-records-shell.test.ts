@@ -22,7 +22,7 @@ import {
   RECORDED_SESSION,
   sessionMail,
 } from "../test/confirmed-host";
-import { rowProbe, settle } from "../test/extension-harness";
+import { onPassClock, rowProbe, settle } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import {
   commandWaits,
@@ -451,29 +451,77 @@ describe("a person's shell command runs at most once", () => {
   test.each(
     KINDS.flatMap(({ kind, body }) =>
       ["acceptance-attempt", '"state":"queued"', '"state":"started"'].flatMap((record) => [
-        { kind, body, record, silence: IN_TIME, end: "runs" },
-        { kind, body, record, silence: TOO_LATE, end: "does not run, and its person is told so" },
+        { kind, body, record, silence: IN_TIME, delay: 0, end: "runs" },
+        {
+          kind,
+          body,
+          record,
+          silence: TOO_LATE,
+          delay: 0,
+          end: "does not run, and its person is told so",
+        },
+        ...(record !== '"state":"queued"'
+          ? []
+          : [
+              ...[60_000, 62_000, 64_000].map((silence) => ({
+                kind,
+                body,
+                record,
+                silence,
+                delay: 4_000,
+                end: "does not run, and its person is told so",
+              })),
+              {
+                kind,
+                body,
+                record,
+                silence: 61_000,
+                delay: "hung" as const,
+                end: "does not run, and its person is told so",
+              },
+            ]),
       ])
     )
   )(
-    "a $kind command whose record $record waits $silence ms for a silent store $end",
-    async ({ kind, body, record, silence }) =>
+    "a $kind command whose record $record waits $silence ms for a silent store ($delay ms before refusal) $end",
+    async ({ kind, body, record, silence, delay }) =>
       await inRow(async () => {
         const cwd = workDirectory();
         const journal = new ConfirmedJournal();
         const label = `command-silent-${kind}-${record.length}-${silence}`;
         const host = await bootRecordedHost(label, journal, { cwd });
         const silent = new Error("the journal's store did not answer");
-        journal.fail(silent, (row) => JSON.stringify(row).includes(record));
-        const inbox = host.relay(1, personMail({ body }));
-        await until(
-          "the record to wait for the store",
-          rowProbe(() => journal.refusals() > 0)
-        );
-        passTime(silence);
-        journal.fail(undefined);
-        await settlement(host, inbox);
-        expect(host.settled(inbox)).toEqual(["done"]);
+        if (delay === 0) {
+          journal.fail(silent, (row) => JSON.stringify(row).includes(record));
+          const inbox = host.relay(1, personMail({ body }));
+          await until(
+            "the record to wait for the store",
+            rowProbe(() => journal.refusals() > 0)
+          );
+          passTime(silence);
+          journal.fail(undefined);
+          await settlement(host, inbox);
+          expect(host.settled(inbox)).toEqual(["done"]);
+        } else {
+          journal.hold((row) => JSON.stringify(row).includes(record));
+          await onPassClock(async (clock) => {
+            const inbox = host.relay(1, personMail({ body }));
+            await clock.wait("the unanswered save", () => journal.waiting().length > 0);
+            if (delay === "hung") {
+              await clock.steps(silence, 250);
+            } else {
+              await clock.advance(delay);
+              journal.fail(silent, (row) => JSON.stringify(row).includes(record));
+              journal.release();
+              await clock.wait("the delayed refusal", () => journal.refusals() > 0);
+              await clock.steps(silence - delay, 250);
+              journal.fail(undefined);
+            }
+            journal.release();
+            await clock.stepping("the command's answer", settlement(host, inbox), 5_000, 100);
+            expect(host.settled(inbox)).toEqual(["done"]);
+          });
+        }
         expectOneEnd(host, cwd, body, silence === IN_TIME);
       })()
   );
@@ -570,6 +618,7 @@ describe("a person's shell command runs at most once", () => {
 
   const KILLS = [
     ["before Dispatch stored its take", "nothing", undefined, 0],
+    ["before Dispatch stored its take, then taken in time", "nothing", undefined, 1],
     ["before Dispatch said that it stored the take", "stored", undefined, 1],
     ["before its wait for a start was saved", "answered", '"queued"', 1],
     ["before its start was saved", "answered", '"started"', 1],
@@ -604,6 +653,17 @@ describe("a person's shell command runs at most once", () => {
         journal.leave();
 
         const dispatch = new RecordedDispatch(first.dispatch);
+        let retakes = 0;
+        if (runs === 0) {
+          const answer = dispatch.answer.bind(dispatch);
+          dispatch.answer = (url, init) => {
+            if (/\/deliveries\/1\/accept$/.test(url.pathname)) {
+              retakes += 1;
+              return Response.json({ code: "ACCEPT_STALE", error: "too late" }, { status: 409 });
+            }
+            return answer(url, init);
+          };
+        }
         const restarted = await bootRecordedHost(`restarted-${label}`, kept, { cwd, dispatch });
         const ran = (): number => {
           if (kind === "slash") return restarted.typed.length;
@@ -625,13 +685,31 @@ describe("a person's shell command runs at most once", () => {
           await settlement(restarted, inbox);
           expect(restarted.settled(inbox)).toEqual(["done"]);
           expect(ran()).toBe(runs);
+          if (runs === 0) {
+            const keptCard = restarted.journal().reopened();
+            const nextDispatch = new RecordedDispatch(dispatch);
+            await restarted.kill();
+            const back = await bootRecordedHost(`card-back-${label}`, keptCard, {
+              cwd,
+              dispatch: nextDispatch,
+            });
+            const copy = back.relay(1, raw, { delivered: 4 });
+            await settlement(back, copy);
+            expect(back.settled(copy)).toEqual(["done"]);
+            expect(back.shown(body)).toEqual([]);
+            expect(nextDispatch.replies).toEqual([]);
+            break;
+          }
         }
         expect(killed.typed).toEqual([]);
         const told = dispatch.replies.map(({ body: { body: words, command_outcome: outcome } }) =>
           outcome === undefined ? words : outcome
         );
-        if (runs === 0) expect(told).toEqual([MOVED_COMMAND_REFUSAL]);
-        else expect(told).toEqual(kind === "shell" ? ["ran"] : []);
+        if (runs === 0) {
+          expect(told).toEqual([]);
+          expect(retakes).toBe(1);
+          expect(restarted.shown(body)).toHaveLength(1);
+        } else expect(told).toEqual(kind === "shell" ? ["ran"] : []);
       })();
     }
   );

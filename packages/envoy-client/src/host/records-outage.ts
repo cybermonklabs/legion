@@ -11,8 +11,8 @@ export interface RecordsOutageOptions {
 
 export interface RecordsOutage {
   waits(handled: Promise<unknown>): void;
-  refused(answer: Unavailable, place: string): void;
-  openRefused(answer: Unavailable, place: string): void;
+  refused(answer: Unavailable, place: string, askedAt?: number): void;
+  openRefused(answer: Unavailable, place: string, askedAt?: number): void;
   answered(): void;
 }
 
@@ -42,9 +42,14 @@ export function recordsOutage({
   const waiting = new Set<{ readonly since: number }>();
   let began: number | undefined;
   let isTold = false;
-  const note = (answer: Unavailable, place: string, heldSince: number | undefined): void => {
+  const note = (
+    answer: Unavailable,
+    place: string,
+    heldSince: number | undefined,
+    askedAt = now()
+  ): void => {
     const at = now();
-    began ??= at;
+    began = Math.min(began ?? askedAt, askedAt);
     if (isTold || heldSince === undefined || stopping()) return;
     if (at - Math.max(began, heldSince) <= TOLD_AFTER_MS) return;
     isTold = true;
@@ -59,11 +64,11 @@ export function recordsOutage({
       };
       handled.then(end, end);
     },
-    refused(answer, place) {
+    refused(answer, place, askedAt) {
       const [oldest] = waiting;
-      note(answer, place, oldest?.since);
+      note(answer, place, oldest?.since, askedAt);
     },
-    openRefused: (answer, place) => note(answer, place, Number.NEGATIVE_INFINITY),
+    openRefused: (answer, place, askedAt) => note(answer, place, Number.NEGATIVE_INFINITY, askedAt),
     answered() {
       began = undefined;
       if (!isTold) return;

@@ -129,10 +129,7 @@ export async function sideQuestion(scenarios: Scenarios, host: Host): Promise<vo
       )?.content;
       return text(Array.isArray(content) ? content.slice(-1) : content).includes(words);
     }).length;
-  const answers = async (id: string): Promise<number> =>
-    ((await relay.messageThread(id)).replies ?? []).filter(
-      (reply: Json) => reply.in_reply_to === id
-    ).length;
+  const answers = async (id: string): Promise<number> => (await relay.repliesTo(id)).length;
   const offered = (): Promise<void> => relay.offers(host.id, "btw");
   for (const cut of [
     {

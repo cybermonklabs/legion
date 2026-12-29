@@ -4,6 +4,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { settled, until } from "@legion/test-fixtures/wait";
+import { REPLAY_NOTICE_ENTRY } from "../src/missed-messages";
 import {
   bootConsumer,
   type InterestEntry,
@@ -325,6 +326,48 @@ describe("consumer delivery", () => {
       expect(gapNotices(second.fixture.deliveries)).toHaveLength(1);
     })
   );
+
+  for (const [name, turn, refused, stream] of [
+    ["held in a running turn is stored, so the new stream is saved with it", "streaming", "", 2],
+    [
+      "held in a running turn that the session file refused leaves the old stream saved",
+      "streaming",
+      REPLAY_NOTICE_ENTRY,
+      1,
+    ],
+    ["handed to an idle host leaves the old stream saved", "idle", "", 1],
+  ] as const) {
+    test(
+      `a notice of a new stream ${name}`,
+      inRow(async () => {
+        const session = await bootConsumer(`stream-notice-${turn}-${refused}`, {
+          turn,
+          refuseEntry: (customType) => customType === refused,
+        });
+        const place = () => {
+          const position = positionsIn(session.entries()).at(-1);
+          return position && { stream_id: position.consumer, seq: position.sequence };
+        };
+        const done = (inbox: string) =>
+          until(
+            "the frame's done",
+            rowProbe(() => session.replies(inbox).includes("done"))
+          );
+        const first = session.relay(1, peer("before"));
+        await settle();
+        await session.take();
+        await done(first);
+        expect(place()).toEqual({ stream_id: STREAM, seq: 1 });
+
+        await done(session.relay(1, peer("before"), { streamID: "stream-2" }));
+        await settle();
+
+        const told = [...session.fixture.deliveries, ...session.heldNotices("was recreated")];
+        expect(JSON.stringify(told).includes("was recreated")).toBe(refused === "");
+        expect(place()).toEqual({ stream_id: `stream-${stream}`, seq: 1 });
+      })
+    );
+  }
 
   // If this test fails because it is brittle, delete it.
   test(

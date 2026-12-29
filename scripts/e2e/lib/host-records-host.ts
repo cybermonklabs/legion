@@ -23,6 +23,7 @@ import {
   command,
   commandToFile,
   DeadlineError,
+  driverAddress,
   type Json,
   jsonl,
   lines,
@@ -460,7 +461,7 @@ export class Host {
     });
     const listening = Promise.withResolvers<void>();
     this.server.once("error", listening.reject);
-    this.server.listen(0, this.placement === "pod" ? "0.0.0.0" : "127.0.0.1", listening.resolve);
+    this.server.listen(0, driverAddress(this.placement), listening.resolve);
     await bounded(`the launcher server of ${this.where()} to listen`, listening.promise, 10_000);
     const address = this.server.address();
     assert(address && typeof address !== "string");
@@ -557,8 +558,6 @@ export class Host {
           image === process.env.HOST_RECORDS_VERIFIED_LOCAL_IMAGE),
       "The candidate image must have a verified digest or a source-bound local image ID"
     );
-    const advertise = process.env.HOST_RECORDS_ADVERTISE_HOST;
-    assert(advertise, "The native VM address must be reachable from kind");
     const { port, connected } = await this.openLauncher();
     const name = `host-records-${this.run.slice(0, 8)}-${this.generation}`;
     this.pod = name;
@@ -658,7 +657,7 @@ export class Host {
                   `mkdir -p /proof/private; printf '%s' "$1" > /proof/token; ${this.podSetup}exec legion launcher --connect "$2" --sandbox "$3" --pod-uid "$POD_UID" --token-file /proof/token --role implementer --private-dir /proof/private`,
                   "host-records",
                   this.run,
-                  `tcp://${advertise}:${port}`,
+                  `tcp://${driverAddress(this.placement)}:${port}`,
                   name,
                 ],
               },

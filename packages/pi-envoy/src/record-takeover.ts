@@ -1,26 +1,32 @@
-import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
-import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity";
+import { type LedgerState, LedgerStateSchema } from "@legion/envoy-client/delivery-ledger";
+import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   computeLegacyTakeover,
   type LegacyTakeoverInput,
   type LegacyTrace,
   legacyAttempts,
+  legacyCardIdentity,
   needsLegacyTakeover,
 } from "@legion/envoy-client/host/legacy-takeover";
-import type {
-  Binding,
-  CommandPayload,
-  DurableEffect,
-  HostRead,
-  HostRecord,
-  LegacyEvidence,
-  RecordView,
-  TakeoverCheckpoint,
+import {
+  type Binding,
+  type CommandPayload,
+  type DurableEffect,
+  decodeHostRecord,
+  type HostRead,
+  type HostRecord,
+  type LegacyEvidence,
+  type RecordView,
+  type TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records";
-import { relayPosition } from "@legion/envoy-client/host/saved-follows";
+import { relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { rememberedTopics } from "@legion/envoy-client/stream-topics";
 import { customData, customEntries } from "@legion/pi-shared/custom-entry";
-import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import {
+  HANDLED_ATTEMPT_ENTRY,
+  HOST_RECORD_ENTRY,
+  hostRecordsFromEntry,
+} from "@legion/pi-shared/dispatch-user-turn";
 import { stringField } from "@legion/pi-shared/read-once";
 import { commandReceipts } from "./dispatch-command-receipts";
 import {
@@ -33,7 +39,12 @@ import {
   type StoredRow,
   tagOf,
 } from "./host-records";
-import { consumerSnapshot, newestReplayState, REPLAY_DELIVERED_ENTRY } from "./missed-messages";
+import {
+  consumerSnapshot,
+  newestReplayState,
+  REPLAY_DELIVERED_ENTRY,
+  REPLAY_STATE_ENTRY,
+} from "./missed-messages";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
@@ -87,9 +98,7 @@ function printedCards(
     const printed = cardIdentity(sessionId, stored.entry);
     if (printed === undefined) return [];
     const dedupeKey = printed.dedupeKey ?? keysByEvent.get(printed.eventId ?? "");
-    return [
-      { stored, identity: { ...printed, ...(dedupeKey === undefined ? {} : { dedupeKey }) } },
-    ];
+    return [{ stored, identity: legacyCardIdentity(printed, dedupeKey) }];
   });
 }
 
@@ -135,7 +144,7 @@ function personTraces(
   const personKey = `agent.${sessionId}.`;
   for (const { identity, stored: row } of cards) {
     const key = identity.dedupeKey;
-    if (key?.startsWith(personKey) !== true) continue;
+    if (identity.source !== "dispatch" || key?.startsWith(personKey) !== true) continue;
     const id = key.slice(personKey.length, key.lastIndexOf(":"));
     add(id, entryLocation(row.row).ordinal, { kind: "shown", row });
   }
@@ -183,6 +192,29 @@ function olderCommands(
   return commands;
 }
 
+function copiedFollows(binding: Binding, entries: readonly unknown[]): LedgerState | undefined {
+  const records: RecordView["records"][number][] = [];
+  for (const entry of entries) {
+    const state = LedgerStateSchema.safeParse(customData(entry, REPLAY_STATE_ENTRY));
+    if (state.success) {
+      records.length = 0;
+      records.push({
+        raw: "",
+        record: hostRecord(binding, "follow-change", { operation: "replace", ...state.data }, 0),
+      });
+    }
+    if (stringField(entry, "customType") !== HOST_RECORD_ENTRY) continue;
+    for (const raw of hostRecordsFromEntry(entry) ?? []) {
+      if (stringField(raw, "kind") !== "follow-change") continue;
+      const decoded = decodeHostRecord(raw);
+      if (decoded.kind === "found" && decoded.value.record?.kind === "follow-change") {
+        records.push(decoded.value);
+      }
+    }
+  }
+  return savedFollows({ records }).state;
+}
+
 export async function takeOverRecords(
   records: EntryRecords,
   now: number
@@ -196,7 +228,12 @@ export async function takeOverRecords(
   if (surveyed.kind !== "found") return surveyed;
   const view = read.value;
   const { olderEntries, used } = surveyed.value;
-  if (view.initialization === undefined && !used) return read;
+  if (
+    view.initialization === undefined &&
+    !used &&
+    copiedFollows(binding, surveyed.value.entries) === undefined
+  )
+    return read;
   const checkpoint: TakeoverCheckpoint = {
     sources:
       olderEntries === 0
@@ -219,6 +256,14 @@ async function takeoverBatch(
 ): Promise<HostRead<readonly HostRecord[]>> {
   const { binding } = records;
   const { entries } = survey;
+  const copied =
+    view.initialization === undefined &&
+    entries.some((entry) =>
+      (hostRecordsFromEntry(entry) ?? []).some((record) => {
+        const sessionId = stringField(record, "sessionId");
+        return sessionId !== undefined && sessionId !== binding.sessionId;
+      })
+    );
   const cards = printedCards(binding, survey);
   const traces = personTraces(binding, survey, cards, now);
   const effect = (stored: StoredRow): DurableEffect => ({
@@ -246,48 +291,28 @@ async function takeoverBatch(
     }
   }
 
-  const state = newestReplayState(entries);
+  const state =
+    view.initialization === undefined
+      ? copiedFollows(binding, entries)
+      : newestReplayState(entries);
   const follows: LegacyTakeoverInput["follows"] =
     state === undefined
       ? { kind: "retain" }
-      : { kind: "replace", topics: rememberedTopics(state.topics) };
+      : { ...state, kind: "replace", topics: rememberedTopics(state.topics) };
   const computed = computeLegacyTakeover({
     binding,
     view,
     now,
     checkpoint,
     follows,
-    rows: [],
-    people,
-    commands: olderCommands(binding, entries, now),
+    rows: copied ? [] : cards.map(({ identity, stored }) => ({ identity, effect: effect(stored) })),
+    people: copied ? [] : people,
+    commands: copied ? [] : olderCommands(binding, entries, now),
   });
   if (computed.kind !== "found") return computed;
 
   const batch: HostRecord[] = [];
-  const imported = new Set<string>();
-  for (const { identity, stored } of cards) {
-    const exact = JSON.stringify([identity.source, identity.sender, identity.eventId]);
-    if (imported.has(exact)) continue;
-    imported.add(exact);
-    if (decideDelivery(view, identity, undefined, now).kind === "handled") continue;
-    batch.push(
-      hostRecord(
-        binding,
-        "completion",
-        {
-          identity,
-          confirmation: "confirmed",
-          outcome: {
-            kind: "legacy-unknown",
-            shown: "unknown",
-            evidence: { kind: "conversation", effect: effect(stored) },
-          },
-        },
-        now
-      )
-    );
-  }
-  const position = consumerSnapshot(entries, binding.sessionId);
+  const position = copied ? undefined : consumerSnapshot(entries, binding.sessionId);
   if (position !== undefined) {
     batch.push(hostRecord(binding, "relay-position", relayPosition(position), now));
   }

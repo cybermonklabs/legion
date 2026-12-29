@@ -20,6 +20,7 @@ The test runs in the `ci` job of `ci.yaml`, which selects it from the graph like
 
 - A patch of a TypeScript plugin: `//scripts:bun_test_host_records_controls` finds each change of the patches under `controls/host-records/` exactly once in the product, and parses the result.
   A patch whose place has moved fails.
+  It also runs the file that `pi.patch` adds, on a store of its own: a save that waits for its confirmation keeps no later save back, a refused save does not reach the store, and a hold keeps back the answer of its own save alone.
   It builds no plugin; [`host-records-relay.sh`](host-records-relay.md) does that.
 
 A failure names the control: `control <driver>-<control>: ... does not apply`, or the compiler's error in the build of `control_<driver>_<control>`.

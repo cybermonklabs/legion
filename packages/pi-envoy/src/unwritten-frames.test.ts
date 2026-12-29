@@ -511,7 +511,7 @@ describe("a replay notice", () => {
   test("sent while the host is settled is handed at once", () => {
     const { frames, notices } = harness();
 
-    expect(frames.sendNotice("retention gap")).toBe(true);
+    expect(frames.sendNotice("retention gap")).toBeUndefined();
 
     expect(notices).toEqual(["retention gap"]);
     frames.handBackWithdrawn();
@@ -582,6 +582,17 @@ describe("a replay notice", () => {
     ]);
   });
 
+  test("is answered stored only once the session file holds it", () => {
+    const { frames, state } = harness();
+    expect(frames.sendNotice("handed at once")).toBeUndefined();
+
+    state.settled = false;
+    expect(frames.sendNotice("held and recorded")).toBe("stored");
+
+    state.refuseRecord = true;
+    expect(frames.sendNotice("held in memory alone")).toBeUndefined();
+  });
+
   test("handed at once records nothing", () => {
     const { frames, notices, noticeRecords } = harness();
 
@@ -595,7 +606,7 @@ describe("a replay notice", () => {
   test("the host refused at once is held and recorded", () => {
     const { frames, state, notices, noticeRecords } = harness();
     state.refuseHand = true;
-    expect(frames.sendNotice("retention gap")).toBe(true);
+    expect(frames.sendNotice("retention gap")).toBe("stored");
     expect(noticeRecords).toEqual([
       { session: "s1", id: expect.any(String), content: "retention gap" },
     ]);
@@ -611,7 +622,7 @@ describe("a replay notice", () => {
     const { frames, state, notices, noticeRecords, recordFailures } = harness();
     state.settled = false;
     state.refuseRecord = true;
-    expect(frames.sendNotice("retention gap")).toBe(false);
+    expect(frames.sendNotice("retention gap")).toBeUndefined();
     expect(recordFailures).toEqual(["the session file refused the record"]);
 
     state.settled = true;
@@ -660,7 +671,7 @@ describe("a replay notice", () => {
     expect(noticeRecords).toEqual([saved]);
     await frames.written(noticeRow(LOSS));
     await frames.written(noticeRow(LOSS));
-    expect(frames.sendNotice("another gap", NEXT_LOSS)).toBe(true);
+    expect(frames.sendNotice("another gap", NEXT_LOSS)).toBe("stored");
     expect(notices).toEqual(["retention gap", "another gap"]);
     expect(noticeRecords).toEqual([
       saved,
@@ -695,10 +706,10 @@ describe("a replay notice", () => {
     const { frames, state, noticeRecords } = harness();
     state.settled = false;
     state.refuseRecord = true;
-    expect(frames.sendNotice("retention gap", LOSS)).toBe(false);
+    expect(frames.sendNotice("retention gap", LOSS)).toBeUndefined();
 
     state.refuseRecord = false;
-    expect(frames.sendNotice("retention gap", LOSS)).toBe(true);
+    expect(frames.sendNotice("retention gap", LOSS)).toBe("stored");
     expect(noticeRecords).toEqual([
       { session: "s1", id: LOSS, content: "retention gap", once: true },
     ]);

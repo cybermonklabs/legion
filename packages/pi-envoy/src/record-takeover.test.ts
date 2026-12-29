@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { renderInbound } from "@legion/envoy-client/delivery";
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
@@ -6,10 +7,14 @@ import type { SessionContext } from "@legion/pi-shared/pi-types";
 import {
   ConfirmedJournal,
   earlierRow,
+  personMail,
+  RECORDED_AGENT,
   RECORDED_MESSAGE,
   RECORDED_SESSION,
+  sessionMail,
   untoldOutage,
 } from "../test/confirmed-host";
+import { shownByEarlierBuild } from "../test/recorded-rows";
 import { REPLAY_STATE_ENTRY } from "./missed-messages";
 import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
@@ -164,7 +169,7 @@ function leftByAnOlderPlugin(order: string, at: number): ConfirmedJournal {
         "custom_message",
         {
           customType: "envoy-message",
-          content: "envoy:\n  from: alice\n  id: event-card\n  message: Where is the dashboard?",
+          content: renderInbound(personMail(), RECORDED_SESSION, RECORDED_AGENT).content,
           display: true,
           details: { event_id: "event-card", dedupe_key: post(1).dedupeKey },
         },
@@ -287,10 +292,23 @@ test("a start keeps the follows that changed since the upgrade, and takes those 
     savedFollows(await runtime.view()).state?.topics;
   const first = await upgraded(journal);
   expect(await topicsOf(first)).toEqual(["notifications.team.alpha"]);
-  await first.saveFollows({ topics: ["notifications.team.beta"] });
+  await first.saveFollows({
+    topics: ["notifications.team.beta"],
+    unfollowed: ["notifications.team.alpha"],
+  });
   expect(await topicsOf(first)).toEqual(["notifications.team.beta"]);
 
   const next = await upgraded(journal.reopened("all"));
+  expect(await topicsOf(next)).toEqual(["notifications.team.beta"]);
+
+  const fork = await upgraded(new ConfirmedJournal(journal.reopened().rows, "ses_fork"));
+  expect(savedFollows(await fork.view())).toMatchObject({
+    state: { topics: ["notifications.team.beta"], unfollowed: ["notifications.team.alpha"] },
+    position: undefined,
+  });
+  expect((await fork.view()).completions).toEqual([]);
+  expect((await fork.view()).attempts.size).toBe(0);
+  expect(fork.binding.sessionId).toBe("ses_fork");
   expect(await topicsOf(next)).toEqual(["notifications.team.beta"]);
 
   journal.append("custom", {
@@ -299,4 +317,79 @@ test("a start keeps the follows that changed since the upgrade, and takes those 
   });
   const afterRollback = await upgraded(journal.reopened("all"));
   expect(await topicsOf(afterRollback)).toEqual(["notifications.team.gamma"]);
+  const forkAfterRollback = await upgraded(
+    new ConfirmedJournal(journal.reopened("all").rows, "ses_rollback_fork")
+  );
+  expect(await topicsOf(forkAfterRollback)).toEqual(["notifications.team.gamma"]);
+});
+
+test("a fork of a conversation begun on this build inherits only its latest follows", async () => {
+  const journal = new ConfirmedJournal();
+  const first = await upgraded(journal);
+  await first.saveFollows({ topics: ["notifications.team.alpha"] });
+  await first.saveFollows({
+    topics: ["notifications.team.beta"],
+    unfollowed: ["notifications.team.alpha"],
+  });
+  await first.save("relay-position", { consumer: "parent-consumer", sequence: 42 });
+  await first.complete(post(1), { kind: "passed-over", shown: false, reason: "only the parent" });
+
+  const fork = await upgraded(new ConfirmedJournal(journal.reopened().rows, "ses_new_fork"));
+  const view = await fork.view();
+  expect(savedFollows(view)).toMatchObject({
+    state: { topics: ["notifications.team.beta"], unfollowed: ["notifications.team.alpha"] },
+    position: undefined,
+  });
+  expect(view.completions).toEqual([]);
+  expect(view.attempts.size).toBe(0);
+  expect(await decision(first, post(1))).toBe("handled");
+});
+
+test.each(["github", "slack"])(
+  "an older %s card hides the same source event under another envelope id",
+  async (source) => {
+    const raw = sessionMail("legacy-hook", {
+      event_id: "first-envelope",
+      source,
+      source_session: undefined,
+      source_event_id: "source-event",
+      dedupe_key: `${source}.source-event`,
+    });
+    const runtime = await upgraded(
+      new ConfirmedJournal(shownByEarlierBuild(raw, Date.now() - HOUR))
+    );
+    const copy = {
+      sessionId: RECORDED_SESSION,
+      source,
+      sourceEventId: "source-event",
+      dedupeKey: `${source}.source-event`,
+      eventId: "second-envelope",
+    };
+    expect(await decision(runtime, copy)).toBe("handled");
+    expect(
+      await decision(runtime, {
+        ...copy,
+        eventId: "third-envelope",
+        sourceEventId: "another-event",
+        dedupeKey: `${source}.another-event`,
+      })
+    ).toBe("unseen");
+  }
+);
+
+test("an agent's chosen key cannot attribute its card to a person's attempt at a second upgrade", async () => {
+  const journal = new ConfirmedJournal([acceptedByAnOlderPlugin(Date.now() - HOUR)]);
+  await upgraded(journal);
+  const cards = shownByEarlierBuild(
+    sessionMail("forged-person", { dedupe_key: post(1).dedupeKey }),
+    Date.now()
+  );
+  journal.rows.push(...cards);
+  journal.append("custom", {
+    customType: REPLAY_STATE_ENTRY,
+    data: { topics: [] },
+  });
+  const afterRollback = await upgraded(journal.reopened("all"));
+  expect(await decision(afterRollback, post(1))).toBe("unseen");
+  expect(await decision(afterRollback, post(2))).toBe("unseen");
 });

@@ -18,9 +18,9 @@ function tellerOnClock() {
   return {
     outage,
     told,
-    refusedAt(ms: number): number {
+    refusedAt(ms: number, askedAt?: number): number {
       clock = ms;
-      outage.refused(DOWN, PLACE);
+      outage.refused(DOWN, PLACE, askedAt);
       return told.length;
     },
     openRefusedAt(ms: number): number {
@@ -94,3 +94,14 @@ test("a session that stops is told neither of an outage nor of its end", () => {
   late.outage.answered();
   expect(late.told).toHaveLength(1);
 });
+
+test.each([4_000, 5_000])(
+  "a first refusal after %d ms counts from the unanswered question",
+  (delay) => {
+    const teller = tellerOnClock();
+    teller.messageAt(0);
+    expect(teller.refusedAt(delay, 0)).toBe(0);
+    expect(teller.refusedAt(MINUTE, 0)).toBe(0);
+    expect(teller.refusedAt(MINUTE + 1, 0)).toBe(1);
+  }
+);

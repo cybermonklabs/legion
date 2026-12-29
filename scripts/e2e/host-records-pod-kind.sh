@@ -4,7 +4,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd -P)
 fail() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 1; }
 refuse() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 2; }
 note() { printf '%s\n' "$*"; }
-case ${1:-} in --help|-h) printf '%s\n' 'usage: host-records-pod-kind.sh [--host pi|claude] --case conformance|handled|lost-record|follows|rollback|receipt-time|all [--schedule name] [--base-image image@sha256:digest] --evidence-dir directory'; exit 0 ;; esac
+case ${1:-} in --help|-h) printf '%s\n' 'usage: host-records-pod-kind.sh [--host pi|claude] --case conformance|handled|upgrade|lost-record|follows|stop|rollback|receipt-time|all [--schedule name] [--base-image image@sha256:digest] --evidence-dir directory'; exit 0 ;; esac
 command -v bun >/dev/null 2>&1 || refuse 'required executable bun is not on PATH'
 selection=$(HOST_RECORDS_PLACEMENT=pod HOST_RECORDS_VALIDATE_ONLY=1 bun "$root/scripts/e2e/host-records-relay.ts" "$@")
 if [ "${HOST_RECORDS_VALIDATE_ONLY:-}" = 1 ]; then printf '%s\n' "$selection"; exit 0; fi

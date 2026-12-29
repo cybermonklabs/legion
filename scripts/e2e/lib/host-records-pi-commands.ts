@@ -12,6 +12,14 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
     await Bun.sleep(3_000);
     assert.equal(door.ran(mark), expected, why);
   };
+  const answeredOnce = async (id: string): Promise<void> => {
+    const { replies } = await scenarios.told(host, id);
+    assert.equal(
+      replies.length,
+      1,
+      `Dispatch holds ${replies.length} answers to one command: ${replies.join(" | ")}`
+    );
+  };
 
   const finished = randomUUID();
   const first = await send(finished);
@@ -26,11 +34,7 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
   await scenarios.restart(host);
   await relay.done(await relay.deliverDirectly(host.id, first.delivery.data));
   await runs(finished, 1, "A finished command ran again");
-  assert.equal(
-    (await scenarios.told(host, first.id)).replies.length,
-    1,
-    "A finished command was answered twice"
-  );
+  await answeredOnce(first.id);
 
   const reserved = randomUUID();
   let from = await scenarios.eventCount(host);
@@ -51,6 +55,7 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
   await scenarios.restart(host);
   await scenarios.toldNotKnown(host, second.id);
   await runs(reserved, 0, "A command reserved before the kill was started after it");
+  await answeredOnce(second.id);
 
   const running = randomUUID();
   model.hold(running);
@@ -62,6 +67,7 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
   await scenarios.toldNotKnown(host, third.id);
   await relay.done(await relay.deliverDirectly(host.id, third.delivery.data));
   await runs(running, 1, "A command killed while it ran was started again");
+  await answeredOnce(third.id);
 
   const answered = randomUUID();
   model.hold(answered);
@@ -70,7 +76,7 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
   from = await scenarios.eventCount(host);
   await host.control("append", "hold", JSON.parse(fourth.delivery.data).event_id);
   model.release(answered);
-  await scenarios.boundary(host, "append", from);
+  await scenarios.boundary(host, "append", from, JSON.parse(fourth.delivery.data).event_id);
   assert.equal(
     (await scenarios.told(host, fourth.id)).attempts.at(-1)?.command_outcome,
     "ran",
@@ -89,4 +95,5 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
     "ran",
     "A restart replaced a known result"
   );
+  await answeredOnce(fourth.id);
 }

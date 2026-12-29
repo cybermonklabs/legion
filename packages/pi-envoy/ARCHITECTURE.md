@@ -28,7 +28,10 @@ claude-envoy is the same design for Claude Code.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the session's store holds the message's line and its append-only host record (`envoy-host-record`).
-  The parent session receives a card only through its own relay; a task subagent receives only the topics it follows through that relay.
+  The parent session receives a message only through its own relay.
+  Through the same relay a task subagent receives the topics that it follows and the messages to its private address, which go to the parent where the subagent cannot take them.
+  For a message to a private address, the parent saves a `hand-over` in its own records before the subagent gets it, and a completion once the subagent has saved it, so the parent can say after a restart that it may be a repeat.
+  For a post on a topic that only subagents follow, it saves neither, only the relay position: the post is answered once each of these subagents has saved it, ended or failed to take it.
   If the relay closes while a parent card is prepared or waits for the store, the frame goes back at once, and a later relay of that session shows the card or finds its line.
   A card that Oh My Pi takes back unwritten, at an abort, is handed over again, and one that it drops at a change of session goes back with that session.
   A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
@@ -47,6 +50,7 @@ claude-envoy is the same design for Claude Code.
 
 - Before Oh My Pi gets a card, the plugin saves a note that it hands the card over (`hand-over`); for a person's message the saved accept is that note.
   A start that finds the note and no line cannot tell whether the agent acted on the message, so the message shows again with the line that it may be a repeat (`MAY_BE_A_REPEAT`), also where it had only waited in Oh My Pi's queue or for its picture.
+  A prior hand-over without a line stays a possible repeat even if Dispatch did not accept a user turn.
   An older plugin reads past the note, which no record needs to be understood.
   An Oh My Pi without `sendUserInput` gives a person's message no tag, and its line cannot be told from the same words of someone else, so the plugin answers that message when the running process finds its turn by the text, and saves no line for it.
   So a message that such a session took and had not answered when it ended can show again after a restart, as a card.
@@ -65,6 +69,8 @@ claude-envoy is the same design for Claude Code.
   That covers a comment too, since a repeat of a person's words is found by id, recipient and attempt, not by their kind.
   Each imported record gets a new id, since a later takeover can compute the same content again and the records refuse a used id on another record.
   The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
+  A fork inherits the newest follows and unfollows in the copied journal, whether a replay-state entry or host records hold them.
+  It inherits no relay position, handled-message records or native consumer identity from the original session.
 
 - A person's message stays where a Stop finds it from its arrival until Oh My Pi queues it, or until the start of a shell command is saved, whatever it waits for: the records, a read of Dispatch, the accept, or another message's picture.
   It is in `heldInputs` before Dispatch is asked and in `pendingInputs` from then on, with no gap between them, and each step after a wait checks again that no Stop took it back.
@@ -84,7 +90,10 @@ claude-envoy is the same design for Claude Code.
   Whether it may run is decided at that save (`begin` in the shared delivery) and not when it came, since a copy can start, or a Stop can come, while it waits.
   A command that the session could not start within a minute of its accept does not run, since its person no longer expects it.
   Only the time that the process was gone since the accept's record and the time that the records were silent count, so a command behind a long turn or a picture still runs.
+  Silence starts when the unanswered store question was issued, not when a refusal or timeout arrives.
   A started command that comes back never runs again: Dispatch is asked first whether its person has an answer, and is told that the result is not known only where there is none.
+  A late command that Dispatch never accepted is a card, not a command refusal; an acceptance-attempt alone does not prove a take.
+  Where no hand-over is saved, an unaccepted attempt is asked again before choosing a turn or a card.
   A command that was sent before an upgraded session began its records never runs either, since it may have run already.
   Between that save and the start, the plugin also writes `envoy-dispatch-command-receipt`, the one entry by which a release without these records sees that the command was started, so a return to it neither runs the command nor shows it as a card.
   This build decides nothing by its own mark.
@@ -127,14 +136,22 @@ claude-envoy is the same design for Claude Code.
   The host's roster or transcript ancestry identifies the owning relay.
   Worker-thread subagents use the main thread's relay through a process-local channel.
   The parent can revive a parked child to deliver a reply.
+  A child attaches before its revival has ended, and a message written by then starts a turn that the revival waits for, after which Oh My Pi closes the child because it no longer runs.
+  So the parent writes a direct message only once the revival has ended.
   A revived child's dedupe starts empty, so the parent writes each direct message a child took into its own host records: the parent drops a copy that they hold before any revive, and a restart does not tell it to the parent.
+  Oh My Pi reports each entry of a burst to the child one after another, so a child can close, or be handed a message again, before it has confirmed what it took.
+  It then looks in its own session: a message its model has answered was taken, and one that stands there unanswered was not, because Oh My Pi also writes the messages a closing session still queues.
+  A child's written event or answer is not a durable save: its own session manager must confirm the listed line before the parent completes the message.
+  A refused or timed-out child save is retried without submitting the line again.
+  When the child ends, one final save is attempted; an unconfirmed line remains mail for the parent, marked as a possible repeat.
   The parent also routes ordinary topics to the main-thread conversations that follow them, and still takes the posts that a role's ended topic is owed.
   Subagent interests are not restored as the parent's on resume, except private addresses, which are held until their subagent comes back or their waiting mail is told.
 
 - While the parent's registration holds a private address, an agent's message for it ends in the subagent's conversation or in its parent's, never in a silent `done` (`src/ended-subagent-mail.ts`).
   Only a subagent that cannot be woken, or that ended, loses its address: one that is attached and slow to write keeps it, because a worker thread at work writes later than the parent waits.
   A subagent that is attached again takes its address back at once, with the mail its parent has not been told; only a card already handed to the parent stays the parent's.
-  The parent's host records hold each message that it was told of, and only then is the message answered, so a kill before that brings it back.
+  The parent's notice carries the full identity of every message it covers, so a restart finds each saved line before making a new group.
+  A notice handed over without a confirmed line can show again with the possible-repeat warning.
   The address is released only after a quiet time, within one unbroken connection, that is longer than the listener's longest wait before it sends a refused message again, because an edge listener has few messages out at once and a release drops those still behind them.
 
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch post to it is first checked against Dispatch's stored copy.
@@ -150,16 +167,18 @@ claude-envoy is the same design for Claude Code.
 - A history request reads a subagent's record only through the cursor the session made for it when the session's own `task` lifecycle event named that record for a subagent the session listed (`src/agent-stream-work.ts`, `src/subagent-transcripts.ts`, pi-shared's `src/agent-stream-children.ts`).
   The cursor is a random token, not a path, so a request from a browser can only choose among the subagents the session has listed, and any other cursor of that form gets no answer; a move to another session, but not a fork of the whole session, forgets every cursor.
   The record is read through the session's own storage (`sessionManager.getStorage()`), whose keys are paths that need not exist on the disk, as in a SQL store.
-  It is read from where the last read stopped, after a check that the last line read is still in place, and it follows the leaf Oh My Pi would load (`activeLeafId`).
+  It is read from where the last read stopped, in windows of 8 MiB, or more for a longer line, and it follows the leaf Oh My Pi would load (`activeLeafId`).
+  Each window starts with the last line already read; when that line is no longer in place, the record was rewritten, and it is read again from its start.
+  One request does that at most three times; when the line is missing once more, it gets no answer.
   A record that is no longer where the event named it is read from the session's present folder, as `/move` takes the records along.
-  A record the store has in neither place (`ENOENT`) reads as empty, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
+  A record the store has in neither place (`ENOENT`) reads as empty when nothing of it was read before, and any other failed read gets no answer, so a fault of the store never shows as an empty transcript.
   At most four subagents keep a parsed record and a ready page index in memory, and none past a minute with no read.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 
 - On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
-  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited (its limits: `packages/envoy/cmd/cipher/README.md`, `register`); where `/proc` cannot name it the value is empty, which the helper refuses.
+  agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited; where `/proc` cannot name it the value is empty, which the helper refuses.
 
 ## Build and deploy
 

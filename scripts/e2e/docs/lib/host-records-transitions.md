@@ -32,7 +32,7 @@ On the base image the agent leaves a topic, and under the candidate again a post
 It runs candidate, base and candidate hosts against the isolated SQL session store, checks that listener unavailability delays takeover, and checks that an old live keeper cannot overwrite the replacement's saved bytes.
 `expiryLosses` uses real JetStream expiry for two losses, checks stable gap counts after restart, and keeps a quiet-session control.
 `reconnectLosses` instead cuts only the losing session's NATS route twice, and uses the schedule's own host as the quiet control.
-`unread-losses` runs the [shared schedule](host-records-unread-losses.md) of mail that no listener read.
+`unread-losses` runs the [shared schedule](host-records-unread-losses.md) of mail that expires unread.
 `lossesTold` requires each Claude gap record to name one complete conversation row of its own, with no further row that tells a loss.
 `requireKeyedGaps` refuses a listener without the keyed-gap capability.
 

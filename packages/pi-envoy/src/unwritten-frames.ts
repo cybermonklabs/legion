@@ -144,10 +144,10 @@ export class UnwrittenFrames {
     return "queued";
   }
 
-  sendNotice(content: string, onceAs?: string): boolean {
+  sendNotice(content: string, onceAs?: string): "stored" | undefined {
     const sessionID = this.#host.sessionID();
     const id = onceAs ?? crypto.randomUUID();
-    if (this.#handedNotices.has(noticeKey(sessionID, id))) return true;
+    if (this.#handedNotices.has(noticeKey(sessionID, id))) return "stored";
     let notice = this.#heldNotice(sessionID, id);
     if (notice === undefined) {
       notice = { id, sessionID, content, once: onceAs !== undefined, recorded: false };
@@ -155,9 +155,8 @@ export class UnwrittenFrames {
     }
     if (onceAs !== undefined) this.#saveNotice(notice);
     this.handNotices();
-    if (!this.#notices.includes(notice)) return true;
-    if (onceAs === undefined) this.#saveNotice(notice);
-    return notice.recorded;
+    if (this.#notices.includes(notice) && onceAs === undefined) this.#saveNotice(notice);
+    return notice.recorded ? "stored" : undefined;
   }
 
   restoreNotices({ held, handed }: ReplayNotices): void {

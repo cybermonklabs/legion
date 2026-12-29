@@ -22490,6 +22490,70 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
+    const rolledBackMove = async (query: string) => {
+      const own = "/sessions/2026-12-28T21-00-00-000Z_ses_delivery.jsonl";
+      const other = "/sessions/2026-12-28T22-00-00-000Z_ses_target.jsonl";
+      const { context, fixture } = await bootDirectSession(query, { sessionFile: own });
+      await watched();
+      const live = { branch: [edit("Of the target")], file: other, id: "ses_target" };
+      const target = sessionContext("ses_target");
+      Object.assign(target.sessionManager, {
+        getBranch: () => live.branch,
+        getSessionFile: () => live.file,
+        getSessionId: () => live.id,
+      });
+      const resume = async () => {
+        await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
+        Object.assign(live, { branch: [edit("Of the target")], file: other, id: "ses_target" });
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, target);
+      };
+      await resume();
+      await watched("ses_target");
+      Object.assign(live, { branch: [edit("Of the session left")], file: own, id: "ses_delivery" });
+      const before = work(natsState.published, "ses_target").length;
+      const targetFrames = () => work(natsState.published, "ses_target").slice(before);
+      return { fixture, resume, target, targetFrames };
+    };
+
+    test("a subagent that starts after the host rolled a move back is not listed in the session it moved to, nor when that one is resumed", async () => {
+      const { fixture, resume, targetFrames } = await rolledBackMove("work-rolled-back-rows");
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        status: "started",
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_ses_delivery/Scout.jsonl",
+      });
+      fixture.pi.events.emit("task:subagent:progress", {
+        progress: { currentTool: "read", id: "Scout", toolCount: 1 },
+      });
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Unnamed", status: "started" });
+      const listed = () =>
+        targetFrames().flatMap((frame) =>
+          frame.kind === "subagents" ? frame.subagents.map(({ id }) => id) : []
+        );
+      expect(listed()).toEqual([]);
+      expect((await replay("ses_target")).after.at(-1)).toMatchObject({ subagents: [] });
+      await resume();
+      await watched("ses_target");
+      expect(listed()).toEqual([]);
+    });
+
+    test("a to-do list written after the host rolled a move back is not shown in the session it moved to", async () => {
+      const { fixture, target, targetFrames } = await rolledBackMove("work-rolled-back-plan");
+      const { context, elapse } = holdingTimers(target);
+      await fixture.handlers.get("agent_start")?.({}, context);
+      await fixture.handlers.get("message_end")?.({ message: todo("in_progress") }, context);
+      await fixture.handlers.get("message_end")?.({ message: evalResult }, context);
+      await elapse();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      control("ses_target").push(JSON.stringify({ type: "watch", v: 1 }));
+      await replay("ses_target");
+      const shown = targetFrames().flatMap((frame) =>
+        frame.kind === "plan" ? frame.entries.map(({ content }) => content) : []
+      );
+      expect(shown.length).toBeGreaterThan(0);
+      expect(new Set(shown)).toEqual(new Set(["Of the target"]));
+    });
+
     test("a to-do list or subagents that cannot be sent stop no handler, and are logged once", async () => {
       const branch: unknown[] = [edit("First")];
       const { context, fixture } = await bootDirectSession("work-publish-fails", { branch });
@@ -22629,6 +22693,21 @@ describe("envoy OMP extension", () => {
       expect(lastOf("subagents", "ses_work_fork")?.subagents).toMatchObject([
         { id: "Scout", state: "completed" },
       ]);
+    });
+
+    test("a subagent that starts while the session forks is listed in the fork", async () => {
+      let host = "ses_delivery";
+      const { context, fixture } = await bootDirectSession("work-fork-under-way", {
+        hostSessionID: () => host,
+      });
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Before", status: "started" });
+      await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
+      host = "ses_work_forking";
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "During", status: "started" });
+      await fixture.handlers.get("session_switch")?.({ reason: "fork" }, sessionContext(host));
+      const { after } = await watched(host);
+      expect(after.at(-1)).toMatchObject({ subagents: [{ id: "Before" }, { id: "During" }] });
     });
 
     test("an ended subagent leaves when a turn after its end starts", async () => {
@@ -24880,6 +24959,9 @@ describe("envoy OMP extension", () => {
     const standIn = rowFetch();
     const writing = Promise.withResolvers<void>();
     const received = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    let saving = false;
+    const childRows: unknown[] = [];
     const alias = "subagent~c2VzX3BhcmVudA~ses_child";
     const topic = `notifications.agent.${alias}`;
     let writes = 0;
@@ -24899,6 +24981,17 @@ describe("envoy OMP extension", () => {
           return writing.promise;
         }
       );
+      const confirmedContext = {
+        ...child.context,
+        sessionManager: {
+          ...child.context.sessionManager,
+          getEntries: () => childRows,
+          flushSyncThenConfirm: async () => {
+            saving = true;
+            await saved.promise;
+          },
+        },
+      };
       try {
         const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
         const identity = await whoami?.execute("whoami", {}, undefined, undefined, child.context);
@@ -24937,20 +25030,26 @@ describe("envoy OMP extension", () => {
         const original = send(11);
         await received.promise;
         expect(await settledAs(send(12))).toMatch(/^nak/);
-        await child.handlers.get("message_end")?.(
-          {
-            message: {
-              role: "custom",
-              customType: "envoy-message",
-              details: { subagentDelivery: `${TEST_STREAM_ID}:11` },
-            },
-          },
-          child.context
-        );
+        const message = {
+          role: "custom",
+          customType: "envoy-message",
+          details: { subagentDelivery: `${TEST_STREAM_ID}:11` },
+        };
+        childRows.push({ type: "custom_message", ...message });
+        await child.handlers.get("message_end")?.({ message }, confirmedContext);
+        await until("the child journal to be asked", () => saving);
+        expect(
+          natsState.published.filter(
+            ({ subject, data }) => subject === original && new TextDecoder().decode(data) === "done"
+          )
+        ).toEqual([]);
+        expect(writes).toBe(1);
+        saved.resolve();
         expect(await settledAs(original)).toBe("done");
         expect(await settledAs(send(13))).toBe("done");
         expect(writes).toBe(1);
       } finally {
+        saved.resolve();
         writing.resolve();
         await child.handlers.get("session_shutdown")?.({}, child.context);
         await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);

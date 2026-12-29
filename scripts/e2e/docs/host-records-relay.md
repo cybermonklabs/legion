@@ -17,19 +17,21 @@ bash scripts/e2e/host-records-startup.sh --evidence-dir /work/out/host-records-s
 
 Set `LEGION_TEST_PG_DSN` to the isolated loopback PostgreSQL server with pgvector.
 Install the checked-out frozen Bun workspace first.
-The command uses the driver's production plugin packaging and pinned Claude installation with `npm ci --ignore-scripts`.
-It starts the production `legion launcher` on loopback and sends real launcher hello and start frames.
-The launcher's own keeper saves the actual Claude transcript and HostRecords in a new session database.
+The command uses the driver's production plugin packaging and the pinned installation of the host.
 Only the model provider is scripted.
+It runs `startup/waiting-mail` of Oh My Pi, which the [start check](lib/host-records-pi-startup.md) describes.
 
-The `startup/keeper-message` schedule sends one relay message.
+With `--host claude` it runs `startup/keeper-message` of Claude Code, which `npm ci --ignore-scripts` installs.
+That schedule starts the production `legion launcher` on loopback and sends real launcher hello and start frames.
+The launcher's own keeper saves the actual Claude transcript and HostRecords in a new session database.
+The schedule sends one relay message.
 It holds the production boundary after row confirmation and requires exactly one eligible row in SQL without completion or settlement.
 It then holds the completion append and requires exactly one completion in SQL while the relay remains unsettled.
 The completion must contain the real keeper's receipt, not local-file confirmation.
 Only after both SQL captures does the schedule release the hold and require `done`.
 A keeper request naming a different session must return `unavailable`.
+Its evidence includes `claude/startup/keeper-message/startup-proof.json`, the rejected request, SQL captures, raw launcher frames and process logs.
 
-Evidence includes `claude/startup/keeper-message/startup-proof.json`, the rejected request, SQL captures, raw launcher frames and process logs.
 The root retains source identity, the working-copy patch, executable hashes and install logs.
 The stack removes only its own databases and processes.
 This startup check does not replace the pod conformance schedules or the receipt workload.
@@ -151,7 +153,8 @@ Schedules that need a newer version are selected only with it, and `report.json`
 
 - `origin`: `session-dispatch-collision` (the forged-before-upgrade half runs inside `upgrade/legacy-takeover`).
 
-- `stop`: `stop-not-known-retry`.
+- `stop`: `stop-not-known-retry`, `still-in-envoy` (also in a pod).
+  The [Stop that leaves Envoy's mail](lib/host-records-pi-envoy-only-stop.md) describes the second.
 
 - `gap`: `told-on-return`.
   The [notice of missing mail](lib/host-records-pi-gap.md) comes from the listener of the head, when a session comes back to another or an emptied stream.

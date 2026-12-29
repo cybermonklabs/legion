@@ -12,7 +12,7 @@ import { type AddressInfo, connect, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Rig } from "./host-records-host";
 import type { Placement } from "./host-records-options";
-import { command, type Json, record } from "./host-records-runtime";
+import { command, driverAddress, type Json, record } from "./host-records-runtime";
 
 const ANSWER = /^\/api\/v\d+\/(?:messages|comments)\/([^/]+)\/(?:reply|direct-replies)$/;
 const BEHIND_THE_PROXY = "dispatch.host-records.test";
@@ -42,7 +42,6 @@ export interface DispatchGateOptions {
   readonly dir: string;
   readonly address: string;
   readonly port: number;
-  readonly bind?: string;
   readonly asProxy?: boolean;
 }
 
@@ -88,7 +87,7 @@ export class DispatchGate {
         ? (_, answer) => say(answer, 405, "METHOD_NOT_ALLOWED", "this proxy opens tunnels only")
         : take
     );
-    const port = await listening(outer, options.port, options.bind ?? options.address);
+    const port = await listening(outer, options.port, options.address);
     gate.servers.push(outer);
     gate.address = `http://${options.address}:${port}`;
     if (options.asProxy) await gate.openInside(outer, take);
@@ -249,20 +248,14 @@ export async function openDispatchGate(
   dir: string,
   asProxy = false
 ): Promise<DispatchGate> {
-  if (placement === "pod") {
-    const address = process.env.HOST_RECORDS_ADVERTISE_HOST;
-    assert(address, "A pod needs an address of this machine for its route to Dispatch");
+  if (placement === "pod" || asProxy)
     return DispatchGate.open({
       target: rig.dispatch,
       dir,
-      address,
+      address: driverAddress(placement),
       port: 0,
-      bind: "0.0.0.0",
       asProxy,
     });
-  }
-  if (asProxy)
-    return DispatchGate.open({ target: rig.dispatch, dir, address: "127.0.0.1", port: 0, asProxy });
   opened += 1;
   assert(opened <= LAST_GATE_ADDRESS, "The stack names no further address for a route to Dispatch");
   return DispatchGate.open({

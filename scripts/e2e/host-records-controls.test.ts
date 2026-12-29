@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 const root = join(import.meta.dir, "../..");
 const controls = join(import.meta.dir, "controls/host-records");
@@ -47,16 +49,12 @@ function applied({ path, isNew, hunks }: Change, read: (path: string) => string)
 
 const fromTree = (path: string): string => readFileSync(join(root, path), "utf8");
 
-test("the tree has a patch for each host whose steps a schedule holds", () => {
-  expect(patches).toEqual(["pi.patch"]);
-});
-
 test.each(patches)("%s applies to the product, and the result parses", (name) => {
   const changes = changesOf(readFileSync(join(controls, name), "utf8"));
-  const texts = changes.map((change) => applied(change, fromTree));
-  for (const text of texts)
+  for (const change of changes) {
+    const text = applied(change, fromTree);
     expect(() => new Bun.Transpiler({ loader: "ts" }).transformSync(text)).not.toThrow();
-  expect(texts.join("\n")).toContain("LEGION_HOST_RECORDS_PROOF_DIR");
+  }
 });
 
 test.each(patches)("%s no longer applies once the product changes at one of its places", (name) => {
@@ -68,4 +66,89 @@ test.each(patches)("%s no longer applies once the product changes at one of its 
   expect(() =>
     applied(change, (path) => fromTree(path).replaceAll(`${first}\n`, `${first} \n`))
   ).toThrow("has 0 places");
+});
+
+interface Saved {
+  readonly id: string;
+  readonly payload: { readonly identity: { readonly eventId: string } };
+}
+type Append = (binding: object, records: readonly Saved[]) => Promise<{ readonly kind: string }>;
+interface Records {
+  readonly binding: object;
+  readonly store: { readonly capability: "confirmed"; readonly append: Append };
+}
+
+const PROOF_DIR = "LEGION_HOST_RECORDS_PROOF_DIR";
+const binding = { sessionId: "session", journalId: "session" };
+const inherited = process.env[PROOF_DIR];
+let dir: string;
+
+beforeEach(() => {
+  delete process.env[PROOF_DIR];
+  dir = mkdtempSync(join(tmpdir(), "host-records-controls-"));
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+  if (inherited === undefined) delete process.env[PROOF_DIR];
+  else process.env[PROOF_DIR] = inherited;
+});
+
+async function throughTheHook(append: Append): Promise<(id: string) => ReturnType<Append>> {
+  const change = changesOf(readFileSync(join(controls, "pi.patch"), "utf8")).find(
+    ({ isNew }) => isNew
+  );
+  if (change === undefined) throw new Error("pi.patch adds no file");
+  const path = join(dir, "host-records-proof.ts");
+  writeFileSync(path, applied(change, fromTree));
+  const { provenRecords }: { provenRecords(records: Records): Records } = await import(path);
+  const { store } = provenRecords({ binding, store: { capability: "confirmed", append } });
+  return (id) => store.append(binding, [{ id, payload: { identity: { eventId: id } } }]);
+}
+
+function controlled(control: object): string {
+  const path = join(dir, "control.json");
+  writeFileSync(path, JSON.stringify(control));
+  process.env[PROOF_DIR] = dir;
+  return path;
+}
+
+test("a save that waits for its confirmation keeps no later save from the store", async () => {
+  const begun: string[] = [];
+  const confirmation = Promise.withResolvers<void>();
+  const save = await throughTheHook(async (_binding, [saved]) => {
+    begun.push(saved?.id ?? "");
+    await confirmation.promise;
+    return { kind: "committed" };
+  });
+  const saves = [save("first"), save("second")];
+  await nextTurn();
+  const beforeTheConfirmation = [...begun];
+  confirmation.resolve();
+  expect(await Promise.all(saves)).toEqual([{ kind: "committed" }, { kind: "committed" }]);
+  expect(beforeTheConfirmation).toEqual(["first", "second"]);
+});
+
+test("a refused save does not reach the store", async () => {
+  const begun: string[] = [];
+  const save = await throughTheHook(async (_binding, [saved]) => {
+    begun.push(saved?.id ?? "");
+    return { kind: "committed" };
+  });
+  controlled({ operation: "append", action: "unavailable", eventId: "refused" });
+  expect(await save("refused")).toMatchObject({ kind: "unavailable" });
+  expect(await save("other")).toEqual({ kind: "committed" });
+  expect(begun).toEqual(["other"]);
+});
+
+test("a hold after one save keeps back that save's answer alone", async () => {
+  const save = await throughTheHook(async () => ({ kind: "committed" }));
+  const control = controlled({ operation: "after-append", action: "hold", eventId: "held" });
+  let isAnswered = false;
+  const held = save("held").finally(() => {
+    isAnswered = true;
+  });
+  expect(await save("other")).toEqual({ kind: "committed" });
+  expect(isAnswered).toBe(false);
+  rmSync(control);
+  expect(await held).toEqual({ kind: "committed" });
 });

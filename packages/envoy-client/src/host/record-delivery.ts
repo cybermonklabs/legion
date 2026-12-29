@@ -63,7 +63,7 @@ export type DeliveryCoordinator<Outcome> = {
 };
 export interface StoreHoldOptions {
   readonly awaitRetry: (reason: string) => Promise<void>;
-  readonly refused?: (answer: Unavailable) => void;
+  readonly refused?: (answer: Unavailable, askedAt: number) => void;
   readonly answered?: () => void;
 }
 export interface StoreHold {
@@ -102,17 +102,17 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
     waiting: () => waiting,
     async ask(question, until) {
       let leave: (() => void) | undefined;
-      const refuse = (answer: Unavailable): void => {
+      const refuse = (answer: Unavailable, askedAt: number): void => {
         waiting = true;
-        options.refused?.(answer);
+        options.refused?.(answer, askedAt);
       };
-      const answered = async <T>(work: Promise<T>): Promise<T> => {
+      const answered = async <T>(work: Promise<T>, askedAt: number): Promise<T> => {
         let silentMs = 0;
         const silence = setInterval(() => {
           silentMs += SILENCE_MS;
           if (asking === undefined) leave = lead();
           const reason = `the store has not answered for ${silentMs / 1_000} seconds`;
-          refuse({ kind: "unavailable", reason });
+          refuse({ kind: "unavailable", reason }, askedAt);
         }, SILENCE_MS);
         try {
           return await until(work);
@@ -126,7 +126,8 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
             while (asking !== undefined) await until(asking);
             if (waiting) leave = lead();
           }
-          const answer = await answered(question());
+          const askedAt = Date.now();
+          const answer = await answered(question(), askedAt);
           if (!isUnavailable(answer)) {
             if (leave !== undefined) {
               waiting = false;
@@ -134,7 +135,7 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
             }
             return answer;
           }
-          refuse(answer);
+          refuse(answer, askedAt);
           if (leave === undefined) {
             if (asking !== undefined) continue;
             leave = lead();

@@ -14,6 +14,7 @@ import {
 } from "../test/confirmed-host";
 import { rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
+import { holdRequest } from "../test/recorded-rows";
 import { completionsIn } from "../test/stored-records";
 
 useExtensionHarness();
@@ -71,84 +72,127 @@ describe("a card whose hand-over is saved first", () => {
     })
   );
 
-  test(
-    "a Stop during the save of the note takes a person's Retry back, also after a restart",
-    inRow(async () => {
-      const dispatch = oncePerMessage();
-      const journal = new ConfirmedJournal();
-      const host = await bootRecordedHost("stop-at-note", journal, { dispatch });
-      const first = host.relay(1, personMail());
-      await settlement(host, first);
-      await host.startTurn();
-      journal.hold(isHandOver);
-      const raw = personMail({ attempt: 2, mode: "aside" });
-      const retry = host.relay(2, raw);
-      await until(
-        "the store to take the note",
-        rowProbe(() => journal.waiting().some(isHandOver))
-      );
+  test.each(["the note saves", "the recovered card's picture loads"] as const)(
+    "a Stop while %s takes the person's message back, also after a restart",
+    (stage) =>
+      inRow(async () => {
+        const dispatch = oncePerMessage();
+        let journal = new ConfirmedJournal();
+        let host = await bootRecordedHost("stop-at-note", journal, { dispatch });
+        const pictured = `${WORDS}\n\n![shot.png](dispatch://LEGION-1/artifact/shot@v1)`;
+        let raw: string;
+        let release: () => void;
+        let pictureAsked: () => boolean = () => false;
+        if (stage === "the note saves") {
+          await settlement(host, host.relay(1, personMail()));
+          await host.startTurn();
+          journal.hold(isHandOver);
+          raw = personMail({ attempt: 2, mode: "aside" });
+          release = () => journal.release();
+        } else {
+          raw = personMail({ body: pictured });
+          await host.startTurn();
+          host.relay(1, raw);
+          await until(
+            "the typed message to wait",
+            rowProbe(() => host.queued(RECORDED_MESSAGE))
+          );
+          const kept = journal.reopened();
+          const nextDispatch = new RecordedDispatch(dispatch);
+          await host.kill();
+          journal = kept;
+          host = await bootRecordedHost("stop-at-picture", journal, { dispatch: nextDispatch });
+          await host.startTurn();
+          const picture = holdRequest(nextDispatch, "/artifacts/");
+          release = picture.letGo;
+          pictureAsked = picture.isAsked;
+        }
+        const retry = host.relay(2, raw, { delivered: 2 });
+        await until(
+          "the picture or hand-over save to wait",
+          rowProbe(() =>
+            stage === "the note saves" ? journal.waiting().some(isHandOver) : pictureAsked()
+          )
+        );
+        const withdrawn = await host.pressStop();
+        release();
+        await host.abortTurn();
+        await settlement(host, retry);
+        await until(
+          "the Stop's answer",
+          rowProbe(() => host.stopAnswers().length > 0)
+        );
+        expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
+        expect(host.settled(retry)).toEqual(["done"]);
+        expect(host.shown(WORDS)).toEqual([]);
 
-      const withdrawn = await host.pressStop();
-      journal.release();
-      await host.abortTurn();
-      await settlement(host, retry);
-      await until(
-        "the Stop's answer",
-        rowProbe(() => host.stopAnswers().length > 0)
-      );
-      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
-      expect(host.settled(retry)).toEqual(["done"]);
-      expect(host.shown(WORDS)).toEqual([]);
-
-      const kept = journal.reopened();
-      await host.kill();
-      const back = await bootRecordedHost("stop-at-note-back", kept, {
-        dispatch: new RecordedDispatch(dispatch),
-      });
-      const again = back.relay(2, raw, { delivered: 2 });
-      await settlement(back, again);
-      expect(back.settled(again)).toEqual(["done"]);
-      expect(back.shown(WORDS)).toEqual([]);
-    })
+        const kept = journal.reopened();
+        const nextDispatch = new RecordedDispatch(host.dispatch);
+        await host.kill();
+        const back = await bootRecordedHost("stop-at-note-back", kept, { dispatch: nextDispatch });
+        const again = back.relay(2, raw, { delivered: 3 });
+        await settlement(back, again);
+        expect(back.settled(again)).toEqual(["done"]);
+        expect(back.shown(WORDS)).toEqual([]);
+      })()
   );
 
-  test(
-    "a person's message that a kill found waiting for its picture comes again with the word that it may be a repeat",
-    inRow(async () => {
-      const body = `${WORDS}\n\n![shot.png](dispatch://LEGION-1/artifact/shot@v1)`;
-      const dispatch = oncePerMessage();
-      const answer = dispatch.answer.bind(dispatch);
-      const picture = Promise.withResolvers<void>();
-      let isAsked = false;
-      dispatch.answer = (url, init) => {
-        if (!url.pathname.includes("/artifacts/")) return answer(url, init);
-        isAsked = true;
-        return picture.promise.then(() => Response.json({ code: "NOT_FOUND" }, { status: 404 }));
-      };
-      const journal = new ConfirmedJournal();
-      const host = await bootRecordedHost("killed-at-picture", journal, { dispatch });
-      const raw = personMail({ body });
-      host.relay(1, raw);
-      await until(
-        "the picture to be asked for",
-        rowProbe(() => isAsked)
-      );
-      const kept = journal.reopened();
-      await host.kill();
-      picture.resolve();
-      expect(host.typed).toEqual([]);
-      expect(host.shown(WORDS)).toEqual([]);
+  test.each(["taken", "take refused", "take allowed after restart", "late side question"] as const)(
+    "a person's message whose save a kill stopped comes again with the word that it may be a repeat (%s)",
+    (take) =>
+      inRow(async () => {
+        const body =
+          take === "taken"
+            ? `${WORDS}\n\n![shot.png](dispatch://LEGION-1/artifact/shot@v1)`
+            : WORDS;
+        const dispatch = oncePerMessage();
+        if (take === "take refused") dispatch.stores(personMail({ attempt: 2 }));
+        const answer = dispatch.answer.bind(dispatch);
+        const picture = Promise.withResolvers<void>();
+        let isAsked = false;
+        dispatch.answer = (url, init) => {
+          if (
+            take === "take allowed after restart" &&
+            /\/deliveries\/\d+\/(?:accept|state)$/.test(url.pathname)
+          ) {
+            return Response.json(
+              { code: "FORBIDDEN", error: "the session cannot take this attempt yet" },
+              { status: 403 }
+            );
+          }
+          if (take !== "taken" || !url.pathname.includes("/artifacts/")) return answer(url, init);
+          isAsked = true;
+          return picture.promise.then(() => Response.json({ code: "NOT_FOUND" }, { status: 404 }));
+        };
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost("killed-at-picture", journal, { dispatch });
+        const raw = personMail({ body, mode: take === "late side question" ? "btw" : "steer" });
+        if (take !== "taken") journal.hold((row) => row.type === "custom_message");
+        host.relay(1, raw, { delivered: take === "late side question" ? 2 : 1 });
+        await until(
+          "the picture or card save to wait",
+          rowProbe(() => (take === "taken" ? isAsked : journal.waiting().length > 0))
+        );
+        const kept = journal.reopened();
+        expect(kept.cards(WORDS)).toEqual([]);
+        if (take === "take allowed after restart") {
+          expect(kept.rows.filter(isHandOver)).toHaveLength(1);
+        }
+        await host.kill();
+        picture.resolve();
+        expect(host.typed).toEqual([]);
 
-      const back = await bootRecordedHost("killed-at-picture-back", kept, {
-        dispatch: new RecordedDispatch(dispatch),
-      });
-      const again = back.relay(1, raw, { delivered: 2 });
-      await settlement(back, again);
-      expect(back.settled(again)).toEqual(["done"]);
-      expect(back.typed).toEqual([]);
-      expect(back.shown(WORDS)).toHaveLength(1);
-      expect(back.shown(MAY_BE_A_REPEAT)).toHaveLength(1);
-    })
+        const back = await bootRecordedHost("killed-at-picture-back", kept, {
+          dispatch: new RecordedDispatch(dispatch),
+        });
+        const again = back.relay(1, raw, { delivered: 3 });
+        await settlement(back, again);
+        expect(back.settled(again)).toEqual(["done"]);
+        expect(back.typed).toEqual([]);
+        expect(back.shown(WORDS)).toHaveLength(1);
+        expect(back.shown(MAY_BE_A_REPEAT)).toHaveLength(1);
+        if (take === "take allowed after restart") expect(back.dispatch.accepts).toEqual([]);
+      })()
   );
 
   test(

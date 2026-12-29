@@ -1,17 +1,17 @@
 diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
 --- a/packages/pi-envoy/extensions/envoy.ts
 +++ b/packages/pi-envoy/extensions/envoy.ts
-@@ -4442,2 +4442,3 @@ function installDelivery(
+@@ -4447,2 +4447,3 @@ function installDelivery(
          await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
 +        if (kind === "shell") await owner.records.reach("before-spawn", identity);
          checkCommandTime(owner, input);
-@@ -4869,2 +4870,5 @@ function installDelivery(
-             await arming;
+@@ -4884,2 +4885,5 @@ function installDelivery(
+           }
 +          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
 +            if (relayOpen(owner)) throw error;
 +          });
            const note = () => owner.records.save("hand-over", { identity });
-@@ -4887,2 +4891,5 @@ function installDelivery(
+@@ -4905,2 +4909,5 @@ function installDelivery(
            await untilAnswering();
 +          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
 +            if (relayOpen(owner)) throw error;
@@ -21,7 +21,7 @@ diff --git a/packages/pi-envoy/src/host-records-proof.ts b/packages/pi-envoy/src
 new file mode 100644
 --- /dev/null
 +++ b/packages/pi-envoy/src/host-records-proof.ts
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,171 @@
 +import { appendFile, readFile } from "node:fs/promises";
 +import { join } from "node:path";
 +import { setTimeout as delay } from "node:timers/promises";
@@ -150,20 +150,21 @@ new file mode 100644
 +      find(identity, () => store.findRepeat(address, identity, now)),
 +  };
 +  let appending: Promise<unknown> = Promise.resolve();
-+  const inTurn = <Answer extends { readonly kind: string }>(
++  const inTurn = async <Answer extends { readonly kind: string }>(
 +    saved: readonly HostRecord[],
 +    append: () => Promise<Answer>
 +  ): Promise<Answer | ProofUnavailable> => {
 +    const point = { binding, recordIds: saved.map(({ id }) => id), identity: identityIn(saved) };
-+    const run = appending.then(async () => {
++    const turn = appending.then(async () => {
 +      const refused = await hostRecordsProof("append", point);
-+      if (refused !== undefined) return refused;
-+      const written = await append();
-+      if (written.kind === "unavailable") return written;
-+      return (await hostRecordsProof("after-append", point)) ?? written;
++      return refused ?? { pending: append() };
 +    });
-+    appending = run.catch(() => undefined);
-+    return run;
++    appending = turn.catch(() => undefined);
++    const begun = await turn;
++    if ("kind" in begun) return begun;
++    const written = await begun.pending;
++    if (written.kind === "unavailable") return written;
++    return (await hostRecordsProof("after-append", point)) ?? written;
 +  };
 +  if (store.capability !== "confirmed") {
 +    return {
@@ -220,7 +221,7 @@ diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/rec
 -  const records = createEntryRecords(host, options.manager);
 +  const records = provenRecords(createEntryRecords(host, options.manager));
    const { binding, store } = records;
-@@ -194,2 +205,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -205,2 +216,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
  
 +  const reach: RecordRuntime["reach"] = async (step, identity, row) => {
 +    await settled(
@@ -230,11 +231,11 @@ diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/rec
 +  };
 +
    const shown = async (identity: HandledIdentity): Promise<HandledOutcome | undefined> => {
-@@ -200,2 +218,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -211,2 +229,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
        if (listed.kind === "found") {
 +        await reach("after-confirmRow", identity, row.value);
          return { kind: "conversation", shown: true, effect: listed.value };
-@@ -277,2 +296,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
+@@ -288,2 +307,3 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
      takeBack: (work) => coordinator.takeBack(work),
 +    reach,
      shown,

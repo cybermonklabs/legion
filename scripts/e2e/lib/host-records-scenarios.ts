@@ -327,7 +327,8 @@ export class Scenarios {
     const person = input === "steer" || input === "aside";
     const topic = typeof input === "object" ? input.topic : undefined;
     const sentId = randomUUID();
-    const first = person && operation === "after-append" ? "after-confirmRow" : operation;
+    const afterRow = operation === "after-append" && (person || this.selection.host === "pi");
+    const first = afterRow ? "after-confirmRow" : operation;
     await host.control(first, "hold", person ? undefined : sentId);
     if (person) await this.relay.person(host.id, words, input);
     else await this.relay.publish(host.id, words, { event_id: sentId }, topic);
@@ -997,7 +998,11 @@ export class Scenarios {
           await this.outage(host, "findRow");
           break;
         case "after-exposure":
-          await this.outage(host, "confirmRow", true);
+          await this.outage(
+            host,
+            this.selection.host === "pi" ? "after-confirmRow" : "confirmRow",
+            true
+          );
           break;
         case "records-silent":
           await silentRecords(this.recordsOf(host));
@@ -1179,7 +1184,7 @@ export class Scenarios {
             rows: async (words) =>
               matching(await host.stored("transcript"), host.id, words).map(rowText),
           });
-          if (this.selection.host === "claude") await lossesTold(host, 3);
+          if (this.selection.host === "claude") await lossesTold(host, 5);
           break;
         case "terminal-retained-handle":
           await terminalRetained(this, host);

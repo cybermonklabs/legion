@@ -10,5 +10,6 @@ Local runs install the pinned release and pack candidate/base plugins; pod runs 
 Helpers expose journal rows and records, gap-card identity, real person mail and scratch Dispatch outcomes, follows, role tools and running-turn watches.
 `restart` kills the real host, clears local controls, runs the supplied between-start action and resumes; pods must receive a new UID.
 `again` tests an ordinary republished repeat, while `laterAttempt` directly hands a numbered person attempt to the host when stream rules would hide it.
+`told` gives the attempts of a person's message and every answer in its thread, so that a second answer fails a schedule too.
 `toldNotKnown` requires a real Dispatch answer without claiming a known command result.
 Captures and cleanup use the shared scenario lifecycle; the entrypoint owns model, relay and service lifetimes.

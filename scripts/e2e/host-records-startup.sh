@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
-usage='usage: host-records-startup.sh [--host claude|pi] --evidence-dir directory'
+usage='usage: host-records-startup.sh [--host pi|claude] --evidence-dir directory'
 case ${1:-} in
   --help|-h)
     printf '%s\n' "$usage"
     exit 0 ;;
 esac
-host=claude
+host=pi
 if [ "${1:-}" = --host ]; then
   host=${2:-}
   shift "$(( $# < 2 ? $# : 2 ))"

@@ -15,8 +15,7 @@ export class Model {
   private readonly questions: string[] = [];
   constructor(
     readonly evidence: string,
-    hostname = "127.0.0.1",
-    advertise = hostname
+    hostname = "127.0.0.1"
   ) {
     this.server = Bun.serve({
       hostname,
@@ -169,7 +168,7 @@ export class Model {
         return new Response(stream, { headers: { "content-type": "text/event-stream" } });
       },
     });
-    this.url = `http://${advertise}:${this.server.port}`;
+    this.url = `http://${hostname}:${this.server.port}`;
   }
   summarize(): () => void {
     this.summarized = true;
