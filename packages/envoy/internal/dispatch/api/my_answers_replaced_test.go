@@ -38,14 +38,11 @@ func replacedMyAnswers(t *testing.T, served *server, login, query string) displa
 	})
 	rows, err := served.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
-			select distinct on (e.payload->>'id', e.payload->'answer'->>'at') e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
-			       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
-			       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-			       coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') as act
-			from events e
-			where e.type = 'ask.answered' and e.actor->>'kind' = 'user' and e.actor->>'id' = e.payload->'answer'->>'user'
-			  and user_threads_login(e.actor->>'id') = $1
-			order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc
+		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
+		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
+		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
+		       coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') as act`, `events e`,
+		`user_threads_login(e.actor->>'id') = $1`)+`
 		), mine as (
 			select * from answered
 			union all
@@ -222,6 +219,7 @@ func TestMyAnswersAnswerWhatTheReplacedStatementAnswers(t *testing.T) {
 	t.Parallel()
 	seed := seedReplacedAnswers(t)
 	bounds := "since=" + url.QueryEscape("2026-01-02T03:04:05.000678Z")
+	later := "since=" + url.QueryEscape("2026-01-02T03:04:05.000679Z")
 	until := "until=" + url.QueryEscape("2026-01-02T03:04:05.000678Z")
 	for _, reader := range []struct {
 		login   string
@@ -241,6 +239,7 @@ func TestMyAnswersAnswerWhatTheReplacedStatementAnswers(t *testing.T) {
 		{"alice", "through_token=decision-reader", 2},
 		{"alice", "through_token=absent", 0},
 		{"alice", bounds, 15},
+		{"alice", later, 10},
 		{"alice", until, 5},
 		{"alice", "project=TEST&" + until, 3},
 		{"alice", "project=TEST&root=" + seed.child + "&through_token=yes&" + bounds + "&" + until, 1},

@@ -199,6 +199,38 @@ func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled(t *testing.
 	}
 }
 
+func TestAStepOnServerListsThePersonsAnswersThatTheReleasePassFilled(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, migrateProject+`
+		insert into asks (id, issue_key, author, question)
+		values ('00000000-0000-4000-8000-000000000001', 'REL-1', '{"kind":"session","id":"old"}', 'Ship it?');
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('REL-1', 1, 'ask.answered', '{"kind":"user","id":"operator@example.com"}',
+			'{"id":"00000000-0000-4000-8000-000000000001","answer":{"user":"operator@example.com","at":"2026-12-01T00:00:00Z","body":"Yes"}}', false);
+		delete from person_answers;
+		delete from release_pass_receipts where pass = 'person-answers-fill';`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "pass person-answers-fill")
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	answer := p.send(t, http.MethodGet, "/api/v1/me/answers", "", asUser("operator@example.com"))
+	var listed struct {
+		Total int
+		Rows  []struct {
+			AskID string `json:"ask_id"`
+		}
+	}
+	if err := json.Unmarshal(answer.body, &listed); err != nil {
+		t.Fatalf("decode the person's answers %d %s: %v", answer.status, answer.body, err)
+	}
+	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].AskID != "00000000-0000-4000-8000-000000000001" {
+		t.Fatalf("the person's answers after migrate are %d %s, want the one answer stored before the triggers", answer.status, answer.body)
+	}
+}
+
 func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)

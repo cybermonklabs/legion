@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -228,36 +227,6 @@ func TestThePersonAnswersFunctionsRunAsTheirOwnerForTheirTriggersAlone(t *testin
 	}
 }
 
-func startPersonAnswersFill(t *testing.T, s *Store) chan error {
-	t.Helper()
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	var wg sync.WaitGroup
-	t.Cleanup(func() {
-		cancel()
-		wg.Wait()
-	})
-	filled := make(chan error, 1)
-	wg.Go(func() {
-		_, err := FillPersonAnswers(ctx, s.Pool)
-		filled <- err
-	})
-	if ended := testwait.Until(t, "the fill to wait for a lock", func() (bool, bool) {
-		if len(filled) == 1 {
-			return true, true
-		}
-		var waits bool
-		if err := s.Pool.QueryRow(ctx, `
-			select exists (select from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			               where not l.granted and a.datname = current_database() and a.query like '%person_answers_keep%')`).Scan(&waits); err != nil {
-			t.Fatalf("read whether the fill waits for a lock: %v", err)
-		}
-		return false, waits
-	}); ended {
-		t.Fatalf("the fill ended before it waited for a lock: %v", <-filled)
-	}
-	return filled
-}
-
 func TestThePersonAnswersFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -285,7 +254,10 @@ func TestThePersonAnswersFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) 
 	if _, err := committed.Exec(ctx, insertAnswer, nil, 7, alice, askOnIssue, "alice", answeredAt(2)); err != nil {
 		t.Fatalf("restore an answer beside the fill: %v", err)
 	}
-	filled := startPersonAnswersFill(t, s)
+	filled := startBlockedFill(t, s, "a row that a write holds", func(ctx context.Context) error {
+		_, err := FillPersonAnswers(ctx, s.Pool)
+		return err
+	})
 	if err := committed.Commit(ctx); err != nil {
 		t.Fatalf("commit the restore beside the fill: %v", err)
 	}
@@ -342,7 +314,10 @@ func TestThePersonAnswersFillRunsABatchAgainAfterADeadlock(t *testing.T) {
 	if _, err := writer.Exec(ctx, insertAnswer, nil, 3, alice, askElsewhere, "alice", at); err != nil {
 		t.Fatalf("restore the second answer: %v", err)
 	}
-	filled := startPersonAnswersFill(t, s)
+	filled := startBlockedFill(t, s, "a row that a write holds", func(ctx context.Context) error {
+		_, err := FillPersonAnswers(ctx, s.Pool)
+		return err
+	})
 	restored := make(chan error, 1)
 	go func() {
 		_, err := writer.Exec(ctx, insertAnswer, nil, 4, alice, askOnIssue, "alice", at)
