@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -278,6 +279,66 @@ func (w *changeWork) Agents(ctx context.Context, issue string) ([]changeplan.Age
 		agents = append(agents, agent)
 	}
 	return agents, err
+}
+
+func (w *changeWork) Thread(ctx context.Context, issue string) ([]changeplan.Post, error) {
+	var comments struct {
+		Items []model.Comment
+		Total int
+	}
+	path := "/api/v2/issues/" + url.PathEscape(issue)
+	limit := url.Values{"limit": {strconv.Itoa(changeCommentsRead)}}
+	if _, err := w.read(ctx, path+"/comments", limit, &comments); err != nil {
+		return nil, err
+	}
+	if unread := comments.Total - changeCommentsRead; unread > 0 {
+		limit.Set("offset", strconv.Itoa(unread))
+		if _, err := w.read(ctx, path+"/comments", limit, &comments); err != nil {
+			return nil, err
+		}
+	}
+	var asks struct{ Items []model.Ask }
+	if _, err := w.read(ctx, path+"/asks", url.Values{"limit": {strconv.Itoa(changeCommentsRead)}, "state": {"all"}}, &asks); err != nil {
+		return nil, err
+	}
+	posts := make([]changeplan.Post, 0, len(comments.Items)+len(asks.Items))
+	for _, ask := range asks.Items {
+		post := changeplan.Post{ID: ask.ID, Kind: "ask", Issue: issue, Author: ask.Author.ID, Body: ask.Question,
+			State: ask.State, Multiple: ask.Multiple, EditedAt: "null", At: ask.CreatedAt}
+		if ask.State == "resolved" && ask.Resolution != nil {
+			post.State = ask.Resolution.Kind
+		}
+		if ask.AskedOf != nil {
+			post.AskedOf = *ask.AskedOf
+		}
+		if ask.EditedAt != nil {
+			post.EditedAt = *ask.EditedAt
+		}
+		for _, option := range ask.Options {
+			post.Options = append(post.Options, option.Label)
+		}
+		posts = append(posts, post)
+	}
+	for _, comment := range comments.Items {
+		if comment.DeletedAt != nil {
+			continue
+		}
+		post := changeplan.Post{ID: comment.ID, Kind: "comment", Issue: issue, Author: comment.Author.ID, Body: comment.Body,
+			State: "open", At: comment.CreatedAt}
+		switch {
+		case comment.AskID != nil:
+			post.Kind, post.In = "reply", "ask:"+*comment.AskID
+		case comment.ReplyTo != nil:
+			post.Kind, post.In = "reply", "comment:"+*comment.ReplyTo
+		case comment.Suggestion != nil:
+			post.Kind = "suggestion"
+		}
+		if comment.Resolved {
+			post.State = "resolved"
+		}
+		posts = append(posts, post)
+	}
+	return posts, nil
 }
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {

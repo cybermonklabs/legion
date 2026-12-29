@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -216,13 +217,29 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID, made: slices.Collect(maps.Values(created))}
 	if goingPost(row.Class) {
-		var to struct{ Session string }
+		var to struct {
+			Session    string `json:"session"`
+			ReplyTo    string `json:"reply_to"`
+			ReplyToAsk string `json:"reply_to_ask"`
+			AskedOf    string `json:"asked_of"`
+			Ask        string `json:"ask"`
+			Comment    string `json:"comment"`
+		}
 		if err := json.Unmarshal(row.Arguments, &to); err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		mutation.post = row.Tool
-		if to.Session != "" {
+		switch {
+		case to.Session != "":
 			mutation.target = "session:" + to.Session
+		case to.ReplyTo != "":
+			mutation.target = "comment:" + to.ReplyTo
+		case to.ReplyToAsk != "", to.Ask != "":
+			mutation.target = "ask:" + cmp.Or(to.ReplyToAsk, to.Ask)
+		case to.AskedOf != "":
+			mutation.target = "person:" + model.CanonicalLogin(to.AskedOf)
+		case to.Comment != "":
+			mutation.target = "comment:" + to.Comment
 		}
 	} else if row.Class == goingtools.Link {
 		var shown struct{ Following bool }

@@ -32,6 +32,8 @@ type goingRouteMutation struct {
 	post          string
 	target        string
 	deletes       string
+	retracts      string
+	reopens       string
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {

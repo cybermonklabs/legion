@@ -117,7 +117,15 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 	switch effect.Kind {
 	case "create", "claim", "field":
 	case "comment":
-		if effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "comment" {
+		if effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "comment" && effect.Fields[0] != "reply" {
+			return nil, false
+		}
+	case "ask":
+		if effect.Ask == "" || len(effect.Fields) != 1 || effect.Fields[0] != "ask" {
+			return nil, false
+		}
+	case "resolve":
+		if effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "resolved" {
 			return nil, false
 		}
 	case "suggestion":
@@ -439,24 +447,36 @@ func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effe
 
 func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *goingRouteMutation, error) {
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields}
-	if effect.Kind == "comment" {
+	if effect.Kind == "ask" {
+		return s.prepareGoingRetraction(ctx, reader, effect, line, m)
+	}
+	if effect.Kind == "comment" || effect.Kind == "resolve" {
 		issue, err := reader.issue(ctx, effect.Item)
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
-		m.sequence, m.deletes = &issue.LastSeq, effect.Comment
+		field := effect.Fields[0]
+		m.sequence = &issue.LastSeq
+		if effect.Kind == "comment" {
+			m.deletes = effect.Comment
+		} else {
+			m.reopens = effect.Comment
+		}
 		comment, err := s.loadComment(ctx, reader.q, effect.Comment)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			line.Fields = append(line.Fields, goingplan.UndoField{Field: "comment", Message: "the comment no longer exists"})
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: "the comment no longer exists"})
 			return goingplan.Call{}, m, nil
 		case err != nil:
 			return goingplan.Call{}, nil, err
 		case comment.DeletedAt != nil:
-			line.Fields = append(line.Fields, goingplan.UndoField{Field: "comment", Message: "the comment was already deleted"})
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: "the comment was already deleted"})
 			return goingplan.Call{}, m, nil
-		case comment.EditedAt != nil:
-			line.Fields = append(line.Fields, goingplan.UndoField{Field: "comment", Message: "kept; the comment was edited after the run"})
+		case effect.Kind == "comment" && comment.EditedAt != nil:
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: "kept; the comment was edited after the run"})
+			return goingplan.Call{}, m, nil
+		case effect.Kind == "resolve" && !comment.Resolved:
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: "the comment was already reopened"})
 			return goingplan.Call{}, m, nil
 		}
 		call, ok := goingPostUndo(effect, line)

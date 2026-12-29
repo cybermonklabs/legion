@@ -86,6 +86,13 @@ func (p *planner) closedWords() string {
 	return fmt.Sprintf("%s are closed, so their %s cannot change", joined(keys), listed(fields))
 }
 
+func upperFirst(words string) string {
+	if words == "" {
+		return words
+	}
+	return strings.ToUpper(words[:1]) + words[1:]
+}
+
 func (p *planner) personName(email string) string {
 	for _, person := range p.people {
 		if person.Email == email && person.Name != "" {

@@ -36,10 +36,12 @@ type Observation struct {
 	Deleted bool            `json:"-"`
 }
 
-// Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
-// key of the issue a done row filed, Reason says in words why a row failed or was skipped, and
-// Result says whether Undo reversed a done row (undone) or whether a sent row stays sent
-// (sent_not_undone); only a read of the plan fills them, from what the rows' landings recorded.
+// Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Kept says, before
+// the run too, that Undo leaves the row's write in place: a message sent, an ask answered or an
+// ask closed. Created is the key of the issue a done row filed, Reason says in words why a row
+// failed or was skipped, and Result says whether Undo reversed a done row (undone), whether a
+// sent row stays sent (sent_not_undone), or whether a done answer or ask resolution stays as it
+// is (not_undone); only a read of the plan fills them, from what the rows' landings recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
@@ -49,7 +51,8 @@ type Row struct {
 	Needs     []int                 `json:"needs"`
 	Created   string                `json:"created,omitempty"`
 	Reason    string                `json:"reason,omitempty"`
-	Result    string                `json:"result,omitempty" enum:"undone,sent_not_undone"`
+	Kept      bool                  `json:"kept,omitempty"`
+	Result    string                `json:"result,omitempty" enum:"undone,sent_not_undone,not_undone"`
 	Observation
 }
 

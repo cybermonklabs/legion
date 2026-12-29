@@ -47,6 +47,7 @@ type Effect struct {
 	Sequence int                        `json:"sequence"`
 	Artifact string                     `json:"artifact,omitempty"`
 	Comment  string                     `json:"comment,omitempty"`
+	Ask      string                     `json:"ask,omitempty"`
 }
 
 type Landing struct {

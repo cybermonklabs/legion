@@ -466,6 +466,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
+	readBack = s.goingAskLanding(goingMutation(ctx), readBack, false)
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Ask{}, err

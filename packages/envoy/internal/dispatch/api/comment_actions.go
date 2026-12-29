@@ -131,6 +131,11 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.InvalidComment, "reopen the thread root")
 		return
 	}
+	keep, err := goingMutation(r.Context()).commentState(r.Context(), tx, comment, "open")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -170,7 +175,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -502,7 +507,16 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	var keep func(context.Context, pgx.Tx) error
-	if mutation != nil {
+	if mutation != nil && mutation.post == "dispatch_resolve_comment" {
+		if action != "resolve" {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if keep, err = mutation.commentState(r.Context(), tx, comment, "resolved"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else if mutation != nil {
 		effect := mutation.reject
 		if action != "reject" || effect == nil || effect.Comment != comment.ID ||
 			comment.IssueKey == nil || *comment.IssueKey != effect.Item {

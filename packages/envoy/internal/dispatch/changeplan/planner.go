@@ -70,6 +70,7 @@ type Source interface {
 	Projects(ctx context.Context) ([]string, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	Agents(ctx context.Context, issue string) ([]Agent, error)
+	Thread(ctx context.Context, issue string) ([]Post, error)
 	Write(ctx context.Context, system, input string) (string, error)
 	Note(ctx context.Context, label string) error
 }
@@ -156,7 +157,8 @@ func Plan(ctx context.Context, source Source, request Request) (Outcome, error) 
 	request.Words = words
 	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done, filed: filed, act: "change",
 		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{},
-		createdRow: map[int]int{}, reopenRow: map[string]int{}, doubts: map[string]map[string]string{}, shut: map[string][]string{}, settled: map[string]bool{}}
+		createdRow: map[int]int{}, reopenRow: map[string]int{}, doubts: map[string]map[string]string{}, shut: map[string][]string{}, settled: map[string]bool{},
+		threads: map[string][]Post{}, agents: map[string][]Agent{}}
 	proposal, err := p.plan()
 	var asked askError
 	if errors.As(err, &asked) {
@@ -199,6 +201,9 @@ type planner struct {
 	texts          map[string]string
 	changes        []agentwire.PlanChange
 	held           []heldValue
+	threads        map[string][]Post
+	agents         map[string][]Agent
+	aliases        []string
 	shut           map[string][]string
 	settled        map[string]bool
 }
@@ -212,10 +217,10 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	if !asked.changes() {
-		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues, and message the agents that work on them. What should change, and on which issue?")
+		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues or reply to comments, ask people questions, answer, close or resolve asks and comments, and message the agents that work on them. What should change, and on which issue?")
 	}
 	if asked.beyond {
-		if err := p.source.Note(p.ctx, "Left out: I cannot ask people questions, write specs or documents, or delete anything, yet"); err != nil {
+		if err := p.source.Note(p.ctx, "Left out: I cannot write specs or documents, or delete anything, yet"); err != nil {
 			return nil, err
 		}
 	}
@@ -242,7 +247,7 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	case count == 0 && len(p.shut) != 0:
 		return nil, ask("%s. Should I reopen %s first?", p.closedWords(), map[bool]string{true: "it", false: "them"}[len(p.shut) == 1])
 	case count == 0 && len(p.held) != 0:
-		return nil, ask("%s. What else should change?", p.heldWords())
+		return nil, ask("%s. What else should change?", upperFirst(p.heldWords()))
 	case count == 0 && len(p.targets) == 0:
 		return nil, ask("Which issue do you mean?")
 	case count == 0:

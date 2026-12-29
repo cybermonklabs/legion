@@ -181,7 +181,7 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 		}
 		switch key {
 		case "issue", "ask", "project", "release", "force", "expected_sequence", "advances_revision",
-			"comment", "session", "artifact", "reply_to", "reply_to_ask", "in_reply_to":
+			"comment", "session", "artifact", "reply_to", "reply_to_ask", "in_reply_to", "edited_at":
 			return Row{}, refusal("%q cannot be changed in a review", key)
 		}
 		before, _ := json.Marshal(args[key])

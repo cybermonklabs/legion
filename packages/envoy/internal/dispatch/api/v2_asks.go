@@ -908,7 +908,8 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written := s.newWrittenAskV2(r)
-	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack, &written.people)
+	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r),
+		s.goingAskLanding(goingMutation(r.Context()), written.readBack, true), &written.people)
 	if !ok {
 		return
 	}

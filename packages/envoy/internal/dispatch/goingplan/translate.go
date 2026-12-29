@@ -22,6 +22,9 @@ type Lookups struct {
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
 	Document  func(ctx context.Context, issue, artifact string) (canonicalIssue, artifactID string, err error)
 	Words     func(ctx context.Context, tool string, args map[string]any) (Words, error)
+	// Target names the record a text or send row acts on and the issue that holds it, as the
+	// person may see them, whatever state the record is in now.
+	Target func(ctx context.Context, tool string, args map[string]any) (item, issue string, err error)
 }
 
 // Words is what a text or send row changes as the person sees it: the record it acts on, the
@@ -126,11 +129,14 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 		return nil
 	}
 	if posts(tool.Class) {
-		words, err := wordsOf(ctx, lookups, row.Tool, args)
+		if lookups.Person.Kind != "user" || !hasText(lookups.Person.ID) || lookups.Target == nil {
+			return refusal("a plan lookup needs an authenticated person")
+		}
+		item, issue, err := lookups.Target(ctx, row.Tool, args)
 		if err != nil {
 			return err
 		}
-		if row.Item != words.Item || row.Issue != words.Issue {
+		if row.Item != item || row.Issue != issue {
 			return refusal("the target does not exist or is not available to this person")
 		}
 		return nil

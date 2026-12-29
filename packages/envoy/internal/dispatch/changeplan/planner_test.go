@@ -33,6 +33,7 @@ type scripted struct {
 	shares  map[string]float64
 	agents  map[string][]Agent
 	bodies  string
+	posts   map[string][]Post
 }
 
 func (s scripted) Issue(_ context.Context, key string) (Issue, bool, error) {
@@ -53,6 +54,9 @@ func (s scripted) People(context.Context) ([]Person, error)                  { r
 func (s scripted) Projects(context.Context) ([]string, error)                { return []string{"DEMO", "OPS"}, nil }
 func (s scripted) Agents(_ context.Context, issue string) ([]Agent, error) {
 	return slices.Clone(s.agents[issue]), nil
+}
+func (s scripted) Thread(_ context.Context, issue string) ([]Post, error) {
+	return slices.Clone(s.posts[issue]), nil
 }
 func (s scripted) Write(_ context.Context, system, input string) (string, error) {
 	if s.wrote != nil {

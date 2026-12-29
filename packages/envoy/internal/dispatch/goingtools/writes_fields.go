@@ -32,6 +32,8 @@ const (
 	NotUndone        UndoKind = "not_undone"
 	RejectSuggestion UndoKind = "reject_suggestion"
 	DeletePost       UndoKind = "delete_post"
+	RetractAsk       UndoKind = "retract_ask"
+	ReopenComment    UndoKind = "reopen_comment"
 )
 
 const (

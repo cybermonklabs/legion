@@ -46,7 +46,7 @@ type operation struct {
 
 var operations = []operation{
 	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged, made or added, such as a new bug, task, follow-up or sub-issue, or for an issue to be split into new ones?", "", nil},
-	{"status", "Does `request` ask to change the status of an issue, such as to move it to a named status, start it, close it, finish it or reopen it?", "the status", []string{"status"}},
+	{"status", "Does `request` ask to change the status of an issue, such as to move it to a named status, start it, close it, finish it or reopen it? Answer no when what it closes, withdraws or resolves is an ask, a question or the thread of a comment, and not the issue.", "the status", []string{"status"}},
 	{"priority", "Does `request` ask to set, raise, lower or clear the priority of an existing issue?", "the priority", []string{"priority"}},
 	{"assignee", "Does `request` ask to assign, give or hand an existing issue to a person, or to take a person off it?", "the assignee", []string{"assignee"}},
 	{"label_add", "Does `request` ask to add a label or tag to an existing issue?", "a label to add", []string{"labels", "labels_add"}},
@@ -67,6 +67,7 @@ type intent struct {
 	relies, beyond                 bool
 	perhapsDescribed, mixed        bool
 	strongly                       map[string]bool
+	weak                           map[string]bool
 }
 
 func (i intent) changes() bool { return i.create || len(i.fields) != 0 || len(i.actions) != 0 }
@@ -76,7 +77,7 @@ func (p *planner) intent() (intent, error) {
 		"this":      noul("Does `request` point at the open page's issue without its key, with words such as this, it, here or this issue?"),
 		"children":  noul("Does `request` ask to change or move the sub-issues or children that an issue has already, as a group, without naming each of them by key? Answer no when it only asks to put issues under another one."),
 		"described": noul("Does `request` ask to change existing issues that it describes by label, status, priority, assignee, kind or subject and not by key, such as every open bug, the login issues, or the P3s in the backlog? Answer yes also when it names other issues by key beside them."),
-		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, comments on issues and messages to agents, to ask a person (not an agent) a question, to write or edit a spec or another document, to delete something, or to run something?"),
+		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, comments on issues, replies, questions to people, answers to their questions and messages to agents, to write or edit a spec or another document, to delete something, or to run something?"),
 		"relies":    noul("Must someone read an issue's spec, description or comments to learn which value or which parts `request` asks for, because the request does not state them?"),
 		"mixed":     noul("Does `request` ask for one change to some of the existing issues it describes and a different change to others, such as closing one kind and setting the priority of another kind? Answer no when every issue it describes gets the same change or the same changes."),
 	}
@@ -130,6 +131,14 @@ func (p *planner) intent() (intent, error) {
 			asked.actions[action.id] = true
 		}
 	}
+	if !asked.changes() {
+		asked.weak = map[string]bool{}
+		for _, action := range actions {
+			if found["op:"+action.id].Noul > perhaps {
+				asked.actions[action.id], asked.weak[action.id] = true, true
+			}
+		}
+	}
 	if len(asked.actions) != 0 {
 		if err := p.contrast(asked); err != nil {
 			return intent{}, err
@@ -160,8 +169,14 @@ func (p *planner) contrast(asked intent) error {
 			questions["only:"+operation.id] = noul("%s Answer no when `request` says this only as what a comment or a message is to say, and does not ask for the change itself.", operation.question)
 		}
 	}
-	if asked.actions["comment"] && (asked.actions["send"] || asked.create || len(asked.fields) != 0) {
-		questions["only:comment"] = noul("Beside its other changes, does `request` also ask to post a comment on an issue for everyone who reads it, as words of their own, such as: comment that the fix ships friday, or tell the planner and comment on it too? Answer no when the words only describe a new issue to create, a change to make, or a message to an agent.")
+	if asked.actions["comment"] && (asked.actions["send"] || asked.actions["reply"] || asked.actions["ask"] || asked.create || len(asked.fields) != 0) {
+		questions["only:comment"] = noul("Beside its other changes, does `request` also ask to post a new comment on an issue for everyone who reads it, as words of their own, such as: comment that the fix ships friday, or tell the planner and comment on it too? Answer no when the words only describe a new issue to create, a change to make, a reply to a comment or an ask, a question to a person, or a message to an agent.")
+	}
+	if asked.actions["ask"] && asked.actions["send"] {
+		questions["only:send"] = noul("Beside asking a person a question, does `request` also ask to send words to an agent, such as the planner, the implementer or the agent on an issue? Answer no when the question goes only to a person, such as dana, ben or the assignee.")
+	}
+	if asked.actions["reply"] && (asked.actions["answer"] || asked.actions["close_ask"] || asked.actions["resolve"]) {
+		questions["only:reply"] = noul("Beside answering or closing an ask, or resolving a comment, does `request` also ask to post a separate reply in a thread, with words of its own, such as: answer yes, and reply to ben that the log helped, or thank ben and resolve his comment? Answer no when the words are the answer itself, the reason for closing the ask, or only say which comment to resolve.")
 	}
 	if len(questions) == 0 {
 		return nil
@@ -176,8 +191,14 @@ func (p *planner) contrast(asked intent) error {
 		}
 	}
 	_, weighed := questions["only:comment"]
-	if weighed && !found.yes("only:comment") && (asked.actions["send"] || asked.create || len(asked.fields) != 0) {
+	if weighed && !found.yes("only:comment") && (asked.actions["send"] || asked.actions["reply"] || asked.actions["ask"] || asked.create || len(asked.fields) != 0) {
 		delete(asked.actions, "comment")
+	}
+	if _, weighed := questions["only:reply"]; weighed && !found.yes("only:reply") {
+		delete(asked.actions, "reply")
+	}
+	if _, weighed := questions["only:send"]; weighed && !found.yes("only:send") {
+		delete(asked.actions, "send")
 	}
 	return nil
 }

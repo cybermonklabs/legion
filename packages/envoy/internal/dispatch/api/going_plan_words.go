@@ -67,6 +67,7 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 		return err
 	}
 	for i := range plan.Rows {
+		plan.Rows[i].Kept = goingPost(plan.Rows[i].Class) && goingWriteUndo[plan.Rows[i].Tool] == goingtools.NotUndone
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
 			plan.Rows[i].Reason = reason
 			for _, key := range goingWordsKey.FindAllString(reason, -1) {
@@ -112,12 +113,22 @@ func (b *planBackend) visibleTitles(ctx context.Context, keys []string) (map[str
 	return titles, rows.Err()
 }
 
+var goingWriteUndo = func() map[string]goingtools.UndoKind {
+	kinds := map[string]goingtools.UndoKind{}
+	for _, tool := range goingtools.Writes() {
+		kinds[tool.Spec.Name] = tool.Undo
+	}
+	return kinds
+}()
+
 func goingRowResult(row goingplan.Row, reversal *goingplan.UndoLine) string {
 	switch {
 	case row.State != "done":
 		return ""
 	case row.Class == goingtools.Send:
 		return "sent_not_undone"
+	case row.Class == goingtools.Text && goingWriteUndo[row.Tool] == goingtools.NotUndone:
+		return "not_undone"
 	case reversal != nil && slices.ContainsFunc(reversal.Fields, func(field goingplan.UndoField) bool { return field.OK }):
 		return "undone"
 	default:

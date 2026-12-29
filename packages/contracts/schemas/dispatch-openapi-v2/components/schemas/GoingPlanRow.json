@@ -49,7 +49,8 @@
     "result": {
       "enum": [
         "undone",
-        "sent_not_undone"
+        "sent_not_undone",
+        "not_undone"
       ],
       "type": "string"
     },

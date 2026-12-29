@@ -880,8 +880,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation := goingMutation(r.Context()); mutation != nil && mutation.post == "dispatch_comment" {
+		field, thread := "comment", ""
+		if comment.AskID != nil {
+			field, thread = "reply", "ask:"+*comment.AskID
+		} else if comment.ReplyTo != nil {
+			field, thread = "reply", "comment:"+*comment.ReplyTo
+		}
 		if comment.Suggestion != nil || comment.Anchor != nil || comment.ArtifactID != nil || comment.IssueKey == nil ||
-			mutation.item != *comment.IssueKey {
+			mutation.item != *comment.IssueKey || thread != mutation.target {
 			s.writeHandlerError(w, r, errGoingMutation)
 			return
 		}
@@ -890,7 +896,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 				ID string `json:"id"`
 			}{comment.ID})
 			return mutation.keep(ctx, tx, &goingplan.Effect{
-				Kind: "comment", Item: *comment.IssueKey, Comment: comment.ID, Fields: []string{"comment"},
+				Kind: "comment", Item: *comment.IssueKey, Comment: comment.ID, Fields: []string{field},
 			}, http.StatusCreated)
 		}
 	} else if mutation != nil {
