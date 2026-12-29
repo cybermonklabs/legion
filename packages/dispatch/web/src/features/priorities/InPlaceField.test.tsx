@@ -65,6 +65,33 @@ test("a text written elsewhere replaces what a field the reader is not holding s
   view.unmount();
 });
 
+test("a heading pasted on two lines at the end of the old text is saved as one line", async () => {
+  const user = userEvent.setup({ delay: null });
+  const writes: string[] = [];
+  const view = render(
+    <InPlaceField
+      closed="heading"
+      label="Title"
+      onSave={(text) => {
+        writes.push(text);
+      }}
+      value="Old"
+    />
+  );
+  const page = within(view.container);
+  try {
+    await user.click(page.getByRole("heading", { name: "Old" }));
+    const field = page.getByRole("textbox", { name: "Title" });
+    expect(document.activeElement).toBe(field);
+    await user.paste(" name,\n  and new");
+    expect(field).toHaveValue("Old name, and new");
+    await user.keyboard("{Enter}");
+    expect(writes).toEqual(["Old name, and new"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test.each([
   ["Title", "heading"],
   ["Owner", "chip"],
