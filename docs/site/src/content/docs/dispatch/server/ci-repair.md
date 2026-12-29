@@ -28,6 +28,8 @@ The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
 Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
+A receipt stays for as long as nothing covers it.
+Once its own message is applied, the next delivery reconcile pass deletes it, unless a repair has read its object: that one stays for 72 hours, so that a later receipt of the object does not repeat the read.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
 
 ## Logs and metrics
