@@ -108,7 +108,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			handOverTakenRoles(ctx, cfg, sweep)
 			return
 		}
-		if named, end, ok := cfg.keptIndex.publishedNamed(sweep.stream); ok && len(named.lanes) != 0 {
+		if named, end, ok := cfg.keptIndex.publishedNamed(sweep.stream); ok && len(named.lanes) != 0 && !cfg.keptIndex.view(keptLane{}).leader.Is(leader) {
 			gone, read := carriedEndGone(ctx, cfg, end)
 			if !read {
 				handOverTakenRoles(ctx, cfg, sweep)
