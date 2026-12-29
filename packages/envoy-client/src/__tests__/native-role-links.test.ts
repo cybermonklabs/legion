@@ -8,7 +8,7 @@ import { MemoryHub } from "../../test/native/memory-nats";
 import { Bench, REVIEWER, rightsTo, SESSION, TESTER } from "../../test/native/hub-bench";
 import { HUB_PRESENCE } from "../../test/native/role-link-cases";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
-import { RoleLinks, type SignedIn } from "../native/role-links";
+import { openRoleMail, RoleLinks, type SignedIn } from "../native/role-links";
 
 for (const failure of ["refused", "hanging", "dropped"] as const) {
   test(`P14: ${failure} dials are bounded and jitter their pauses for ten minutes`, async () => {
@@ -415,6 +415,57 @@ test("rule 14: capabilities describe only the presence actually written", async 
   links.beat(false, () => {});
   expect(links.capabilities()).toEqual(["connected-only"]);
   links.close();
+});
+
+test("P14: an attempt that fails on an open connection closes it", async () => {
+  const clock = new Timeline(0, 20);
+  const hub = new MemoryHub(clock);
+  const links = new RoleLinks({
+    session: SESSION,
+    process: "p1",
+    clock,
+    log: () => {},
+    presence: () => HUB_PRESENCE,
+    signIn: async () => ({
+      connection: hub.connect(),
+      rights: rightsTo("ACME"),
+      current: () => true,
+      follow: () => {
+        throw new Error("the token cannot be followed");
+      },
+    }),
+  });
+  links.start({
+    up: () => {},
+    down: () => {},
+    heartbeatUp: () => {},
+    rightsEnd: () => {},
+    rights: () => {},
+    noRights: () => {},
+    push: () => {},
+  });
+  await clock.runUntil(600_000);
+  expect(hub.dials).toBeGreaterThan(15);
+  expect(hub.connected).toBe(0);
+  links.close();
+});
+
+test("P15: a session id that no native session can have is refused before a dial", () => {
+  let dials = 0;
+  const open = () =>
+    openRoleMail({
+      session: "a.b",
+      process: "p1",
+      host: { give: () => {}, tell: () => {}, tellSession: () => {} },
+      log: () => {},
+      presence: () => HUB_PRESENCE,
+      signIn: () => {
+        dials += 1;
+        return Promise.withResolvers<SignedIn>().promise;
+      },
+    });
+  expect(open).toThrow("a.b");
+  expect(dials).toBe(0);
 });
 
 test("P14: a timed-out dial that completes later is closed without publishing", async () => {

@@ -1,6 +1,7 @@
 import {
   type CanonicalScope,
   type EnvoyPresence,
+  isNativeSessionId,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
@@ -113,9 +114,12 @@ export class RoleLinks implements RoleWire {
     else if (isLost) await this.#pause();
     while (this.#changed && !this.#isOver) {
       this.#changed = false;
+      let signedIn: SignedIn | undefined;
       try {
-        this.#take(await this.#signIn());
+        signedIn = await this.#signIn();
+        this.#take(signedIn);
       } catch (error) {
+        if (signedIn !== undefined) this.#close(signedIn.connection);
         if (this.#isOver) break;
         this.#warn("the session has no connection for its roles, and dials again", error);
         this.#changed = true;
@@ -242,6 +246,8 @@ export function openRoleMail(
   options: Omit<RoleMailOptions, "wire" | "capabilities"> &
     Pick<RoleLinksOptions, "signIn" | "presence">
 ): RoleMail {
+  if (!isNativeSessionId(options.session))
+    throw new Error(`no native session can have the id ${JSON.stringify(options.session)}`);
   const links = new RoleLinks(options);
   const mail = new RoleMail({ ...options, wire: links, capabilities: links.capabilities });
   links.start(mail);

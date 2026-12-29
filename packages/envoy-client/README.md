@@ -436,6 +436,7 @@ every subscribe call, so a caller that names a followed topic again is shown its
 No host uses it yet.
 `openRoleMail` (`src/native/role-links.ts`) gives it the NATS `RoleWire`.
 The host supplies its session id, process id, host callbacks, logger, presence callback and sign-in function.
+It throws for a session id that no native session can have, since no later dial cures that.
 `RoleLinks` can also be constructed separately: pass it as `wire`, pass `links.capabilities` to the mail's `capabilities` option, and call `links.start(mail)` once.
 `capabilities()` returns the capabilities of the presence last written on the connection.
 It is empty until that first write, and a change to the presence callback alone does not change it.
