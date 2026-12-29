@@ -258,12 +258,23 @@ var documentHooksOn docs.TestHooks
 
 var documentsIdle = func(t testing.TB, _ context.Context, _ *docs.Service) error {
 	t.Helper()
-	t.Skip("waiting out a document service's work needs the testhooks build (docs.Service.IdleForTest)")
+	needsTestHooks(t, "waiting out a document service's work (docs.Service.IdleForTest)")
 	return nil
 }
 
 func testHooksBuilt() bool {
 	return slices.ContainsFunc(packageRegistries().declarations(), func(route routeDecl) bool { return route.TestHook })
+}
+
+// needsTestHooks ends a test that reached a variable which only a file under the tag testhooks sets.
+// In the build with the tag that is a failure: a setter that went missing would otherwise skip the
+// tests in the only build whose tests run.
+func needsTestHooks(t testing.TB, what string) {
+	t.Helper()
+	if testHooksBuilt() {
+		t.Fatalf("no file under the tag testhooks sets what does this: %s", what)
+	}
+	t.Skipf("%s needs the testhooks build", what)
 }
 
 func quiesceDocumentRooms(t *testing.T, handler http.Handler) {

@@ -373,12 +373,12 @@ const documentStorePool = "dispatch-rooms"
 var (
 	newStatementArguments = func(t testing.TB) statementArguments {
 		t.Helper()
-		t.Skip("reading a statement's arguments needs the testhooks build (storetest.LargeArguments)")
+		needsTestHooks(t, "reading a statement's arguments (storetest.LargeArguments)")
 		return nil
 	}
 	forgetDisplayTrees = func(t testing.TB) {
 		t.Helper()
-		t.Skip("emptying the display-tree cache needs the testhooks build (pmdoc.ForgetDisplayTreesForTest)")
+		needsTestHooks(t, "emptying the display-tree cache (pmdoc.ForgetDisplayTreesForTest)")
 	}
 	largeArgumentBytes int
 )

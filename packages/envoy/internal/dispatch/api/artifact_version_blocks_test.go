@@ -378,7 +378,7 @@ var (
 
 func needsManifestHooks[T any](t *testing.T) (none T) {
 	t.Helper()
-	t.Skip("changing the block manifest needs the testhooks build (pmdoc.UseManifestForTest, pmdoc.CreateStagedForTest)")
+	needsTestHooks(t, "changing the block manifest (pmdoc.UseManifestForTest, pmdoc.CreateStagedForTest)")
 	return none
 }
 
