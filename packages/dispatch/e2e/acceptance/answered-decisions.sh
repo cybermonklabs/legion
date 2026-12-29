@@ -393,7 +393,7 @@ held_cte() {
 
 seed_reset_database "$database_url"
 DISPATCH_TOKEN=e2e-token
-BASELINE_EXTRA_ENV=$'DISPATCH_TEST_HOOKS=1\nDISPATCH_TEST_HOLD_DECISIONS_STEP=1'
+BASELINE_EXTRA_ENV=$'DISPATCH_TEST_HOOKS=1\nDISPATCH_TEST_HOLD_DECISIONS_STEP=1\nDISPATCH_TEST_VERSION_PASS_INTERVAL=200ms'
 baseline_start
 unset DISPATCH_TOKEN DATABASE_URL BASELINE_EXTRA_ENV
 printf 'Authorization: Bearer %s\n' "$baseline_token" >"$work/auth"
@@ -1013,7 +1013,7 @@ readonly heading_id
 pass removal "the decisions.md of $issue_p holds one section, heading block $heading_id, citing the answered $person_ask"
 
 query removal "read the version of $spec_e that dropped q-printed" \
-  "select coalesce(min(number)::text, '') from artifact_versions where artifact_id = '$spec_e' and position(':::ask{#q-printed ' in markdown) = 0"
+  "select coalesce(min(number)::text, '') from artifact_versions where artifact_id = '$spec_e' and position(':::ask{#q-printed ' in case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end) = 0"
 readonly drop_version="$answer"
 [[ "$drop_version" =~ ^[1-9][0-9]*$ ]] || fail removal "a version of $spec_e drops q-printed" "none does"
 query removal "read the authors of version $drop_version of $spec_e" \
@@ -1076,7 +1076,7 @@ while true; do
 done
 query step "read the newest event before the step's ticks" "select coalesce(max(id), 0) from events"
 readonly before_ticks="$answer"
-baseline_extra_env=(DISPATCH_TEST_HOOKS=1)
+baseline_extra_env=(DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_VERSION_PASS_INTERVAL=200ms)
 baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"
