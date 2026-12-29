@@ -865,7 +865,7 @@ func (f *composedOutside) checkRecordsCLI(dataset []composedRecordsIssue, open, 
 	t := f.t
 	t.Helper()
 	root, project := liveCLICheckout(t), f.home.cfg.Project
-	shell := cliShell{t: t, dir: t.TempDir(), session: "records-person", base: f.board.base, token: f.home.mintPersonalToken("records-reader")}
+	shell := cliShell{t: t, dir: t.TempDir(), session: "records-person", base: f.board.base, token: f.home.mintPersonalToken("records-reader", "person")}
 	out, code := shell.bun(nil, dispatchCLI(root), "plans", "--project", project)
 	listed, err := parsePlans(project, string(out.stdout))
 	if code != 0 || err != nil || len(listed) != len(dataset) {

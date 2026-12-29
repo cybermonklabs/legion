@@ -168,7 +168,8 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
-	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	taskRole := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	role := taskRole
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
@@ -511,8 +512,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
-	if claim.IsBuiltin(role) && attempt.Definition.Type == "" {
-		binding.RoleType = string(stepplan.BuiltinRoles()[string(role)].Type)
+	if attempt.Definition.Type == "" {
+		binding.RoleType = string(stepplan.BuiltinRoles()[string(taskRole)].Type)
 	}
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		return nil
@@ -565,7 +566,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if readyProcess && replaceSession == "" && !restartReview {
 		binding.Session = c.Session
 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
-			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
+			binding.RoleType = cmp.Or(binding.RoleType, reuseRoleType, c.SessionRun.RoleType)
 		}
 	}
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
