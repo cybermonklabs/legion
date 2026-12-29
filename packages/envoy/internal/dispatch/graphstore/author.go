@@ -140,12 +140,13 @@ type authorCredential struct {
 // that proves no author binds nil, which is SQL null, which both comparisons answer false for - so
 // a reader the store cannot name reads no author-private node at all, rather than every node
 // written on the shared bearer.
+// The JSON is a json.RawMessage so an undescribed parameter is encoded as JSON, not bytea.
 func ActingCredential(actor model.Actor) any {
 	encoded, proved := ActingCredentialBytes(actor)
 	if !proved {
 		return nil
 	}
-	return encoded
+	return json.RawMessage(encoded)
 }
 
 // ActingCredentialBytes is the value ActingCredential binds, as bytes, and whether the credential
