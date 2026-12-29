@@ -2,6 +2,7 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
+import { TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
@@ -309,6 +310,7 @@ function RepositoryBox({
   const descriptionId = useId();
   const suggestionsId = useId();
   const clearDescriptionId = `${descriptionId}clear`;
+  const closedId = `${descriptionId}closed`;
   const description =
     resolvedRepo === null
       ? "No repository"
@@ -376,6 +378,8 @@ function RepositoryBox({
       focusHeld.current = true;
     },
   };
+  const refusedWhenClosed =
+    disabled && page !== null ? { id: closedId, words: page.STATE_LINES.closed } : undefined;
   const layout = REPO_LAYOUTS[page === null ? "today" : inDetails ? "page-details" : "page-inline"];
   const placeLayout = page !== null && showsText ? layout.placeText : layout.place;
   return (
@@ -386,17 +390,18 @@ function RepositoryBox({
         </span>
       )}
       {showsNone ? (
-        <button
-          aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-          className={`min-h-11 rounded-sm outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${ON_PAGE.none} ${focusVisibleRing}`}
-          disabled={disabled}
-          ref={noneControl}
-          type="button"
-          {...opensBox}
-          {...page.pageChrome}
-        >
-          {page.CONTROL_LABELS.none}
-        </button>
+        <span className={`flex min-h-11 md:min-h-7 ${ON_PAGE.none}`}>
+          <TextButton
+            aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
+            ref={noneControl}
+            refused={refusedWhenClosed}
+            tone="inherit"
+            {...opensBox}
+            {...page.pageChrome}
+          >
+            {page.CONTROL_LABELS.none}
+          </TextButton>
+        </span>
       ) : (
         // biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role.
         <span
@@ -415,18 +420,22 @@ function RepositoryBox({
           ref={place}
         >
           {showsText && resolvedRepo !== null ? (
-            <button
-              aria-describedby={descriptionId}
-              aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
-              className={`min-h-11 min-w-0 max-w-full rounded-sm text-left font-mono text-xs [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own} ${focusVisibleRing}`}
-              disabled={disabled}
-              ref={textControl}
-              type="button"
-              {...opensBox}
-              {...page.authorText}
+            <span
+              className={`flex min-h-11 min-w-0 max-w-full font-mono text-xs md:min-h-7 ${repo === null ? ON_PAGE.inherited : ON_PAGE.own}`}
             >
-              {resolvedRepo}
-            </button>
+              <TextButton
+                aria-describedby={descriptionId}
+                aria-label={repoTextControlName(issueKey, { resolvedRepo, words: page })}
+                ref={textControl}
+                refused={refusedWhenClosed}
+                tone="inherit"
+                wrap
+                {...opensBox}
+                {...page.authorText}
+              >
+                {resolvedRepo}
+              </TextButton>
+            </span>
           ) : (
             <>
               <input
@@ -527,6 +536,11 @@ function RepositoryBox({
           )}
         </span>
       )}
+      {showsText && refusedWhenClosed !== undefined ? (
+        <span className="sr-only" id={closedId} {...page.pageChrome}>
+          {refusedWhenClosed.words}
+        </span>
+      ) : null}
       {}
       {page === null || resolvedRepo === null || repo !== null ? null : (
         <span aria-hidden="true" className="text-xs" {...page.pageChrome}>

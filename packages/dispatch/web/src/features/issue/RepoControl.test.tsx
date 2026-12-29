@@ -20,7 +20,8 @@ import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { CONTROL_LABELS } from "../issue-page/page-words";
+import { PAGE_CHROME_ATTRIBUTE } from "../issue-page/page-structure";
+import { CONTROL_LABELS, STATE_LINES } from "../issue-page/page-words";
 import { draw, settleReads, undraw } from "../issue-page/shared-controls-fixture";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { RepoControl } from "./RepoControl";
@@ -650,6 +651,46 @@ test("inside NoTooltips an input method's Escape leaves the repository box open,
     listProjects.mockRestore();
   }
 });
+
+test.each([
+  ["no repository", null, CONTROL_LABELS.none, STATE_LINES.closed],
+  ["a repository", "acme/api", "acme/api", `acme/api ${STATE_LINES.closed}`],
+] as const)(
+  "inside NoTooltips a closed issue's row with %s keeps its focus, says that the issue is closed and opens no box",
+  async (_, repo, shown, description) => {
+    const user = userEvent.setup();
+    const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+    const view = draw(
+      <RepoControl
+        disabled
+        inRow
+        issueKey="CORE-1"
+        project="CORE"
+        repo={repo}
+        resolvedRepo={repo}
+      />,
+      "inside"
+    );
+    try {
+      await settleReads();
+      const scope = within(view.container);
+      const text = scope.getByRole("button", { name: `${shown}, ${REPOSITORY}` });
+      expect(text).toHaveAttribute("aria-disabled", "true");
+      expect(text).toHaveAccessibleDescription(description);
+      expect(text).not.toHaveAttribute("title");
+      expect(scope.getByText(STATE_LINES.closed)).toHaveAttribute(PAGE_CHROME_ATTRIBUTE);
+      await user.tab();
+      expect(text).toHaveFocus();
+      await user.keyboard("{Enter}");
+      await user.click(text);
+      expect(text).toHaveFocus();
+      expect(scope.queryByRole("combobox")).toBeNull();
+    } finally {
+      undraw(view);
+      listProjects.mockRestore();
+    }
+  }
+);
 
 test("RepoControl writes nothing for a typed repository the issue already holds", async () => {
   const patchIssue = answerIssuePatches();
