@@ -503,7 +503,7 @@ def judge(edit, base, ours, fresh, sound, changed):
     for reason in (sound, ours.stopped(), fresh.stopped()):
         if reason:
             row["not judged"].append(reason)
-    refused = REFUSED.get(edit.name.removesuffix(TOGETHER))
+    refused = REFUSED.get(re.sub(r"-\d+(-back)?$", "", edit.name.removesuffix(TOGETHER)))
     if refused and ours.has == set() and "failed " in ours.said and refused in ours.said:
         return row | {"refused": refused, "differs": {}, "kept wrongly": [], "needless": [], "not judged": []}
     if not row["compared"]:
