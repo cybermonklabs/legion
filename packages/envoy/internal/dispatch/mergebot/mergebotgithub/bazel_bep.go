@@ -805,7 +805,6 @@ func (run BazelArchiveRun) pullRequestTestedSHA(a *bazelArchive, pullBase func(i
 	var event struct {
 		ownCIEventRecord
 		Kind    string
-		Base    string
 		HeadSHA string `json:"head_sha"`
 	}
 	err := delivery.VisitArtifactEntry(a.zip, ownCIEventFile, ownCIEventLimit, func(input io.Reader) error {
