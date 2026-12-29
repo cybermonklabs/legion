@@ -6,7 +6,7 @@
 use crate::facts::{Map, Numbers, QuestionNo, Set};
 use crate::message::{Ended, Kept, Question, Unit};
 use crate::store::{Record, Store};
-use crate::world::World;
+use crate::world::{World, path_of};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -41,13 +41,7 @@ impl Compared {
 
 /// The path that a question asks about, where it does, and whether it asks about what is below that too.
 fn asks_at(question: &Question) -> Option<(&str, bool)> {
-    match question {
-        Question::File(path) | Question::Link(path) => Some((path, false)),
-        Question::Dir(path) | Question::DirWithout(path, _) | Question::OthersIn(path, _) | Question::Tree(path) => {
-            Some((path, true))
-        }
-        _ => None,
-    }
+    path_of(question).map(|path| (path, !matches!(question, Question::File(_) | Question::Link(_))))
 }
 
 /// Whether the one path is the other or below it. Both are as [`Path::components`] gives them, so their bytes say it.

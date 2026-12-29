@@ -357,8 +357,12 @@ It works on Linux with an x86-64 processor.
 
 ## An edit while a run goes on
 
-`incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until the run itself can change a file: a unit starts, or the engine puts an output back in its place.
-An edit that somebody makes after the look counts in the next run: this run may keep a unit on what it saw, and the next run runs it.
+`incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until a unit starts.
+Where the engine puts an output back in its place while no unit runs, it looks again only at the path of that output, above it and below it.
+A link or a mount can lead to the output by another path.
+So before the run ends or a unit starts, the engine finds each answer once more that served on after an output was put back.
+Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
+An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.

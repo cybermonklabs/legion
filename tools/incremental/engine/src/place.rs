@@ -229,7 +229,7 @@ fn real_path(path: &Path) -> Option<PathBuf> {
 }
 
 /// A path without `.` and `..`, by its text alone.
-fn lexical(path: &Path) -> PathBuf {
+pub fn lexical(path: &Path) -> PathBuf {
     let mut to = PathBuf::new();
     for part in path.components() {
         match part {

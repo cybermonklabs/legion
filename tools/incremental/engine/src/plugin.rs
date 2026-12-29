@@ -48,7 +48,10 @@ pub trait Plugin {
     /// ([`World::looks_number`]). While the number is the same, the engine takes no path to have changed, so what the plug-in
     /// read of the project since the first question with it serves the others too. `None`: nothing serves again. An answer that
     /// says what it rests on ([`Given`]) is kept for later runs, so what it comes from is read anew at each question.
-    fn look(&mut self, _number: Option<u64>) {}
+    ///
+    /// Where the number is another one only because the engine put outputs back since the last question, `put` has their
+    /// paths, and what was read elsewhere serves on. `None`: anything can have been written.
+    fn look(&mut self, _number: Option<u64>, _put: Option<Vec<PathBuf>>) {}
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
     /// rested on before.
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>>;

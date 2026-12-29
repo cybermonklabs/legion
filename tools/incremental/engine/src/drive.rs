@@ -52,8 +52,9 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
 /// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
 /// they are where a unit made something anew that the load had read, and where the project can't be loaded again the run
-/// ends with an error ([`Engine::made_anew`]). A unit that ran in an earlier pass and is kept in a later one, on the record
-/// of that run, ran.
+/// ends with an error ([`Engine::made_anew`]). And so they are once at most where an output that was put back changed the
+/// answer of a look that served on ([`Engine::confirm_looks`]). A unit that ran in an earlier pass and is kept in a later
+/// one, on the record of that run, ran.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let mut before = BTreeMap::new();
     let ends = loop {
@@ -67,9 +68,10 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                 *end = ran;
             }
         }
+        let is_confirmed = engine.confirm_looks();
         // What the pass did is written before the load is confirmed, which can take long.
         engine.close()?;
-        if engine.confirm_load()? && engine.store().withdrawn()?.number == number {
+        if engine.confirm_load()? && is_confirmed && engine.store().withdrawn()?.number == number {
             match engine.made_anew() {
                 None => break ends,
                 Some(why) if !engine.loads_again(&why)? => {
@@ -358,6 +360,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 None => units.push(unit),
             }
         }
+        let mut again = Vec::new();
         let verdicts = self.engine.hold(&units)?;
         for (unit, verdict) in units.into_iter().zip(verdicts) {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
@@ -375,10 +378,18 @@ impl<'a, 'b> Drive<'a, 'b> {
                 Verdict::Restore { observed_by, .. } => End::Restored(observed_by),
             };
             match self.engine.give(&unit.unit)? {
+                Ok(Verdict::Run(_)) if self.engine.is_decided_again(&unit.unit) => again.push(unit),
                 Ok(Verdict::Run(why)) => self.queue.push((unit, why)),
                 Ok(_) => self.end(&unit, kept)?,
                 Err(why) => self.end(&unit, End::Unplaced(why))?,
             }
+        }
+        let verdicts = if again.is_empty() { Vec::new() } else { self.engine.hold(&again)? };
+        for (unit, verdict) in again.into_iter().zip(verdicts) {
+            let Verdict::Run(why) = verdict else {
+                return Err(Error::new(format!("{} has no result to give out, and is to be kept", unit.unit)));
+            };
+            self.queue.push((unit, why));
         }
         Ok(true)
     }

@@ -1,7 +1,7 @@
 //! What is found today, and the layers: answers that are kept with what they rest on.
 
 use crate::decide::holds;
-use crate::facts::{Map, Note, NoteNo, Numbers, QuestionNo, Set};
+use crate::facts::{Facts, Map, Note, NoteNo, Numbers, QuestionNo, Set};
 use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
 use crate::place::{Below, Search};
 use crate::plugin::Plugin;
@@ -106,6 +106,8 @@ pub struct Today {
     pub others_run: bool,
     /// When the plug-in was last asked: what it answered may rest on what it read after then ([`World::anew_since`]).
     asked_at: Cell<Option<SystemTime>>,
+    /// The number of the looks with which it was last asked ([`Plugin::look`]).
+    asked_with: Cell<Option<u64>>,
     /// What the layers did.
     pub counts: Counts,
     /// Each answer to "may it be kept" in this run that said all that it rests on, with what that is. It is never a layer,
@@ -206,12 +208,19 @@ impl Today {
     }
 
     /// Forgets each answer, but no layer. An answer counts for a unit only if it was given, or what it rests on was looked
-    /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled. `looks` is
-    /// the number of the looks that are kept ([`World::looks_number`]): what was found with these stays. `now` is no later
-    /// than each of them.
-    pub fn begin(&mut self, now: Moment, ended: u64, looks: Option<u64>) {
+    /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled. What was
+    /// found with the looks that `world` keeps stays, but for the answers that went since ([`World::gone_since`]). `now` is no
+    /// later than each of these looks.
+    pub fn begin(&mut self, now: Moment, ended: u64, world: &World, facts: &Facts) {
+        let looks = world.looks_number();
         if self.of_looks != looks {
-            (self.steady, self.of_looks) = (Map::default(), looks);
+            match self.of_looks.and_then(|of| world.gone_since(of)) {
+                Some(gone) => gone.iter().filter_map(|one| facts.questions.find(one)).for_each(|one| {
+                    self.steady.remove(&one);
+                }),
+                None => self.steady = Map::default(),
+            }
+            self.of_looks = looks;
         }
         self.ended = ended;
         self.found = Map::default();
@@ -323,7 +332,7 @@ impl Today {
         for (asker, question) in self.layers.keys() {
             of_asker.entry(*asker).or_default().push(*question);
         }
-        self.begin(now, ended, from.world.looks_number());
+        self.begin(now, ended, from.world, &from.store.facts);
         for (asker, questions) in &of_asker {
             self.find(from, *asker, questions)?;
         }
@@ -377,7 +386,7 @@ impl Today {
         asked: &BTreeMap<Option<AskerNo>, Vec<QuestionNo>>,
     ) -> Result<Answers> {
         let layers = std::mem::take(&mut self.layers);
-        self.begin(now, ended, from.world.looks_number());
+        self.begin(now, ended, from.world, &from.store.facts);
         let done = asked.iter().try_for_each(|(asker, questions)| self.find(from, *asker, questions));
         self.layers = layers;
         done?;
@@ -519,7 +528,7 @@ impl Today {
             Asker { asker: self.askers.get(*asker).clone(), questions: questions.collect() }
         };
         self.asked_at.set(Some(SystemTime::now()));
-        plugin.look(from.world.looks_number());
+        self.say_looks(from.world, plugin);
         let given = plugin.answer_many(asks.iter().map(of_asker).collect())?;
         for ((asker, asks), given) in asks.into_iter().zip(given) {
             let mut open = Set::default();
@@ -744,11 +753,18 @@ impl Today {
         self.asked_at.set(Some(SystemTime::now()));
         match from.plugin.as_deref_mut() {
             Some(plugin) => {
-                plugin.look(from.world.looks_number());
+                self.say_looks(from.world, plugin);
                 plugin.answer(asker, questions, values)
             }
             None => Err(Error::new("there is no plug-in to ask")),
         }
+    }
+
+    /// Says to the plug-in with which looks the next answers go.
+    fn say_looks(&self, world: &World, plugin: &mut dyn Plugin) {
+        let number = world.looks_number();
+        let before = self.asked_with.replace(number);
+        plugin.look(number, before.and_then(|before| world.put_since(before)));
     }
 
     /// Takes these answers, and keeps those as layers that rest on what is known and is the same since this attempt began.

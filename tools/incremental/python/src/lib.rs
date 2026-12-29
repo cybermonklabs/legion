@@ -106,8 +106,8 @@ struct Inside {
     name: String,
     version: String,
     takes: usize,
-    /// The number of the engine's looks ([`Plugin::look`]).
-    look: Option<u64>,
+    /// The number of the engine's looks, and where it put outputs since the last question ([`Plugin::look`]).
+    look: (Option<u64>, Option<Vec<PathBuf>>),
     loaded: (Instant, SystemTime, Vec<Question>),
     root: PathBuf,
     from: Receiver<Result<Said>>,
@@ -203,8 +203,8 @@ impl Plugin for Inside {
         Some(self.loaded.clone())
     }
 
-    fn look(&mut self, number: Option<u64>) {
-        self.look = number;
+    fn look(&mut self, number: Option<u64>, put: Option<Vec<PathBuf>>) {
+        self.look = (number, put);
     }
 
     fn answer(
@@ -223,7 +223,7 @@ impl Plugin for Inside {
             let answers = self
                 .host
                 .bind(py)
-                .call_method1("answer", (asked, self.look))?;
+                .call_method1("answer", (asked, self.look.0, self.look.1.take()))?;
             let _span = Span::new(Class::Text);
             PyResult::Ok(depythonize(&answers)?)
         })
@@ -353,7 +353,7 @@ fn whole(
         name: asked.name,
         version: asked.version,
         takes: asked.jobs,
-        look: None,
+        look: (None, None),
         loaded: asked.loaded,
         root: world.place(""),
         from,
@@ -392,9 +392,11 @@ fn whole(
 }
 
 /// Settles units, or says what would become of each, with the project's own process as the plug-in: `host.began(sink)` gives
-/// it the way to say what became of a unit, `host.answer(questions, look)` gives the answers, and `host.run(work)` begins to
-/// run units and comes back at once. While `look` is the same number, what the host read of the project for one answer serves
-/// the others ([`Plugin::look`]); where it is `None`, nothing does.
+/// it the way to say what became of a unit, `host.answer(questions, look, put)` gives the answers, and `host.run(work)` begins
+/// to run units and comes back at once. While `look` is the same number, what the host read of the project for one answer serves
+/// the others ([`Plugin::look`]); where it is `None`, nothing does. Where it is another number and `put` a list of paths, the
+/// engine put outputs back there since the last question and nothing else was written; where `put` is `None`, anything can
+/// have been.
 ///
 /// `command` starts the units, and starts itself with the first one that runs. Where `watch` is true it runs under the general
 /// recorder, which says what each unit used beside what the host says. Where it is false nobody watches, and a unit is kept
