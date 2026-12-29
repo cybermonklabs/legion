@@ -626,10 +626,11 @@ fn cases() -> Vec<Case> {
     );
     // The Go runtime asks for each process that it starts, and for its own, by number.
     all.push(odd("its own process and its own child by number", &["pidfd-own"], Want::Same));
-    // Each of them asks at its start how much memory is free.
+    // Each of them asks at its start how much memory is free. `bun` also lists each directory above the one that it starts in,
+    // and the other cases make names above this one.
     for (name, runtime) in [("node", "/usr/local/bin/node"), ("bun", "/usr/local/bin/bun")] {
         if Path::new(runtime).exists() {
-            all.push(case(name, &[runtime, "-e", "1"], Want::Same));
+            all.push(case(name, &["/bin/sh", "-c", "cd /usr && exec \"$0\" -e 1", runtime], Want::Same));
         }
     }
     if Path::new("/usr/bin/strace").exists() {
