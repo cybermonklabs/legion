@@ -189,9 +189,10 @@ func TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost(t *testing.T) {
 func TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, url)
+	conn := testnats.Connect(t, url)
 	fake := clocktest.New(time.Unix(1_000_000, 0))
-	hub.clock = fake
+	hub := newNATSHub(1, fake)
+	hub.take(conn, nil)
 	hears := func(up bool, err error) (connected bool, keyRefused time.Time) {
 		t.Helper()
 		select {
@@ -516,7 +517,7 @@ func TestLoginLevelLoopEndsItsRoundTripWithTheConnection(t *testing.T) {
 	testwait.Receive(t, "the dial after the loss", next)
 	ended := make(chan error, 1)
 	go func() { ended <- hub.RoundTrip(t.Context(), func() bool { return false }) }()
-	require.Error(t, testwait.Receive(t, "the round trip to end while the next dial is open", ended))
+	require.ErrorIs(t, testwait.Receive(t, "the round trip to end while the next dial is open", ended), nats.ErrConnectionClosed)
 }
 
 func TestLoginLevelLoopStartsBesideASilentHub(t *testing.T) {
