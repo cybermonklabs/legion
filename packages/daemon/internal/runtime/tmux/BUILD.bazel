@@ -109,6 +109,7 @@ go_test(
         "spawn_test.go",
         "spendattrs_test.go",
         "suite_test.go",
+        "task_launch_recovery_test.go",
         "tmux_real_test.go",
         "tmuxpath_test.go",
         "verify_test.go",

@@ -1418,6 +1418,16 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 			expect(t, spoiled, want, nil, row.says...)
 		})
 	}
+	t.Run("a new mount's daemon answer is missing", func(t *testing.T) {
+		row := callerRow{pattern: "/api/v2/projects/{key}/outside-task-grants", method: http.MethodGet, hooks: callerSetting(false), caller: "daemon"}
+		answer, ok := want[row]
+		if !ok {
+			t.Fatal("the private outside-task grant read has no daemon answer to remove")
+		}
+		held := maps.Clone(want)
+		delete(held, row)
+		expect(t, dealt, held, nil, callerAnswersPath+" holds no row for "+answer.mounted().String()+" as daemon")
+	})
 	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers[0].id}
 	t.Run("a table row no part sends", func(t *testing.T) {
 		held := maps.Clone(want)
