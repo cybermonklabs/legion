@@ -12,7 +12,7 @@ import {
   patchIssue,
 } from "./api";
 import { listTrigger } from "./filters";
-import { expectFocus, untilRoutesSeeRequests } from "./held-press";
+import { afterPress, expectFocus, untilRoutesSeeRequests } from "./held-press";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
@@ -550,6 +550,8 @@ for (const [name, pressRetry] of [
     await expect.poll(() => reads, { message: "the live event reads the comments" }).toBe(1);
     await expect(retry).toHaveText("Retrying…");
     if (pressRetry) await page.keyboard.press("Enter");
+    await afterPress(page);
+    expect(reads, "a Retry that is held sends no read").toBe(1);
     held.resolve();
     await expect(retry).toHaveCount(0);
     await expect
@@ -558,7 +560,6 @@ for (const [name, pressRetry] of [
       })
       .toBe(true);
     expect(written, "Resolve sends one write").toBe(1);
-    expect(reads, "a Retry that is held sends no read").toBe(1);
   });
 }
 
