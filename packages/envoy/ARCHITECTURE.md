@@ -135,7 +135,7 @@ The three share one module, which pins their dependency versions, and one image;
   This holds for `GET /api/v1/inbox`; `GET /api/v2/me/inbox` still reads that answer in a round trip of its own.
   It also reads when the failed deliveries of its replies were tried in one more round trip, where a reply on the page has one.
   Reads that need an agent's state alone take the listener's answer as it arrives; the server's background work stores it for every process.
-  Both agents lists wait for that storage, since their rows and project visibility come from tables maintained with the stored answer.
+  Both agents lists, `/api/v1/agents/states` and the agent pods read wait for that storage, since their rows and project visibility come from tables maintained with the stored answer.
   An issue-list stream also waits for storage before it opens its cursor, so a one-connection pool can store the answer without waiting for the stream's connection.
   A process stores one answer at a time and keeps only the newest answer waiting behind it; readers of a superseded answer wait for its successor's storage.
   A failed store refuses a `/api/v2/agents` page rather than answering rows of an older roster, while `/api/v1/agents` keeps its response from the listener after that attempted store.
