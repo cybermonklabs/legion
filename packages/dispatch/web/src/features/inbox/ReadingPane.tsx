@@ -374,6 +374,7 @@ function ApprovalBody({
                 <RequestDocumentList documents={documents} />
               )
             }
+            afterDocument={approval.artifact_id}
             gate={gate}
           />
         }

@@ -22,6 +22,7 @@ import { issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
 import type {
   Agent,
   Anchor,
+  ApprovalGateLine,
   Artifact,
   ArtifactVersionText,
   Ask,
@@ -977,6 +978,47 @@ function withSpecGate(ask: InboxRow, version = 4): InboxRow {
   };
 }
 
+const VERIFICATION_GATE_LINE = {
+  approval: { carries_version: null, latest_version: 2, state: "approved", version: 2 },
+  artifact_id: "artifact-v",
+  step: "criteria",
+} as const;
+
+const SPEC_GATE_LINE = {
+  approval: { carries_version: null, latest_version: 4, state: "approved", version: 4 },
+  artifact_id: "artifact-1",
+  step: "spec",
+} as const;
+
+function withGate(ask: InboxRow, approval_gate: readonly ApprovalGateLine[]): InboxRow {
+  return { ...ask, approval_gate: [...approval_gate] };
+}
+
+function approvalLine(step: string): HTMLElement | null {
+  return screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLElement>(`[data-inbox-approval-line="${step}"]`);
+}
+
+function requestDocumentsHost(): HTMLElement {
+  const list = within(screen.getByTestId("inbox-pane")).getByRole("list", {
+    name: "Documents of this request",
+  });
+  const host = list.parentElement;
+  if (host === null) throw new Error("the request's document list has no host");
+  return host;
+}
+
+function seedApprovedPair(client: QueryClient): void {
+  seedPhoneSpec(client, "approved");
+  seedDocument(
+    client,
+    verificationDocument({
+      approval: { carries_version: null, latest_version: 2, state: "approved", version: 2 },
+    })
+  );
+}
+
 function requestDocumentLines(): (string | null)[] {
   const list = within(screen.getByTestId("inbox-pane")).getByRole("list", {
     name: "Documents of this request",
@@ -1016,6 +1058,50 @@ async function settledApprovalCard(): Promise<HTMLElement> {
   });
   return pane;
 }
+
+test("the card lists the request's documents on its own document's approval line, not on the first", async () => {
+  const { view } = renderPane({
+    ask: withGate(twoDocumentApproval(EARLIER_APPROVAL), [VERIFICATION_GATE_LINE, SPEC_GATE_LINE]),
+    seed: seedApprovedPair,
+  });
+  try {
+    await settledApprovalCard();
+    await waitFor(() =>
+      expect(requestDocumentLines()).toEqual([
+        "spec.md v4 · Approved",
+        "verification.md v2 · Approved",
+      ])
+    );
+    expect<HTMLElement | null>(requestDocumentsHost()).toBe(approvalLine("spec"));
+    expect(
+      approvalLine("criteria")?.querySelector('[aria-label="Documents of this request"]')
+    ).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the card lists the request's documents on a row of their own when no approval line is its document's", async () => {
+  const { view } = renderPane({
+    ask: withGate(twoDocumentApproval(EARLIER_APPROVAL), [VERIFICATION_GATE_LINE]),
+    seed: seedApprovedPair,
+  });
+  try {
+    await settledApprovalCard();
+    await waitFor(() =>
+      expect(requestDocumentLines()).toEqual([
+        "spec.md v4 · Approved",
+        "verification.md v2 · Approved",
+      ])
+    );
+    expect(requestDocumentsHost().closest("[data-inbox-approval-line]")).toBeNull();
+    expect(
+      approvalLine("criteria")?.querySelector('[aria-label="Documents of this request"]')
+    ).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("on a phone the card holds its Approve, and its item draws no approval state, until its document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
