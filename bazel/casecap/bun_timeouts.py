@@ -31,9 +31,9 @@ _LAUNCH_FILES = frozenset((
 ))
 _PROCESS_FIXTURE_CONTEXT = '[["processRowWithSetup",1]]'
 _FIXTURE_HOOK_BOUNDS = {
-    ("packages/activity/server/process-row.ts", _PROCESS_FIXTURE_CONTEXT, '["","beforeEach",1]'): 30_000,
-    ("packages/activity/server/process-row.ts", _PROCESS_FIXTURE_CONTEXT, '["","afterEach",1]'): 30_000,
-    ("packages/activity/server/surfaces/overview/deploys.test.ts", None, '["beforeAll",1]'): 20_000,
+    ("packages/activity/server/process-row.ts", _PROCESS_FIXTURE_CONTEXT, ("", "beforeEach")): 30_000,
+    ("packages/activity/server/process-row.ts", _PROCESS_FIXTURE_CONTEXT, ("", "afterEach")): 30_000,
+    ("packages/activity/server/surfaces/overview/deploys.test.ts", None, ("beforeAll",)): 20_000,
 }
 
 
@@ -373,10 +373,54 @@ def effective(calls, command_default, target, *, previous):
 
 
 def caller_occurrences(call):
-    return Counter(tuple(scope) for scope in call.get("callerScopes", ()))
+    return Counter(tuple(tuple(part) for part in scope) for scope in call.get("callerSites", ()))
 
 
-def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None):
+def suite_keys(scope):
+    return (
+        ("position", tuple(position for _, position, _ in scope)),
+        ("title", tuple((title, ordinal) for title, _, ordinal in scope)),
+        ("titled position", tuple((title, position) for title, position, _ in scope)),
+    )
+
+
+def title_occurrences(scopes):
+    titles = Counter()
+    for scope, count in scopes.items():
+        _, title, _ = suite_keys(scope)
+        titles[title] += count
+    return titles
+
+
+def new_unresolved_suites(before, after):
+    old_sites, new_sites = (
+        Counter((tuple(map(tuple, scope)), expression) for scope, expression in sites)
+        for sites in (before, after)
+    )
+    old_titles, new_titles = (
+        Counter((suite_keys(scope)[1], expression) for scope, expression in sites)
+        for sites in (before, after)
+    )
+    added_titles = new_titles - old_titles
+    suites = set()
+    for scope, expression in new_sites - old_sites:
+        position, title, titled_position = suite_keys(scope)
+        if (title, expression) in added_titles:
+            suites.update((position, title))
+        else:
+            suites.add(titled_position)
+    return suites
+
+
+def fixture_family(path, call):
+    if call["kind"] != "hook" or not call.get("directStatement"):
+        return None
+    return path, call.get("registrationContext"), tuple(json.loads(call["key"])[:-1])
+
+
+def compare_sources(
+    path, prior, current, commands, caps, problems, *, table_bounds=None, unresolved_sites=((), ()),
+):
     if not commands:
         commands = [("", DEFAULT_MS, DEFAULT_MS)]
     comparisons = [
@@ -389,29 +433,45 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         for target, before, after in commands
     ]
     records = {site(item): item for item in prior}
+    current_records = {site(item): item for item in current}
+    suites_with_new_unresolved_calls = new_unresolved_suites(*unresolved_sites)
     prior_suites = defaultdict(list)
-    for item in prior:
-        name = item.get("registrationName")
-        if name is not None:
-            for scope in item.get("callerScopes", ()):
-                prior_suites[item["kind"], name, tuple(scope)].append(site(item))
-    for call in current:
+    for key, item in records.items():
+        retained = title_occurrences(caller_occurrences(current_records.get(key, {})))
+        for scope, count in caller_occurrences(item).items():
+            position, title, titled_position = suite_keys(scope)
+            prior_suites[item["kind"], title].append(item)
+            if count > retained[title]:
+                prior_suites[item["kind"], position].append(item)
+                prior_suites[item["kind"], titled_position].append(item)
+    prior_rows_at_unresolved_sites = [
+        item for suite in suites_with_new_unresolved_calls for item in prior_suites.get(("row", suite), ())
+    ]
+    families = [fixture_family(path, call) for call in current]
+    family_counts = Counter(families)
+    for call, family in zip(current, families, strict=True):
         where = f"{path}:{call['line']}: Bun {call['kind']} {call['key']}"
         key = site(call)
         old = records.get(key)
+        fixture_limit = _FIXTURE_HOOK_BOUNDS.get(family)
         if old and call["kind"] in ("hook", "row") and (
             old.get("registrationContext") != call.get("registrationContext")
+            or (fixture_limit is not None and old.get("suitePlacement") != call.get("suitePlacement"))
             or old.get("directStatement") != call.get("directStatement")
         ):
             old = None
-        added_scopes = caller_occurrences(call) - caller_occurrences(old or {})
+        scopes = caller_occurrences(call)
+        prior_scopes = caller_occurrences(old or {})
+        added_scopes = scopes - prior_scopes
+        added_titles = title_occurrences(scopes) - title_occurrences(prior_scopes)
         new_unknown = call.get("unknownCaller") and not (old and old.get("unknownCaller"))
+        name = call.get("registrationName")
         bound = call["literal"]
-        fixture_bound = (
-            _FIXTURE_HOOK_BOUNDS.get((path, call.get("registrationContext"), call["key"]))
-            if call["kind"] == "hook" and call.get("directStatement")
-            else None
-        )
+        fixture_bound = None
+        if fixture_limit is not None and family_counts[family] == 1:
+            expected = json.dumps([[title, 1] for title in family[2][:-1]], separators=(",", ":"))
+            if call.get("suitePlacement") == expected and json.loads(call["key"])[-1] == 1:
+                fixture_bound = fixture_limit
         if fixture_bound is not None and (bound is None or not 0 < bound < 2**32):
             operand = call["raw"] if call["raw"] is not None else "no timeout"
             problems.append(f"{where}: fixture timeout must be a positive integer literal, got {operand}")
@@ -424,8 +484,13 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         if call["raw"] is not None and call.get("map") is None and (bound is None or not 0 < bound < 2**32):
             # Introducing change: a pre-existing opaque legacy registration can neither be
             # copied nor edited. New or changed declarations must be reviewable literals.
+            changed_site = added_titles or any(
+                name is None or item.get("registrationName") in (name, None)
+                for scope in added_scopes
+                for item in prior_suites.get((call["kind"], suite_keys(scope)[2]), ())
+            )
             if (not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved")
-                    or added_scopes or new_unknown):
+                    or changed_site or new_unknown):
                 problems.append(f"{where}: timeout must be a positive integer literal, got {call['raw']}")
             continue
         if mapping := call.get("map"):
@@ -444,14 +509,29 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
             elif certified_table is not None:
                 previous = certified_table
             else:
-                if new_unknown:
-                    previous = min(previous, after)
+                if new_unknown or fixture_limit is not None:
+                    previous = min(previous, after, DEFAULT_MS)
+                if call["kind"] == "row" and call.get("unknownCaller"):
+                    prior_bounds = (
+                        before_map[site(item)] for item in prior_rows_at_unresolved_sites
+                        if name is None or item.get("registrationName") in (name, None)
+                    )
+                    previous = min([previous, *prior_bounds])
                 for scope in sorted(added_scopes):
-                    sites = prior_suites[call["kind"], call.get("registrationName"), scope]
-                    ceiling = min([after, *(before_map[item] for item in sites)])
+                    position, title, titled_position = suite_keys(scope)
+                    new_title = title in added_titles
+                    prior_bounds = (
+                        before_map[site(item)]
+                        for suite in (title, position if new_title else titled_position)
+                        for item in prior_suites[call["kind"], suite]
+                        if name is None or item.get("registrationName") in (name, None)
+                    )
+                    default = after if new_title else previous
+                    ceiling = min([default, *prior_bounds])
                     if value > ceiling and ceiling <= previous:
                         previous = ceiling
-                        scope_detail = f" in suite {json.dumps(scope, ensure_ascii=False)}"
+                        titles = [title for title, _, _ in scope]
+                        scope_detail = f" in suite {json.dumps(titles, ensure_ascii=False)}"
             allowed = (
                 max(caps.get((target, *call["id"]), [0]))
                 if call["kind"] == "row" and call.get("registrationContext") is None and not call.get("unknownCaller")
@@ -773,6 +853,7 @@ def check(graph, scratch, base):
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 table_bounds=old_tables.get(path),
+                unresolved_sites=(prior.get("unresolvedSites", ()), current.get("unresolvedSites", ())),
             )
         for path in changed & by_file.keys():
             prior = scanned.get(before_ids.get(path), {}).get("staticRows")

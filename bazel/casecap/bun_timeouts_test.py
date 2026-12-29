@@ -234,6 +234,60 @@ class BunTimeoutTest(TestCase):
             },
         )
 
+    def test_activity_process_hook_cannot_move_to_a_second_anonymous_suite(self):
+        imports = 'import { beforeEach, describe } from "bun:test";\n'
+        hook = 'beforeEach(setup, 30_000);'
+        listed = _process_fixture_wrapper(f'describe("", () => {{ {hook} }}); describe("", () => {{}});')
+        moved = _process_fixture_wrapper(f'describe("", () => {{}}); describe("", () => {{ {hook} }});')
+        titled = moved.replace(f'describe("", () => {{ {hook}', f'describe("other", () => {{ {hook}')
+        renamed_first = moved.replace('describe("",', 'describe("other",', 1)
+        pairs = [
+            (_PROCESS_PATH, imports, imports + listed),
+            (_PROCESS_PATH, imports, imports + 'describe("", () => {});' + listed),
+            (_PROCESS_PATH, imports, imports + moved),
+            (_PROCESS_PATH, imports + listed, imports + moved),
+            (_PROCESS_PATH, imports + listed, imports + titled),
+            (_PROCESS_PATH, imports + listed, imports + renamed_first),
+        ]
+        for placement, (calls, problems) in zip(
+            ("listed", "listed after an unrelated suite", "fresh second", "moved to second",
+             "moved to titled suite", "moved with preceding suite renamed"),
+            self.compare_activity_pairs(pairs),
+            strict=True,
+        ):
+            with self.subTest(placement=placement):
+                self.assertEqual([(call["kind"], call["literal"]) for call in calls], [("hook", 30_000)])
+                if placement.startswith("listed"):
+                    self.assertEqual(problems, [])
+                else:
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn("rose from 5000 to 30000 ms", problems[0])
+
+    def test_activity_fixture_rejects_ambiguous_placements_for_a_hook_phase(self):
+        process_imports = 'import { beforeEach, describe } from "bun:test";\n'
+        deploys_imports = 'import { beforeAll } from "bun:test";\n'
+        setup = 'describe("", () => { beforeEach(setup, 30_000); });'
+        substitute = 'describe("", () => { beforeEach(otherSetup, 30_000); });'
+        listed_process = process_imports + _process_fixture_wrapper(setup)
+        listed_deploys = deploys_imports + "beforeAll(setup, 20_000);"
+        both_deploys = listed_deploys + "beforeAll(otherSetup, 20_000);"
+        cases = (
+            (_PROCESS_PATH, process_imports, process_imports + _process_fixture_wrapper(substitute + setup), 30_000),
+            (_PROCESS_PATH, listed_process, process_imports + _process_fixture_wrapper(substitute + setup), 30_000),
+            (_PROCESS_PATH, listed_process, process_imports + _process_fixture_wrapper(setup + substitute), 30_000),
+            (_DEPLOYS_PATH, deploys_imports, both_deploys, 20_000),
+            (_DEPLOYS_PATH, listed_deploys, both_deploys, 20_000),
+        )
+        pairs = [(file, before, after) for file, before, after, _ in cases]
+        for index, ((_, _, _, timeout), (calls, problems)) in enumerate(
+            zip(cases, self.compare_activity_pairs(pairs), strict=True)
+        ):
+            with self.subTest(case=index):
+                self.assertEqual([call["literal"] for call in calls], [timeout, timeout])
+                self.assertEqual(len(problems), 2, problems)
+                for problem in problems:
+                    self.assertIn(f"rose from 5000 to {timeout} ms", problem)
+
     def test_activity_fixture_rejects_one_ms_above_each_ceiling(self):
         hooks = (
             (
@@ -365,6 +419,145 @@ class BunTimeoutTest(TestCase):
                     self.assertIn("rose from 5000 to 20000 ms", problems[0])
                     self.assertEqual([(call["key"], call["id"]) for call in calls], [('["case",1]', [path, "case"])])
 
+    def test_member_helper_cannot_borrow_a_timeout_in_another_suite(self):
+        path = "test/control.test.ts"
+        imports = 'import { describe, test } from "bun:test";\n'
+        helper = 'function install() { test("case", () => {}, 20_000); }'
+        object_with_helper = helper + "const helpers = { install };"
+        forms = (
+            ("shorthand", object_with_helper, "helpers.install();"),
+            ("method", 'const helpers = { install() { test("case", () => {}, 20_000); } };', "helpers.install();"),
+            ("computed member", object_with_helper + 'const key: string = "install";', "helpers[key]();"),
+            ("spread", object_with_helper + "const copy = { ...helpers };", "copy.install();"),
+            ("pulled into a variable", object_with_helper + "const run = helpers.install;", "run();"),
+            ("reassigned member", helper + "const helpers = { install: () => {} }; helpers.install = install;", "helpers.install();"),
+            ("untyped assigned member", 'const helpers: any = {}; helpers["install"] = () => { test("case", () => {}, 20_000); };', "helpers.install();"),
+            (
+                "nested untyped assigned member",
+                'const helpers: any = { sub: {} }; helpers["sub"].install = () => { test("case", () => {}, 20_000); };',
+                'helpers.sub["install"]();',
+            ),
+        )
+        sources = {}
+        for name, preparation, invocation in forms:
+            first = imports + preparation + f'describe("first", () => {{ {invocation} }});'
+            sources[name + " base"] = [path, first + 'describe("second", () => { test("case", () => {}, 5_000); });']
+            sources[name + " head"] = [path, first + f'describe("second", () => {{ {invocation} }});']
+        parsed = self.parse(sources)
+        for name, _, _ in forms:
+            before, after = parsed[name + " base"], parsed[name + " head"]
+            for default in (5_000, 30_000):
+                with self.subTest(helper=name, default=default):
+                    problems = list(after["problems"])
+                    compare_sources(path, before["calls"], after["calls"], [("", default, default)], {}, problems)
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn("rose from 5000 to 20000 ms", problems[0])
+                    self.assertIn('"second"', problems[0])
+
+    def test_unresolved_helper_cannot_replace_a_lower_bound_row(self):
+        path = "test/control.test.ts"
+        base = """
+            import { describe, test } from "bun:test";
+            function install() { test("case", () => {}, 20_000); }
+            const helpers = Object.assign({}, { install });
+            describe("first", () => { helpers.install(); });
+            describe("second", () => { test("case", () => {}, 5_000); });
+        """
+        row = 'test("case", () => {}, 5_000);'
+        mixed = base.replace('describe("first", () => { helpers.install(); });',
+                             'describe("first", () => { install(); });')
+        sources = {}
+        for name, initial in (("opaque only", base), ("mixed callers", mixed)):
+            sources[name + " base"] = [path, initial]
+            sources[name + " head"] = [path, initial.replace(row, "helpers.install();")]
+            sources[name + " renamed"] = [path, initial.replace(row, 'test("other", () => {}, 5_000);')]
+            sources[name + " added"] = [path, initial.replace(row, row + " helpers.install();")]
+        parsed = self.parse(sources)
+        for name in ("opaque only", "mixed callers"):
+            before = parsed[name + " base"]
+            outcomes = (("base", 0), ("head", 1), ("renamed", 0), ("added", 1))
+            for default in (5_000, 30_000):
+                for arm, expected in outcomes:
+                    current = parsed[name + " " + arm]
+                    with self.subTest(name=name, default=default, change=arm):
+                        problems = list(current["problems"])
+                        compare_sources(
+                            path, before["calls"], current["calls"], [("", default, default)], {}, problems,
+                            unresolved_sites=(before["unresolvedSites"], current["unresolvedSites"]),
+                        )
+                        self.assertEqual(len(problems), expected, problems)
+                        if expected:
+                            self.assertIn("rose from 5000 to 20000 ms", problems[0])
+
+    def test_parameterized_helper_cannot_borrow_another_row_bound(self):
+        path = "test/control.test.ts"
+        registration = """
+            import { describe, test } from "bun:test";
+            function install(name: string) { test(name, () => {}, 20_000); }
+            describe("first", () => { install("case"); });
+        """
+        sources = {}
+        for index, title in enumerate(("second", "first")):
+            sources[f"base{index}"] = [
+                path, registration + f'describe("{title}", () => {{ test("case", () => {{}}, 5_000); }});',
+            ]
+            sources[f"head{index}"] = [
+                path, registration + f'describe("{title}", () => {{ install("case"); }});',
+            ]
+        declaration, first_suite = registration.split('describe("first"', 1)
+        sources["swapped"] = [
+            path, declaration + 'describe("first", () => { test("case", () => {}, 5_000); });'
+            + 'describe("first"' + first_suite,
+        ]
+        sources["unrelated"] = [
+            path, sources["base0"][1] + 'describe("third", () => { install("case"); });',
+        ]
+        sources["inserted unrelated"] = [
+            path,
+            sources["base0"][1].replace(
+                'describe("second",', 'describe("third", () => { install("case"); }); describe("second",', 1,
+            ),
+        ]
+        sources["renamed-first"] = [
+            path, declaration + 'describe("renamed", () => {}); describe("first"' + first_suite,
+        ]
+        sources["shifted-second"] = [
+            path, registration + 'describe("unrelated", () => {}); describe("second"' + first_suite,
+        ]
+        sources["computed-prior"] = [
+            path,
+            declaration.replace("test(name,", 'test("case",') + 'describe("first"' + first_suite
+            + 'describe("second", () => { const name = "case"; test(name, () => {}, 5_000); });',
+        ]
+        sources["literal-replacement"] = [
+            path,
+            declaration.replace("test(name,", 'test("case",') + 'describe("first"' + first_suite
+            + 'describe("second", () => { install("case"); });',
+        ]
+        parsed = self.parse(sources)
+        for index, title in enumerate(("second", "first")):
+            with self.subTest(second_suite=title):
+                before, after = parsed[f"base{index}"], parsed[f"head{index}"]
+                self.assertEqual([call["key"] for call in after["calls"]], ['["name",1]'])
+                self.assertIsNone(after["staticRows"])
+                problems = list(after["problems"])
+                compare_sources(path, before["calls"], after["calls"], [("", 30_000, 30_000)], {}, problems)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("rose from 5000 to 20000 ms", problems[0])
+        for name, previous, expected in (
+            ("swapped", "base1", 1), ("unrelated", "base0", 0),
+            ("inserted unrelated", "base0", 0),
+            ("renamed-first", "base1", 1), ("shifted-second", "base0", 1),
+            ("literal-replacement", "computed-prior", 1),
+        ):
+            with self.subTest(change=name):
+                before, after = parsed[previous], parsed[name]
+                problems = list(after["problems"])
+                compare_sources(path, before["calls"], after["calls"], [("", 30_000, 30_000)], {}, problems)
+                self.assertEqual(len(problems), expected, problems)
+                if expected:
+                    self.assertIn("rose from 5000 to 20000 ms", problems[0])
+
     def test_unrelated_helper_keeps_the_stale_grant_check(self):
         path = "test/control.test.ts"
         imports = 'import { test } from "bun:test";\n'
@@ -438,11 +631,13 @@ class BunTimeoutTest(TestCase):
             function install() { test("case", () => {}, 20_000); }
             describe("suite", install);
         """
+        inline = base.replace('describe("suite", install);', 'describe("suite", () => { install(); });')
         pairs = [
             (path, base, base + "install();"),
             (path, base, base + 'describe("suite", install);'),
+            (path, inline, inline.replace("install(); });", "install(); install(); });")),
         ]
-        scopes = ([["suite"], []], [["suite"], ["suite"]])
+        scopes = ([["suite"], []], [["suite"], ["suite"]], [["suite"], ["suite"]])
         for expected, (calls, problems) in zip(scopes, self.compare_activity_pairs(pairs), strict=True):
             with self.subTest(scopes=expected):
                 self.assertEqual([call["id"] for call in calls], [[path, "case"]])
@@ -497,6 +692,91 @@ class BunTimeoutTest(TestCase):
         calls, problems = self.compare_activity("test/control.test.ts", imports + helper, head)
         self.assertEqual([(call["kind"], call["literal"]) for call in calls], [("row", None), ("row", 20_000)])
         self.assertEqual(problems, [])
+
+    def test_unrelated_suite_insertion_preserves_existing_row_timeout(self):
+        path = "test/control.test.ts"
+        imports = 'import { describe, test } from "bun:test";\n'
+        row = 'test("one", () => {}, 20_000);'
+        unrelated = 'describe("new", () => { test("two", () => {}); });'
+        pairs = []
+        for declaration, registration in (
+            ("", row),
+            (f"function register() {{ {row} }}", "register();"),
+            ("const limit = 20_000;", row.replace("20_000", "limit")),
+        ):
+            prefix = imports + declaration
+            suite = f'describe("a", () => {{ {registration} }});'
+            pairs.extend((
+                (path, prefix + suite, prefix + unrelated + suite),
+                (path, prefix + suite, prefix + suite + unrelated),
+            ))
+        for index, (calls, problems) in enumerate(self.compare_activity_pairs(pairs)):
+            with self.subTest(case=index):
+                self.assertCountEqual([call["resolved"] for call in calls], [None, 20_000])
+                self.assertEqual(problems, [])
+
+    def test_unrelated_suite_insertion_preserves_opaque_call(self):
+        path = "test/control.test.ts"
+        prefix = """
+            import { describe, test } from "bun:test";
+            export function publish(name: string) { test(name, () => {}, 20_000); }
+            const actions = Object.assign({}, { publish });
+        """
+        suite = 'describe("shipping", () => { actions.publish("high"); test("low", () => {}, 5_000); });'
+        earlier = 'describe("earlier", () => {});'
+        parsed = self.parse({"base": [path, prefix + suite], "head": [path, prefix + earlier + suite]})
+        before, after = parsed["base"], parsed["head"]
+        problems = list(after["problems"])
+        compare_sources(
+            path, before["calls"], after["calls"], [("", 30_000, 30_000)], {}, problems,
+            unresolved_sites=(before["unresolvedSites"], after["unresolvedSites"]),
+        )
+        self.assertEqual([call["literal"] for call in after["calls"]], [20_000, 5_000])
+        self.assertEqual(problems, [])
+
+    def test_unrelated_row_removal_preserves_exported_computed_row(self):
+        path = "test/control.test.ts"
+        retained = """
+            import { test } from "bun:test";
+            export function row(name: string) { test(name, () => {}, 20_000); }
+            row("kept");
+        """
+        retired = 'test("retired", () => {}, 1_000);'
+        parsed = self.parse({"base": [path, retained + retired], "head": [path, retained]})
+        before, after = parsed["base"], parsed["head"]
+        problems = list(after["problems"])
+        compare_sources(
+            path, before["calls"], after["calls"], [], {}, problems,
+            unresolved_sites=(before["unresolvedSites"], after["unresolvedSites"]),
+        )
+        self.assertEqual([call["literal"] for call in after["calls"]], [20_000])
+        self.assertEqual(problems, [])
+
+    def test_unrelated_suite_removal_preserves_computed_row(self):
+        path = "test/control.test.ts"
+        imports = 'import { describe, test } from "bun:test";\n'
+        helper = 'export function register(name: string) { test(name, () => {}, 20_000); }\n'
+        retired = 'describe("retired", () => { test("low", () => {}, 1_000); });'
+        sources = {}
+        for name, setup, call in (
+            ("known", "", 'register("one");'),
+            ("unresolved", "const actions = Object.assign({}, { register });", 'actions.register("one");'),
+        ):
+            prefix = imports + helper + setup
+            retained = f'describe("retained", () => {{ {call} }});'
+            sources[name + " base"] = [path, prefix + retired + retained]
+            sources[name + " head"] = [path, prefix + retained]
+        parsed = self.parse(sources)
+        for name in ("known", "unresolved"):
+            with self.subTest(caller=name):
+                before, after = parsed[name + " base"], parsed[name + " head"]
+                problems = list(after["problems"])
+                compare_sources(
+                    path, before["calls"], after["calls"], [], {}, problems,
+                    unresolved_sites=(before["unresolvedSites"], after["unresolvedSites"]),
+                )
+                self.assertEqual([call["literal"] for call in after["calls"]], [20_000])
+                self.assertEqual(problems, [])
 
     def test_opaque_describe_callback_preserves_the_prototype_literal_census(self):
         path = "test/control.test.ts"

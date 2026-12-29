@@ -30,6 +30,7 @@ function scan(file, text) {
   const aliases = new Map();
   const binds = [];
   const callNodes = [];
+  const writes = [];
   const calls = [];
   const problems = [];
   let computedNames = false;
@@ -113,6 +114,8 @@ function scan(file, text) {
     }
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
     if (ts.isCallExpression(node)) callNodes.push(node);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken)
+      writes.push(node);
     ts.forEachChild(node, collect);
   }
   collect(source);
@@ -166,59 +169,156 @@ function scan(file, text) {
             .length > 0));
     return isFunction(title) ? 0 : !isFunction(body) && isFunction(third) ? 2 : 1;
   }
-  function resolveCallback(node) {
-    const references = new Set();
-    let exported = false;
+  const assignedMembers = new Map();
+  function memberName(node) {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    return ts.isElementAccessExpression(node) ? literalTitle(node.argumentExpression) : null;
+  }
+  function memberBindings(node, assigning = false) {
+    const property = ts.isPropertyAccessExpression(node);
+    if (!property && !ts.isElementAccessExpression(node)) return [];
+    const member = property ? node.name : node.argumentExpression;
+    const name = memberName(node);
+    if (name === null) return types.getPropertiesOfType(types.getTypeAtLocation(node.expression));
+    const binding = symbol(member);
+    if (binding) return [binding];
+    const path = [name];
+    let base = node.expression;
+    while (!ts.isIdentifier(base)) {
+      if (ts.isParenthesizedExpression(base)) {
+        base = base.expression;
+        continue;
+      }
+      const part = memberName(base);
+      if (part === null) return [];
+      path.unshift(part);
+      base = base.expression;
+    }
+    const receiver = symbol(base);
+    if (!receiver) return [];
+    const key = JSON.stringify(path);
+    let properties = assignedMembers.get(receiver);
+    if (assigning) {
+      properties ??= new Map();
+      if (!properties.has(key)) properties.set(key, {});
+      assignedMembers.set(receiver, properties);
+    }
+    const assigned = properties?.get(key);
+    return assigned ? [assigned] : [];
+  }
+  const memberWrites = new Map();
+  for (const { left, right } of writes) {
+    for (const binding of memberBindings(left, true)) {
+      const values = memberWrites.get(binding) ?? [];
+      values.push(right);
+      memberWrites.set(binding, values);
+    }
+  }
+  function* resolveCallbacks(node, references = new Set(), escaped = false) {
     while (node) {
       if (ts.isParenthesizedExpression(node)) {
         node = node.expression;
         continue;
       }
-      if (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
-        return { callback: node, references, exported };
-      if (!ts.isIdentifier(node) || references.has(node)) return;
-      const declaration = symbol(node)?.valueDeclaration;
-      if (!declaration) return;
+      if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+        yield { callback: node, references, escaped };
+        return;
+      }
+      if (references.has(node)) return;
       references.add(node);
+      if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+        for (const binding of memberBindings(node)) {
+          const declaration = binding.valueDeclaration;
+          if (declaration && ts.isObjectLiteralExpression(declaration.parent)) {
+            const memberReferences = new Set(references);
+            memberReferences.add(declaration.name);
+            if (ts.isMethodDeclaration(declaration) && declaration.body)
+              yield { callback: declaration, references: memberReferences, escaped: true };
+            else if (ts.isPropertyAssignment(declaration))
+              yield* resolveCallbacks(declaration.initializer, memberReferences, true);
+            else if (ts.isShorthandPropertyAssignment(declaration))
+              yield* resolveCallbacks(declaration.name, new Set(references), true);
+          }
+          for (const value of memberWrites.get(binding) ?? [])
+            yield* resolveCallbacks(value, new Set(references), true);
+        }
+        return;
+      }
+      if (!ts.isIdentifier(node)) return;
+      const binding = ts.isShorthandPropertyAssignment(node.parent)
+        ? types.getShorthandAssignmentValueSymbol(node.parent)
+        : symbol(node);
+      const declaration = binding?.valueDeclaration;
+      if (!declaration) return;
       references.add(declaration.name);
-      exported ||= Boolean(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export);
-      if (ts.isFunctionDeclaration(declaration) && declaration.body)
-        return { callback: declaration, references, exported };
+      escaped ||= Boolean(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export);
+      if (ts.isFunctionDeclaration(declaration) && declaration.body) {
+        yield { callback: declaration, references, escaped };
+        return;
+      }
       node = initializer(node);
     }
   }
   const registrations = new Map();
   const inlineSuites = new Map();
+  const suiteSites = new Map();
+  const suiteOccurrences = new Map();
+  const runtimeTitleOccurrences = new Map();
   const callers = new Map();
+  const unresolvedCalls = [];
   const escapedCallbacks = new Set();
   const reassignedCallbacks = new Set();
   const callbackReferences = new Set();
   const callbackBindings = new Map();
   const callbackNames = new Set();
+  let runtimeSuiteOrdinal = 0;
+  function enclosingFunction(node) {
+    let owner = node.parent;
+    while (owner && !(ts.isFunctionLike(owner) && owner.body)) owner = owner.parent;
+    return owner;
+  }
   for (const node of callNodes) {
     const api = registrationApi(node);
     if (api) registrations.set(node, api);
     const described = api?.split(".")[0] === "describe";
-    const found = described
-      ? resolveCallback(node.arguments[callbackIndex(node.arguments)])
-      : !api && resolveCallback(node.expression);
-    if (!found) continue;
-    const { callback, references, exported } = found;
-    const literalSuite = described && !api.split(".").includes("each")
-      ? literalTitle(node.arguments[0])
-      : null;
-    if (described && references.size === 0) inlineSuites.set(callback, api === "describe");
-    if (exported || (described && literalSuite === null)) escapedCallbacks.add(callback);
-    if (!described || literalSuite !== null) {
-      const uses = callers.get(callback) ?? [];
-      uses.push({ node, suite: literalSuite });
-      callers.set(callback, uses);
+    const title = described ? literalTitle(node.arguments[0]) : null;
+    let suite = null;
+    if (described) {
+      const owner = enclosingFunction(node) ?? source;
+      const ordinal = (suiteOccurrences.get(owner) ?? 0) + 1;
+      suiteOccurrences.set(owner, ordinal);
+      suiteSites.set(node, [title, ordinal]);
+      runtimeSuiteOrdinal += 1;
+      const titleOrdinal = (runtimeTitleOccurrences.get(title) ?? 0) + 1;
+      runtimeTitleOccurrences.set(title, titleOrdinal);
+      if (title !== null && !api.split(".").includes("each"))
+        suite = [title, runtimeSuiteOrdinal, titleOrdinal];
     }
-    for (const use of references) {
-      callbackReferences.add(use);
-      callbackBindings.set(symbol(use), callback);
-      callbackNames.add(use.text);
+    if (api && !described) continue;
+    const expression = described ? node.arguments[callbackIndex(node.arguments)] : node.expression;
+    const counted = new Set();
+    let resolved = false;
+    for (const { callback, references, escaped } of resolveCallbacks(expression)) {
+      resolved = true;
+      if (described && references.size === 0) inlineSuites.set(callback, api === "describe");
+      if (escaped || (described && suite === null)) escapedCallbacks.add(callback);
+      if ((!described || suite !== null) && !counted.has(callback)) {
+        const uses = callers.get(callback) ?? [];
+        uses.push({ node, suite });
+        callers.set(callback, uses);
+        counted.add(callback);
+      }
+      for (const use of references) {
+        callbackReferences.add(use);
+        if (!ts.isIdentifier(use)) continue;
+        const binding = symbol(use);
+        if (binding) {
+          callbackBindings.set(binding, callback);
+          callbackNames.add(use.text);
+        }
+      }
     }
+    if (!resolved) unresolvedCalls.push({ node, suite });
   }
   function findOtherUses(node) {
     if (ts.isExportSpecifier(node)) {
@@ -245,11 +345,11 @@ function scan(file, text) {
   if (callbackBindings.size) findOtherUses(source);
   const unresolved = { scopes: [], unknown: true };
   const knownRoot = { scopes: [[]], unknown: false };
+  const noCallers = { scopes: [], unknown: false };
   const callerScopes = new Map();
   const visiting = new Set();
   function scopesAt(node) {
-    let owner = node.parent;
-    while (owner && !(ts.isFunctionLike(owner) && owner.body)) owner = owner.parent;
+    const owner = enclosingFunction(node);
     if (!owner) return knownRoot;
     if (callerScopes.has(owner)) return callerScopes.get(owner);
     const uses = callers.get(owner);
@@ -350,15 +450,15 @@ function scan(file, text) {
       : null;
   }
 
-  function inspect(node, scopes = [], directScope = source, context = null) {
-    const inspectWithinScope = (child) => inspect(child, scopes, directScope, context);
+  function inspect(node, scopes = [], directScope = source, context = null, placement = []) {
+    const inspectWithinScope = (child) => inspect(child, scopes, directScope, context, placement);
     if (ts.isFunctionLike(node) && node.body) {
       if (inlineSuites.has(node)) {
         const block = inlineSuites.get(node) ? node.body : null;
-        return ts.forEachChild(node, (child) => inspect(child, scopes, block, context));
+        return ts.forEachChild(node, (child) => inspect(child, scopes, block, context, placement));
       }
       const opaque = { node, enclosing: context };
-      return ts.forEachChild(node, (child) => inspect(child, scopes, null, opaque));
+      return ts.forEachChild(node, (child) => inspect(child, scopes, null, opaque, placement));
     }
     if (!ts.isCallExpression(node)) return ts.forEachChild(node, inspectWithinScope);
     const api = registrations.get(node);
@@ -425,7 +525,9 @@ function scan(file, text) {
           `${file}:${lineOf(node)}: put timeouts on the Bun hook or case, not describe`
         );
       node.arguments.forEach((arg, index) => {
-        inspect(arg, index === callbackSlot ? [...scopes, label] : scopes, directScope, context);
+        if (index === callbackSlot)
+          inspect(arg, [...scopes, label], directScope, context, [...placement, suiteSites.get(node)]);
+        else inspectWithinScope(arg);
       });
       return;
     }
@@ -446,14 +548,16 @@ function scan(file, text) {
     const raw = spreadRaw ?? operand?.getText(source) ?? null;
     const literal = spreadRaw === undefined ? literalOf(operand) : null;
     const resolved = spreadRaw === undefined ? resolvedOf(operand) : null;
-    const scope = kind === "row" || kind === "hook" ? scopesAt(node) : knownRoot;
+    const scope = kind === "row" || kind === "hook" ? scopesAt(node) : noCallers;
     calls.push({
       kind,
       table,
       key: JSON.stringify([...identity, ordinal]),
       id: [file, ...scopes, label],
       registrationName: kind === "hook" ? root : kind === "row" && !table ? titleText : null,
-      callerScopes: scope.scopes,
+      callerScopes: scope.scopes.map((suite) => suite.map(([title]) => title)),
+      callerSites: scope.scopes,
+      suitePlacement: JSON.stringify(placement),
       unknownCaller: scope.unknown,
       registrationContext,
       directStatement,
@@ -467,9 +571,18 @@ function scan(file, text) {
     node.arguments.forEach(inspectWithinScope);
   }
   inspect(source);
+  const unresolvedSites = [];
+  if (calls.some((call) => call.kind === "row" && call.unknownCaller)) {
+    for (const { node, suite } of unresolvedCalls) {
+      for (const scope of scopesAt(node).scopes) {
+        unresolvedSites.push([suite === null ? scope : [...scope, suite], node.getText(source)]);
+      }
+    }
+  }
   return {
     calls,
     problems,
+    unresolvedSites,
     staticRows: computedNames
       ? null
       : calls.filter((call) => call.kind === "row").map((call) => call.id),
