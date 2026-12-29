@@ -94,7 +94,7 @@ try {
     },
   });
 
-  const initResp = await waitForResponse(1, 5000);
+  const initResp = await waitForResponse(1, 2000);
   if (!initResp) {
     throw new Error("initialize timed out");
   }
@@ -106,10 +106,10 @@ try {
     params: { ephemeral: true },
   });
 
-  const threadResp = await waitForResponse(2, 5000);
+  const threadResp = await waitForResponse(2, 2000);
 
   const { promise: waitPromise, resolve: waitResolve } = Promise.withResolvers<void>();
-  setTimeout(waitResolve, 5000);
+  setTimeout(waitResolve, 500);
   await waitPromise;
 
   process.stdout.write(

@@ -220,7 +220,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
 
   beforeAll(async () => {
     mockApiProc = Bun.spawn(["bun", "run", MOCK_API_FIXTURE], {
-      env: { ...process.env, MOCK_API_DELAY_MS: "4000" },
+      env: { ...process.env, MOCK_API_DELAY_MS: "100" },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -255,7 +255,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
     );
 
     await claudeProc.exited;
-  }, 30_000);
+  });
 
   afterAll(async () => {
     mockApiProc.kill();
@@ -370,7 +370,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
         ...process.env,
         CODEX_BIN: CODEX_BIN,
         CODEX_HOME: codexHome,
-        CODEX_DRIVER_TIMEOUT_MS: "15000",
+        CODEX_DRIVER_TIMEOUT_MS: "4000",
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -390,7 +390,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     if (existsSync(dispatchPath)) {
       dispatchResult = JSON.parse(readFileSync(dispatchPath, "utf8"));
     }
-  }, 30_000);
+  });
 
   test("envoy plugin was spawned by Codex app-server", () => {
     expect(envoyInfo).toBeDefined();
