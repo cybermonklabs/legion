@@ -1326,6 +1326,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   An answer settles only its own message: what lies before it can still have left unseen.
 
 - **When the listener asks about the consumer:** in each presence cycle for the sessions that it runs and whose record something can change, after the last answer to old mail, and before the consumer's delete.
+  Before each window of position reads, the cycle checks that this pod still owns the receive term.
+  A listener without a delivery lease still owns its receive term and makes these judgements.
   No answer waits for that question: the listener writes the answer and acknowledges the message first, and asks beside it, one question at a time for each session (`sessionRelays.judgeAfterAnswer`).
   A registration asks nothing about it, and neither does a relay's start: the server answers such a question only once its search for the session's next message has ended, so the question would hold that message back.
   A relay's start judges the record beside its first pull, by the position that the restart itself was answered, and reads the stream's first sequence after that answer.
@@ -1339,7 +1341,16 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   So can one that stopped following a topic, where a message on it had been unread for over 48 hours by then and expires later.
 
 - **Two listeners in a rolling deploy:** two listeners of one machine run side by side, and only the one that holds the machine's durable binding relays ("Moves", above).
-  Each judges by its own copy whether an answer has anything to write, and it brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).
+  Only a pod that owns its receive term can acquire or advance the expiry walk.
+  A standby still reads the stream's state and the next message for the expiry metrics, and warns once when those reads start to fail, but it writes no walk place.
+  Only an active walk diagnoses and reports a message that the server counts but cannot load.
+  A pass captures its receive term once and stops its reads and recipient windows when that term ends, even if the pod owns a new term before a held read returns.
+  Progress that the old term completed can still be saved.
+  While no pod receives, this machine's walk pauses; an active listener of another machine can acquire it under the existing walk lease.
+  Each pod judges by its own copy whether a registration answer has anything to write, and brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).
+  The active pod's copy can miss that a standby has just told a session of a loss.
+  A later loss is then told at the session's next answer or at its return: late, and never dropped.
+  Shutdown waits for the presence observer, including its known-session and walk-place writes, before draining NATS.
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
 - **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
@@ -3091,7 +3102,8 @@ mention of the role itself was taken meanwhile, nothing is kept and the row is s
 While a send is still coming for a mention of the comment, nothing is kept, no attempt is counted, and
 the row is looked at again after `mentionPendingDelay`: without that mention's key, its session would
 see the comment twice if it claimed the role later. A first copy that is kept for a role nobody holds
-waits in the same way.
+waits in the same way. Neither waits for an attempt that is sent only after this copy, nor for one that
+a later release sends (`decideRoleIntentCopy`).
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
 goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
@@ -3125,13 +3137,15 @@ check the hold themselves.
 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
 that ends its attempt. Three ends count: the relay's limit with no final answer
-(`model.IntentMaxRetryAge`), an expiry notice of the copy that was kept for it, and a refusal of the
-role service. A refusal of the listener stays on the delivery line alone. The comment gives the time
-of the post's first try (`delivery_intents.first_tried_at`), or says that it was never tried or that
-the time is not known. Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`),
-the comment says that Dispatch does not know, whatever the last answer was. No comment is written
-where the post, its mention or its document is gone, or where another attempt of it for the role is
-on its way or arrived. One function of the API writes the comment for the relay and for the outbox
+(`model.DeliveryIntent.RetryDeadline`), an expiry notice of the copy that was kept for it, and a
+refusal of the role service. A refusal of the listener stays on the delivery line alone. The comment gives the time of the post's first try
+(`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
+Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
+Dispatch does not know, whatever the last answer was. No comment is written where the post, its
+mention or its document is gone, or where another attempt of it for the role is on its way or
+arrived, nor about an event's copy while a later release still sends the role the comment or the
+message that the event tells of. An attempt that nobody sends any more (`model.MentionAbandonedSQL`)
+is not on its way. One function of the API writes the comment for the relay and for the outbox
 (`queueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
@@ -3140,12 +3154,28 @@ such a role the reason stands only where it is Dispatch's own sentence (`rolesen
 a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
 comment has the role, the event's id and the reason.
 
-Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), each comment,
-message and event's copy for a role goes to Envoy's role service, and never back to the listener's
-publish route or to the outbox's own forwards and keeps. `internal/dispatch/rolesend` holds the
-rules that both sides follow. No production start sets a role sender. Every try has the same key, so
-the stream drops a repeat: `publish.<dedupe id>` for a post, and the event's own dedupe key for an
-event's copy. A copy that is kept again has a publication id of its own (`bus.KeptAttemptMsgID`).
+A Retry of a mention stores a key of its own, so the session can receive it even after an earlier
+attempt reached that same session.
+Both send paths recheck release ownership in their last database write before sending, then check the delivery's limit again.
+The claim's current first-try time decides the retry window, since an unsent send may have cleared the time that an earlier read found.
+For both the listener and the role sender, the send limit is the earlier of the current publisher hold and the post's retry limit, converted from the database clock to the remaining process time.
+A send that never leaves clears only the first-try time it wrote, and only while its process still has the publisher hold; it then recomputes that limit.
+A process that lost the hold leaves the time, since the next holder may have sent under it.
+An untried post that crosses its first day keeps its 72-hour window, except a message meant only for a running session, which ends at 24 hours.
+While the publisher hold remains valid, a send stopped by its earlier limit waits only its lane.
+The listener client asks the relay whether that limit has passed after obtaining its identity token before every HTTP try, including a retry after an identity refusal or an `identity_unchecked` wait.
+The relay judges the limit on its process clock; the client's own clock governs only its request window and retry waits.
+It leaves an already-started request its answer window, since ending it at the send limit would make delivery uncertain.
+
+Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), comments,
+messages and event copies for a role go to Envoy's role service, except a message with a check tied to its resolved session.
+That message keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
+`internal/dispatch/rolesend` holds the rules that both sides follow.
+No production start sets a role sender. Each try of one attempt has the
+same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's
+intent holds, and the event's own dedupe key for an event's copy. A copy that is kept again has a
+publication id of its own (`bus.KeptAttemptMsgID`).
+An event's copy uses the publisher hold's deadline.
 The answer decides:
 
 | Answer | What Dispatch does |

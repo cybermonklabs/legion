@@ -48,6 +48,10 @@ export class RoleService {
   #areLeasesGone = false;
   caller = ME;
 
+  get past(): readonly boolean[] {
+    return [this.#wasHeld, this.#areLeasesGone];
+  }
+
   get ours(): Hold | undefined {
     const { hold, caller } = this;
     return hold?.session === caller.session && hold.process === caller.process ? hold : undefined;
