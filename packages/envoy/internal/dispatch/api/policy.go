@@ -29,6 +29,7 @@ type Policy struct {
 	SessionPath             string
 	DocumentOwner           DocumentOwnerKind
 	IDs                     *IDRoute
+	HidesRow                func(id string) error
 	ApproveOnly             bool
 	ApproveState            string
 	ApproveApprovalAsks     bool
@@ -45,6 +46,8 @@ type Policy struct {
 	VariesOnAsks            bool
 	BodyLimit               BodyLimit
 	NoRequestKey            bool
+	RequiresRequestKey      bool
+	NoWriteRecipients       bool
 	Resumes                 bool
 	AnswerHoldsSecret       bool
 	NoSession               bool
@@ -101,8 +104,8 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 var operationOnlyFields = []string{
 	"Caller", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
-	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
-	"Delegation", "DelegationState", "DelegationRead",
+	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
+	"Delegation", "DelegationState", "DelegationRead", "HidesRow",
 }
 
 func defaultRefusals(module string, defaults Policy) []string {
@@ -125,9 +128,10 @@ func (row routeRow) policy() Policy {
 		Caller: row.Caller, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
 		Authorities: row.Authorities, Read: row.Read,
 		Scope: row.Scope, ProjectOf: projectOf, SessionPath: row.SessionPath,
-		DocumentOwner: row.DocumentOwner, IDs: row.IDs, CallerIntrospection: row.CallerIntrospection,
+		DocumentOwner: row.DocumentOwner, IDs: row.IDs, HidesRow: row.HidesRow, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
+		RequiresRequestKey: row.RequiresRequestKey, NoWriteRecipients: row.NoWriteRecipients,
 		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
 		OfINFRA979: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
@@ -145,7 +149,7 @@ func (declaration routeDecl) policy() Policy {
 	policy := Policy{
 		Caller: declaration.Caller, Sight: declaration.Sight, Read: declaration.Read,
 		Scope: declaration.WriteClass, ProjectOf: projectPathOf(declaration.Pattern),
-		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID,
+		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID, HidesRow: declaration.HidesRow,
 		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
 		ApproveApprovalAsks: declaration.ApproveApprovalAsks, ResultsScope: declaration.ResultsScope,
 		Delegation: declaration.Delegation, DelegationState: declaration.DelegationState,
@@ -180,9 +184,10 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
 		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
-		SessionPath: p.SessionPath, IDs: p.IDs, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
+		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
 		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
 		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
+		RequiresRequestKey: p.RequiresRequestKey, NoWriteRecipients: p.NoWriteRecipients,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
