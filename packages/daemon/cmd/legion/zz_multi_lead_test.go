@@ -135,14 +135,14 @@ func TestMultiLeadDelivery(t *testing.T) {
 	allInjected := make(chan struct{})
 
 	type leadResult struct {
-		rootDeliveries      int
-		helperDeliveries    int
-		crossRoot           int
-		crossHelper         int
-		canaryTaken         bool
-		canaryQueued        bool
-		sessionID           string
-		channelServerProof  bool // envoy-channel.js marker file exists in PLUGIN_DATA
+		rootDeliveries     int
+		helperDeliveries   int
+		crossRoot          int
+		crossHelper        int
+		canaryTaken        bool
+		canaryQueued       bool
+		sessionID          string
+		channelServerProof bool // envoy-channel.js marker file exists in PLUGIN_DATA
 	}
 	var results [2]leadResult
 	var resultMu sync.Mutex
