@@ -112,7 +112,7 @@ func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 		session_file, state, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
 		serving_generation, tree_epoch, plugin_contract, failure)
 		values ($1, $2, $3, $3, 'implementer', 1, $4, $5, $6, $7::jsonb, 0, 0, 0, 0, $8, 1, 1, $9, '')`,
-		string(implementer), r.project, key, session, file, string(supervise.StateWorking), string(held),
+		string(implementer), r.project, key, session, file, string(supervise.StateLaunching), string(held),
 		supervise.HashBootToken(boot), api.DaemonAPIVersion())
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		writePrompt(t, r.cfg, r.token(role))
