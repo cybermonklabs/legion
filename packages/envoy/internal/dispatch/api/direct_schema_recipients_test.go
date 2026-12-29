@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
@@ -19,6 +20,9 @@ import (
 func TestASchemaRetriedMessageKeepsItsRequestKeyAndRecipientAnswer(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	tour := newRouteTour(t)
+	tour.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: tour.database}, ids)
+	}
 	issue := tour.issue(t)
 	var before int
 	if err := tour.database.Pool.QueryRow(context.Background(), `select count(*) from messages where issue_key = $1`, issue.Key).Scan(&before); err != nil {

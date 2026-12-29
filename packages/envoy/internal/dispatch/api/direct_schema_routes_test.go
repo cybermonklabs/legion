@@ -34,12 +34,18 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 		"POST /api/v2/issues/{key}/result-carries": false,
 		"PUT /api/v2/issues/{key}/runs/{run}/report": false,
 	}
-	steps := 0
+	refusals := map[string]string{
+		"PATCH /api/v2/asks/{id}: the reword of an answered ask": "ASK_NOT_OPEN",
+		"POST /api/v2/issues/{key}/asks: on a closed issue": "ISSUE_CLOSED",
+		"POST /api/v2/issues/{key}/asks: with two equal labels": "INVALID_ASK",
+		"PUT /api/v2/asks/{id}/state: the second answer of an answered ask": "ASK_ANSWERED",
+	}
+	steps, refused := 0, 0
 	for _, step := range tourSteps() {
 		if _, held := routes[step.route()]; !held {
 			continue
 		}
-		if step.route() == "PATCH /api/v2/asks/{id}" && step.Name != "a reword" {
+		if step.route() == "PATCH /api/v2/asks/{id}" && step.Status < http.StatusBadRequest && step.Name != "a reword" {
 			continue
 		}
 		t.Run(step.name(), func(t *testing.T) {
@@ -57,14 +63,27 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 			proof, carried := dpopProofOf(t, sending)
 			before := databaseFingerprint(t, tour.database)
 			proofs, owners := dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
+			schema := pmdoc.ServedSchema()
 			checks := installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 			response := tour.serve(sending)
 			docs.OnTransactionSchemaCheckForTest(nil)
-			if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "DOC_SERVICE_UNAVAILABLE" {
-				t.Fatalf("schema refusal=%d %s, want 503 DOC_SERVICE_UNAVAILABLE", response.Code, response.Body.String())
+			wantStatus, wantCode, wantChecks := http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", 2
+			if step.Status >= http.StatusBadRequest {
+				var held bool
+				wantStatus = step.Status
+				if wantCode, held = refusals[step.name()]; !held {
+					t.Fatalf("no exact base refusal recorded for %s", step.name())
+				}
+				wantChecks = 0
 			}
-			if *checks != 2 {
-				t.Fatalf("the write reached %d commit checks, want both schema-dependent attempts", *checks)
+			if code, _ := refusalOf(t, response); response.Code != wantStatus || code != wantCode {
+				t.Fatalf("schema refusal=%d %s, want %d %s", response.Code, response.Body.String(), wantStatus, wantCode)
+			}
+			if *checks != wantChecks {
+				t.Fatalf("the write reached %d commit checks, want %d", *checks, wantChecks)
+			}
+			if wantChecks == 0 && pmdoc.ServedSchema() != schema {
+				t.Fatal("the existing input refusal installed a schema despite reaching no commit")
 			}
 			awaitBackgroundWrites(t, tour.served)
 			awaitRelayAndOutboxIdle(t, tour.database)
@@ -72,8 +91,13 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 				owners, sessionOwnerRows(t, tour.database), proof, carried, tour.expectedTie(request.As.Token)) {
 				t.Error(problem)
 			}
-			routes[step.route()] = true
-			steps++
+			if wantChecks == 0 {
+				delete(refusals, step.name())
+				refused++
+			} else {
+				routes[step.route()] = true
+				steps++
+			}
 		})
 	}
 	for route, reached := range routes {
@@ -81,5 +105,8 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 			t.Errorf("no existing route-tour step exercised %s at its schema commit", route)
 		}
 	}
-	t.Logf("exercised %d schema-dependent write arms across %d mounted routes", steps, len(routes))
+	for name := range refusals {
+		t.Errorf("no existing route-tour step exercised the preserved refusal %s", name)
+	}
+	t.Logf("exercised %d schema-dependent write arms across %d mounted routes and preserved %d pre-commit refusal arms", steps, len(routes), refused)
 }
