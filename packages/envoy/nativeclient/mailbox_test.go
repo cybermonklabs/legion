@@ -57,7 +57,11 @@ func (b *box) holds(id string) bool { return b.open[id] }
 
 func (b *box) takesPage(p native.SessionMailPage, after *uint64) {
 	b.t.Helper()
-	fresh, err := b.page(p, after, boxStart, b.holds)
+	var until time.Time
+	if p.RetryAfterMs != 0 {
+		until = boxStart.Add(waitOf(p.RetryAfterMs).wait)
+	}
+	fresh, err := b.page(p, after, until, b.holds)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -240,7 +244,7 @@ func TestBox_RD3_APageWithoutProgress(t *testing.T) {
 	}{{stands, errNoProgress}, {other, errOtherStore}, {unnamed, errNoMailbox}} {
 		b := newBox(t)
 		b.start(40)
-		if _, err := b.page(run.page, &after, boxStart, b.holds); !errors.Is(err, run.want) {
+		if _, err := b.page(run.page, &after, time.Time{}, b.holds); !errors.Is(err, run.want) {
 			t.Errorf("the page is read with %v, want %v", err, run.want)
 		}
 		if b.number != spotOf(40) || len(b.copies) != 0 {
@@ -523,4 +527,18 @@ func TestBox_RC1_EveryOrderOfFive(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestBox_RD11_OverlappingPagesKeepOnePositionPerCopy(t *testing.T) {
+	b := newBox(t)
+	b.start(3, 1, 2, 3)
+	after := uint64(0)
+	for range 100 {
+		b.takesPage(pageOf(3, 1, 2, 3), &after)
+	}
+	want := []seenCopy{{spotOf(1), nameOf(1)}, {spotOf(2), nameOf(2)}, {spotOf(3), nameOf(3)}}
+	if !slices.Equal(b.copies, want) {
+		t.Fatalf("the retained positions are %+v, want each copy once: %+v", b.copies, want)
+	}
+	b.wantGiven(1, 2, 3)
 }

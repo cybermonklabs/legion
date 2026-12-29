@@ -40,7 +40,7 @@ type boxCall struct {
 }
 
 func (c *boxCall) goes(number uint64, now time.Time, least, most time.Duration, spread func(time.Duration) time.Duration) {
-	c.number, c.beat, c.named, c.stale = number, false, false, false
+	c.number, c.named, c.stale = number, false, false
 	c.at = now.Add(spread(doubled(least, c.tries, most)))
 	c.tries++
 }
@@ -87,7 +87,6 @@ type inbox struct {
 	listed    bool
 	first     listNumber
 	items     []*boxItem
-	restFrom  int
 	run       uint64
 	handing   *boxItem
 	handingIn uint64
@@ -135,7 +134,7 @@ func (b *inbox) count(state entryState) (n int) {
 func (b *inbox) connect(now time.Time) {
 	b.run++
 	b.connected()
-	b.online, b.gapHeard, b.restUntil = true, false, time.Time{}
+	b.online, b.restUntil = true, time.Time{}
 	b.restart(now)
 }
 
@@ -147,7 +146,6 @@ func (b *inbox) disconnect() {
 }
 
 func (b *inbox) restart(now time.Time) {
-	b.confirmedGaps = nil
 	b.dropWaiting()
 	for _, i := range b.items {
 		i.old = true
@@ -169,7 +167,7 @@ func (b *inbox) live(c liveCopy, whole native.SessionMailCopy, now time.Time) {
 	if !b.online {
 		return
 	}
-	free := b.count(open)+b.count(waiting) < b.limits.open && b.count(putOff) == 0 && !now.Before(b.restUntil) &&
+	free := b.count(open)+b.count(waiting) < b.limits.open && b.count(putOff) == 0 &&
 		!slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.page && i.state == waiting })
 	switch b.arrives(c, b.first, free, b.holds) {
 	case nextInLine:
@@ -268,6 +266,7 @@ func (b *inbox) next(now time.Time) (due boxDue) {
 			request.MailboxID = b.store
 		}
 		b.gapHeard, b.otherStore = false, false
+		b.confirmedGaps = nil
 		b.readWanted, b.readReach = true, b.reach
 		request.RequestID = callID(b.call(&b.read, now))
 		due.mail = &request
@@ -334,11 +333,12 @@ func (b *inbox) isSafe(at spot) bool {
 }
 
 func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
-	if b.handing != nil || !b.online || now.Before(b.restUntil) {
+	if b.handing != nil || now.Before(b.restUntil) {
 		return nil
 	}
 	if b.count(putOff) > 0 {
-		if slices.ContainsFunc(b.items[b.restFrom:], func(i *boxItem) bool { return i.state == open }) {
+		at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.state == putOff })
+		if slices.ContainsFunc(b.items[at:], func(i *boxItem) bool { return i.state == open }) {
 			return nil
 		}
 		for _, i := range b.items {
@@ -355,7 +355,7 @@ func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
 		if i.state != waiting {
 			continue
 		}
-		i.state, i.old = open, false
+		i.state = open
 		i.given++
 		b.handing, b.handingIn = i, b.run
 		return []boxGive{{i.key, i.given}}
@@ -368,7 +368,7 @@ func (b *inbox) gave(key string, given uint64, failed bool, now time.Time) {
 	if i == nil || i.key != key || i.given != given {
 		return
 	}
-	if !failed && i.store == b.store && i.copy != nil {
+	if !failed && i.store == b.store {
 		b.hostNumber = max(b.hostNumber, i.seq)
 	}
 	b.handing = nil
@@ -407,9 +407,6 @@ func (b *inbox) said(key string, given uint64, word boxWord, reason native.Sessi
 
 func (b *inbox) remove(at int) {
 	b.items = slices.Delete(b.items, at, at+1)
-	if b.restFrom > at {
-		b.restFrom--
-	}
 }
 
 func (b *inbox) putsOff(at int, now time.Time) {
@@ -425,15 +422,11 @@ func (b *inbox) putsOff(at int, now time.Time) {
 		b.dropWaiting()
 		return
 	}
-	if b.count(putOff) == 0 || at < b.restFrom {
-		b.restFrom = at
-	}
 	i.state = putOff
 }
 
 func (b *inbox) dropWaiting() {
 	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open })
-	b.restFrom = 0
 }
 
 func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) (told error) {
@@ -450,12 +443,12 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	}
 	if b.read.stale {
 		b.read = boxCall{at: now}
-		b.pageWait(a.Result.RetryAfterMs, now)
+		b.until = b.waitUntil(a.Result.RetryAfterMs, now)
 		return nil
 	}
 	reach, other := b.reach, b.otherStore
 	store := b.store
-	fresh, err := b.page(*a.Result, b.readAfter, now, b.holds)
+	fresh, err := b.page(*a.Result, b.readAfter, b.waitUntil(a.Result.RetryAfterMs, now), b.holds)
 	if err != nil {
 		return err
 	}
@@ -469,12 +462,11 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		b.hostNumber = 0
 		b.restart(now)
 	}
-	b.pageWait(a.Result.RetryAfterMs, now)
 	for _, c := range a.Result.Copies {
 		b.observed(c)
 	}
 	for _, i := range b.items {
-		if i.store == b.store && i.copy != nil {
+		if i.store == b.store {
 			b.takes(seenCopy{spot{Seq: i.seq, LogID: i.copy.LogID, LogSeq: i.copy.LogSeq}, i.key})
 		}
 	}
@@ -496,28 +488,20 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		b.put(c, true, now)
 	}
 	b.forget(false)
-	b.confirmedGaps = nil
 	return nil
 }
 
-func (b *inbox) pageWait(wait uint64, now time.Time) {
-	if wait != 0 {
-		b.until = maxTime(b.until, now.Add(max(time.Second, b.limits.spread(waitOf(wait).wait))))
+func (b *inbox) waitUntil(wait uint64, now time.Time) time.Time {
+	if wait == 0 {
+		return time.Time{}
 	}
-}
-
-func maxTime(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
+	return now.Add(max(time.Second, b.limits.spread(waitOf(wait).wait)))
 }
 
 func (b *inbox) moves(store string, now time.Time) {
-	if store == b.store {
+	if !b.moved(store) {
 		return
 	}
-	b.moved(store)
 	b.run++
 	b.hostNumber = 0
 	b.restart(now)
@@ -536,9 +520,7 @@ func (b *inbox) receipted(number uint64, a *native.SessionCallAnswer[native.Sess
 		b.receipt = boxCall{at: now}
 		b.receipts++
 		b.toldHandled = b.sentHandled
-		if b.read.number != 0 {
-			b.confirmedGaps = append(b.confirmedGaps, b.sentGaps...)
-		}
+		b.confirmedGaps = append(b.confirmedGaps, b.sentGaps...)
 		b.saved = slices.DeleteFunc(b.saved, func(g native.SessionMailGap) bool { return slices.Contains(b.sentGaps, g) })
 		if place, reads := a.Result.Places[b.session]; reads {
 			b.confirmed(place, b.read.number != 0)

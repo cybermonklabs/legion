@@ -405,3 +405,17 @@ func TestInbox_LV9_AnUnknownLiveKindIsToldBeforeRefusal(t *testing.T) {
 	}
 	w.sees("mail after=map[] reach=0; refuse 1 newer_format; receipt 0 gaps=0; receipt 2 gaps=0", "copy 1; copy 2")
 }
+
+func TestMailJudge_NF6_ANonModeCapabilityDoesNotMakeADeliveryMode(t *testing.T) {
+	w := newInboxCase(t, 16)
+	w.b.limits.judge = mailJudge(me, []string{"role-mail", "steer"})
+	p := pageOf(2)
+	c := judgeCopy(1)
+	c.Body = judgeWithPayload(`{"delivery":{"mode":"role-mail"}}`)
+	p.Copies = []native.SessionMailCopy{c, judgeCopy(2)}
+	w.page(p)
+	w.hears("copy 2")
+	if len(w.refusals) != 1 || w.refusals[0].Seq != 1 || w.refusals[0].Reason.Kind != native.RefuseKindHostRefused {
+		t.Fatalf("the refusals are %+v, want copy 1 refused as host_refused because role-mail is no delivery mode", w.refusals)
+	}
+}

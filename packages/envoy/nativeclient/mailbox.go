@@ -75,23 +75,20 @@ func newMailbox(session string) *mailbox {
 
 func (m *mailbox) connected() {
 	m.reach = max(m.reach, m.number.Seq)
-	m.reading, m.number, m.more = noReading, spot{}, false
+	m.reading, m.number = noReading, spot{}
 }
 
-func (m *mailbox) moved(store string) {
+func (m *mailbox) moved(store string) bool {
 	if store == m.store {
-		return
+		return false
 	}
-	known := m.store != ""
 	m.store, m.otherStore = store, false
-	if !known {
-		return
-	}
 	m.connected()
 	m.copies, m.answered, m.reach = nil, spot{}, 0
 	for id := range m.done {
 		m.done[id] = 0
 	}
+	return true
 }
 
 func (m *mailbox) hears(seq uint64) {
@@ -148,7 +145,7 @@ func (m *mailbox) takes(c seenCopy) {
 	}
 }
 
-func (m *mailbox) page(p native.SessionMailPage, after *uint64, now time.Time, open func(id string) bool) (fresh []native.SessionMailCopy, err error) {
+func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time, open func(id string) bool) (fresh []native.SessionMailCopy, err error) {
 	through, named := p.Through[m.session]
 	switch {
 	case !named && !p.More && p.RetryAfterMs == 0:
@@ -168,7 +165,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, now time.Time, o
 		m.number = through
 	}
 	for _, c := range p.Copies {
-		if c.Session != m.session || m.isDone(c.MessageID) && c.Seq <= m.answered.Seq {
+		if c.Session != m.session {
 			continue
 		}
 		known := m.isDone(c.MessageID) || open(c.MessageID) ||
@@ -178,10 +175,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, now time.Time, o
 			fresh = append(fresh, c)
 		}
 	}
-	m.more, m.until, m.otherStore = p.More, time.Time{}, false
-	if p.RetryAfterMs != 0 {
-		m.until = now.Add(waitOf(p.RetryAfterMs).wait)
-	}
+	m.more, m.until, m.otherStore = p.More, until, false
 	if m.reach <= m.number.Seq || !m.rests() {
 		m.reach = 0
 	}
@@ -214,9 +208,6 @@ func (m *mailbox) isNewer(c seenCopy) bool {
 }
 
 func (m *mailbox) place() (at spot, moves bool) {
-	if m.reading == noReading {
-		return spot{}, false
-	}
 	at = m.answered
 	for _, c := range m.copies {
 		if c.Seq > m.number.Seq {
@@ -238,9 +229,7 @@ func (m *mailbox) isWithin(at spot) bool {
 }
 
 func (m *mailbox) confirmed(at spot, reads bool) {
-	if at.Seq > m.answered.Seq {
-		m.answered = at
-	}
+	m.answered = at
 	m.forget(reads)
 }
 
