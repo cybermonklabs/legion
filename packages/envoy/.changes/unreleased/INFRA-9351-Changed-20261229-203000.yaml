@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Under a hold the operator can put the hold's barrier on every bucket that a layout step places, as the
+  one key `$KV.<bucket>.hold.barrier`, and take it away again: by a purge, and in `envoy_session_marks`,
+  which refuses a purge, by a read and a delete of the message. Before, its grant named five buckets and
+  the pattern `$KV.<bucket>.hold.barrier.*`, which does not match that key. The pattern is gone. With
+  accounts, each store account's operator user holds this for the stores of its own account alone.
+  `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES` keep their barrier subjects.
+
+  In Go, `natsgrant.HoldBarrier` gives the barrier's subject of a store, says that the store has none, or
+  returns an error for a store that it does not know. `topology.DeniesPurge` says whether a store's
+  declared settings refuse a purge.
+time: 2026-12-29T20:30:00Z
+custom:
+    Issue: INFRA-9351
