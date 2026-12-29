@@ -32,6 +32,9 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
 
 export { buttonLook };
 
+const WRAPS =
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
+
 interface ShownReason {
   readonly id: string;
   readonly words: string;
@@ -52,6 +55,7 @@ export function PressButton({
   refused,
   pending = false,
   square,
+  wrap = false,
   type = "button",
   onClick,
   onKeyDown,
@@ -61,8 +65,12 @@ export function PressButton({
   ...props
 }: Omit<PressProps, "variant"> &
   (
-    | { readonly square: true; readonly variant?: StandardButtonVariant }
-    | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
+    | { readonly square: true; readonly variant?: StandardButtonVariant; readonly wrap?: never }
+    | {
+        readonly square: false;
+        readonly variant?: ButtonVariant | TextVariant;
+        readonly wrap?: boolean;
+      }
   ) & { readonly children: ReactNode }) {
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
@@ -78,7 +86,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}
+        className={`${isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}${wrap ? ` ${WRAPS}` : ""}`}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {

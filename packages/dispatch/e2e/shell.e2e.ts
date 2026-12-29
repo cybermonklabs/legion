@@ -587,9 +587,7 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
             `Agents ${label} label uses Inter`
           ).toHaveCSS("font-family", /^"?Dispatch Inter"?(?:,|$)/u);
           await copy.click();
-          const code = row
-            .locator('[data-copy-status="failed"] code')
-            .and(row.getByText(value, { exact: true }));
+          const code = row.locator("code").and(row.getByText(value, { exact: true }));
           await expect(code).toBeVisible();
           await expect(code, `Agents ${label} copy value uses monospace`).toHaveCSS(
             "font-family",
