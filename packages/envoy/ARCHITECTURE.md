@@ -565,7 +565,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Neither is internal, since an owner is another program.
   An owner may read its own keys alone, so it cannot ask a store's leader whether a key is missing.
   It judges each value that it finds by its own durable record of the agent (`marks.Agent`), and no process of an owner relies on a key that it remembers: a reader that two processes share proves nothing by what it does not bring.
-  A process remembers only that a first look found nothing, or that the store refused a write, until it looks a second time: losing that delays an act by a pass and changes none.
+  Until its second look, a process remembers that a first one found nothing or an older value, or that the store refused a write, and until its next pass the number of the mark that it wrote last: losing one of them delays an act by a pass and changes none.
   Each record names the store of marks in which its mark was set, so a record that cannot be read leaves the marks of the owner's other agents right.
   After a loss of that store, an owner writes `complete` once each of its records allows it.
   `mark.<owner>.<session>` says that the agent is suspended, or that its suspend has ended, and `complete.<owner>` names the store in which all marks of that owner are right.

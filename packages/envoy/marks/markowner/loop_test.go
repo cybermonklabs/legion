@@ -250,14 +250,21 @@ type record struct {
 	hangs   func(call, session string) bool
 	// unanswered is how many of the next saves land without an answer.
 	unanswered int
+	// slow is how long a load takes.
+	slow time.Duration
+	// lateConflict has a call that hangs answer with a conflict once its context has ended.
+	lateConflict bool
 }
 
 func (r *record) waits(ctx context.Context, call, session string) error {
 	r.mu.Lock()
-	isHanging := r.hangs != nil && r.hangs(call, session)
+	isHanging, isConflict := r.hangs != nil && r.hangs(call, session), r.lateConflict
 	r.mu.Unlock()
 	if isHanging {
 		<-ctx.Done()
+	}
+	if isHanging && isConflict {
+		return markowner.ErrChanged
 	}
 	return ctx.Err()
 }
@@ -287,6 +294,10 @@ func (r *record) Load(ctx context.Context, session string) (markowner.Row, bool,
 	if err := r.waits(ctx, "load", session); err != nil {
 		return nil, false, err
 	}
+	r.mu.Lock()
+	slow := r.slow
+	r.mu.Unlock()
+	time.Sleep(slow)
 	defer r.h.act(session)()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -796,6 +807,7 @@ func TestAMarkThatIsLostAfterARefusalStandsAgainBeforeItsAgentStarts(t *testing.
 		r.after(markowner.PassEvery)
 		require.Equal(r, marks.AgentStarting, r.record.get().State)
 		require.Equal(r, []string{"mark: lost, and written again"}, r.record.whys)
+		require.Zero(r, r.unreadable, "it was lost, and the store took the next one")
 		require.Equal(r, native.MarkStateStands, r.mark().State)
 		require.Equal(r, r.record.get().MarkID, r.mark().ID)
 	})
@@ -904,6 +916,30 @@ func TestOneServerThatIsBehindStartsNoAgentHoweverOftenItIsAsked(t *testing.T) {
 	})
 }
 
+func TestTwoLooksThatBeginTogetherAreOneHoweverFarApartTheirActsAre(t *testing.T) {
+	t.Parallel()
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.freezesByLooks()
+		slept := r.record.get()
+		r.finds(keyOf(native.MarkKindMark, session), marks.Found{}, marks.Found{})
+		r.record.mu.Lock()
+		r.record.slow = 3 * time.Second
+		r.record.mu.Unlock()
+		looks := func(takes time.Duration) {
+			r.hub.mu.Lock()
+			r.slow = takes
+			r.hub.mu.Unlock()
+			go func() { _ = r.loop.Look(r.Context(), session) }()
+			synctest.Wait()
+		}
+		looks(0)
+		looks(bus.RequestTimeout - time.Second)
+		r.after(bus.RequestTimeout + r.record.slow)
+		require.Empty(r, r.next[keyOf(native.MarkKindMark, session)])
+		require.Equal(r, slept, r.record.get(), "its mark stands: the store refused the first write 3 seconds after both looks began")
+	})
+}
+
 func TestAMarkThatIsLostRightAfterItWasWrittenStandsAgainAfterTheNextPass(t *testing.T) {
 	t.Parallel()
 	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
@@ -975,6 +1011,29 @@ func TestAfterARecordThatWasSilentTheNextPassIsWhole(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAConflictThatComesAfterTheDeadlineIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.freezesByLooks()
+		r.wakes(session)
+		loads := 0
+		r.record.hang(func(which, _ string) bool {
+			if which == "load" {
+				loads++
+			}
+			return which == "save"
+		})
+		r.record.mu.Lock()
+		r.record.lateConflict = true
+		r.record.mu.Unlock()
+		r.after(markowner.PassEvery + 20*time.Second)
+		r.record.mu.Lock()
+		defer r.record.mu.Unlock()
+		require.Equal(r, 3, loads, "one for each key, and none for a save that may have landed")
+		require.ErrorIs(r, errors.Join(r.failures...), context.DeadlineExceeded)
+	})
 }
 
 func TestASaveThatLandsWithoutAnAnswerIsFoundInTheRow(t *testing.T) {

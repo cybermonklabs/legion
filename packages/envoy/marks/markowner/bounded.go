@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/marks"
 )
 
-// recordAnswersWithin is the deadline of each call to the owner's record. A pass loads each row three times, so one that
-// never answers takes 15 of its 30 seconds.
+// recordAnswersWithin is the deadline of each call to the owner's record. A pass loads each row three times, and a fourth
+// time while complete is missing, so one that never answers takes 15 or 20 of its 30 seconds.
 const recordAnswersWithin = 5 * time.Second
 
 // errNoAnswer is wrapped by the error of a call to the record that ran out of time. Such a call can have landed all the
@@ -23,12 +23,14 @@ type bounded struct{ records Records }
 
 type boundedRow struct{ Row }
 
+// within makes call with that deadline. What a call says after it is only told: a conflict that comes late is no reason
+// to try again at once.
 func within(ctx context.Context, call func(context.Context) error) error {
 	bound, cancel := context.WithTimeout(ctx, recordAnswersWithin)
 	defer cancel()
 	err := call(bound)
 	if err != nil && bound.Err() != nil && ctx.Err() == nil {
-		return fmt.Errorf("%w within %s: %w", errNoAnswer, recordAnswersWithin, err)
+		return fmt.Errorf("%w within %s: %w: %s", errNoAnswer, recordAnswersWithin, bound.Err(), err)
 	}
 	return err
 }
