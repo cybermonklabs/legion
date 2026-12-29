@@ -52,7 +52,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			t.Fatalf("create the failed controller: %v", err)
 		}
 		var logs syncBuffer
-		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.NewJSONHandler(&logs, nil)))
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, slog.New(slog.NewJSONHandler(&logs, nil)))
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		for i := range 4 {
@@ -152,7 +152,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			t.Fatalf("create the failed controller: %v", err)
 		}
 		var logs syncBuffer
-		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.NewJSONHandler(&logs, nil)))
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, slog.New(slog.NewJSONHandler(&logs, nil)))
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		step := func() {
@@ -234,57 +234,61 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 	t.Parallel()
 	const recorded = "ses-controller"
 	token := claim.ControllerToken("legion")
-	retried := func(t *testing.T, file string) (*supervisor, *fake.Runtime, error) {
+	retried := func(t *testing.T, state supervise.ClaimState, file string) (*supervisor, *fake.Runtime, error) {
 		t.Helper()
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
-			Generation: 1, State: supervise.StateFailed, Session: recorded, SessionFile: file}); err != nil {
-			t.Fatalf("create the failed controller: %v", err)
+			Generation: 1, State: state, Session: recorded, SessionFile: file}); err != nil {
+			t.Fatalf("create the %s controller: %v", state, err)
 		}
-		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, quietLogger())
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
-		if err := k.keep(); err != nil {
-			t.Fatalf("the keeper's first look: %v", err)
+		if state == supervise.StateFailed {
+			if err := k.keep(); err != nil {
+				t.Fatalf("the keeper's first look: %v", err)
+			}
+			clock = clock.Add(time.Hour)
 		}
-		clock = clock.Add(time.Hour)
 		err := k.keep()
 		m, _ := sup.Machine(token)
 		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 		return sup, rt, err
 	}
 
-	t.Run("a retry whose resume is not refused resumes the recorded session", func(t *testing.T) {
-		sup, rt, err := retried(t, "/tmp/controller.jsonl")
-		if err != nil {
-			t.Fatalf("the retry answered %v, want it admitted", err)
-		}
-		m, _ := sup.Machine(token)
-		if c := m.Claim(); c.Session != recorded || c.Abandoned.Session != "" {
-			t.Fatalf("the controller records session %q and abandoned %+v, want %s resumed and nothing abandoned", c.Session, c.Abandoned, recorded)
-		}
-		if resumes, spawns := len(resumesOf(rt, token)), len(rt.CallsOf("Spawn")); resumes != 1 || spawns != 0 {
-			t.Fatalf("the retry made %d resumes and %d spawns, want the recorded session resumed and no new agent", resumes, spawns)
-		}
-	})
+	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateQueued} {
+		t.Run(string(state)+": a retry whose resume is not refused resumes the recorded session", func(t *testing.T) {
+			sup, rt, err := retried(t, state, "/tmp/controller.jsonl")
+			if err != nil {
+				t.Fatalf("the retry answered %v, want it admitted", err)
+			}
+			m, _ := sup.Machine(token)
+			if c := m.Claim(); c.Session != recorded || c.Abandoned.Session != "" {
+				t.Fatalf("the controller records session %q and abandoned %+v, want %s resumed and nothing abandoned", c.Session, c.Abandoned, recorded)
+			}
+			if resumes, spawns := len(resumesOf(rt, token)), len(rt.CallsOf("Spawn")); resumes != 1 || spawns != 0 {
+				t.Fatalf("the retry made %d resumes and %d spawns, want the recorded session resumed and no new agent", resumes, spawns)
+			}
+		})
 
-	t.Run("a resume refused for a session file no hold can cover asks for no new session", func(t *testing.T) {
-		const unholdable = "/tmp//controller.jsonl"
-		sup, rt, err := retried(t, unholdable)
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.SessionNameUnheldRefusal("session file") {
-			t.Fatalf("the retry answered %v, want the resume's refusal %v", err, claim.SessionNameUnheldRefusal("session file"))
-		}
-		if errors.Is(err, supervise.ErrForgetWaitsForRole) || supervise.IsSessionHeldElsewhere(err) {
-			t.Fatalf("the retry answered %v, want no new session asked for and no hold of one", err)
-		}
-		m, _ := sup.Machine(token)
-		if c := m.Claim(); c.Session != recorded || c.SessionFile != unholdable || c.Abandoned.Session != "" {
-			t.Fatalf("the controller records session %q (%q) and abandoned %+v, want %s and its file kept and nothing abandoned",
-				c.Session, c.SessionFile, c.Abandoned, recorded)
-		}
-		if resumes, spawns := len(resumesOf(rt, token)), len(rt.CallsOf("Spawn")); resumes != 0 || spawns != 0 {
-			t.Fatalf("the refused retry made %d resumes and %d spawns, want none", resumes, spawns)
-		}
-	})
+		t.Run(string(state)+": a resume refused for a session file no hold can cover asks for no new session", func(t *testing.T) {
+			const unholdable = "/tmp//controller.jsonl"
+			sup, rt, err := retried(t, state, unholdable)
+			var refusal claim.Refusal
+			if !errors.As(err, &refusal) || refusal != claim.SessionNameUnheldRefusal("session file") {
+				t.Fatalf("the retry answered %v, want the resume's refusal %v", err, claim.SessionNameUnheldRefusal("session file"))
+			}
+			if errors.Is(err, supervise.ErrForgetWaitsForRole) || supervise.IsSessionHeldElsewhere(err) {
+				t.Fatalf("the retry answered %v, want no new session asked for and no hold of one", err)
+			}
+			m, _ := sup.Machine(token)
+			if c := m.Claim(); c.Session != recorded || c.SessionFile != unholdable || c.Abandoned.Session != "" {
+				t.Fatalf("the controller records session %q (%q) and abandoned %+v, want %s and its file kept and nothing abandoned",
+					c.Session, c.SessionFile, c.Abandoned, recorded)
+			}
+			if resumes, spawns := len(resumesOf(rt, token)), len(rt.CallsOf("Spawn")); resumes != 0 || spawns != 0 {
+				t.Fatalf("the refused retry made %d resumes and %d spawns, want none", resumes, spawns)
+			}
+		})
+	}
 }

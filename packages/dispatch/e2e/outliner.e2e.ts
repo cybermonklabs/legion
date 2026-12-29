@@ -346,6 +346,10 @@ test("heading and list folds are reader-local and preserve remote edits", async 
     await page.keyboard.press(`${key.mod}+Alt+f`);
     const nested = editor.locator("li > ul");
     await expect(nested).toHaveAttribute("hidden", "until-found");
+    await expect(nested, "the browser's Find reaches a folded list").toHaveCSS("display", "block", {
+      timeout: 0,
+    });
+    await expect(nested).toHaveCSS("content-visibility", "hidden", { timeout: 0 });
     await expect(peer.locator("li > ul")).not.toHaveAttribute("hidden");
     const sectionFold = await blockControl(
       page,

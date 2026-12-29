@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "roleframe",
-    srcs = ["frame.go"],
+    srcs = [
+        "exact.go",
+        "frame.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/roleframe",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
@@ -11,6 +14,9 @@ go_library(
 go_test(
     name = "roleframe_test",
     size = "small",
-    srcs = ["frame_test.go"],
+    srcs = [
+        "exact_test.go",
+        "frame_test.go",
+    ],
     embed = [":roleframe"],
 )

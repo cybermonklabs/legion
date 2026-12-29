@@ -58,6 +58,10 @@ func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		}
 	}
 	base := cipherclient.WithoutTrailingSlashes(*url)
+	if cipherclient.ProxiedLocalhost(base) {
+		fmt.Fprintf(stderr, "dev-airlock-stands enroll-pod: --url %v\n", cipherclient.ErrProxiedLocalhost)
+		return exitUsageError
+	}
 	registrarToken, err := readToken(*tokenFile)
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands enroll-pod: %v\n", err)

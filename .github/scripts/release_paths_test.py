@@ -64,7 +64,7 @@ class ReleasePathsTest(unittest.TestCase):
             with self.subTest(family=family):
                 text = "\n".join((SCRIPTS.parent / source).read_text() for source in sources)
                 built = {f"{module}/cmd/{program}" for program in re.findall(r"(?:\./cmd/|\bagent-secrets[\w-]*=)([\w-]+)", text)}
-                self.assertEqual({package for package in go_packages(family) if package.startswith(f"{module}/cmd/")}, built)
+                self.assertEqual({package for package in go_packages(family) if package.rpartition("/")[0] == f"{module}/cmd"}, built)
 
     def test_plugin_families_cover_every_workspace_package_they_are_built_from(self):
         for family in ("pi_envoy", "pi_legion", "claude_envoy"):

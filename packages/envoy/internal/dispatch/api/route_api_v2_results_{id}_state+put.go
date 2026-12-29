@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/results/{id}/state", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/results/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Retract one recorded result, with the reason it is wrong, a bearer " +
 			"naming its session in actor. The retraction is a record of its own: the result is neither updated nor " +
@@ -24,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "state", Kind: kindState,
 		Body:  requestBody{Kind: bodyStateUnion, Arms: map[string]any{"retracted": retractResultStateInput{}}},
 		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.CheckResult{}},
-		Scope: scopeProject, ProjectOf: projectPathResult,
+		Scope: scopeProject, ProjectOf: projectPathResult, HidesRow: missingResultV2,
 		IDs: &idRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, resultMissingRefusal,

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -16,30 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
-
-func TestTheInstalledSchemaIsOneAtomicValue(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	pool := database.Pool
-	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
-
-	built := pmdoc.BuiltSchemaVersion()
-	if built < 2 {
-		t.Fatalf("this build's schema version is %d; the test needs two versions it can install", built)
-	}
-	addTheClaimType(t, ctx, pool)
-	requireReadersSeeWholeValues(t, ctx, pool, built)
-	requireAFailedReadKeepsTheValueAndIsMadeAgain(t, ctx)
-	requireARefusedValueKeepsTheValueAndIsReadAgain(t, ctx, pool, built)
-	requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion(t, ctx, pool, built)
-}
 
 func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store.Pool, built int) {
 	t.Helper()
@@ -149,11 +127,10 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 func requireAFailedReadKeepsTheValueAndIsMadeAgain(t *testing.T, ctx context.Context) {
 	t.Helper()
 	before := pmdoc.SchemaJSON()
-	const retry = 20 * time.Millisecond
 	fake := clocktest.New(time.Date(2026, time.November, 23, 0, 0, 0, 0, time.UTC))
 	unreachable := &unreachableStore{clock: fake, reads: make(chan time.Time, storeReadsKept)}
-	runInstaller(t, ctx, &Installer{Store: unreachable, Retry: retry, Clock: fake}, func() {
-		requireReadAgainAfter(t, "a store that cannot be read", fake, unreachable.reads, retry)
+	runInstaller(t, ctx, &Installer{Store: unreachable, Clock: fake}, func() {
+		requireReadAgainAfter(t, "a store that an installer with no Retry cannot read", fake, unreachable.reads, RetryInterval)
 	})
 	if string(pmdoc.SchemaJSON()) != string(before) {
 		t.Errorf("a read that failed changed the installed schema")

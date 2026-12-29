@@ -9,7 +9,7 @@
 @@ -767,7 +767,7 @@
  	return built(Permissions{
  		Publish:     publish,
- 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+ 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>"),
 -		PublishDeny: append(listener.PublishDeny, resumeLane),
 +		PublishDeny: listener.PublishDeny,
  	})

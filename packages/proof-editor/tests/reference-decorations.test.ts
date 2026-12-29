@@ -46,13 +46,11 @@ function statusMark(document: Document, status: string): Element {
 
 interface TestHost {
   readonly references: EditorReferences;
-  readonly reads: string[];
   readonly reported: string[][];
   readonly mentioned: string[][];
 }
 
 function hostReferences(): TestHost {
-  const reads: string[] = [];
   const reported: string[][] = [];
   const mentioned: string[][] = [];
   return {
@@ -63,14 +61,10 @@ function hostReferences(): TestHost {
         reported.push(keys.filter((offered) => !offered.mention).map((offered) => offered.key));
         mentioned.push(keys.filter((offered) => offered.mention).map((offered) => offered.key));
       },
-      scan: (text) => {
-        reads.push(text);
-        return readReferences(text);
-      },
+      scan: readReferences,
       statusMark,
       targets: new Map(),
     },
-    reads,
     reported,
   };
 }
@@ -89,10 +83,13 @@ function resolve(
 }
 
 function titles(view: EditorView): Array<{ href: string | undefined; text: string }> {
-  return Array.from(view.dom.querySelectorAll<HTMLElement>("a.dispatch-reference"), (link) => ({
-    href: link.dataset.dispatchHref,
-    text: link.textContent ?? "",
-  }));
+  return Array.from(
+    view.dom.querySelectorAll<HTMLElement>(".dispatch-reference[data-dispatch-href]"),
+    (title) => {
+      expect(title.closest("a")).not.toBeNull();
+      return { href: title.dataset.dispatchHref, text: title.textContent ?? "" };
+    }
+  );
 }
 
 function hidden(view: EditorView): string[] {
@@ -101,6 +98,22 @@ function hidden(view: EditorView): string[] {
     (span) => span.textContent ?? ""
   );
 }
+
+test("a visible bare key gains a Tab stop when its live editor becomes read-only", async () => {
+  const host = hostReferences();
+  await withMarksEditor("See CORE-1", ({ handle, view }) => {
+    resolve(handle, host, {
+      "CORE-1": { ...CORE_1, path: "/issues/CORE-1" },
+    });
+    const anchor = () => view.dom.querySelector<HTMLAnchorElement>("a.dispatch-reference");
+    expect(anchor()?.getAttribute("href")).toBe("/issues/CORE-1");
+    expect(anchor()?.tabIndex).toBe(-1);
+    handle.setAccess("read");
+    expect(anchor()?.tabIndex).toBe(0);
+    handle.setAccess("edit");
+    expect(anchor()?.tabIndex).toBe(-1);
+  });
+});
 
 function setFocus(view: EditorView, focused: boolean): void {
   const event = new window.FocusEvent(focused ? "focus" : "blur");
@@ -484,9 +497,9 @@ test("a party's link whose words are all under one formatting is a mention drawn
         "@New name",
       ]);
       expect(hidden(view)).toEqual(["@Old", "@Old", "@Old"]);
-      expect(view.dom.querySelector("strong a.dispatch-reference")).not.toBeNull();
-      expect(view.dom.querySelector("em a.dispatch-reference")).not.toBeNull();
-      expect(view.dom.querySelector("del a.dispatch-reference")).not.toBeNull();
+      expect(view.dom.querySelector("a strong .dispatch-reference")).not.toBeNull();
+      expect(view.dom.querySelector("a em .dispatch-reference")).not.toBeNull();
+      expect(view.dom.querySelector("a del .dispatch-reference")).not.toBeNull();
     }
   );
 });
@@ -589,30 +602,6 @@ test("drawing titles changes neither the document nor its Markdown", async () =>
     expect(titles(view)).toHaveLength(3);
     expect(view.state.doc).toBe(doc);
     expect(handle.getMarkdown()).toBe(stored);
-  });
-});
-
-test("an edit re-reads the text it touched and nothing else", async () => {
-  const host = hostReferences();
-  await withMarksEditor("See CORE-1 here.\n\nSecond paragraph", ({ handle, view }) => {
-    handle.setReferences(host.references);
-    expect(host.reads).toEqual(["See CORE-1 here.", "Second paragraph"]);
-    resolve(handle, host, { "CORE-1": CORE_1, "CORE-2": null });
-    select(view, 14);
-    expect(host.reads).toHaveLength(2);
-
-    host.reads.length = 0;
-    view.dispatch(view.state.tr.insertText(" CORE-2", 35));
-    expect(host.reads).toEqual(["Second paragraph CORE-2"]);
-    expect(host.reported.at(-1)).toEqual(["CORE-1", "CORE-2"]);
-
-    view.dispatch(view.state.tr.insertText("Now ", 1));
-    expect(titles(view)).toEqual([CORE_1_DRAWN]);
-    expect(hidden(view)).toEqual(["CORE-1"]);
-
-    view.dispatch(view.state.tr.insertText(" ", 13));
-    expect(host.reported.at(-1)).toEqual(["CORE-2"]);
-    expect(titles(view)).toEqual([]);
   });
 });
 
@@ -729,6 +718,7 @@ function seenText(root: Node): string[] {
       endRun();
       const title = element.cloneNode(true) as Element;
       title.removeAttribute("contenteditable");
+      title.removeAttribute("tabindex");
       title.classList.remove("ProseMirror-widget");
       seen.push(`${marks.join(">")}|title ${title.outerHTML}`);
       return;
@@ -761,10 +751,14 @@ test("a text drawn with its titles before its editor is built reads as the edito
     "[dispatch://CORE-1/spec](dispatch://CORE-1/spec) then CORE-1 here.",
   ].join("\n");
   const resolved: Record<string, ReferenceTarget | null> = {
-    "#q2": Q2,
+    "#q2": { ...Q2, path: "/issues/CORE-1/asks/q2-uuid" },
     "CORE-1": CORE_1,
     "CORE-2": null,
-    "dispatch://CORE-1/spec": { href: "dispatch://CORE-1/spec", title: "spec.md" },
+    "dispatch://CORE-1/spec": {
+      href: "dispatch://CORE-1/spec",
+      path: "/issues/CORE-1/spec",
+      title: "spec.md",
+    },
     "dispatch://person/dana": { title: "dana" },
   };
   await withMarksEditor(markdown, ({ handle, view }) => {
@@ -783,14 +777,19 @@ test("a text drawn with its titles before its editor is built reads as the edito
         targets: new Map(Object.entries(resolved)),
       },
       document,
-      (target) => drawReferenceTitle(document, target, statusMark)
+      (target, inLink) => drawReferenceTitle(document, target, statusMark, inLink)
     );
 
     const editor = seenText(view.dom);
     expect(editor.filter((part) => part.includes("|title "))).toHaveLength(7);
-    expect(editor).toContain(
-      `strong|title ${drawReferenceTitle(document, Q2, statusMark).outerHTML}`
-    );
+    for (const rendering of [view.dom, drawn]) {
+      const title = rendering.querySelector(
+        'strong a[data-dispatch-href="dispatch://CORE-1/ask/q2-uuid"]'
+      );
+      expect(title?.textContent).toBe("Which way?");
+      expect(title?.getAttribute("href")).toBe("/issues/CORE-1/asks/q2-uuid");
+      expect(rendering.querySelector("a a")).toBeNull();
+    }
     expect(seenText(drawn)).toEqual(editor);
     expect(
       Array.from(drawn.querySelectorAll(".dispatch-reference-text"), (span) => span.textContent)

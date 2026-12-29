@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -178,7 +179,7 @@ func TestAPaneOfARegisteredSessionTradesAsThatSession(t *testing.T) {
 	}
 }
 
-func TestAPaneRegistrationIsHeldToItsRegistrarAndItsRow(t *testing.T) {
+func TestAPaneRegistrationIsHeldToItsListAndItsRow(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	const session = "implementer-pane-g1"
@@ -225,13 +226,228 @@ func TestAPaneRegistrationIsHeldToItsRegistrarAndItsRow(t *testing.T) {
 	if answer, _ := ts.paneTrade(t, second, daemon, session); answer.issued {
 		t.Fatalf("the pane's trade proved with k2 after the lower write = %+v, want a refusal: the lower write changed nothing", answer)
 	}
+}
 
-	status, body = ts.registerPane(t, ts.machineToken(t, ciphertest.ExchangeAccount, "exchange-pod-uid"), session, k2, 9)
-	if refusal := decode[wireError](t, body); status != http.StatusConflict || refusal.Code != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" ||
-		!strings.Contains(refusal.Error, session) || !strings.Contains(refusal.Error, daemon) {
-		t.Fatalf("a second machine's registration of %s = %d %s, want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR naming %s and %s",
-			session, status, strings.TrimSpace(string(body)), session, daemon)
+const (
+	// otherPersonPaneAccount is a pane registrar (ciphertest.WithPaneRegistrar) whose exchange
+	// entry names otherPerson, not ciphertest.ExchangePerson, whom every machine of the rig's own
+	// list acts for, and fixes otherPersonSession, its daemon's own.
+	otherPersonPaneAccount = "system:serviceaccount:other-person-ns:other-person-daemon"
+	otherPerson            = "grace@example.com"
+	otherPersonSession     = "other-person-daemon"
+)
+
+// paneTrades fails t unless the pane proving key trades under session through machine's
+// registration and its token reads back that session, ciphertest.ExchangePerson and the key.
+func (ts *testServer) paneTrades(t *testing.T, what string, key *ecdsa.PrivateKey, machine, session string) {
+	t.Helper()
+	answer, access := ts.paneTrade(t, key, machine, session)
+	if answer.status != http.StatusOK || !answer.issued {
+		t.Fatalf("%s = %+v, want 200 with an access token", what, answer)
 	}
+	if read := ts.introspectToken(t, access); !read.Active || read.Session != session || read.Person != ciphertest.ExchangePerson || read.Thumbprint != thumbprintOf(t, key) {
+		t.Fatalf("%s: the token reads back %+v, want active, session %s, person %s and bound to the pane's key", what, read, session, ciphertest.ExchangePerson)
+	}
+}
+
+// A session name belongs to the person the machine that first registered it acts for: another
+// machine of that person registers it and its pane trades under it, taking the name from the first
+// machine and back; another person's machine is refused 409 and writes nothing.
+func TestAPaneSessionNameBelongsToItsRegistrarsPerson(t *testing.T) {
+	t.Parallel()
+	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithPaneRegistrar(otherPersonPaneAccount, otherPerson, otherPersonSession))
+	const session = "implementer-pane-p1"
+	first, second := kubernetes.Principal(ciphertest.DaemonExchangeAccount), kubernetes.Principal(ciphertest.ExchangeAccount)
+	firstToken := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
+	secondToken := ts.machineToken(t, ciphertest.ExchangeAccount, "exchange-pod-uid")
+	otherToken := ts.machineToken(t, otherPersonPaneAccount, "other-person-pod-uid")
+	firstKey, secondKey, otherKey := newSigningKey(t), newSigningKey(t), newSigningKey(t)
+	k1, k2, k3 := thumbprintOf(t, firstKey), thumbprintOf(t, secondKey), thumbprintOf(t, otherKey)
+	holder := func() []string {
+		return ts.column(t, `select principal from oauth_session_bindings where session = $1`, session)
+	}
+
+	ts.registersPane(t, "the first machine's registration", firstToken, session, k1, 1, wirePaneSession{Machine: first, Session: session, Thumbprint: k1, Generation: 1})
+	ts.paneTrades(t, "the first machine's pane's trade", firstKey, first, session)
+	if got := holder(); !slices.Equal(got, []string{first}) {
+		t.Fatalf("after the first machine's pane traded, the session name is bound to %v, want %s", got, first)
+	}
+
+	ts.registersPane(t, "the registration by a second machine of the same person", secondToken, session, k2, 1,
+		wirePaneSession{Machine: second, Session: session, Thumbprint: k2, Generation: 1})
+	ts.paneTrades(t, "the second machine's pane's trade", secondKey, second, session)
+	if got := holder(); !slices.Equal(got, []string{second}) {
+		t.Fatalf("after the second machine's pane traded, the session name is bound to %v, want %s", got, second)
+	}
+
+	status, body := ts.registerPane(t, otherToken, session, k3, 9)
+	if refusal := decode[wireError](t, body); status != http.StatusConflict || refusal.Code != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" ||
+		!strings.Contains(refusal.Error, session) || strings.Contains(refusal.Error, ciphertest.ExchangePerson) {
+		t.Fatalf("another person's machine's registration of %s = %d %s, want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR naming %s and not the person who holds it",
+			session, status, strings.TrimSpace(string(body)), session)
+	}
+	if rows, want := ts.column(t, `select machine from oauth_pane_sessions where session = $1 order by machine`, session), slices.Sorted(slices.Values([]string{first, second})); !slices.Equal(rows, want) {
+		t.Fatalf("the session's registrations are %v, want only the two machines of its person, %v", rows, want)
+	}
+	if refused, _ := ts.paneTrade(t, otherKey, kubernetes.Principal(otherPersonPaneAccount), session); refused.status != http.StatusBadRequest || refused.code != "invalid_grant" || refused.issued {
+		t.Fatalf("the other person's pane's trade under %s = %+v, want 400 invalid_grant and no token", session, refused)
+	}
+
+	ts.registersPane(t, "the first machine's registration after the second's", firstToken, session, k1, 2, wirePaneSession{Machine: first, Session: session, Thumbprint: k1, Generation: 2})
+	ts.paneTrades(t, "the first machine's pane's trade after the second's", firstKey, first, session)
+	ts.paneTrades(t, "the second machine's pane's trade after the first's", secondKey, second, session)
+}
+
+// A name a machine registered before names were bound to a person (a pane_session_registrars row
+// with no person) is held by the person that machine's entry names now, and the first write that
+// person's machine makes records that person.
+func TestAPaneSessionNameBoundToAMachineIsHeldByItsMachinesPerson(t *testing.T) {
+	t.Parallel()
+	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithPaneRegistrar(otherPersonPaneAccount, otherPerson, otherPersonSession))
+	const session, orphan = "implementer-pane-m1", "implementer-pane-m2"
+	first, second := kubernetes.Principal(ciphertest.DaemonExchangeAccount), kubernetes.Principal(ciphertest.ExchangeAccount)
+	unlisted := kubernetes.Principal("system:serviceaccount:gone-ns:gone-daemon")
+	secondToken := ts.machineToken(t, ciphertest.ExchangeAccount, "exchange-pod-uid")
+	otherToken := ts.machineToken(t, otherPersonPaneAccount, "other-person-pod-uid")
+	secondKey := newSigningKey(t)
+	k2, k3 := thumbprintOf(t, secondKey), thumbprintOf(t, newSigningKey(t))
+	if _, err := ts.Store.Pool.Exec(t.Context(), `insert into pane_session_registrars (session_name, machine) values ($1, $2), ($3, $4)`,
+		session, first, orphan, unlisted); err != nil {
+		t.Fatalf("bind the names to their machines: %v", err)
+	}
+
+	status, body := ts.registerPane(t, otherToken, session, k3, 1)
+	if refusal := decode[wireError](t, body); status != http.StatusConflict || refusal.Code != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" {
+		t.Fatalf("another person's machine's registration of %s, bound to %s = %d %s, want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", session, first, status, strings.TrimSpace(string(body)))
+	}
+	ts.registersPane(t, "the registration by a second machine of the bound machine's person", secondToken, session, k2, 1,
+		wirePaneSession{Machine: second, Session: session, Thumbprint: k2, Generation: 1})
+	ts.paneTrades(t, "the second machine's pane's trade", secondKey, second, session)
+	if got := ts.column(t, `select person from pane_session_registrars where session_name = $1`, session); !slices.Equal(got, []string{ciphertest.ExchangePerson}) {
+		t.Fatalf("after the second machine's write the name is bound to the person %v, want %s", got, ciphertest.ExchangePerson)
+	}
+
+	status, body = ts.registerPane(t, secondToken, orphan, k2, 1)
+	if refusal := decode[wireError](t, body); status != http.StatusConflict || refusal.Code != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" {
+		t.Fatalf("a registration of %s, bound to %s, which no entry lists = %d %s, want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", orphan, unlisted, status, strings.TrimSpace(string(body)))
+	}
+}
+
+// A pane trades for the person its machine's entry names now, so a registration the machine wrote
+// while its entry named the person the session name is bound to admits no trade once the entry
+// names another.
+func TestAPaneTradesOnlyForThePersonItsSessionNameIsBoundTo(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	const session = "implementer-pane-r1"
+	daemon := kubernetes.Principal(ciphertest.DaemonExchangeAccount)
+	token := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
+	key := newSigningKey(t)
+	k := thumbprintOf(t, key)
+	ts.registersPane(t, "the daemon's registration", token, session, k, 1, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k, Generation: 1})
+	ts.paneTrades(t, "the pane's trade", key, daemon, session)
+
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update pane_session_registrars set person = $2 where session_name = $1`, session, otherPerson); err != nil {
+		t.Fatalf("bind the name to %s: %v", otherPerson, err)
+	}
+	if refused, _ := ts.paneTrade(t, key, daemon, session); refused.status != http.StatusBadRequest || refused.code != "invalid_grant" || refused.issued {
+		t.Fatalf("the pane's trade under %s, bound to %s while its machine's entry names %s = %+v, want 400 invalid_grant and no token",
+			session, otherPerson, ciphertest.ExchangePerson, refused)
+	}
+}
+
+// panePodAccount is an account BROKER_PANE_REGISTRARS lists (ciphertest.WithPaneRegistrar) whose
+// exchange entry names ciphertest.ExchangePerson and fixes no session, and whose pods
+// daemonAccount registers. With no session of its own its machine token registers no pane, but
+// its pods hold names through their own trades under a pane registrar's principal.
+const panePodAccount = "system:serviceaccount:example-ns:example-pane-pods"
+
+// podTrades fails t unless the pod pod of account trades under session.
+func (ts *testServer) podTrades(t *testing.T, what, account, pod, session string) {
+	t.Helper()
+	if answer := ts.exchangePodToken(t, ts.audienceToken(t, account, pod, ciphertest.ExchangeAudience, time.Hour), session); answer.status != http.StatusOK || !answer.issued {
+		t.Fatalf("%s = %+v, want 200 with an access token", what, answer)
+	}
+}
+
+// paneRefused fails t unless the pane proving key is refused its trade under session through
+// machine's registration, 400 invalid_grant with no token.
+func (ts *testServer) paneRefused(t *testing.T, what string, key *ecdsa.PrivateKey, machine, session string) {
+	t.Helper()
+	if refused, _ := ts.paneTrade(t, key, machine, session); refused.status != http.StatusBadRequest || refused.code != "invalid_grant" || refused.issued {
+		t.Fatalf("%s = %+v, want 400 invalid_grant and no token", what, refused)
+	}
+}
+
+// A pane's trade takes a session name only from another machine of its person that holds it
+// through a pane's trade. A pod of that person holds its name through its own trade, so the pane
+// of a machine of that person is refused and the pod trades under the name again, whether or not
+// BROKER_PANE_REGISTRARS lists the pod's account.
+func TestAPaneTakesNoNameAPodOfItsPersonHolds(t *testing.T) {
+	t.Parallel()
+	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithPaneRegistrar(panePodAccount, ciphertest.ExchangePerson, ""))
+	daemon := ts.accountToken(t, daemonAccount, "", time.Hour)
+	machine := kubernetes.Principal(ciphertest.DaemonExchangeAccount)
+	token := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
+	for _, held := range []struct{ what, account, pod, session string }{
+		{"a pod of an account that registers no pane", ciphertest.ExchangeRolesAccount, "pod-uid-of-work", "pod-work"},
+		{"a pod of an account BROKER_PANE_REGISTRARS lists", panePodAccount, "pod-uid-of-pane-pods", "pod-work-2"},
+	} {
+		ts.admits(t, daemonAccount+"'s registration of "+held.what+" for "+held.session, daemon, ts.accountToken(t, held.account, held.pod, time.Hour), held.pod, held.session)
+		ts.podTrades(t, "the trade of "+held.what+" under "+held.session, held.account, held.pod, held.session)
+		key := newSigningKey(t)
+		k := thumbprintOf(t, key)
+		ts.registersPane(t, "the registration of "+held.session+" by a machine of the pod's person", token, held.session, k, 1,
+			wirePaneSession{Machine: machine, Session: held.session, Thumbprint: k, Generation: 1})
+		ts.paneRefused(t, "the pane's trade under "+held.session+", which "+held.what+" holds", key, machine, held.session)
+		if got, want := ts.column(t, `select principal from oauth_session_bindings where session = $1`, held.session), []string{kubernetes.Principal(held.account)}; !slices.Equal(got, want) {
+			t.Fatalf("after the pane's refused trade, %s is bound to %v, want %v", held.session, got, want)
+		}
+		ts.podTrades(t, "the trade of "+held.what+" under "+held.session+" after the pane's", held.account, held.pod, held.session)
+	}
+}
+
+// A machine's registration of a session name whose live binding an identity of another person
+// holds is refused 409, naming the session and no person, and writes nothing: a name a pod holds
+// through its own trade. A binding that has lapsed refuses nothing. The name the configuration
+// fixes for another person's machine, which that machine holds, is refused 400 SESSION_INVALID
+// instead, as every fixed name is, before its holder is read, and also writes nothing.
+func TestAPaneRegistrationOfANameAnotherPersonHoldsIsRefused(t *testing.T) {
+	t.Parallel()
+	ts := newProfiledTestServer(t, "", func(*api.Deps) {}, ciphertest.WithPaneRegistrar(otherPersonPaneAccount, otherPerson, otherPersonSession))
+	const podName, pod = "pod-work", "pod-uid-of-work"
+	other := kubernetes.Principal(otherPersonPaneAccount)
+	otherToken := ts.machineToken(t, otherPersonPaneAccount, "other-person-pod-uid")
+	daemonToken := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
+	k := thumbprintOf(t, newSigningKey(t))
+	refused := func(what, token, session, holder string, status int, code string) {
+		t.Helper()
+		got, body := ts.registerPane(t, token, session, k, 1)
+		if refusal := decode[wireError](t, body); got != status || refusal.Code != code || !strings.Contains(refusal.Error, session) ||
+			strings.Contains(refusal.Error, ciphertest.ExchangePerson) || strings.Contains(refusal.Error, otherPerson) || strings.Contains(refusal.Error, holder) {
+			t.Fatalf("%s = %d %s, want %d %s naming %s, and neither person nor %s", what, got, strings.TrimSpace(string(body)), status, code, session, holder)
+		}
+		if rows := ts.column(t, `select machine from oauth_pane_sessions where session = $1 union all select machine from pane_session_registrars where session_name = $1`, session); len(rows) != 0 {
+			t.Fatalf("%s wrote %v", what, rows)
+		}
+	}
+
+	ts.admits(t, daemonAccount+"'s registration of "+pod+" for "+podName, ts.accountToken(t, daemonAccount, "", time.Hour), ts.rolesPodToken(t, pod), pod, podName)
+	ts.podTrades(t, "the pod's trade under "+podName, ciphertest.ExchangeRolesAccount, pod, podName)
+	refused("the other person's machine's registration of "+podName+", which a pod of "+ciphertest.ExchangePerson+" holds", otherToken, podName,
+		kubernetes.Principal(ciphertest.ExchangeRolesAccount), http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR")
+
+	if own, _ := ts.tradeAs(t, newSigningKey(t), otherToken, otherPersonSession); own.status != http.StatusOK || !own.issued {
+		t.Fatalf("the other person's machine's own trade under %s = %+v, want 200 with an access token", otherPersonSession, own)
+	}
+	refused("a registration of "+otherPersonSession+", which the configuration fixes for the other person's machine and that machine holds", daemonToken, otherPersonSession, other,
+		http.StatusBadRequest, "SESSION_INVALID")
+
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 minute' where session = $1`, podName); err != nil {
+		t.Fatalf("lapse the binding of %s: %v", podName, err)
+	}
+	ts.registersPane(t, "the other person's machine's registration of "+podName+" once the pod's binding lapsed", otherToken, podName, k, 1,
+		wirePaneSession{Machine: other, Session: podName, Thumbprint: k, Generation: 1})
 }
 
 func TestAReleasedPaneSessionTradesNoMore(t *testing.T) {
@@ -280,6 +496,7 @@ func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 	k := thumbprintOf(t, key)
 	for _, reserved := range []struct{ what, session string }{
 		{"the daemon's own fixed session", ciphertest.DaemonExchangeSession},
+		{"another machine's fixed session", ciphertest.ExchangeSession},
 		{"another project's Legion daemon session", oauthwire.LegionDaemonSessionPrefix + ciphertest.OtherProject},
 		{"a person's pod's session", oauthwire.PersonPodSessionPrefix + "example-pod-uid"},
 	} {
@@ -289,7 +506,10 @@ func TestAPaneRegistrationOfAReservedSessionIsRefused(t *testing.T) {
 		}
 	}
 	if rows := ts.column(t, `select session from oauth_pane_sessions`); len(rows) != 0 {
-		t.Fatalf("the refused registrations wrote %v", rows)
+		t.Errorf("the refused registrations wrote %v", rows)
+	}
+	if rows := ts.column(t, `select session_name from pane_session_registrars`); len(rows) != 0 {
+		t.Errorf("the refused registrations reserved %v", rows)
 	}
 
 	const session = "tester-pane-t1"

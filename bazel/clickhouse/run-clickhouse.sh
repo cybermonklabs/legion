@@ -9,6 +9,7 @@ export CLICKHOUSE_DATA="$runtime/data/"
 export CLICKHOUSE_ACCESS="$runtime/access/"
 export CLICKHOUSE_KEEPER_LOG="$runtime/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$runtime/keeper/snapshots"
+export CLICKHOUSE_WATCHDOG_ENABLE=0
 mkdir -p "$dir/config.d" "$dir/users.d"
 restore=
 if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
@@ -93,7 +94,7 @@ stop() {
     kill "$restorer" 2>/dev/null || true
     wait "$restorer" || true
   fi
-  kill "$server" 2>/dev/null || true
+  kill -KILL "$server" 2>/dev/null || true
   wait "$server" || true
 }
 trap 'stop; exit 143' TERM

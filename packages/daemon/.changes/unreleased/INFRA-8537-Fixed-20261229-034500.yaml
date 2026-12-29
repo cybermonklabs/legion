@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When the daemon hears twice that nobody read one of its catch-up messages, from the answer to the
+  send and from the stored notice, only the first report gives the person's decisions back, and only
+  if that message had told them. Before, an architect could be told a decision again that a later
+  message had told since, also when the answer to the first send was lost.
+time: 2026-12-29T03:45:00Z
+custom:
+  Issue: INFRA-8537

@@ -109,7 +109,7 @@ type Answered =
 
 async function citedText(route: DispatchReferenceRoute) {
   if (route.kind === "spec") {
-    const issue = await api.getIssue(route.key);
+    const issue = await api.getIssue(route.key, { referenced_by_count: "none" });
     return api.getArtifactTextWithBlocks(issue.primary_artifact_id);
   }
   if (route.kind === "artifact" && "key" in route) {

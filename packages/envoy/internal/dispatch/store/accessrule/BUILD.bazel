@@ -19,7 +19,7 @@ go_test(
         "main_test.go",
     ],
     embed = [":accessrule"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",

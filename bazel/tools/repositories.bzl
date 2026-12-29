@@ -4,7 +4,8 @@ _TIMEOUT_SECONDS = 1800
 
 def _bun_checkout_impl(rctx):
     root = rctx.path(rctx.attr.install).dirname
-    rctx.watch_tree(root)
+    rctx.read(root.get_child("install.id"), watch = "yes")
+    rctx.watch(rctx.attr.tool)
     workspaces = rctx.read(root.get_child("workspaces.txt")).splitlines()
     members = ["node_modules"]
     for workspace in workspaces:

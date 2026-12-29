@@ -35,7 +35,7 @@ function ownedNow(pid: number): Owned[] {
 }
 
 export function processesWhere(match: (pid: number) => boolean): Owned[] {
-  return readdirSync("/proc").flatMap((name) =>
+  return [...new Set(readdirSync("/proc"))].flatMap((name) =>
     /^\d+$/.test(name) && match(Number(name)) ? ownedNow(Number(name)) : []
   );
 }

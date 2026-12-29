@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/testgrpc"
 )
 
 type echoingList struct {
@@ -103,18 +103,13 @@ func TestAStoresRefusalPrintsItsCodeNeverItsMessage(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
-			lis, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
 			server := grpc.NewServer(grpc.UnaryInterceptor(func(context.Context, any, *grpc.UnaryServerInfo, grpc.UnaryHandler) (any, error) {
 				return nil, status.Error(codes.PermissionDenied, row.message)
 			}))
 			secretmanagerpb.RegisterSecretManagerServiceServer(server, fake)
-			go func() { _ = server.Serve(lis) }()
-			t.Cleanup(server.Stop)
+			addr := testgrpc.Serve(t, server)
 			stores := newTestStores(t)
-			gcptest.UseDialTo(&stores.gcp, lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			gcptest.UseDialTo(&stores.gcp, addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 			gcptest.UseNoADC(t, &stores.gcp)
 			gcptest.UseNoGcloud(t, &stores.gcp)
 			gcptest.UseLentAccessToken(t, &stores.gcp, "lent-store-token", "ada@example.com")

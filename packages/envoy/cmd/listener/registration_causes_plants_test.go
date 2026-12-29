@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -242,7 +244,7 @@ func plantEntryWrittenByAnother(t *testing.T) {
 	c.keep(t, s)
 	ctx := testwait.Context(t)
 
-	if err := c.a.harness.sessions.RenewWithin(ctx, s.id, func(session.SessionEntry) bool { return true }, nil); err != nil {
+	if _, err := c.a.harness.sessions.RenewWithin(ctx, s.id, func(session.SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatalf("renew the entry of %s: %v", s.id, err)
 	}
 	c.fullThenUnchanged(t, s, "an edge renewal of the entry on this listener")
@@ -507,6 +509,7 @@ func plantFormerHolderUnnarrowed(t *testing.T) {
 		rig.hooks.afterFilterUpdate.set(nil)
 		requireCauseLogged(t, rig, s, causeFormerUnnarrowed, unnarrowed)
 		rig.deps.consumers.rewrites.await(testwait.Context(t))
+		awaitKeptHandoversIdle(t, rig.deps.delivery, causeControllerRole)
 		c.wire.syncConsumer(t, rig.deps.consumers.consumers)
 		c.awaitCachedRow(t, s, "the takeover", func(topics []string) bool { return !slices.Contains(topics, roleTopic) })
 		c.fullThenUnchanged(t, s, "a takeover of the session's controller role whose narrowing was left undone "+where)

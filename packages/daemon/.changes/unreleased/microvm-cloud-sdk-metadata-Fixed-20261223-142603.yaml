@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'Cloud SDK commands in a GKE Sandbox microVM can use the launcher metadata endpoint with an empty Cloud SDK profile when the pod sets LEGION_METADATA_PROJECT_NUMBER. The launcher exports GCE_METADATA_ROOT alongside HOST and IP and serves instance ID and zone only when the deployment provides those values.'
-time: 2026-12-23T14:26:03Z
-custom:
-    Issue: INFRA-9191

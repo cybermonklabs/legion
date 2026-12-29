@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testnatscallout",
-    srcs = ["testnatscallout.go"],
+    srcs = [
+        "ending_logins.go",
+        "role_stores.go",
+        "testnatscallout.go",
+    ],
     importpath = "github.com/sjawhar/envoy/testnatscallout",
     visibility = ["//visibility:public"],
     deps = [
@@ -14,8 +18,14 @@ go_library(
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/calloutinventory",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
     ],

@@ -217,6 +217,161 @@ describe("createVendorBaseTrial", () => {
   });
 });
 
+describe("tools and maxTokens passthrough", () => {
+  const issueKey = keyIn("vendor");
+
+  test("both hooks pass tools to the vendor module when present", async () => {
+    const seen: { model: unknown; options: unknown }[] = [];
+    const recording: VendorBaseModule = {
+      VERSION: "v-tools",
+      vendorBase: (blocks, model, options) => {
+        seen.push({ model, options });
+        return ["VENDOR", ...blocks.slice(1)];
+      },
+      vendorBasePayload: <T>(payload: T, model: unknown, options: unknown) => {
+        seen.push({ model, options });
+        return { ...(payload as object), replaced: true } as T;
+      },
+    };
+    const t = createVendorBaseTrial({
+      assignees: new Map(),
+      configPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: async () => "person@example.com",
+      importModule: async () => recording,
+    });
+    const tools = ["read", "eval", "bash", "task"];
+    await t.blocks({ blocks: ["base", "ctx"], model, subagent: false, issueKey, tools });
+    await t.payload({ payload: { system: "base" }, model, subagent: true, issueKey, tools });
+    expect(seen).toHaveLength(2);
+    expect(seen[0].options).toEqual({ subagent: false, tools: ["read", "eval", "bash", "task"] });
+    expect(seen[1].options).toEqual({ subagent: true, tools: ["read", "eval", "bash", "task"] });
+  });
+
+  test("both hooks omit tools from the vendor options when tools are absent", async () => {
+    const seen: { options: unknown }[] = [];
+    const recording: VendorBaseModule = {
+      VERSION: "v-no-tools",
+      vendorBase: (blocks, _model, options) => {
+        seen.push({ options });
+        return ["VENDOR", ...blocks.slice(1)];
+      },
+      vendorBasePayload: <T>(payload: T, _model: unknown, options: unknown) => {
+        seen.push({ options });
+        return { ...(payload as object), replaced: true } as T;
+      },
+    };
+    const t = createVendorBaseTrial({
+      assignees: new Map(),
+      configPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: async () => "person@example.com",
+      importModule: async () => recording,
+    });
+    await t.blocks({ blocks: ["base"], model, subagent: false, issueKey });
+    await t.payload({ payload: { a: 1 }, model, subagent: false, issueKey });
+    expect(seen).toHaveLength(2);
+    for (const call of seen) {
+      expect(call.options).toEqual({ subagent: false });
+      expect(call.options).not.toHaveProperty("tools");
+    }
+  });
+
+  test("both hooks pass maxTokens on the model when present", async () => {
+    const seen: { model: unknown }[] = [];
+    const recording: VendorBaseModule = {
+      VERSION: "v-limit",
+      vendorBase: (blocks, model) => {
+        seen.push({ model });
+        return ["VENDOR", ...blocks.slice(1)];
+      },
+      vendorBasePayload: <T>(payload: T, model: unknown) => {
+        seen.push({ model });
+        return { ...(payload as object), replaced: true } as T;
+      },
+    };
+    const t = createVendorBaseTrial({
+      assignees: new Map(),
+      configPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: async () => "person@example.com",
+      importModule: async () => recording,
+    });
+    const modelWithLimit: TrialModel = { ...model, maxTokens: 8192 };
+    await t.blocks({ blocks: ["base"], model: modelWithLimit, subagent: false, issueKey });
+    await t.payload({ payload: { a: 1 }, model: modelWithLimit, subagent: false, issueKey });
+    expect(seen).toHaveLength(2);
+    for (const call of seen) {
+      expect(call.model).toEqual({ provider: "anthropic", id: "claude-example", maxTokens: 8192 });
+    }
+  });
+
+  test("both hooks omit maxTokens from the model when absent", async () => {
+    const seen: { model: unknown }[] = [];
+    const recording: VendorBaseModule = {
+      VERSION: "v-no-limit",
+      vendorBase: (blocks, model) => {
+        seen.push({ model });
+        return ["VENDOR", ...blocks.slice(1)];
+      },
+      vendorBasePayload: <T>(payload: T, model: unknown) => {
+        seen.push({ model });
+        return { ...(payload as object), replaced: true } as T;
+      },
+    };
+    const t = createVendorBaseTrial({
+      assignees: new Map(),
+      configPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: async () => "person@example.com",
+      importModule: async () => recording,
+    });
+    await t.blocks({ blocks: ["base"], model, subagent: false, issueKey });
+    await t.payload({ payload: { a: 1 }, model, subagent: false, issueKey });
+    expect(seen).toHaveLength(2);
+    for (const call of seen) {
+      expect(call.model).toEqual({ provider: "anthropic", id: "claude-example" });
+      expect(call.model).not.toHaveProperty("maxTokens");
+    }
+  });
+
+  test("tools and maxTokens together at both hooks with current-vs-switched input", async () => {
+    const seen: { model: unknown; options: unknown }[] = [];
+    const recording: VendorBaseModule = {
+      VERSION: "v-both",
+      vendorBase: (blocks, model, options) => {
+        seen.push({ model, options });
+        return ["VENDOR", ...blocks.slice(1)];
+      },
+      vendorBasePayload: <T>(payload: T, model: unknown, options: unknown) => {
+        seen.push({ model, options });
+        return { ...(payload as object), replaced: true } as T;
+      },
+    };
+    const t = createVendorBaseTrial({
+      assignees: new Map(),
+      configPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: async () => "person@example.com",
+      importModule: async () => recording,
+    });
+    const withAll: TrialModel = { ...model, api: "anthropic-messages", maxTokens: 64000 };
+    const tools = ["read", "write"];
+    await t.blocks({ blocks: ["base"], model: withAll, subagent: true, issueKey, tools });
+    await t.payload({ payload: { a: 1 }, model, subagent: false, issueKey });
+    expect(seen).toHaveLength(2);
+    expect(seen[0].model).toEqual({
+      provider: "anthropic",
+      id: "claude-example",
+      api: "anthropic-messages",
+      maxTokens: 64000,
+    });
+    expect(seen[0].options).toEqual({ subagent: true, tools: ["read", "write"] });
+    expect(seen[1].model).toEqual({ provider: "anthropic", id: "claude-example" });
+    expect(seen[1].options).toEqual({ subagent: false });
+  });
+});
+
 test("instances that share a cache read an issue's assignee once", async () => {
   const issueKey = keyIn("vendor");
   const assignees = new Map();

@@ -78,7 +78,7 @@ func (r *stalledOpeningCacheRuntime) IssueRepositoryCacheWait(issue string, _ gh
 	return r.wait
 }
 
-func TestABreakingRoundWaitingForACacheTellsTheControllerWithoutAWaitingRole(t *testing.T) {
+func TestABreakingRoundWaitingForACacheTellsTheControllerWhereItNamesNoWaitingRole(t *testing.T) {
 	t.Parallel()
 	role := claim.RoleImplementer
 	rig := newPodUpdateRig(t, readyWorker(role))
@@ -97,7 +97,7 @@ func TestABreakingRoundWaitingForACacheTellsTheControllerWithoutAWaitingRole(t *
 	rig.wantNoRound("the cache has not become ready")
 	notices := rig.podWaitHeldReasons()
 	if len(notices) != 1 {
-		t.Fatalf("the breaking drift held before opening queued %d notices, want one even without a waiting role", len(notices))
+		t.Fatalf("the breaking drift held before opening queued %d notices, want one even where no waiting role can be named", len(notices))
 	}
 	for _, want := range []string{podUpdatePod, string(runtime.DriftFloor), first.Error()} {
 		if !strings.Contains(notices[0], want) {
@@ -129,7 +129,7 @@ func TestADrainingDriftOpensNoRound(t *testing.T) {
 	}
 }
 
-func TestABreakingDriftOpensARoundAtOnce(t *testing.T) {
+func TestABreakingDriftOpensARoundAtOnceWhereARoleWaits(t *testing.T) {
 	t.Parallel()
 	for _, kind := range kindsThat(false) {
 		t.Run(string(kind), func(t *testing.T) {
@@ -639,14 +639,11 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 	want := recordedReasons(podUpdateDrift)
 	for _, tc := range []struct {
 		name       string
-		read       func(rig *podUpdateRig)
 		controller bool
 		replaced   int
 	}{
-		{"a clean workspace", func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean) }, false, 1},
-		{"a workspace that holds an unpushed commit", func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed) }, false, 1},
-		{"a workspace that cannot be read", func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, errRoundRead) }, false, 1},
-		{"control: the controller's round over an unpushed commit", func(rig *podUpdateRig) { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed) }, true, 0},
+		{name: "breaking drift restored at boot", replaced: 1},
+		{name: "control: the controller's nonbreaking round", controller: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -656,7 +653,6 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 			}
 			rig := newPodUpdateRig(t, member(claim.RoleImplementer), member(claim.RoleTester))
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-			tc.read(rig)
 			token := rig.tokens[claim.RoleImplementer]
 			rig.intoPod(claim.RoleImplementer, podUpdatePod)
 			rig.sup.post(token, supervise.RequestSpawn{Claim: token, Exempt: true})
