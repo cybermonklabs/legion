@@ -461,13 +461,15 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 		code              int
 		buildOff          bool
 		hiddenRuns        int
+		sharedCache       string
 	}{
-		{"pass", "", "PASS: staging", 0, false, 0},
-		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1},
-		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0},
-		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0},
-		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0},
-		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0},
+		{"pass", "", "PASS: staging", 0, false, 0, ""},
+		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1, ""},
+		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, ""},
+		{"shared-cache-under-none", "", "artifact bazel-bep of run 9003 invocation invocation-9003 names the remote cache grpc://cache.example.internal:9092, and no shared cache is configured", 1, false, 0, "none"},
+		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0, ""},
+		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0, ""},
+		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			standIn := &windowStandIn{fail: tc.fail, buildOff: tc.buildOff, hiddenRuns: tc.hiddenRuns}
@@ -476,7 +478,11 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "window.json")
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+			setting := "required"
+			if tc.sharedCache != "" {
+				setting = tc.sharedCache
+			}
+			code := run(t.Context(), []string{"staging", "--shared-cache", setting, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			stdout.Reset()

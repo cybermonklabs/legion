@@ -3,7 +3,7 @@
 Run from `packages/envoy`:
 
 ```sh
-go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
+go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit> --shared-cache <required|none>
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before ruleset-before.json --workflow .github/workflows/verify.yml \
   --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID
@@ -11,7 +11,7 @@ git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
 go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
-go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339>
+go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339> --shared-cache <required|none>
 ```
 
 These commands only read. `required-set` requires `--repo owner/name` for a live read.
@@ -38,9 +38,13 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `build.json` or test logs. For a run with `ci-ok`, it reads each `bazel-bep-<job>-<leg>`
   artifact's `ordinary/bep.json` or `empty-part` marker. Each artifact must name this run
   and head, and the run must have no later attempt that could replace the evidence.
-  Missing, incomplete or replaced evidence gives UNKNOWN. Each Bazel invocation must name
-  a remote cache and enable `--remote_upload_local_results`. Disabled cache reads or test-result
-  reuse fail the check. The record keeps only the cache endpoint's scheme and host.
+  Missing, incomplete or replaced evidence gives UNKNOWN. A live read needs `--shared-cache`,
+  `required` or `none`: whether the deployment's CI runs Bazel with a shared remote cache. The
+  record keeps the setting, and a record without one is judged as `required`. Under `required`,
+  each build, test or run invocation must name a remote cache and enable
+  `--remote_upload_local_results`. Under `none`, an invocation that names a remote cache fails,
+  and native writes are not judged. Disabled cache reads or test-result reuse fail the check.
+  The record keeps only the cache endpoint's scheme and host.
   The checker downloads each archive to a temporary file that it unlinks at once, and reads
   only the evidence entry. An archive over 2 GiB is UNKNOWN.
   Without `--sha`, it finds the staging whose push names the run.
@@ -182,11 +186,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   journal records it lost: a later push of the same staging has the reason `outside_cancel` or
   `retry`. A lost run with no artifact passes only where its attempt-1 job record shows why: a
   step before `Build and test` failed, a job was cancelled, or a job failed with no failed step,
-  the lost runner. Each Bazel invocation in a run's `bazel-bep` must use the shared cache, as
+  the lost runner. Each Bazel invocation in a run's `bazel-bep` must follow `--shared-cache`, as
   above. The artifact must hold the build invocation that `ci.yaml` runs before its test, and,
   where the `Build and test` step succeeded, its test invocation too; a red run's artifact may
   hold the build invocation alone. UNKNOWN: a read that fails; a record whose activity, runs,
-  jobs or journal were not read; an activity read that ended before `--since`; a journal push
+  jobs or journal were not read; a record whose `shared_cache` is neither `required` nor `none`;
+  an activity read that ended before `--since`; a journal push
   under the prefix sent inside the window that the activity read does not list; a journal row
   with no list of pushes, or with a verdict a run gives and no push; a verdict the check does not
   know; a run list or a job list shorter than its `total_count`, or with no `total_count`; a run

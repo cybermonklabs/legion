@@ -136,3 +136,64 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 		t.Fatalf("a 4-hour deadline: admission %v, Job %s", err, raw)
 	}
 }
+
+// TestBuildJobWithoutRemoteCacheCarriesNoCache: settings that name no remote_cache are valid. A
+// native Job built from them carries no MB_REMOTE_CACHE or MB_CACHE_CREDENTIAL_HELPER, and a Kata
+// Job's fixed entrypoint gets both empty, also where the template's test container sets them. A
+// credential helper with no remote_cache stays refused.
+func TestBuildJobWithoutRemoteCacheCarriesNoCache(t *testing.T) {
+	t.Parallel()
+	template := json.RawMessage(strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`,
+		`{"name":"RT_CMD","value":"x"},{"name":"MB_REMOTE_CACHE","value":"grpcs://template-cache.example.invalid"},{"name":"MB_CACHE_CREDENTIAL_HELPER","value":"template-cache.example.invalid=/bin/cache-auth"}`, 1))
+	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/",
+		NativeJob: template, KataJob: template, Deadline: time.Hour}.WithDefaults()
+	if err := s.Validate(); err != nil {
+		t.Fatalf("settings with no remote_cache: %v, want valid", err)
+	}
+	commit := strings.Repeat("c", 40)
+	for _, req := range []buildJobRequest{
+		{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)},
+		{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata, Commit: commit,
+			Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64), Labels: []string{"//p:userns_test"}},
+	} {
+		raw, err := s.renderJob(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var job struct {
+			Spec struct {
+				Template struct {
+					Spec struct {
+						Containers []struct {
+							Env []struct{ Name, Value string } `json:"env"`
+						} `json:"containers"`
+					} `json:"spec"`
+				} `json:"template"`
+			} `json:"spec"`
+		}
+		if err := json.Unmarshal(raw, &job); err != nil {
+			t.Fatal(err)
+		}
+		empty := 0
+		for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+			if e.Name == "MB_REMOTE_CACHE" || e.Name == "MB_CACHE_CREDENTIAL_HELPER" {
+				if req.Arch != BuildArchKata || e.Value != "" {
+					t.Fatalf("the %s Job's test container sets %s=%q, want none on a native Job and an empty value on a Kata Job", req.Arch, e.Name, e.Value)
+				}
+				empty++
+			}
+			for line := range strings.Lines(e.Value) {
+				if strings.HasPrefix(line, "MB_REMOTE_CACHE=") || strings.HasPrefix(line, "MB_CACHE_CREDENTIAL_HELPER=") {
+					t.Fatalf("the %s Job's %s sets %q, want no cache setting", req.Arch, e.Name, strings.TrimSpace(line))
+				}
+			}
+		}
+		if req.Arch == BuildArchKata && empty != 2 {
+			t.Fatalf("the Kata Job's test container sets %d of MB_REMOTE_CACHE and MB_CACHE_CREDENTIAL_HELPER, want both, empty", empty)
+		}
+	}
+	s.CacheCredentialHelper = "cache.example.invalid=/bin/cache-auth"
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "cache_credential_helper needs remote_cache") {
+		t.Fatalf("a credential helper with no remote_cache: %v, want a refusal", err)
+	}
+}

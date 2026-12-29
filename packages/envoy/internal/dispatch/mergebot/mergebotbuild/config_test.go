@@ -81,6 +81,14 @@ func TestBuildConfigReadsTheWorkloadAPIAtV1beta2WhereUnset(t *testing.T) {
 	}
 }
 
+func TestBuildConfigLoadsWithoutARemoteCache(t *testing.T) {
+	t.Parallel()
+	l, err := LoadConfig(writeConfig(t, func(c map[string]any) { delete(c, "remote_cache") }))
+	if err != nil || l.Settings.RemoteCache != "" || l.Settings.CacheCredentialHelper != "" {
+		t.Fatalf("LoadConfig with no remote_cache: %+v, %v; want settings with no cache", l.Settings, err)
+	}
+}
+
 func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -96,7 +104,6 @@ func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 		{"a bad duration", "is not a positive duration", func(c map[string]any) { c["admit_limit"] = "soon" }},
 		{"too many parts", "parts", func(c map[string]any) { c["parts"] = 13 }},
 		{"an unknown Workload version", "workload_api_version", func(c map[string]any) { c["workload_api_version"] = "v1" }},
-		{"no_remote_cache", "remote_cache", func(c map[string]any) { delete(c, "remote_cache") }},
 		{"legacy_cache_key_only", "cache_key_ref does not configure a cache", func(c map[string]any) {
 			delete(c, "remote_cache")
 			c["cache_key_ref"] = "legacy-key"

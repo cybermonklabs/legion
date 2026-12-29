@@ -132,6 +132,7 @@ type stagingRecord struct {
 	LatestAttempt int                     `json:"latest_attempt"`
 	Jobs          []job                   `json:"jobs"`
 	Caches        map[string]stagingCache `json:"caches"`
+	SharedCache   string                  `json:"shared_cache,omitempty"`
 	Window        *stagingWindowRecord    `json:"-"`
 }
 

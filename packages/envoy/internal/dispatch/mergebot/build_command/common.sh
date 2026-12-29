@@ -53,9 +53,9 @@ else
 	printf '{}\n' >"$out/base-files.json"
 	base_metadata=("--build_metadata=BASE_SHA=$MB_BASE")
 fi
-if [[ -n $MB_REMOTE_CACHE ]]; then
+if [[ -n ${MB_REMOTE_CACHE:-} ]]; then
 	bazel_args+=("--remote_cache=$MB_REMOTE_CACHE" --remote_accept_cached=true --remote_upload_local_results=true)
-	if [[ -n $MB_CACHE_CREDENTIAL_HELPER ]]; then
+	if [[ -n ${MB_CACHE_CREDENTIAL_HELPER:-} ]]; then
 		bazel_args+=("--credential_helper=$MB_CACHE_CREDENTIAL_HELPER")
 	fi
 fi

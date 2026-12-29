@@ -893,12 +893,16 @@ The build-service tester journals each Job's run token and output prefix before 
 After that same Job completes, the tester reads the manifest and result objects under the submitted prefix.
 It checks the objects' generations and digests and reads the build verdict from those results.
 A failed manager Job yields a lost run.
-The build tester requires `remote_cache` in its settings. The native and Arm builder scripts
-read from this Bazel cache URL and upload local results. Where Bazel authenticates directly, set
-`cache_credential_helper` to its credential-helper argument and supply the helper and its
-credential in the Job template. Where a Job connects to a cache proxy, the proxy can hold the
-credential. A Kata template's fixed entrypoint receives `MB_REMOTE_CACHE` and
-`MB_CACHE_CREDENTIAL_HELPER` and applies the same Bazel options.
+`remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
+native and Arm builder scripts read from that cache and upload local results. Where Bazel
+authenticates directly, set `cache_credential_helper` to its credential-helper argument and supply
+the helper and its credential in the Job template. Where a Job connects to a cache proxy, the
+proxy can hold the credential. A Kata template's fixed entrypoint receives `MB_REMOTE_CACHE` and
+`MB_CACHE_CREDENTIAL_HELPER` and applies the same Bazel options. Without `remote_cache`, native
+and Arm Jobs carry no `MB_REMOTE_CACHE` or `MB_CACHE_CREDENTIAL_HELPER`, and a Kata Job sets both
+empty, even where the template sets them. The native and Arm scripts then run Bazel with no remote
+cache, and a Kata entrypoint must do the same for an empty `MB_REMOTE_CACHE`.
+`cache_credential_helper` without `remote_cache` refuses startup.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or
