@@ -146,7 +146,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 		if len(retained) != 0 {
-			return intake.Result{}, e.reenterChild(ctx, tx, *issue, fact, retained)
+			return intake.Result{}, e.reenterChild(ctx, tx, *issue, fact, nil)
 		}
 	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
