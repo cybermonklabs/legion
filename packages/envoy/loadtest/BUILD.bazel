@@ -235,6 +235,7 @@ go_library(
         "copy_probe.go",
         "copy_references.go",
         "copy_rename.go",
+        "copy_rule_inventory.go",
         "copy_rules.go",
         "copy_schema.go",
         "copy_scrub.go",
@@ -452,6 +453,7 @@ go_library(
         "server_network.go",
         "server_round_trip.go",
         "server_speed.go",
+        "server_step.go",
         "session_traffic.go",
         "sessions.go",
         "sessions_listed.go",
@@ -1423,10 +1425,10 @@ go_test(
         "copy_rule_inventory_test.go",
         "testmain_test.go",
     ],
-    data = [
-        "testdata/fillcompat/f860341/catalog.json",
-        "testdata/fillcompat/f860341/refusals.txt",
-    ],
+    data = glob([
+        "testdata/fillcompat/*/catalog.json",
+        "testdata/fillcompat/*/refusals.txt",
+    ]),
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [
@@ -3129,4 +3131,57 @@ tool_harness_test(
         "go",
         "postgresql",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "loadtest_server_step_generate",
+    size = "large",
+    src = "testdata/fillcompat/server-step.sh",
+    args = [
+        "@server-step.request",
+        "--out",
+        "$${TEST_UNDECLARED_OUTPUTS_DIR}/server-step",
+    ],
+    checkout = True,
+    data = glob(["testdata/fillcompat/*"]),
+    deadline = 1800,
+    services = ["postgres"],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "postgresql",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "loadtest_server_step_shell_test",
+    size = "small",
+    src = "testdata/fillcompat/server-step.test.sh",
+    data = [
+        "testdata/fillcompat/compare.sh",
+        "testdata/fillcompat/server-step.sh",
+    ],
+    tools = [
+        "git",
+        "jq",
+    ],
+)
+
+# gazelle:exclude server_step_test.go
+# keep
+go_test(
+    name = "loadtest_server_step_test",
+    size = "small",
+    srcs = ["server_step_test.go"],
+    embed = [":loadtest_lib"],
+    tools = ["git"],
+    deps = ["//packages/envoy/internal/pgmigrate"],
 )
