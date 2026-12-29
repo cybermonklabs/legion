@@ -2,6 +2,7 @@ package mergebotstore_test
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -95,21 +96,50 @@ func TestIntendPushRefusesAStalePushOrRun(t *testing.T) {
 	}
 }
 
-// A staging's pushes are numbered from 1. An intent after -1 at n = 0 under the staging's own
-// prefix is refused, and the store keeps no push row for it.
+// A staging's pushes are numbered from 1, and the store refuses an intent whose number is below
+// 1 under the staging's own prefix. One comes after a negative number; one comes after a newest
+// push at the largest number, where after+1 wraps. The store keeps no push row for either.
 func TestIntendPushRefusesAPushNumberBelowOne(t *testing.T) {
 	t.Parallel()
-	s, p, g := builtStaging(t)
-	for _, after := range []int{-1, -2} {
-		push := mergebot.StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, after+1), Reason: mergebot.PushFirst}
-		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, after, 0, push); ok || err == nil || !strings.Contains(err.Error(), "another number or ref") {
-			t.Fatalf("intent after %d at n = %d = %t, %v; want the store's refusal", after, push.N, ok, err)
+	pushRows := func(t *testing.T, p *store.Pool, g mergebot.Staging) int {
+		t.Helper()
+		var n int
+		if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil {
+			t.Fatal(err)
 		}
+		return n
 	}
-	var n int
-	if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("push rows = %d, %v; want none", n, err)
-	}
+	t.Run("after a negative number", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := builtStaging(t)
+		for _, after := range []int{-1, -2} {
+			push := mergebot.StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, after+1), Reason: mergebot.PushFirst}
+			if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, after, 0, push); ok || err == nil || !strings.Contains(err.Error(), "another number or ref") {
+				t.Fatalf("intent after %d at n = %d = %t, %v; want the store's refusal", after, push.N, ok, err)
+			}
+		}
+		if n := pushRows(t, p, g); n != 0 {
+			t.Fatalf("push rows = %d; want none", n)
+		}
+	})
+	t.Run("after the largest number", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := builtStaging(t)
+		largest := math.MaxInt
+		if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,sent_at) values($1,$2,$3,$4,'first',now())`,
+			g.Repo, g.ID, largest, fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, largest)); err != nil {
+			t.Fatal(err)
+		}
+		wrapped := largest
+		wrapped++
+		push := mergebot.StagingPush{N: wrapped, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, wrapped), Reason: mergebot.PushOutsideCancel}
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, largest, 0, push); ok || err == nil || !strings.Contains(err.Error(), "another number or ref") {
+			t.Fatalf("intent after %d at n = %d = %t, %v; want the store's refusal", largest, push.N, ok, err)
+		}
+		if n := pushRows(t, p, g); n != 1 {
+			t.Fatalf("push rows = %d; want the seeded one alone", n)
+		}
+	})
 }
 func TestObserveCancelsCountsEachWorkOnce(t *testing.T) {
 	t.Parallel()
