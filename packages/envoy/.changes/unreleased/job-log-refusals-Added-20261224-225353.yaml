@@ -54,8 +54,10 @@ body: |-
   `envoy_dispatch_job_log_reads_total{result}` counts the rows finished; `gone`, `too_large`,
   `unread`, `marks_lost` and `no_receipt` mean refusals Dispatch could not count, so a census reads
   UNKNOWN for those jobs' hours. `clean` is a log with no record whose receipt says `0 whole`;
-  `log_alone` is a log with no record of a job with no receipt step, a zero no receipt confirms,
-  which a census counts apart and never reads as complete. Each download is one GitHub call under
+  `log_alone` is a log with no record of a job with no receipt step. Each job read whole with no
+  receipt step writes a `github_job_log_alone` line with its result and records: no receipt
+  confirms what its log shows, so a census counts those jobs apart and never reads the count of
+  their hours as complete. Each download is one GitHub call under
   the caller kind `ci_job_log`. The release adds the tables `ci_job_logs_owed` and
   `ci_job_log_downloads`.
 time: 2026-12-24T22:53:53Z

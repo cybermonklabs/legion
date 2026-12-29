@@ -395,31 +395,31 @@
 // envoy_dispatch_job_log_reads_total{result} counts the rows of the job-log reader's queue
 // (joblogrefusals.Reader, ci_job_logs_owed) it finished, each once: a job the CI lane delivered
 // completed with the conclusion failure or timed_out, or whose refusal receipt counts a refusal,
-// says lost or says unknown, is downloaded and read; one that did not fail with no usable receipt
-// is not. Results: refused, clean (receipt 0 whole, no record), log_alone (no receipt step, no
-// record; its zero is not complete), gone, too_large (64 MiB read), unread, marks_lost (read
-// whole; marks or receipt lost, unknown, missing or short) or no_receipt. Series start at zero.
-// A log that is gone, too_large, unread or no_receipt is never read again, so its refusals are
-// unknown, and a marks_lost job's are known only as far as its log names them: a census that counts
-// github_job_log_refusal lines reads UNKNOWN for the hours those jobs ran in, never zero. For each
-// refused answer a log holds, the reader writes one JSON line on stderr, msg
-// github_job_log_refusal, with repo, job_id, run_id, run_attempt, job_started_at and
-// job_completed_at, record (the answer's number in the log, which with job_id names it once),
-// class (primary, secondary or git_transport, or unclassified for a refusal whose prints do not
-// tell its class, which a census reads as that credential's hour unknown), credential, identity
-// (what told its prints one answer's: request, mark, echo or line, or none for a script's mark that
-// names no request, answer or words, which a census counts apart), and request and refused_at (the
-// time of its first print) where the log shows them; a log it could not read whole, a job that lost
-// marks and a job read with no receipt write github_job_log_unread with result and error. A pass
-// writes github_job_log_queue (level INFO) for each owner it read or left rows of, with depth, the
-// rows still unread, and oldest_unread_hour, the clock hour of the oldest of them. Its GitHub calls
-// count under caller kind ci_job_log, one a log: storage's answer to the redirect is not a GitHub
-// call. Each owner's installation downloads at most joblogrefusals.HourlyCap logs a clock hour,
-// counted across every worker in ci_job_log_downloads; a row over the cap waits, oldest first, for
-// the next hour. A read a rate limit keeps from being sent, or whose installation's REST budget the
-// process last saw at joblogrefusals.QuotaFloor used, is given back and tried again at the limit's
-// end or the budget's reset, and that owner's other logs wait with it. A row claimed and not
-// finished within joblogrefusals.Lease (a worker stopped mid-read) is claimed again.
+// says lost or unknown, is downloaded and read; one that did not fail with no usable receipt is
+// not. Results: refused, clean (receipt 0 whole, no record), log_alone (no receipt step, no
+// record), gone, too_large (64 MiB read), unread, marks_lost (read whole; marks or receipt lost,
+// unknown, missing or short) or no_receipt. Series start at zero. A log that is gone, too_large,
+// unread or no_receipt is never read again, so its refusals are unknown, and a marks_lost job's are
+// known only as far as its log names them: a census that counts github_job_log_refusal lines reads
+// UNKNOWN for the hours those jobs ran in, never zero. For each refused answer a log holds, the
+// reader writes one JSON line on stderr, msg github_job_log_refusal, with repo, job_id, run_id,
+// run_attempt, job_started_at and job_completed_at, record (the answer's number in the log, which
+// with job_id names it once), class (primary, secondary or git_transport, or unclassified for a
+// refusal whose prints do not tell its class, which a census reads as that credential's hour
+// unknown), credential, identity (what told its prints one answer's: request, mark, echo or line,
+// or none for a script's mark that names no request, answer or words, which a census counts apart),
+// and request and refused_at (the time of its first print) where the log shows them; a log not read
+// whole, a job that lost marks and a no_receipt job write github_job_log_unread with result and
+// error; a job read whole with no receipt step writes github_job_log_alone (INFO) with result and
+// records, counted apart, never complete. A pass writes github_job_log_queue (INFO) for each owner
+// it read or left rows of, with depth, the rows still unread, and oldest_unread_hour, the clock
+// hour of the oldest. Its GitHub calls count under caller kind ci_job_log, one a log (not storage's
+// answer to the redirect). Each owner's installation downloads at most joblogrefusals.HourlyCap
+// logs a clock hour, counted in ci_job_log_downloads across workers; a row over the cap waits,
+// oldest first, for the next hour. A read a rate limit keeps from being sent, or whose
+// installation's REST budget the process last saw at joblogrefusals.QuotaFloor used, is given back
+// and tried again at the limit's end or the budget's reset, with that owner's other logs. A row a
+// stopped worker left past joblogrefusals.Lease is claimed again.
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to
