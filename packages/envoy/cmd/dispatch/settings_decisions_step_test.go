@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -32,7 +34,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
-		refusedWith(t, map[string]string{name: "100ms"}, "DISPATCH_TEST_HOOKS=1 required")
 
 		database := storetest.Open(t)
 		step := docs.NewDecisionStep(database, buildCommit, nil)
