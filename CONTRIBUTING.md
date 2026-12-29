@@ -13,7 +13,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
-  A changelog entry in `.changes/unreleased` of a package that `.github/changelog-packages` names selects `//:changelog_fragments_test` and not its package.
+  A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
+  Each other changed path still selects its own package.
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
   Remove a label from `KNOWN_FAILURES` with its repair.
