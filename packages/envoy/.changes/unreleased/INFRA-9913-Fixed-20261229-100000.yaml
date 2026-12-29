@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch, the listener, the intake receiver and the role service no longer cut their own NATS
+  connection ten minutes before their service token expires. That cut lost the answer of each request
+  that still waited for one. Each connect already reads the token again, so a service now keeps its
+  connection until the hub ends the login, and then presents the token that it finds.
+  A program that writes a service's NATS token file has to replace the token before it expires, and no
+  longer ten minutes before.
+  In the Go package `natscred`, `Service`, `StepDown` and `RoleService` return the connection option
+  alone, `FromEnvironment` returns the option and an error, and `ServiceRenewBefore` is removed.
+time: 2026-12-29T10:00:00Z
+custom:
+  Issue: INFRA-9913

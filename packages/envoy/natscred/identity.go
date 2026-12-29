@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"time"
 )
 
 type claims struct {
 	Subject string `json:"sub"`
 	Email   string `json:"email"`
-	Expiry  int64  `json:"exp"`
 }
 
 var errNotAJWT = errors.New("natscred: the token is not a JWT whose claims can be read")
@@ -30,17 +28,6 @@ func claimsOf(raw string) (claims, error) {
 		return claims{}, errNotAJWT
 	}
 	return read, nil
-}
-
-func expiryOf(raw string) (time.Time, error) {
-	read, err := claimsOf(raw)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if read.Expiry <= 0 {
-		return time.Time{}, errors.New("natscred: the token names no expiry")
-	}
-	return time.Unix(read.Expiry, 0), nil
 }
 
 func Identity(raw string) (string, error) {

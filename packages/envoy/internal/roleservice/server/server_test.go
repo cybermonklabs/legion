@@ -155,9 +155,6 @@ func TestASendThatRunsWhileTheServiceConnectsAgainIsAnswered(t *testing.T) {
 		meanwhile       func(t *testing.T, r running)
 		outcome, reason string
 	}{
-		{"the service renews its login", 24 * time.Hour, func(t *testing.T, r running) {
-			require.NoError(t, r.conn.ForceReconnect())
-		}, native.RoleSendOutcomeUnavailable, native.RoleUnavailableMaybeStored},
 		{"NATS ends the login and the listener answers after it", 24 * time.Hour, func(t *testing.T, r running) {
 			r.proxy.Cut()
 			status(t, r.conn, nats.RECONNECTING)

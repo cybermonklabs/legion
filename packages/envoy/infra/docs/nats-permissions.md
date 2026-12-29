@@ -1052,7 +1052,7 @@ notification stream serves every project, so the grant cannot be held to project
 entry takes no machine id and `*` alone, and the broker refuses one with a machine id or with `-`
 at its start, naming the entry. A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
-connect and each renewal probe) beside its platform token. An account can have separate
+connect) beside its platform token. An account can have separate
 `stepdown`, `capture-read`, `audit-drill`, `audit-drill-control` and `service` entries. Each connection gets only the grant
 selected by its CONNECT user. A connection gets a refusal if the account has no entry for that
 user. Duplicate entries for the same account and CONNECT user are refused at broker startup.
