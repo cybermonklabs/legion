@@ -295,11 +295,15 @@ type InterestRow struct {
 // InterestOrder orders the session's subscribes and unsubscribes: the client gives each call a
 // number that rises within its process and is drawn from its clock when it sends, and a retry of
 // one call carries the same number. The session's interest row stores the newest number applied,
-// and a call whose number is below it is refused 409 InterestOrderRefusal, its topics, its
-// consumer and the row left as they were, since a newer call of the session is already applied.
-// An equal number is a retry of the same call and is applied. A call with no number is applied
-// as before and leaves the stored number as it is. A number above MaxInterestOrder is refused 400
-// naming interest_order, before anything is stored.
+// and a call whose number is below it is refused 409 InterestOrderRefusal, its topics and the row
+// left as they were, since a newer call of the session is already applied. The session's consumer
+// is left as it was when the row the registration's first plan read refuses it. When the row's
+// compare-and-swap fails first, because the listener's copy of the row lagged a newer write or a
+// write landed after the plan, the full path, which calls the consumer before it writes the row,
+// can already have changed the consumer by the time the registration is refused. An equal number
+// is a retry of the same call and is applied. A call with no number is applied as before and
+// leaves the stored number as it is. A number above MaxInterestOrder is refused 400 naming
+// interest_order, before anything is stored.
 type SubscribeRequest struct {
 	SessionID         string             `json:"session_id,omitempty"`
 	Dir               string             `json:"dir,omitempty"`
@@ -384,8 +388,11 @@ type InterestOrderRefusal struct {
 // UnsubscribeRequest is the body of POST /v1/interests/unsubscribe. InterestOrder orders it among
 // the session's subscribes and unsubscribes as SubscribeRequest.InterestOrder does: a request
 // whose number is below the one the session's interest row stores is refused 409
-// InterestOrderRefusal and removes nothing, one above MaxInterestOrder is refused 400 naming
-// interest_order, and one with no number is applied as before.
+// InterestOrderRefusal and removes no topic. One refused on the listener's read of the row, made
+// before it releases any role claim, frees no claim either, but a newer write that lands between
+// that read and the removal's compare-and-swap gets the 409 after the release. One above
+// MaxInterestOrder is refused 400 naming interest_order, and one with no number is applied as
+// before.
 type UnsubscribeRequest struct {
 	SessionID        string            `json:"session_id,omitempty"`
 	Topics           []string          `json:"topics,omitempty"`

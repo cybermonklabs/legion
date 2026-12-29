@@ -453,7 +453,7 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 
 // RemoveOrdered is Remove for an unsubscribe that carries an interest order
 // (listenerwire.UnsubscribeRequest.InterestOrder; 0 for none). A request below the order the
-// session's row stores is refused with an *InterestOrderSuperseded and removes nothing: it is
+// session's row stores is refused with an *InterestOrderSuperseded and removes no topic: it is
 // judged on a read of the row from the bucket stream's leader (bus.KeyValue.ReadFromLeader), which
 // no copy one write behind answers as it can a direct get, before any role claim is released, so a
 // refused request frees no claim and marks none handed back, and again in each compare-and-swap of

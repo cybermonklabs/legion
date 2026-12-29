@@ -22,12 +22,14 @@ body: |-
   path changed, an unsubscribe or hand-back was sent, or the listener refused that number, since
   the call that drew it, so a heartbeat after mail, or of a session bound to a key, can take the
   unchanged path, which writes the session's entry and no interest row or known-session record.
-  One envoy-client process sends a session's calls one at a time, in call order, so the fence
-  refuses none of them because of another of its own until the stop's hand-back, which skips that
-  queue; a refused call is reported and not sent again. `envoy_registrations_refused_total` counts
-  the refusal under the cause `interest_order_superseded`. A listener of an earlier release keeps
-  the stored number when it rewrites the row but neither checks nor raises it, so the fence holds
-  once every listener that writes the bucket runs this release.
+  One envoy-client process sends a session's calls one at a time, in call order, so, save a call
+  whose attempt timed out on the client, the fence refuses none of them because of another of its
+  own until the stop's hand-back, which skips that queue. The timed-out attempt can still reach the
+  listener after a later call of the session, and is then refused, with no caller waiting for its
+  answer. A refused call is reported and not sent again. `envoy_registrations_refused_total`
+  counts the refusal under the cause `interest_order_superseded`. A listener of an earlier release
+  keeps the stored number when it rewrites the row but neither checks nor raises it, so the fence
+  holds once every listener that writes the bucket runs this release.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

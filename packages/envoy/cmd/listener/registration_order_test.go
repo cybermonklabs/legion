@@ -7,12 +7,10 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -345,12 +343,7 @@ func TestTheFencesOneAssumptionIsThatANewPodsClockLagsTheOldPodsByLessThanTheGap
 
 func TestARegistrationRefusedAsSupersededRecordsNoRenewalFailureWhileAnotherRefusalBeforeTheRenewalDoes(t *testing.T) {
 	t.Parallel()
-	entries := &bucketWriteProbe{}
-	began := time.Now()
-	c := newHeartbeatCase(t, causeRigConfig{
-		storeOptions:   []store.OpenOption{store.WithClock(func() time.Time { return began })},
-		sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(entries.wrap)},
-	})
+	c, entries := newGuardCase(t)
 	window := roleClaimLiveWindow(c.a.deps)
 	holding := func(t *testing.T, name, role string) guardSession {
 		t.Helper()
@@ -393,13 +386,7 @@ func TestARegistrationRefusedAsSupersededRecordsNoRenewalFailureWhileAnotherRefu
 	t.Run("B a registration whose entry write failed before its renewal records the failure and the grant guard refuses a second process", func(t *testing.T) {
 		s := holding(t, "guard_entry_failed", "order-guard-entry-failed-role")
 		key := store.RoleClaimKeyOf(s.role)
-		var failed atomic.Bool
-		entries.beforeSend = func(kind, entryKey string) error {
-			if kind == "Update" && entryKey == s.id && failed.CompareAndSwap(false, true) {
-				return errEntryWritePlanted
-			}
-			return nil
-		}
+		failed := failNextEntryWrite(entries, s.id)
 		c.registerBody(t, s.causeSession, s.body.with("interest_order", 11), "the registration at order 11, above the 10 the row stores, whose entry write failed",
 			causeWant{path: causeFull, status: http.StatusServiceUnavailable})
 		entries.beforeSend = nil

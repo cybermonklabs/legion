@@ -38,6 +38,17 @@ func awaitRegistrationMemory(t *testing.T, rig *causeRig, want int, what string)
 
 var errEntryWritePlanted = errors.New("an entry write the row planted to fail")
 
+func failNextEntryWrite(entries *bucketWriteProbe, sessionID string) *atomic.Bool {
+	var failed atomic.Bool
+	entries.beforeSend = func(kind, key string) error {
+		if kind == "Update" && key == sessionID && failed.CompareAndSwap(false, true) {
+			return errEntryWritePlanted
+		}
+		return nil
+	}
+	return &failed
+}
+
 type memoryRow struct {
 	*causeCase
 	s       *causeSession
@@ -227,13 +238,7 @@ func memoryRowUnanswered(t *testing.T) {
 
 func memoryRowFailed(t *testing.T) {
 	r := newMemoryRow(t, "failed")
-	var failed atomic.Bool
-	r.entries.beforeSend = func(kind, key string) error {
-		if kind == "Update" && key == r.s.id && failed.CompareAndSwap(false, true) {
-			return errEntryWritePlanted
-		}
-		return nil
-	}
+	failed := failNextEntryWrite(r.entries, r.s.id)
 	r.register(t, r.s, "the unchanged heartbeat whose entry write failed", causeWant{path: causeUnchanged, status: http.StatusServiceUnavailable})
 	r.entries.beforeSend = nil
 	if !failed.Load() {
@@ -248,6 +253,16 @@ func memoryRowFailed(t *testing.T) {
 type guardSession struct {
 	*causeSession
 	role string
+}
+
+func newGuardCase(t *testing.T) (*causeCase, *bucketWriteProbe) {
+	t.Helper()
+	entries := &bucketWriteProbe{}
+	began := time.Now()
+	return newHeartbeatCase(t, causeRigConfig{
+		storeOptions:   []store.OpenOption{store.WithClock(func() time.Time { return began })},
+		sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(entries.wrap)},
+	}), entries
 }
 
 func claimFor(t *testing.T, c *causeCase, s guardSession) {
@@ -287,22 +302,7 @@ func ageRoleClaimBy(t *testing.T, client *bus.Client, role string, age time.Dura
 
 func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 	t.Parallel()
-	entries := &bucketWriteProbe{}
-	began := time.Now()
-	c := newHeartbeatCase(t, causeRigConfig{
-		storeOptions:   []store.OpenOption{store.WithClock(func() time.Time { return began })},
-		sessionOptions: []session.SessionRegistryOption{session.WithSessionBucketWrap(entries.wrap)},
-	})
-	failNext := func(sessionID string) *atomic.Bool {
-		var failed atomic.Bool
-		entries.beforeSend = func(kind, key string) error {
-			if kind == "Update" && key == sessionID && failed.CompareAndSwap(false, true) {
-				return errEntryWritePlanted
-			}
-			return nil
-		}
-		return &failed
-	}
+	c, entries := newGuardCase(t)
 
 	unchanged := guardSession{newCauseSession(t, "guard_unchanged", "notifications.team.guard"), "guard-unchanged-role"}
 	unchanged.body = unchanged.body.with("client_instance_id", holdingProcess)
@@ -310,7 +310,7 @@ func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 	awaitPulled(t, c.a.consumers, []string{unchanged.id})
 	claimFor(t, c, unchanged)
 	c.fullThenUnchanged(t, unchanged.causeSession, "the session's claim of "+unchanged.role)
-	failed := failNext(unchanged.id)
+	failed := failNextEntryWrite(entries, unchanged.id)
 	c.register(t, unchanged.causeSession, "the unchanged heartbeat whose entry write failed", causeWant{path: causeUnchanged, status: http.StatusServiceUnavailable})
 	entries.beforeSend = nil
 	if !failed.Load() {
@@ -322,7 +322,7 @@ func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 	c.register(t, full.causeSession, "the first registration", wantFullPath)
 	awaitPulled(t, c.a.consumers, []string{full.id})
 	claimFor(t, c, full)
-	failed = failNext(full.id)
+	failed = failNextEntryWrite(entries, full.id)
 	c.register(t, full.causeSession, "the full registration after the claim, whose entry write failed", causeWant{path: causeFull, status: http.StatusServiceUnavailable})
 	entries.beforeSend = nil
 	if !failed.Load() {

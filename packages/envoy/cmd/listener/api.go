@@ -179,6 +179,13 @@ func interestOrderRefusal(superseded *store.InterestOrderSuperseded) listenerwir
 	}
 }
 
+func interestOrderBoundRefusal(order uint64) *listenerwire.APIError {
+	if order <= listenerwire.MaxInterestOrder {
+		return nil
+	}
+	return &listenerwire.APIError{Error: fmt.Sprintf("interest_order may be at most %d", listenerwire.MaxInterestOrder), Expected: []string{"interest_order"}}
+}
+
 const (
 	listRefillingCode       = "refilling"
 	listRefillingMessage    = "envoy: the agent list is refilling; try again in a moment"
@@ -3178,8 +3185,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusedPort, http.StatusBadRequest, "port is not supported: this listener delivers nothing to a session's port. Register with no port (port 0) and receive the session's messages from its own consumer (delivery.consumer).", "port")
 			return
 		}
-		if body.InterestOrder > listenerwire.MaxInterestOrder {
-			refusals.writeError(w, r, refusedInterestOrder, http.StatusBadRequest, fmt.Sprintf("interest_order may be at most %d", listenerwire.MaxInterestOrder), "interest_order")
+		if refusal := interestOrderBoundRefusal(body.InterestOrder); refusal != nil {
+			refusals.writeJSON(w, r, refusedInterestOrder, http.StatusBadRequest, refusal)
 			return
 		}
 		clk := d.clk()
@@ -3702,8 +3709,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 			return
 		}
-		if body.InterestOrder > listenerwire.MaxInterestOrder {
-			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("interest_order may be at most %d", listenerwire.MaxInterestOrder), "interest_order")
+		if refusal := interestOrderBoundRefusal(body.InterestOrder); refusal != nil {
+			writeJSON(w, http.StatusBadRequest, refusal)
 			return
 		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
