@@ -69,8 +69,15 @@
 # The refusal's mark of an unread command that fails (gh's status 1) and whose budget is not at 0
 # reads gh's own line of the failed answer (a paginated read's failed page), its status and message
 # (_gh_read_said_status), by the one rule with no headers (_gh_read_class). Where that line names
-# neither a status nor a limit, whether GitHub refused it is unknown: the helper writes the loss
-# token lost=unread (_gh_read_unread_token), so the job's receipt says lost and its log is read.
+# neither a status nor a limit, or names a 422 and no limit (a 422 is a refusal by its headers,
+# x-ratelimit-remaining: 0 or a retry-after, and gh-read.sh read none of this answer's), whether
+# GitHub refused it is unknown: the helper writes the loss token lost=unread
+# (_gh_read_unread_token), so the job's receipt says lost and its log is read.
+# GET /rate_limit's own answer, wherever the helper asks the route (after an unread command's
+# status 1, or for a spent budget above), is one more answer the job met: gh-read.sh reads its
+# status, gh's words for it and the body gh printed by the same rule with no headers, marks it
+# where GitHub refused it, and writes the loss token where it cannot be read (_gh_read_rate_mark).
+# That adds no request, and the route's answer decides any wait as before.
 #
 # Where the limit comes from. GitHub enforces a job's timeout-minutes from the job's start, and
 # a step's from the step's, and the runner exposes neither the limit nor the start to a step.
@@ -200,8 +207,8 @@ _gh_read_mark() {
   fi
 }
 
-# _gh_read_unread_token: says, for the job's refusal receipt, that a failed command's answer is
-# unknown (_gh_read_unread), as one line:
+# _gh_read_unread_token: says, for the job's refusal receipt, that a failed command's answer, or
+# the rate_limit route's, is unknown (_gh_read_unread), as one line:
 #   github-rate-refusal lost=unread answer=<n>
 # on stderr and, in a job, in $RUNNER_TEMP/github-rate-refusals.lost, so the receipt says lost: the
 # reader downloads the job's log, writes the records it shows and reads it marks_lost (UNKNOWN), as
@@ -226,6 +233,26 @@ _gh_read_unread_token() {
     return 0
   fi
   return 1
+}
+
+# _gh_read_rate_mark <dir>: GET /rate_limit's own answer, kept where gh_wait_reset asked the route
+# (<dir>/rate_limit, _gh_read_reset), read as any failed run's unread answer: marked under the
+# class the one rule gives it where GitHub refused it (_gh_read_class: gh's own line, its status
+# and words, and the body gh printed; gh-read.sh reads no header of it), or its loss token written
+# where whether GitHub refused it is unknown (_gh_read_unread). The kept answer is then removed, so
+# a later read starts with none. Returns 1 where the mark or the token cannot be kept, as for any.
+_gh_read_rate_mark() {
+  local rate=$1/rate_limit status class failed=0
+  [ -f "$rate/status" ] || return 0
+  status=$(< "$rate/status")
+  class=$(_gh_read_class "$status" "$rate")
+  if [ -n "$class" ]; then
+    _gh_read_mark "$class" "$rate" || failed=1
+  elif _gh_read_unread "$status" "$rate"; then
+    _gh_read_unread_token || failed=1
+  fi
+  rm -rf "$rate"
+  return "$failed"
 }
 
 # _gh_read_said <err>: the line of gh's words for a refused answer that shows why (its status, a
@@ -261,13 +288,16 @@ gh_wait_reset() {
   elif _gh_read_unread "$status" "$dir" "$kind"; then
     _gh_read_unread_token || lost=yes
   fi
+  # The rate_limit route's answer, where _gh_read_refusal asked it, came after the command's.
+  _gh_read_rate_mark "$dir" || lost=yes
   if [ -n "$kind" ]; then
     case $kind in
       budget)
-        if ! reset=$(_gh_read_reset 2> "$dir/probe"); then
+        if ! reset=$(_gh_read_reset "$dir/rate_limit" 2> "$dir/probe"); then
           failure="GitHub refused this call for its API rate limit, and its rate_limit route did not say when the budget resets ($(head -n 1 "$dir/probe"))"
           reset=0
         fi
+        _gh_read_rate_mark "$dir" || lost=yes
         ;;
       budget\ *) reset=${kind#budget } kind=budget ;;
       secondary\ *) seconds=${kind#secondary } kind=secondary ;;
@@ -315,6 +345,7 @@ gh_wait_reset() {
       elif _gh_read_unread "$status" "$dir" "$again"; then
         _gh_read_unread_token || lost=yes
       fi
+      _gh_read_rate_mark "$dir" || lost=yes
       if [ -n "$again" ]; then
         if [ "$kind" = budget ] && [ "$reset" -gt 0 ]; then
           failure="the API budget is still spent after the wait for its reset at $(_gh_read_utc "$reset"); re-run the job once GitHub's rate_limit route shows it back"
@@ -740,12 +771,14 @@ _gh_read_permanent() {
 # before gh failed on its own, say), or where no gh ran by name (an empty answer). A 403 whose own
 # message is a documented answer other than a rate limit (_gh_read_own_permission) asks for no
 # wait, whatever its headers say, unless its answer names a limit (_gh_read_names_limit); a 429 is
-# a refusal whatever its message; a 422 waits only as its headers ask. An unread answer is decided by GitHub's rate_limit route:
-# `budget <reset>` when it shows a budget the command spends at 0, nothing when it shows none or
-# does not answer. It is asked only when the command exited 1, which is how gh exits on an answer
-# it refuses: a command its caller's timeout ended (124) or a signal killed was answered nothing,
-# and the read would add its 30 s bound to every such attempt of an outage that holds connections
-# open.
+# a refusal whatever its message; a 422 waits only as its headers ask. An unread answer is decided
+# by GitHub's rate_limit route: `budget <reset>` when it shows a budget the command spends at 0,
+# nothing when it shows none or does not answer. It is asked only when the command exited 1, which
+# is how gh exits on an answer it refuses: a command its caller's timeout ended (124) or a signal
+# killed was answered nothing, and the read would add its 30 s bound to every such attempt of an
+# outage that holds connections open. The route's own answer is kept in <dir>/rate_limit
+# (_gh_read_reset) for gh_wait_reset to mark (_gh_read_rate_mark): this function runs in a command
+# substitution, whose marks the caller could not tell were kept.
 _gh_read_refusal() {
   local code url path reset
   [ "$1" -ne 0 ] || return 0
@@ -759,7 +792,7 @@ _gh_read_refusal() {
     unread\ *)
       # The budgets are words, unquoted on purpose.
       # shellcheck disable=SC2086
-      if [ "$1" -eq 1 ] && reset=$(_gh_read_reset ${code#unread } 2> /dev/null) && [ "$reset" -gt 0 ]; then
+      if [ "$1" -eq 1 ] && reset=$(_gh_read_reset "$2/rate_limit" ${code#unread } 2> /dev/null) && [ "$reset" -gt 0 ]; then
         echo "budget $reset"
       fi
       return 0
@@ -802,7 +835,8 @@ _GH_READ_RATE_LIMITED='"type":[[:space:]]*"RATE_LIMITED"|\(RATE_LIMITED\)'
 # the command spends at 0 (<kind> `budget <reset>`); else gh's own line of the failed answer (a
 # paginated read's failed page) gives its status and message (_gh_read_said_status), which the rule
 # reads with no headers, and a line with no status is a refusal where its words name a limit (a
-# GraphQL answer's errors, as gh api prints them). _gh_read_unread names an answer none of this tells.
+# GraphQL answer's errors, as gh api prints them). _gh_read_unread names an answer none of this
+# tells, a 422 whose words name no limit among them.
 _gh_read_class() {
   local code url path refusal=''
   [ "$1" -ne 0 ] || return 0
@@ -878,8 +912,11 @@ _gh_read_said_status() {
 # _gh_read_unread <status> <dir> <kind>: whether a failed command's answer is unknown to the job's
 # refusal receipt: gh failed (status 1) on an answer gh-read.sh read none of (unread), that no
 # permanent refusal explains, the rate_limit route showed no budget the command spends at 0 (no
-# kind), and gh's own line names neither a status nor a limit (_gh_read_class gave it no class):
-# gh met no answer, or printed it in a form this helper does not read.
+# kind), and _gh_read_class gave it no class from gh's own line: a line that names neither a status
+# nor a limit (gh met no answer, or printed it in a form this helper does not read), or one that
+# names a 422 and no limit. A 422 is a refusal by x-ratelimit-remaining: 0 or a retry-after as well
+# as by a limit's words (the reader's table, the 422 rows), and gh prints neither header: whether
+# GitHub refused it is unknown.
 _gh_read_unread() {
   [ "$1" -eq 1 ] || return 1
   [ ! -s "${GH_READ_PERMANENT:-/dev/null}" ] || return 1
@@ -888,7 +925,11 @@ _gh_read_unread() {
     *) return 1 ;;
   esac
   [ -z "${3:-}" ] || return 1
-  ! _gh_read_said_status "$2" > /dev/null && ! _gh_read_names_limit "$2"
+  ! _gh_read_names_limit "$2" || return 1
+  case $(_gh_read_said_status "$2") in
+    '' | 422) ;;
+    *) return 1 ;;
+  esac
 }
 
 # _gh_read_own_permission <dir>: whether gh's words for a failed run's answer (<dir>/err) are the
@@ -942,18 +983,32 @@ _gh_read_header() {
   echo "${value%$'\r'}"
 }
 
-# _gh_read_reset [<budget>...]: prints the latest reset (epoch seconds) of the named budgets (core
-# and graphql when none is named) that GET /rate_limit reports at 0, or 0 when none is. Fails with
-# gh's words on stderr when the route does not answer, bounded like every read the ladder makes.
+# _gh_read_reset <answer directory> [<budget>...]: prints the latest reset (epoch seconds) of the
+# named budgets (core and graphql when none is named) that GET /rate_limit reports at 0, or 0 when
+# none is. Fails with gh's words on stderr when the route does not answer, bounded like every read
+# the ladder makes. The route's answer is one more answer the job met, so this read keeps it in the
+# answer directory as a run's own is kept, for _gh_read_rate_mark to read by the one rule: the
+# status gh ended on (status), gh's words for it (err), what gh printed (out: on a failed answer,
+# its body, which gh api prints in place of the --jq filter's output) and `unread core` (answer):
+# gh prints no header of it here.
 _gh_read_reset() {
-  local reset budget picks=''
+  local dir=$1 reset budget picks='' status=0
+  shift
   [ "$#" -gt 0 ] || set -- core graphql
   for budget in "$@"; do
     picks+="${picks:+, }.resources.$budget"
   done
+  mkdir -p "$dir" || return 1
+  echo 'unread core' > "$dir/answer"
   reset=$(timeout 30 gh api rate_limit \
-    --jq "[$picks | select(. != null and .remaining == 0) | .reset] | max // 0") ||
+    --jq "[$picks | select(. != null and .remaining == 0) | .reset] | max // 0" 2> "$dir/err") ||
+    status=$?
+  printf '%s\n' "$reset" > "$dir/out"
+  echo "$status" > "$dir/status"
+  if [ "$status" -ne 0 ]; then
+    cat "$dir/err" >&2
     return 1
+  fi
   if ! [[ $reset =~ ^[0-9]+$ ]]; then
     echo "it answered '$reset', not an epoch" >&2
     return 1
