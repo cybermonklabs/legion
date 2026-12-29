@@ -1,7 +1,7 @@
 # Design architecture
 
 `@legion/design` is the private Bun workspace package for the look and controls of the Dispatch web app.
-[Dispatch](../dispatch/ARCHITECTURE.md) is the only workspace package that imports it.
+[Dispatch](../dispatch/ARCHITECTURE.md) and the [proof editor](../proof-editor/ARCHITECTURE.md) are the workspace packages that import it; the proof editor imports `@legion/design/dom` alone.
 Dispatch imports the theme into its Tailwind stylesheet, bundles the controls it renders with Vite, and runs the design checks in its tests.
 This package has no `AGENTS.md`.
 

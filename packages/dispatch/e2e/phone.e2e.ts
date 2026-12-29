@@ -855,3 +855,29 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await setLiveSessions([]);
   }
 });
+
+// SLOW(>=2s): It seeds an issue with a spec, opens it on a 1366 px touch screen and measures the selection bar's buttons.
+test("on a wide touch screen each selection bar button is at least 44 px square @phone @phone-only", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: initialMarkdown,
+    title: "Bar buttons by touch",
+  });
+  await page.setViewportSize({ height: 1024, width: 1366 });
+  await page.goto(`/issues/${issue.key}`);
+  await selectEditorText(page, "brown");
+  await expect(actionBar(page)).toHaveAttribute("data-touch", "true");
+  const sizes = await actionBar(page)
+    .getByRole("button")
+    .evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { width, height } = button.getBoundingClientRect();
+        return { name: button.textContent, width, height };
+      })
+    );
+  expect(sizes.map(({ name }) => name)).toContain("Comment");
+  expect(sizes.filter(({ width, height }) => width < 44 || height < 44)).toEqual([]);
+});
