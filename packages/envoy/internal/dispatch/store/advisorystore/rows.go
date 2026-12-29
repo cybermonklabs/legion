@@ -682,7 +682,7 @@ var (
 	// the owner repair, the repeat pass and the stale sweep each try it in a statement of their own.
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill and a batch of the owner repair try it exclusive while they copy the owner's sources, as the marking of repeats does while it marks the owner's copies.",
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill and the owner repair try it exclusive while they copy the owner's sources, as the marking of repeats does while it marks the owner's copies.",
 		ChanceMeeting: chance64,
 		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's owner repair and repeat pass do for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes.",
 		KeyCapturedAt: "297b4489",
