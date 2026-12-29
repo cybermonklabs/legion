@@ -145,6 +145,7 @@ go_test(
         "event_ids_restore_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
+        "fault_resend_test.go",
         "issue_subject_test.go",
         "kept_role_mention_order_test.go",
         "lane_batch_state_test.go",
