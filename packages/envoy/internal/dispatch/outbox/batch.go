@@ -270,7 +270,7 @@ func (s *chainSend) sent() bool {
 	if !busHandedOff(s.err) || errors.Is(s.err, errIntentSettledUnsent) || errors.Is(s.err, model.ErrRelayUnsent) {
 		return false
 	}
-	if s.dest.forward != nil && s.dest.forward.skip != "" {
+	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil {
 		return false
 	}
 	switch s.state {

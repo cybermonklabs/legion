@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -205,50 +206,85 @@ func TestALanesCopiesStayBehindATopicPublishThatWasLost(t *testing.T) {
 
 func TestAStoppedRunOfCopiesReplaysItsRestInOrder(t *testing.T) {
 	t.Parallel()
-	for name, copies := range map[string]laneCopies{"wakes": laneWakes(), "session copies": laneReads()} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			scene := newLaneScene(t)
-			scene.publisher.firstGate, scene.publisher.gated = make(chan struct{}), 1
-			written := copies.append(scene, t, 20)
-			lost := scene.proxy.Withhold(copies.subject, copies.key(written[4]))
-			defer lost.Drop()
-			var second, rest *testnats.Withheld
-			run := scene.scanToTheCopies(t, copies, written, func() {
-				second = scene.proxy.Withhold(copies.subject, copies.key(written[1]))
-				rest = scene.proxy.Withhold(copies.subject, "")
-			})
-			defer second.Drop()
-			defer rest.Drop()
-			testwait.Receive(t, "the run's first copy, whose answer the batch's sender waits for", second.Held())
-			pings := scene.proxy.Withhold("", "")
-			defer pings.Drop()
-			second.Release()
-			testwait.Until(t, "the run's other copies handed off", func() (int, bool) {
-				handed := rest.Count() + lost.Count()
-				return handed, handed >= 18
-			})
-			rest.Release()
-			pings.Release()
-			call := scene.batchAt(t, run, 1)
-			if len(call.items) != 19 || !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent != 19 || call.outcome.Stored > 3 {
-				t.Fatalf("the run of %d copies that lost the 5th event's = %+v, want 19 handed off, a stop, and at most 3 covered", len(call.items), call.outcome)
+	scene := newLaneScene(t)
+	scene.giveParent(t)
+	scene.routeToReader(t)
+	scene.publisher.firstGate, scene.publisher.gated = make(chan struct{}), []int{1, 2}
+	written := scene.appendOf(t, laneBothType, model.Actor{Kind: "user", ID: "alice"}, 20)
+	kinds := []laneCopies{laneWakes(), laneReads()}
+	withhold := func(event int) []*testnats.Withheld {
+		held := make([]*testnats.Withheld, len(kinds))
+		for index, copies := range kinds {
+			text := ""
+			if event >= 0 {
+				text = copies.key(written[event])
 			}
-			if bySubject, _ := streamOrder(t, scene.conn); len(bySubject[copies.subject]) != 4 {
-				t.Fatalf("the stream holds the copies %v with the 5th lost, want the first 4 alone", bySubject[copies.subject])
-			}
-			lost.Drop()
-			scene.publisher.releaseFirst()
-			run.await(t)
-			scene.assertStoredOn(t, written, append(copies.topics, copies.subject)...)
-			scene.assertPublishedWithoutAttempts(t, written)
-			want := append([]string{fmt.Sprint(written[0].ID)}, laneEventIDs(written[1+call.outcome.Stored:])...)
-			if got := scene.singlesOn(laneMark{}, copies.subject); !slices.Equal(got, want) || scene.publisher.plainPeak != 1 {
-				t.Fatalf("the copies %v went alone, %d at once; want %v one at a time", got, scene.publisher.plainPeak, want)
-			}
-			scene.requireWindowCount(t, "stopped", 1)
-		})
+			held[index] = scene.proxy.Withhold(copies.subject, text)
+			t.Cleanup(held[index].Drop)
+		}
+		return held
 	}
+	await := func(what string, held []*testnats.Withheld) {
+		t.Helper()
+		for _, one := range held {
+			testwait.Receive(t, what, one.Held())
+		}
+	}
+	release := func(held []*testnats.Withheld) {
+		for _, one := range held {
+			one.Release()
+		}
+	}
+	lost, first := withhold(4), withhold(0)
+	run := scene.scan(t)
+	await("the first event's wake and copy, which wait for nothing", first)
+	scene.awaitTopicsRead(t, 40)
+	second, rest := withhold(1), withhold(-1)
+	release(first)
+	await("the first wake and copy of a run, whose answer the batch's sender waits for", second)
+	pings := scene.proxy.Withhold("", "")
+	defer pings.Drop()
+	release(second)
+	testwait.Until(t, "the other sends of both runs handed off", func() (int, bool) {
+		handed := 0
+		for index := range kinds {
+			handed += rest[index].Count() + lost[index].Count()
+		}
+		return handed, handed >= 36
+	})
+	release(rest)
+	pings.Release()
+	stored := map[string]int{}
+	for index := range kinds {
+		call := scene.batchAt(t, run, 1+index)
+		if len(call.items) != 19 || !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent != 19 || call.outcome.Stored > 3 {
+			t.Fatalf("the run of %d sends that lost the 5th event's = %+v, want 19 handed off, a stop, and at most 3 covered", len(call.items), call.outcome)
+		}
+		stored[call.items[0].Topic] = call.outcome.Stored
+	}
+	bySubject, _ := streamOrder(t, scene.conn)
+	for _, copies := range kinds {
+		if len(bySubject[copies.subject]) != 4 {
+			t.Fatalf("%s holds events %v with the 5th lost, want the first 4 alone", copies.subject, bySubject[copies.subject])
+		}
+	}
+	for _, one := range lost {
+		one.Drop()
+	}
+	scene.publisher.releaseFirst()
+	run.await(t)
+	scene.assertStoredOn(t, written, append(laneSubjectsOf(laneBothType), laneWakeSubject(), laneReaderSubject())...)
+	scene.assertPublishedWithoutAttempts(t, written)
+	for _, copies := range kinds {
+		want := append([]string{fmt.Sprint(written[0].ID)}, laneEventIDs(written[1+stored[copies.subject]:])...)
+		if got := scene.singlesOn(laneMark{}, copies.subject); !slices.Equal(got, want) {
+			t.Fatalf("events %v went alone on %s, want %v", got, copies.subject, want)
+		}
+	}
+	if scene.publisher.plainPeak > len(kinds) {
+		t.Fatalf("%d sends were outstanding alone at once, want one for each of the %d destinations", scene.publisher.plainPeak, len(kinds))
+	}
+	scene.requireWindowCount(t, "stopped", 2)
 }
 
 func TestAWakeWhoseAnswerWasLostGoesAgainAlone(t *testing.T) {
@@ -389,4 +425,56 @@ func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 		}
 	}
 	scene.assertStoredOn(t, written, append(wakes.topics, wakes.subject)...)
+}
+
+// A fast batch's answer is no proof of a store once another take holds the publisher hold, so the
+// record of a batch answered after the hold went states no delivery of the copies it covered. A copy
+// sent alone is a delivery whoever holds it.
+func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene.routeToReader(t)
+	events := make([]model.Event, 5)
+	comments := make([]string, len(events))
+	for index := range events {
+		comments[index] = fmt.Sprintf("00000000-0000-0000-0009-%012d", index+1)
+		events[index] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: map[string]any{"id": comments[index], "body": "copied"}}
+	}
+	written := appendEvents(t, scene.database, scene.broker, events...)
+	deliveries := func() []int {
+		counts := make([]int, len(comments))
+		for index, comment := range comments {
+			counts[index] = len(history(t, scene.database, graphstore.KindComment, comment, graphstore.TupleDeliveredTo))
+		}
+		return counts
+	}
+	last := scene.proxy.Withhold(laneReaderSubject(), laneEventKey(written[4]))
+	defer last.Drop()
+	run := scene.scanToTheCopies(t, laneReads(), written, func() {})
+	testwait.Receive(t, "the commit of the copies' batch held at the proxy", last.Held())
+	pings := scene.proxy.Withhold("", "")
+	defer pings.Drop()
+	lapseHold(t, scene.database, scene.outbox.instance)
+	last.Release()
+	pings.Release()
+	testwait.Receive(t, "the pass that lost the hold to return", run.done)
+	if calls, _ := scene.publisher.snapshot(); !run.end.fenced || len(calls) != 2 || len(calls[1].items) != 4 || calls[1].outcome.Stored != 4 {
+		t.Fatalf("setup: the pass ended %+v with batches %+v, want it fenced by its record after a covered batch of 4 copies", run.end, calls)
+	}
+	if got := deliveries(); !slices.Equal(got, []int{1, 0, 0, 0, 0}) {
+		t.Fatalf("the record without the hold states %v deliveries of the comments, want one of the first, which went alone, and none of the batch's", got)
+	}
+	next := New(scene.outbox.deps)
+	hold := takeHold(t, next)
+	if end := next.readPriorSends(t.Context()); end != "" {
+		t.Fatalf("the read of the events before the take ended %q", end)
+	}
+	if end := next.scan(t.Context(), hold); end != (scanEnd{}) {
+		t.Fatalf("the next holder's scan ended %+v", end)
+	}
+	if got := deliveries(); !slices.Equal(got, []int{1, 1, 1, 1, 1}) {
+		t.Fatalf("once the next holder sent the copies again the store states %v deliveries of the comments, want one of each", got)
+	}
+	scene.assertStoredOn(t, written, append(laneSubjectsOf("comment.created"), laneReaderSubject())...)
 }

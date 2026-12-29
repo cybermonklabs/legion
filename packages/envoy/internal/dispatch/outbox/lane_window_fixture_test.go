@@ -52,10 +52,10 @@ type laneRecordingPublisher struct {
 	plainActive      int
 	plainPeak        int
 	batchActive      int
-	// firstGate holds the outcome and answers of the batch at index gated, the first by default, back
-	// from the outbox, so the test reads the stream before the lane sends again.
+	// firstGate holds the outcome and answers of the batches at the indexes gated, the first by
+	// default, back from the outbox, so the test reads the stream before the lane sends again.
 	firstGate chan struct{}
-	gated     int
+	gated     []int
 	release   sync.Once
 	// neverWritten picks the sends the client refuses before their write, for a cause of its own.
 	neverWritten func(contracts.Envelope) bool
@@ -127,7 +127,7 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []cont
 	index := len(p.calls)
 	p.calls = append(p.calls, laneBatchCall{items: copied, overlapped: overlapped})
 	p.batchActive++
-	gated := index == p.gated && p.firstGate != nil
+	gated := p.firstGate != nil && (len(p.gated) == 0 && index == 0 || slices.Contains(p.gated, index))
 	p.mu.Unlock()
 	acted := make(chan struct{})
 	sends := relayBatch(s.Sender.PublishBatchAsync(ctx, items), func(outcome bus.BatchOutcome) {
