@@ -215,11 +215,12 @@ func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	hidden := make(map[string]bool, len(keys)-len(seen))
+	hidden := make(map[string]bool, len(keys))
 	for _, key := range keys {
-		if !slices.Contains(seen, key) {
-			hidden[key] = true
-		}
+		hidden[key] = true
+	}
+	for _, key := range seen {
+		delete(hidden, key)
 	}
 	return hidden, nil
 }
@@ -320,7 +321,7 @@ func viewerReadRefusal(err error) error {
 
 // check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	held := s.holdToSightClass(route, next)
+	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
 		return held
 	}
@@ -397,6 +398,10 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			found, sees, err := read(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r, viewer)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
+				return
+			}
+			if !found && credentialProvesSession(caller) && slices.Contains(laterPostRoutes, name) {
+				s.refuseMissingMessage(w, r, s.deps.Store.Pool, errMessageMissing)
 				return
 			}
 			if !found || !sees {

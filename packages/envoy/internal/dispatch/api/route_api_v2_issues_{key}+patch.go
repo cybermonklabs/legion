@@ -111,7 +111,6 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 				{Status: http.StatusConflict, Body: statusChangeConflict{}},
-				// or the status change itself answers one at (refuseStatusChangeKey,
 				{Status: http.StatusConflict, Body: statusChangeRefusal{}},
 				{Status: http.StatusBadRequest, Body: statusChangeRefusal{}},
 				{Status: http.StatusUnauthorized, Body: statusChangeRefusal{}},

@@ -982,7 +982,7 @@ EOF
 build_api_test() { build_test_binary "$1" "$api_rel" "$2" "$3"; }
 
 build_test_binary() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go test -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
 
 
@@ -1274,16 +1274,16 @@ run_v1_same() {
   cp -- "$src/$compare" "$evidence/issue_list_v1_compare_test.go"
   {
     printf 'cd %q\n' "$src/packages/envoy"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
       "$h/envoy-dispatch" "$b/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" "$test_db" "$test_timeout" "^${v1_small_test}\$"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
       "$h/envoy-dispatch" "$b/envoy-dispatch" "$test_db" "$test_timeout" '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$'
   } >"$evidence/test-commands.sh"
   tar -C "$out" -czf "$out/v1-evidence.tgz" v1-evidence || fail "could not archive the complete evidence overlay"
   upload "$out/v1-same.txt" "$out/v1-evidence.tgz" "$out/v1-base-build.log" "$out/v1-head-build.log"
   (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
     DISPATCH_LATER_SERVER=$h/envoy-dispatch-plus-1ns DISPATCH_TEST_DATABASE_URL=$test_db \
-    GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
+    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
     >"$out/v1-small.test.log" 2>&1 || rc=$?
   upload "$out/v1-small.test.log"
   v=$(test_verdict "$out/v1-small.test.log" "$v1_small_test")
@@ -1297,7 +1297,7 @@ run_v1_same() {
   rc=0
   (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
     DISPATCH_TEST_DATABASE_URL=$test_db ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 \
-    GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^($(
+    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($(
       IFS='|'
       echo "${v1_tests[*]}"
     ))\$" ./cmd/dispatch/) >"$out/v1-same.test.log" 2>&1 || rc=$?
@@ -1860,10 +1860,10 @@ capture_fixture() {
     file=$out/issue-list-base-advances.txt
     pages=$(jq -r 'select(.priority_page) | .form' "$forms" | paste -sd '|' -)
     [ -n "$pages" ] || fail "loadgen issue-list-forms names no form of the priority page ($forms)"
-    request_lines "$step/dispatch.log" | awk -v pages="^($pages)\$" 'match($0, / user_agent=loadgen-issue-list\/[^ ]+/) && substr($0, RSTART + 31, RLENGTH - 31) ~ pages && ++n <= 20' >"$file.raw"
+    request_lines "$step/dispatch.log" | awk -v pages="^($pages)\$" 'match($0, / user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\/[^ "]+/) { form = substr($0, RSTART, RLENGTH); sub(/^.*loadgen-issue-list\//, "", form); if (form ~ pages && ++n <= 20) print }' >"$file.raw"
   else
     file=$out/issue-list-stack.txt
-    request_lines "$step/dispatch.log" | awk 'index($0, " user_agent=loadgen-issue-list/") {
+    request_lines "$step/dispatch.log" | awk '/ user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\// {
         keep = 0
         if (index($0, " first_byte_ms=") && first++ < 5) keep = 1
         if (index($0, " stream_end=") && ended++ < 5) keep = 1
