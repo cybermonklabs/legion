@@ -62,7 +62,8 @@ type TaskIssueLifecycle struct {
 	// OwnTodo is the daemon's own status move to todo. The event alone names no person: it resumes
 	// a stop only where the apply transaction's own-write attribution settles it as a write a person
 	// asked for (DispatchIssue.PersonAskedOwnStatus).
-	OwnTodo bool
+	OwnTodo      bool
+	ClearedClose bool
 	// ParentParked is the managing parent's park of its child (R35), which is Parked too, but its
 	// stop holds only what lies beneath the child: that parent may resume the child it parked, which
 	// a mark on the child refuses (rerun_child, CHILD_STOPPED).
@@ -464,7 +465,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	if !ok {
 		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d carries no issue fact", event.ID)
 	}
-	change := TaskIssueLifecycle{ParentChanged: slices.Contains(payload.Changed, "parent")}
+	change := TaskIssueLifecycle{ParentChanged: slices.Contains(payload.Changed, "parent"), ClearedClose: slices.Contains(payload.Changed, "closed_at")}
 	actor := dispatch.Actor(event.Actor)
 	if payload.LegionLabelChange == "removed" {
 		change.RemovedLabel = true
@@ -543,6 +544,172 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 		return nil
 	})
 	return missed, err
+}
+
+// TaskIndependentRootEvent keeps an independent root's exact stored event and lifecycle decision.
+type TaskIndependentRootEvent struct {
+	Hint   IssueHint
+	Fact   Fact
+	Change TaskIssueLifecycle
+}
+
+// ReadTaskIndependentRootHistory reads a bounded interval without treating raw parents as child bindings.
+// On a missing revision it returns the readable events as well, so safety custody can still be taken.
+func ReadTaskIndependentRootHistory(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error),
+	issue string, after, through int64,
+) ([]TaskIndependentRootEvent, error) {
+	var events []TaskIndependentRootEvent
+	var incomplete error
+	for after < through {
+		start := after
+		page, err := read(ctx, issue, after)
+		if err != nil {
+			return events, err
+		}
+		for _, raw := range page.Events {
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return events, &dispatch.EventLogError{Event: len(events) + 1, Err: err}
+			}
+			if event.Seq > through {
+				break
+			}
+			if event.ID <= 0 || event.IssueKey != issue || event.Seq <= after {
+				return events, &dispatch.EventLogError{Event: len(events) + 1, Seq: event.Seq,
+					Err: fmt.Errorf("Dispatch returned an invalid event of %s after revision %d", issue, after)}
+			}
+			if event.Seq != after+1 && incomplete == nil {
+				incomplete = &dispatch.EventLogError{Event: len(events) + 1, Seq: after + 1,
+					Err: fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)}
+			}
+			after = event.Seq
+			entry := TaskIndependentRootEvent{Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq}}
+			if event.Type == "issue.updated" {
+				change, fact, err := decodeTaskIssueLifecycle(event)
+				if err != nil {
+					return events, &dispatch.EventLogError{Event: len(events) + 1, Seq: event.Seq, Err: err}
+				}
+				entry.Change, entry.Fact, entry.Hint.Parent = change, fact, change.ParentChanged
+				entry.Hint.Lifecycle = change.Parked || change.RemovedLabel || change.Resumed || change.OwnTodo || change.SessionResume
+			} else if IsIssueEvent(event.Type) || event.Type == "result.recorded" || event.Type == "result.retracted" {
+				entry.Fact, err = taskCloseFactOf(event)
+				if err != nil {
+					return events, &dispatch.EventLogError{Event: len(events) + 1, Seq: event.Seq, Err: err}
+				}
+			} else if event.Type == StopReachedEventType {
+				entry.Fact, err = decodeStopReached(event)
+				if err != nil {
+					return events, &dispatch.EventLogError{Event: len(events) + 1, Seq: event.Seq, Err: err}
+				}
+			}
+			events = append(events, entry)
+		}
+		if after < through && (!page.More || page.Last != after || after == start) {
+			return events, &dispatch.EventLogError{Event: len(events) + 1, Seq: after + 1,
+				Err: fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)}
+		}
+	}
+	return events, incomplete
+}
+
+// TaskIndependentRootProof pins the local identity and original todo across a closed-period read.
+type TaskIndependentRootProof struct {
+	Issue      string
+	Project    string
+	Tree       string
+	Generation uint64
+	Cursor     int64
+	StoppedBy  string
+	StopSeq    int64
+	StopActor  string
+	Todo       int64
+	Parent     string
+	ClosedAt   time.Time
+	Close      TaskCloseObservation
+	Recovery   TaskReopenRecovery
+}
+
+// Matches checks the exact local identity before any lifecycle or evidence write.
+func (proof *TaskIndependentRootProof) Matches(issue record.Issue, actor string) bool {
+	return proof != nil && proof.Issue == issue.Key && proof.Project == issue.Project && proof.Tree == issue.Tree &&
+		claim.IsTreeRoot(issue.Key, issue.Tree) && proof.Generation == issue.Generation && proof.Cursor == issue.LastDispatchSeq &&
+		proof.StoppedBy == issue.StoppedBy && proof.StopSeq == issue.StopSeq && proof.StopActor == actor
+}
+
+type taskIndependentRootProofKey struct{}
+
+// WithTaskIndependentRootProof carries the pinned proof through the lifecycle transaction.
+func WithTaskIndependentRootProof(ctx context.Context, proof *TaskIndependentRootProof) context.Context {
+	return context.WithValue(ctx, taskIndependentRootProofKey{}, proof)
+}
+
+// TaskIndependentRootProofOf returns only the proof for this original authorized todo.
+func TaskIndependentRootProofOf(ctx context.Context, issue string, revision int64) *TaskIndependentRootProof {
+	proof, _ := ctx.Value(taskIndependentRootProofKey{}).(*TaskIndependentRootProof)
+	if proof == nil || proof.Issue != issue || proof.Todo != revision || proof.Todo <= 0 {
+		return nil
+	}
+	return proof
+}
+
+// ReadTaskIndependentRootRecovery selects the original eligible todo and its exact verified closed period.
+func ReadTaskIndependentRootRecovery(local record.Issue, actor string, through int64, events []TaskIndependentRootEvent) (*TaskIndependentRootProof, error) {
+	proof := &TaskIndependentRootProof{Issue: local.Key, Project: local.Project, Tree: local.Tree, Generation: local.Generation,
+		Cursor: local.LastDispatchSeq, StoppedBy: local.StoppedBy, StopSeq: local.StopSeq, StopActor: actor}
+	if !claim.IsTreeRoot(local.Key, local.Tree) || through <= local.LastDispatchSeq {
+		return nil, fmt.Errorf("no independent-root recovery interval for %s", local.Key)
+	}
+	for _, event := range events {
+		switch fact := event.Fact.(type) {
+		case DispatchIssue:
+			if fact.Type == "issue.closed" {
+				if fact.VerifiedCloseAt == nil || proof.Close.Event != 0 {
+					return nil, fmt.Errorf("a later or unverified close of %s prevents exact recovery at revision %d", local.Key, fact.Seq)
+				}
+				proof.Close = TaskCloseObservation{Event: event.Hint.Event, Fact: fact}
+				proof.ClosedAt = *fact.VerifiedCloseAt
+				proof.Recovery.CloseRevision, proof.Recovery.ClosedAt = fact.Seq, *fact.VerifiedCloseAt
+				continue
+			}
+			if proof.Close.Event == 0 || !fact.StatusChanged && !event.Change.RemovedLabel {
+				continue
+			}
+			change := event.Change
+			if change.Parked || change.RemovedLabel || fact.StatusChanged && fact.Status != "todo" {
+				proof.Todo, proof.Recovery.Hint = 0, IssueHint{}
+			}
+			if proof.Recovery.Reopen.Event == 0 && (change.Reopened ||
+				change.Parked && change.ClearedClose) {
+				proof.Recovery.Reopen = event.Hint
+			}
+			if proof.Recovery.Reopen.Event != 0 && proof.Todo == 0 && fact.HandedOver && fact.Status == "todo" &&
+				(fact.DispatchUser() != "" || change.OwnTodo) {
+				proof.Todo, proof.Parent = fact.Seq, fact.Parent
+				proof.Recovery.Hint, proof.Recovery.Issue, proof.Recovery.Change = event.Hint, fact, change
+			}
+		case DispatchResultChanged:
+			if proof.Close.Event == 0 || !fact.Retracted && fact.Verdict != "fail" {
+				continue
+			}
+			if fact.ResultID == "" || fact.Check == "" || fact.RecordedAt.IsZero() || fact.RecordedAt.Before(proof.ClosedAt) {
+				return nil, fmt.Errorf("Dispatch result of %s at revision %d has no complete closed-period receipt", local.Key, fact.Seq)
+			}
+			if fact.Retracted {
+				proof.Recovery.Retractions = append(proof.Recovery.Retractions, TaskCloseObservation{Event: event.Hint.Event, Fact: fact})
+			} else if fact.Verdict == "fail" && proof.Recovery.Reopen.Event == 0 {
+				proof.Recovery.Failures = append(proof.Recovery.Failures, TaskCloseObservation{Event: event.Hint.Event, Fact: fact})
+			}
+		case StopReached:
+			if fact.Seq >= proof.Todo {
+				proof.Todo, proof.Recovery.Hint = 0, IssueHint{}
+			}
+		}
+	}
+	if proof.Close.Event == 0 || proof.Recovery.Reopen.Event == 0 || proof.Todo == 0 ||
+		local.StopSeq > 0 && proof.Todo <= local.StopSeq {
+		return nil, fmt.Errorf("the verified closed period of %s through revision %d has no eligible original todo", local.Key, through)
+	}
+	return proof, nil
 }
 
 // TaskReopenRecovery holds the stored authorized event and the failures in its preceding verified closed period.
@@ -845,25 +1012,28 @@ func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 	return taskAdmissionSuperseded(ctx, read, issue, after, through, false)
 }
 
-// TaskRootStartSuperseded also permits the daemon's own promotion to in progress.
+// TaskRootStartSuperseded judges the start of an independent root's readmission: the daemon's own
+// promotion and a raw-parent edit leave it standing, and a stop that reached the root displaces it.
 func TaskRootStartSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
 	return taskAdmissionSuperseded(ctx, read, issue, after, through, true)
 }
 
-func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, allowPromotion bool) (bool, error) {
+func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, rootStart bool) (bool, error) {
 	var superseded bool
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case "issue.closed":
 			superseded = true
+		case StopReachedEventType:
+			superseded = superseded || rootStart
 		case "issue.updated":
 			payload, err := taskLifecyclePayloadOf(event)
 			if err != nil {
 				return err
 			}
-			promoted := allowPromotion && payload.Status == "in_progress" && event.daemonActor()
+			promoted := rootStart && payload.Status == "in_progress" && event.daemonActor()
 			superseded = superseded || (statusChanged(event.Type, payload.Changed) && !promoted) ||
-				slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
+				!rootStart && slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
 		}
 		return nil
 	})

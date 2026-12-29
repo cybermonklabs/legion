@@ -70,7 +70,7 @@ func TestFirstRootStartKeepsOnlyTheCurrentReadmission(t *testing.T) {
 		{name: "reparented and detached before start", changes: []string{
 			`"payload":{"status":"todo","changed":["parent"],"parent":null}`,
 			`"payload":{"status":"todo","changed":["parent"],"parent":null}`,
-		}, superseded: true},
+		}},
 		{name: "different actor changes status", changes: []string{
 			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"in_progress","changed":["status"]}`,
 		}, superseded: true},

@@ -1358,6 +1358,23 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
 		return nil
 	}
+	if proof := intake.TaskIndependentRootProofOf(ctx, observation.Key, observation.Seq); proof != nil {
+		if proof.Project != stored.Project || proof.Tree != stored.Tree || proof.Generation != stored.Generation ||
+			stored.StoppedBy != "" || proof.Close.Event != 0 &&
+			(stored.ClosedOnChecksAt == nil || !proof.ClosedAt.Equal(*stored.ClosedOnChecksAt)) ||
+			!workflow.TodoMoveClearsStop(stored, observation) || !observation.HandedOver {
+			return fmt.Errorf("the independent root %s no longer matches its proven todo", observation.Key)
+		}
+		o := observed{
+			Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
+			Status: "todo", Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: true, Seq: observation.Seq,
+			ReadmittedSeq: observation.Seq, TodoMove: observation.Seq,
+		}
+		if proof.Close.Event == 0 {
+			return a.readmit(ctx, tx, stored, o, false)
+		}
+		return a.continueChange(ctx, tx, stored, o, workflow.RequestOf(observation))
+	}
 	if a.engine.TaskRootStatusWaitsForHistory(stored, observation) {
 		return nil
 	}
