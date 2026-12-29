@@ -22,6 +22,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:       scopeProject,
 		ProjectOf:   projectPathProject,
 		Resource:    "persons", Kind: kindItem, Key: "{email}",
-		Refusals: projectAccessWriteRefusals(approvalInFlightRefusal),
+		Refusals: projectAccessWriteRefusals(ownerBusyRefusal, approvalInFlightRefusal),
 	}
 })

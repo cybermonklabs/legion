@@ -123,9 +123,7 @@ func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 	mark := databaseNow(t, database.Pool)
 	marks := make(chan *httptest.ResponseRecorder, 1)
 	go func() { marks <- markThreadRead(t, handler, "alice", root.ID, mark) }()
-	if response, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the thread read", marks); early {
-		t.Fatalf("the thread read answered %d %s without waiting for the owner lock its writer holds", response.Code, response.Body.String())
-	}
+	awaitMarkTurnPlaces(t, database, nil, 0, 1, marks)
 	release()
 
 	reply := awaitResponse(t, replies)
