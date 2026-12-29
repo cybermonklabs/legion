@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func collectResultsGitHub(env settingValues, boot *bootConfig, problems *settingProblems) {
@@ -18,7 +19,11 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	profile := strings.TrimSpace(env.get(gitHubReadProfileSetting))
 	repo := strings.TrimSpace(env.get(gitHubReadRepositorySetting))
 	service := strings.TrimSpace(env.get(gitHubReadServiceSetting))
+	contentsProfile := strings.TrimSpace(env.get(mergeWindowContentsProfileSetting))
 	if profile == "" && repo == "" && service == "" {
+		if contentsProfile != "" {
+			problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s requires the broker-backed GitHub reader", mergeWindowContentsProfileSetting))
+		}
 		return
 	}
 	for _, setting := range []struct{ name, value string }{
@@ -40,6 +45,35 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 		problems.invalid(gitHubReadServiceSetting, fmt.Errorf("%s: %w", gitHubReadServiceSetting, cipherclient.ErrInvalidPodService))
 	}
 	if problems.has(gitHubReadProfileSetting, gitHubReadRepositorySetting, gitHubReadServiceSetting) {
+		return
+	}
+	if len(boot.MergeWindowRepos) > 0 && !problems.has("DISPATCH_MERGE_WINDOW_REPOS") {
+		for _, windowRepo := range boot.MergeWindowRepos {
+			owner, name, _ := strings.Cut(windowRepo, "/")
+			if !target.Matches(owner, name) {
+				problems.invalid("DISPATCH_MERGE_WINDOW_REPOS", errors.New("DISPATCH_MERGE_WINDOW_REPOS must name only the repository the broker-backed GitHub reader may read"))
+				return
+			}
+			if boot.MergeBotModes.Of(windowRepo) != mergebot.ModeOff {
+				problems.invalid("DISPATCH_MERGE_BOT_MODES", errors.New("the merge bot must be off for a broker-backed read-only merge window"))
+				return
+			}
+		}
+		if len(boot.MergeWindowCIGate) > 0 {
+			problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", errors.New("the merge window's GitHub labels need a writer; leave DISPATCH_MERGE_WINDOW_CI_GATE unset with the read-only broker reader"))
+			return
+		}
+		switch {
+		case contentsProfile == "":
+			problems.add(mergeWindowContentsProfileSetting, "required", fmt.Errorf("%s must name a separate Contents-read profile for the broker-backed merge window", mergeWindowContentsProfileSetting))
+			return
+		case contentsProfile == profile:
+			problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s must differ from %s", mergeWindowContentsProfileSetting, gitHubReadProfileSetting))
+			return
+		}
+	}
+	if contentsProfile != "" && len(boot.MergeWindowRepos) == 0 {
+		problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s requires a configured merge window", mergeWindowContentsProfileSetting))
 		return
 	}
 
@@ -66,5 +100,14 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 		problems.invalid(cipher.TokenFileSetting, fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err))
 		return
 	}
+	if contentsProfile != "" {
+		contents, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, service, contentsProfile, target)
+		if err != nil {
+			problems.invalid(cipher.TokenFileSetting, fmt.Errorf("configure the conflict worker's broker credentials: %w", err))
+			return
+		}
+		boot.MergeWindowContentsTokens = contents
+	}
 	boot.ResultsGitHubTokenSource = source
+	boot.ResultsGitHubRepository = strings.ToLower(repo)
 }

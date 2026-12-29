@@ -164,7 +164,7 @@ func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing
 func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 	t.Parallel()
 	limit := &adviceLimitProbe{read: "from artifacts" + docs.ArtifactDeletionJoin}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{adviceBound: testwait.UntilGiveUp(t), tracer: limit})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{issuesTestOptions: issuesTestOptions{adviceBound: testwait.UntilGiveUp(t)}, tracer: limit})
 	createAdviceProject(t, handler, "PROJMOVED")
 	document := uploadDocument(t, handler, "/api/v1/projects/PROJMOVED", "notes.md", "# Notes\n\nOne.\n")
 	request := requestApproval(t, handler, document.Artifact.ID)

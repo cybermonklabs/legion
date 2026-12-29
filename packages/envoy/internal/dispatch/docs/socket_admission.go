@@ -45,8 +45,8 @@ func (s *Service) takePreload(room string) (guardedLoadResult, admissionRenderin
 		return guardedLoadResult{}, admissionRendering{}, false
 	}
 	loaded, rendered := value.(*preloadedDocument).release()
-	head, err := s.persistence.Head(context.Background(), room)
-	if err != nil || head != loaded.Version {
+	stored, err := s.persistence.historyHead(context.Background(), room)
+	if err != nil || stored.head != int64(loaded.Version) || stored.generation != loaded.Generation {
 		return guardedLoadResult{}, admissionRendering{}, false
 	}
 	return loaded, rendered, true
@@ -58,23 +58,26 @@ const documentNewerContentCloseCode = contracts.DocumentNewerContentCloseCode
 
 func (s *Service) refuseOutsideSchema(w http.ResponseWriter, r *http.Request, room string, cause error) {
 	s.log().Warn("dispatch: refuse a document socket outside Proof schema; a replacement from markdown repairs it", "room", room, "error", LoggedError(cause))
-	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
+	s.closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason)
 }
 
 func (s *Service) refuseNewerContent(w http.ResponseWriter, r *http.Request, room string, cause error) {
 	s.log().Warn("dispatch: refuse a document socket holding an element this build cannot read; the provider reconnects", "room", room, "error", LoggedError(cause))
-	closeRefusedSocket(w, r, documentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, s.srv.CloseFrameTimeout)
+	s.closeRefusedSocket(w, r, documentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason)
 }
 
 const refusedCloseTimeout = time.Second
 
-func closeRefusedSocket(w http.ResponseWriter, r *http.Request, code int, reason string, closeWithin time.Duration) {
+func (s *Service) closeRefusedSocket(w http.ResponseWriter, r *http.Request, code int, reason string) {
 	var upgrader gws.Upgrader
 	connection, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
+	s.metered.sockets.Add(1)
+	defer s.metered.sockets.Add(-1)
 	defer connection.Close()
+	closeWithin := s.srv.CloseFrameTimeout
 	if closeWithin <= 0 {
 		closeWithin = refusedCloseTimeout
 	}
@@ -106,7 +109,7 @@ func (s *Service) holdDocumentSocket(close context.CancelCauseFunc) (release fun
 
 func (s *Service) refuseSwitchedAdmission(w http.ResponseWriter, r *http.Request, room string) {
 	s.log().Info("dispatch: close a document socket whose admission a schema switch overtook; the provider reconnects", "room", room)
-	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
+	s.closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason)
 }
 
 func (s *Service) CloseDocumentSockets() int {
@@ -255,7 +258,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.refuseRetired(w, r, room) {
 		return
 	}
-	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end}, r.WithContext(ctx))
+	writer := &awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end,
+		sockets: &s.metered.sockets, received: &connection.received}
+	defer func() {
+		if writer.hijacked {
+			s.metered.sockets.Add(-1)
+		}
+	}()
+	s.srv.ServeHTTP(writer, r.WithContext(ctx))
 }
 
 func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
@@ -394,7 +404,8 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 	}
 	s.unlockState(room, state)
 	if s.afterSocketPreload != nil {
-		s.afterSocketPreload(room, &loaded.LoadResult)
+		result := loaded.loadResult()
+		s.afterSocketPreload(room, &result)
 	}
 	if resident || lost {
 		return func() {}
@@ -476,10 +487,13 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
 	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() {
 		admission.closeFor(cause)
+		s.schemaAdmissions.answered(admission, false)
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}
+	writable := s.schemaAdmissions.writable(admission, room, token)
+	s.schemaAdmissions.answered(admission, writable)
 	return websocket.ConnectionConfig{
-		ReadOnly:               !s.schemaAdmissions.writable(admission, room, token),
+		ReadOnly:               !writable,
 		AwarenessWhileReadOnly: sharesPresenceReadOnly(connection),
 	}, nil
 }
