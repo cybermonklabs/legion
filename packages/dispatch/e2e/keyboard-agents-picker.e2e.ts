@@ -428,6 +428,7 @@ test.describe("agents page", () => {
     }
   });
 
+  // SLOW(>=2s): resets Dispatch and checks refusal and real delivery in one browser case.
   test("a same-task Reply cannot re-address a direct send", async ({ browser }) => {
     const issueKey = await seedAgents();
     const body = "Status please";
