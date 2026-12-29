@@ -1809,6 +1809,7 @@ function installInboundDial(
         servers: natsUrls,
         name: clientConnectionName(`omp-${vars.sessionID || "unknown"}`, connectionBuild()),
         credential: natsCredential,
+        timing: inbound.natsTiming,
       }),
       { ...plan, budgetMs: natsDialBudget(left, later.PASS_AFTER_DIAL_MS, plan) },
       {

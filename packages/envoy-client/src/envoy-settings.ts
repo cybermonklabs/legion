@@ -27,6 +27,7 @@ import {
   NoSessionNamedError,
   sessionNatsCredential,
 } from "./nats-credential";
+import { NATS_DIAL_TIMEOUT_MS, NATS_PING_INTERVAL_MS, type NatsTiming } from "./nats-timing";
 import { readSecretFile } from "./secret-file";
 
 export const DEFAULT_ENVOY_URL = "http://127.0.0.1:9020";
@@ -69,6 +70,20 @@ function resolvedInterval(raw: string | undefined, fallback: number): number {
     : Math.min(Math.max(named, MIN_INTERVAL_MS), MAX_INTERVAL_MS);
 }
 
+function natsTimingSetting(env: EnvoyEnvironment): { readonly natsTiming?: NatsTiming } {
+  const pingIntervalMs = Math.min(
+    resolvedInterval(env.ENVOY_NATS_PING_INTERVAL_MS, NATS_PING_INTERVAL_MS),
+    NATS_PING_INTERVAL_MS
+  );
+  const dialTimeoutMs = Math.min(
+    resolvedInterval(env.ENVOY_NATS_DIAL_TIMEOUT_MS, NATS_DIAL_TIMEOUT_MS),
+    NATS_DIAL_TIMEOUT_MS
+  );
+  return pingIntervalMs === NATS_PING_INTERVAL_MS && dialTimeoutMs === NATS_DIAL_TIMEOUT_MS
+    ? {}
+    : { natsTiming: { pingIntervalMs, dialTimeoutMs } };
+}
+
 export type EnvoyEnvironment = EnvoyConfigEnvironment & {
   readonly ENVOY_URL?: string | undefined;
   readonly ENVOY_NATS_URL?: string | undefined;
@@ -80,6 +95,8 @@ export type EnvoyEnvironment = EnvoyConfigEnvironment & {
   readonly ENVOY_HEARTBEAT_MS?: string | undefined;
   readonly ENVOY_PASS_DEADLINE_MS?: string | undefined;
   readonly ENVOY_TMUX_PLACE_CACHE_MS?: string | undefined;
+  readonly ENVOY_NATS_PING_INTERVAL_MS?: string | undefined;
+  readonly ENVOY_NATS_DIAL_TIMEOUT_MS?: string | undefined;
   readonly ENVOY_INBOUND?: string | undefined;
 };
 
@@ -115,6 +132,7 @@ export type EnvoyInbound =
       readonly natsUrls: readonly string[];
       readonly natsServersSetting: string;
       readonly natsCredential: NatsCredential;
+      readonly natsTiming?: NatsTiming;
     }
   | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
   | { readonly off: string; readonly noSessionNamed?: true };
@@ -382,6 +400,7 @@ export async function envoySettings(
           session,
           codexThread !== undefined
         ),
+        ...natsTimingSetting(env),
       };
     } catch (error) {
       inbound =

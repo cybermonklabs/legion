@@ -6,6 +6,7 @@ import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { deliverSubject } from "../src/consumer-delivery";
 import { STORED_WHILE_AWAY_SUFFIX } from "../src/delivery-ledger";
+import type { NatsTiming } from "../src/nats-timing";
 import type { EnvoyStack } from "./envoy-stack";
 import type { StallProxy } from "./stall-proxy";
 
@@ -13,11 +14,19 @@ export const RECOVERY_BOUND_MS = 60_000;
 
 export const FREEZE_HEARTBEAT_MS = "3600000";
 
+export const FREEZE_NATS_TIMING: NatsTiming = { pingIntervalMs: 2_000, dialTimeoutMs: 2_000 };
+
+export const FREEZE_NATS_ENVIRONMENT = {
+  ENVOY_NATS_PING_INTERVAL_MS: String(FREEZE_NATS_TIMING.pingIntervalMs),
+  ENVOY_NATS_DIAL_TIMEOUT_MS: String(FREEZE_NATS_TIMING.dialTimeoutMs),
+};
+
 export interface FreezeScenarioHost {
   readonly label: string;
   readonly stack: EnvoyStack;
   readonly sessionID: string;
   readonly proxy: StallProxy;
+  readonly recoveryBoundMs: number;
   shown(marker: string): readonly string[];
   waitFor(
     condition: () => boolean | Promise<boolean>,
@@ -63,7 +72,7 @@ async function subscribedSince(monitorUrl: string, subject: string, since: numbe
 }
 
 export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void> {
-  const { label, stack, sessionID, proxy, shown, waitFor } = host;
+  const { label, stack, sessionID, proxy, recoveryBoundMs, shown, waitFor } = host;
   const sessionSubject = deliverSubject(sessionID);
   const send = async (marker: string) => {
     const answer = await fetch(`${stack.envoyUrl}/v1/messages/send`, {
@@ -105,7 +114,7 @@ export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void>
     await send(missed);
     await waitFor(
       () => shown(missed).length > 0,
-      frozenAt + RECOVERY_BOUND_MS,
+      frozenAt + recoveryBoundMs,
       "the message sent while the path was frozen"
     );
     const shownAt = Date.now();
@@ -113,13 +122,13 @@ export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void>
       (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined
     );
     console.log(
-      `${label}: resubscribed ${(((resubscribed?.subscribedAt ?? Number.NaN) - frozenAt) / 1000).toFixed(1)} s, missed message shown ${((shownAt - frozenAt) / 1000).toFixed(1)} s after the freeze`
+      `${label}: resubscribed ${(((resubscribed?.subscribedAt ?? Number.NaN) - frozenAt) / 1000).toFixed(1)} s, missed message shown ${((shownAt - frozenAt) / 1000).toFixed(1)} s after the freeze, bound ${(recoveryBoundMs / 1000).toFixed(1)} s`
     );
     expect(resubscribed?.subscribedAt).toBeDefined();
     expect((resubscribed?.subscribedAt ?? Number.POSITIVE_INFINITY) - frozenAt).toBeLessThan(
-      RECOVERY_BOUND_MS
+      recoveryBoundMs
     );
-    expect(shownAt - frozenAt).toBeLessThan(RECOVERY_BOUND_MS);
+    expect(shownAt - frozenAt).toBeLessThan(recoveryBoundMs);
     expect(await subscribedSince(stack.monitorUrl, sessionSubject, frozenAt)).toBe(true);
     let renewed: z.infer<typeof SessionEntrySchema> | undefined;
     await waitFor(

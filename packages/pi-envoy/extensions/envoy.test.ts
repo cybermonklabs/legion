@@ -62,7 +62,7 @@ import { sessionDirectory } from "@legion/envoy-client/dispatch-session-director
 import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
-import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
+import { natsConnectionOptions, natsRecoveryBoundMs } from "@legion/envoy-client/nats-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { sessionAnswersFailureLine } from "@legion/envoy-client/session-answers";
 import {
@@ -82,7 +82,11 @@ import {
 } from "@legion/envoy-client/test/nats-server";
 import { runReplayGrantScenario } from "@legion/envoy-client/test/replay-grant-scenario";
 import { startStallProxy } from "@legion/envoy-client/test/stall-proxy";
-import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
+import {
+  FREEZE_NATS_ENVIRONMENT,
+  FREEZE_NATS_TIMING,
+  runFreezeScenario,
+} from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE, WITHOUT_CREDENTIAL_NOTICE } from "@legion/envoy-client/transport";
@@ -26477,8 +26481,13 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     if (stack === undefined) throw new Error("the Envoy stack did not start");
     const { envoyUrl } = stack;
     const proxy = await startStallProxy(stack.natsHostPort);
-    const originalHeartbeat = process.env.ENVOY_HEARTBEAT_MS;
+    const restoreTiming = captureEnvironment([
+      "ENVOY_HEARTBEAT_MS",
+      "ENVOY_NATS_PING_INTERVAL_MS",
+      "ENVOY_NATS_DIAL_TIMEOUT_MS",
+    ]);
     process.env.ENVOY_HEARTBEAT_MS = "240000";
+    Object.assign(process.env, FREEZE_NATS_ENVIRONMENT);
     process.env.ENVOY_URL = envoyUrl;
     process.env.ENVOY_NATS_URL = proxy.url;
     globalThis.fetch = originalFetch;
@@ -26510,6 +26519,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
         stack,
         sessionID,
         proxy,
+        recoveryBoundMs: natsRecoveryBoundMs(FREEZE_NATS_TIMING),
         shown: (marker) =>
           fixture.deliveries
             .filter(
@@ -26522,8 +26532,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
       await proxy.close();
-      if (originalHeartbeat === undefined) delete process.env.ENVOY_HEARTBEAT_MS;
-      else process.env.ENVOY_HEARTBEAT_MS = originalHeartbeat;
+      restoreTiming();
     }
   }, 120_000);
 });

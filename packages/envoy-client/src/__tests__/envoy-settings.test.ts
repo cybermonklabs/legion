@@ -233,6 +233,40 @@ describe("envoySettings", () => {
     });
   });
 
+  test("ENVOY_NATS_PING_INTERVAL_MS and ENVOY_NATS_DIAL_TIMEOUT_MS only shorten the NATS timing", async () => {
+    const config = await configFrom({ envoy: listener });
+    const timing = async (env: EnvoyEnvironment) => {
+      const settings = await envoySettings(env, config);
+      if (!settings.enabled) throw new Error(`Envoy is off: ${settings.notice ?? settings.error}`);
+      if (!("natsUrls" in settings.inbound)) throw new Error("the session takes no NATS inbound");
+      return settings.inbound.natsTiming;
+    };
+    expect(await timing({})).toBeUndefined();
+    expect(
+      await timing({ ENVOY_NATS_PING_INTERVAL_MS: "2000", ENVOY_NATS_DIAL_TIMEOUT_MS: "1500" })
+    ).toEqual({ pingIntervalMs: 2_000, dialTimeoutMs: 1_500 });
+    expect(await timing({ ENVOY_NATS_PING_INTERVAL_MS: "2000" })).toEqual({
+      pingIntervalMs: 2_000,
+      dialTimeoutMs: 10_000,
+    });
+    expect(await timing({ ENVOY_NATS_DIAL_TIMEOUT_MS: "2000" })).toEqual({
+      pingIntervalMs: 10_000,
+      dialTimeoutMs: 2_000,
+    });
+    expect(await timing({ ENVOY_NATS_PING_INTERVAL_MS: "1" })).toEqual({
+      pingIntervalMs: 25,
+      dialTimeoutMs: 10_000,
+    });
+    for (const value of ["soon", "0", "-5000", "", "Infinity", "10000", "10001", "60000"]) {
+      expect(
+        await timing({ ENVOY_NATS_PING_INTERVAL_MS: value, ENVOY_NATS_DIAL_TIMEOUT_MS: value })
+      ).toBeUndefined();
+    }
+    expect(
+      await timing({ ENVOY_NATS_PING_INTERVAL_MS: "60000", ENVOY_NATS_DIAL_TIMEOUT_MS: "2000" })
+    ).toEqual({ pingIntervalMs: 10_000, dialTimeoutMs: 2_000 });
+  });
+
   // If this test fails because it is brittle, delete it.
   test("ENVOY_TMUX_PLACE_CACHE_MS names the tmux place cache, inside the interval bounds", async () => {
     const config = await configFrom({ envoy: listener });

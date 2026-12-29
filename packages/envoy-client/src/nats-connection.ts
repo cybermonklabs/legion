@@ -23,11 +23,15 @@ import {
   type NatsCredential,
   TRADE_DEADLINE_MS,
 } from "./nats-credential";
+import {
+  NATS_DIAL_TIMEOUT_MS,
+  NATS_PING_INTERVAL_MS,
+  NATS_TIMING,
+  type NatsTiming,
+} from "./nats-timing";
 
-export const NATS_PING_INTERVAL_MS = 10_000;
+export { NATS_DIAL_TIMEOUT_MS, NATS_PING_INTERVAL_MS, type NatsTiming };
 export const NATS_MAX_PINGS_OUT = 2;
-
-export const NATS_DIAL_TIMEOUT_MS = 10_000;
 
 /** The wait between two redials of a session plugin's connection that presents a seed or no
  *  credential (`reconnectTimeWait` in `natsConnectionOptions`). */
@@ -85,6 +89,7 @@ export function natsConnectionOptions(input: {
   readonly servers: readonly string[];
   readonly name: string;
   readonly credential: NatsCredential;
+  readonly timing?: NatsTiming | undefined;
 }): WsConnectionOptions {
   const servers = input.servers.map((server) => server.trim());
   const websocket = servers.some((server) => WSS_SERVER.test(server));
@@ -99,10 +104,10 @@ export function natsConnectionOptions(input: {
     ...(websocket ? { wssOnly: true, ignoreClusterUpdates: true } : {}),
     name: input.name,
     ...natsAuthOptions(input.credential),
-    timeout: NATS_DIAL_TIMEOUT_MS,
+    timeout: input.timing?.dialTimeoutMs ?? NATS_DIAL_TIMEOUT_MS,
     reconnect: true,
     maxReconnectAttempts: -1,
-    pingInterval: NATS_PING_INTERVAL_MS,
+    pingInterval: input.timing?.pingIntervalMs ?? NATS_PING_INTERVAL_MS,
     maxPingOut: NATS_MAX_PINGS_OUT,
     ...(input.credential.kind === "broker"
       ? {
@@ -111,6 +116,17 @@ export function natsConnectionOptions(input: {
         }
       : { reconnectTimeWait: NATS_RECONNECT_WAIT_MS }),
   };
+}
+
+export const NATS_RECOVERY_SLACK_MS = 8_000;
+
+export function natsRecoveryBoundMs(timing: NatsTiming = NATS_TIMING): number {
+  return (
+    (NATS_MAX_PINGS_OUT + 1) * timing.pingIntervalMs +
+    timing.dialTimeoutMs +
+    NATS_RECONNECT_WAIT_MS +
+    NATS_RECOVERY_SLACK_MS
+  );
 }
 
 export const BROKER_REDIAL_FIRST_MS = 4_000;

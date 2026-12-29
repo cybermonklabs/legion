@@ -8,6 +8,7 @@ import {
   NATS_DIAL_TOKEN_DROPPED,
   type NatsDialHooks,
   type NatsDialPlan,
+  type NatsTiming,
   natsConnectionOptions,
   natsDialFailure,
   natsServersForLog,
@@ -89,6 +90,7 @@ export interface ChannelNatsSettings {
   readonly natsUrls: readonly string[]
   readonly natsServersSetting: string
   readonly natsCredential: NatsCredential
+  readonly natsTiming?: NatsTiming | undefined
 }
 
 export interface ChannelRelaySettings {
@@ -137,7 +139,12 @@ export async function dialChannelNats(
     )
     const dialing = connectNats(
       dial,
-      natsConnectionOptions({ servers: inbound.natsUrls, name, credential: natsCredential }),
+      natsConnectionOptions({
+        servers: inbound.natsUrls,
+        name,
+        credential: natsCredential,
+        timing: inbound.natsTiming,
+      }),
       plan,
       {
         ...waits,

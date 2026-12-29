@@ -325,7 +325,7 @@ every subscribe call, so a caller that names a followed topic again is shown its
 
 ## NATS connection
 
-`natsConnectionOptions({ servers, name, credential })` (`@legion/envoy-client/nats-connection`) is
+`natsConnectionOptions({ servers, name, credential, timing })` (`@legion/envoy-client/nats-connection`) is
 the nats.js `connect` options every session plugin dials with: the credential `natsAuthOptions`
 builds from the resolved `NatsCredential` (`src/nats-auth.ts`, which the package does not export, so
 a plugin dials only with these options), a dial timeout of 10 s (`NATS_DIAL_TIMEOUT_MS`),
@@ -357,6 +357,15 @@ dial what follows it. A TCP connection learns the server's other addresses from 
 first one of a TLS connection, which arrives before the handshake, unprotected. `connectNats`
 dials options that hold every dial to WSS (`wssOnly`, which `natsConnectionOptions` sets for a
 `wss://` list) through nats-core's `wsconnect` in place of the `connect` it is handed.
+
+`timing`, `{ pingIntervalMs, dialTimeoutMs }`, replaces the 10 s ping interval and the 10 s dial
+timeout; without it the options use those two. `envoySettings` hands one as `inbound.natsTiming`
+only when `ENVOY_NATS_PING_INTERVAL_MS` or `ENVOY_NATS_DIAL_TIMEOUT_MS` makes a value shorter (a
+value of 10 s or more, or one that is not a positive number, keeps 10 s; one under 25 ms is 25 ms),
+so the stall tests wait seconds rather than a minute. `natsRecoveryBoundMs(timing)` is the time a
+session is back within after a freeze whose first redial hangs: three ping intervals, the dial
+timeout, the 2 s wait and 8 s of slack, which is 50 s for the production values, under the 60 s
+requirement.
 
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
@@ -1101,7 +1110,7 @@ override their own field of the section; with no `envoy` section, `ENVOY_URL` or
 alone names an Envoy, which is how a Legion pane gets the one its daemon names. An empty `ENVOY_*`
 or `NATS_AUTH` variable counts as unset; an empty `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED` is
 refused, naming it. `inbound` is how the session takes inbound messages: `{ natsUrls,
-natsCredential }`, never with an empty `natsUrls`; `{ relaySetting, relayCredential }`, the
+natsCredential, natsTiming? }` (`natsTiming` under "NATS connection" above), never with an empty `natsUrls`; `{ relaySetting, relayCredential }`, the
 listener's relay socket (below); or `{ off }`, `off` saying why: `Envoy has no NATS server
 (envoy.natsUrls, ENVOY_NATS_URL)` when nothing names one, a credential's refusal (below), or
 `this session opens no NATS connection` for a caller that opens none (`{ nats: false }`: the

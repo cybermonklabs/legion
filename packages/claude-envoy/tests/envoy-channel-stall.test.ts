@@ -7,6 +7,7 @@ const stallHookTimeout = caseHookTimeout({
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { natsRecoveryBoundMs } from "@legion/envoy-client/nats-connection"
 import {
   type EnvoyStack,
   envoyStackEnabled,
@@ -17,7 +18,12 @@ import {
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack"
 import { type StallProxy, startStallProxy } from "@legion/envoy-client/test/stall-proxy"
-import { FREEZE_HEARTBEAT_MS, runFreezeScenario } from "@legion/envoy-client/test/stall-scenario"
+import {
+  FREEZE_HEARTBEAT_MS,
+  FREEZE_NATS_ENVIRONMENT,
+  FREEZE_NATS_TIMING,
+  runFreezeScenario,
+} from "@legion/envoy-client/test/stall-scenario"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import type { ModCallArguments } from "../hooks/mod-protocol"
@@ -93,6 +99,7 @@ async function startChannelServer(
         CLAUDE_PLUGIN_DATA: home,
         XDG_RUNTIME_DIR: home,
         ENVOY_HEARTBEAT_MS: FREEZE_HEARTBEAT_MS,
+        ...FREEZE_NATS_ENVIRONMENT,
         ...NO_TRANSPILER_CACHE,
       },
       stdin: "pipe",
@@ -225,6 +232,7 @@ describe.skipIf(!envoyStackEnabled)(
           stack,
           sessionID,
           proxy,
+          recoveryBoundMs: natsRecoveryBoundMs(FREEZE_NATS_TIMING),
           shown: (marker) => channel.filter((content) => content.includes(marker)),
           waitFor,
         })

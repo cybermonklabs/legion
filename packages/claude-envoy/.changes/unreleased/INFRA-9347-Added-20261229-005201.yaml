@@ -1,0 +1,5 @@
+kind: Added
+body: "The plugin dials NATS with the timing `ENVOY_NATS_PING_INTERVAL_MS` and `ENVOY_NATS_DIAL_TIMEOUT_MS` give, which can only make the 10 s ping interval and dial timeout shorter. Unset, it dials as before. The NATS stall test sets 2 s values and waits about 20 s rather than a minute; every assertion is unchanged."
+time: 2026-12-29T00:52:01Z
+custom:
+    Issue: INFRA-9347
