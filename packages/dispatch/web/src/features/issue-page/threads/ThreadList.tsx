@@ -465,7 +465,7 @@ export function ThreadList({
       )}
       <ShowNext busy={view.busy} left={view.left} onShow={showNext} ref={moreLeft} />
       <div className={`flex ${pressLine}`}>
-        <PageButton onClick={onNewThread} variant="secondary">
+        <PageButton data-opens-new-thread="" onClick={onNewThread} variant="secondary">
           {THREADS_WORDS.new_thread}
         </PageButton>
       </div>

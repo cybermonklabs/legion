@@ -44,6 +44,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  deleteComment,
   getComment,
   getIssue,
   patchIssue,
@@ -1246,6 +1247,44 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): an issue with every kind of waiting item seeded, then one load of Dashboard.
+test("Cancel of a decision's Change pressed by key gives the focus back to Change, and Discard my draft gives it to a control of its item", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedDashboard(thisMain()),
+    async (page, seed) => {
+      await gotoIssue(page, presetPath(seed.key, "dashboard"));
+      const waiting = waitingOf(issuePage(page));
+      await drawEveryItem(waiting, seed);
+      const decision = itemOf(waiting, { id: seed.decisions.second.id, kind: "decision" });
+      const change = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.change });
+      const cancel = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.cancel });
+      for (const words of ["", "Half a change"]) {
+        await change.press("Enter");
+        if (words !== "") await decision.getByRole("textbox").fill(words);
+        await cancel.press("Enter");
+        await expect(cancel, "Cancel closes the change").toHaveCount(0);
+        await afterPress(page);
+        await expect(change, `Change has the focus again, with "${words}" typed`).toBeFocused();
+      }
+
+      const thread = itemOf(waiting, { id: seed.threads.comment, kind: "thread" });
+      await thread.getByRole("textbox", { name: "Reply" }).fill("Half a reply");
+      await deleteComment(seed.threads.comment, { login: "alice" });
+      const discard = thread.getByRole("button", { exact: true, name: "Discard my draft" });
+      await discard.press("Enter");
+      await expect(discard, "the kept reply goes with its button").toHaveCount(0);
+      await afterPress(page);
+      await expect(
+        thread.locator(":focus"),
+        "a control of the thread's item has the focus once the kept reply is gone"
+      ).toHaveCount(1);
+    }
+  );
 });
 
 // SLOW(>=2s): six handoffs written, one load of Dashboard read until nothing has been in flight
