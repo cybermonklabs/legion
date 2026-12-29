@@ -273,6 +273,25 @@ fn what_the_load_had_read_and_changed_during_a_wait_ends_the_run() {
     }
 }
 
+/// The same where the unit that waited has to run: it does not run with what the load had read before.
+#[test]
+fn a_unit_does_not_run_with_what_the_load_had_read_before_a_wait() {
+    let scratch = project();
+    scratch.write("params", "1");
+    std::thread::sleep(Duration::from_millis(60));
+    let since = (Instant::now(), SystemTime::now());
+    let count = Cell::new(0);
+    let mut plugin = Closures::new(vec![unit("a")], asks, |name| {
+        count.set(count.get() + 1);
+        assert_eq!(count.get(), 1, "{name} ran with the old one");
+        scratch.write("params", "2");
+        again(name)
+    });
+    plugin.loaded = Some((since.0, since.1, vec![file("params")]));
+    let ends: Result<_, Error> = drive(&mut scratch.engine(&mut plugin), &[], 1);
+    assert!(ends.expect_err("it went on with what the load had read").early().is_some());
+}
+
 /// An engine that begins leaves the half of a living one alone, and removes that of a dead one.
 #[test]
 fn a_half_of_a_living_engine_stays() {

@@ -77,6 +77,7 @@ impl Drop for Scratch {
 
 type AnswerWith<'a> = Box<dyn FnMut(Option<&str>, &Question) -> Given + 'a>;
 type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
+type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
 
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
@@ -105,7 +106,7 @@ pub struct Closures<'a> {
     /// What it read before the engine asked anything, and since when.
     pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
     /// What it says when units are claimed, where it knows of other runs. It says [`Claim::Mine`] else.
-    pub claim: Option<Box<dyn FnMut(&str, Use) -> Claim + 'a>>,
+    pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
     pub claims: RefCell<Vec<String>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
