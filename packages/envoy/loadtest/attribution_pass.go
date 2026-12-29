@@ -33,7 +33,7 @@ const (
 
 const attributionNoSignal = "no server signal gives a send's round trip yet"
 
-const outboxSendMetric = "envoy_dispatch_outbox_send_seconds"
+const outboxRoundTripMetric = "envoy_dispatch_outbox_publish_round_trip_seconds"
 
 const outboxSentBatchMessage = "dispatch outbox: sent batch"
 
@@ -482,7 +482,7 @@ func attributionSendLine(w windowSeries) measure {
 	}
 	served := false
 	for key := range w.Delta {
-		if name, _ := splitMetricKey(key); name == outboxSendMetric+"_count" {
+		if name, _ := splitMetricKey(key); name == outboxRoundTripMetric+"_count" {
 			served = true
 			break
 		}
@@ -490,14 +490,14 @@ func attributionSendLine(w windowSeries) measure {
 	if !served {
 		return unmeasured(attributionNoSignal)
 	}
-	h := w.histogram(outboxSendMetric, func(map[string]string) bool { return true })
+	h := w.histogram(outboxRoundTripMetric, func(map[string]string) bool { return true })
 	p50, ok := h.interpolatedPercentile(0.5)
 	if !ok {
-		return unmeasured(fmt.Sprintf("%s holds no send in the window", outboxSendMetric))
+		return unmeasured(fmt.Sprintf("%s holds no send in the window", outboxRoundTripMetric))
 	}
 	m := diagnostic(measureAttributionSendP50, p50, unitSeconds)
 	m.ValueKind = valueInterpolated
-	m.Reason = fmt.Sprintf("the median of the window's %.0f sends of %s, each from its hand-off to the bus until the stream acknowledged it", h.Count, outboxSendMetric)
+	m.Reason = fmt.Sprintf("the median of the window's %.0f publishes of %s, each from its hand-off to the bus until the stream acknowledged it", h.Count, outboxRoundTripMetric)
 	if edges := h.edgeReason(); edges != "" {
 		m.Reason += "; " + edges
 	}

@@ -319,16 +319,19 @@ func TestTheAttributionLinesNameTheLoadTestsStagedPass(t *testing.T) {
 	}
 }
 
-// On a build that serves the outbox's send histogram, the send line is the median of its
-// observations over the window, from the window's delta as the live delivery lines read theirs; on
-// one whose delta holds no such series it is unmeasured, saying no server signal gives it yet.
-func TestTheSendLineReadsTheOutboxSendHistogramWhereTheBuildServesIt(t *testing.T) {
+// The send line is the median of the publish round trips the build served over the window. A build
+// without that series leaves it unmeasured, also where it serves envoy_dispatch_outbox_send_seconds,
+// which runs from the event's created_at and so holds the event's wait too.
+func TestTheSendLineReadsThePublishRoundTripsAndNoOtherSeries(t *testing.T) {
 	t.Parallel()
 	rec := &attributionPassesRecord{Window: attributionWindow, Staging: &attributionStaging{Rows: 120, Issue: "LGA-1"}, Passes: []attributionPass{stagedPass}}
 	with := map[string]float64{}
-	histObs(with, outboxSendMetric, nil, slices.Concat(slices.Repeat([]float64{0.004}, 60), slices.Repeat([]float64{0.02}, 40))...)
+	histObs(with, outboxRoundTripMetric, nil, slices.Concat(slices.Repeat([]float64{0.004}, 60), slices.Repeat([]float64{0.02}, 40))...)
 	without := map[string]float64{}
 	histObs(without, liveDeliveryMetric, map[string]string{"path": "bus"}, slices.Repeat([]float64{0.1}, 100)...)
+	for _, destination := range []string{"owner_topic", "session"} {
+		histObs(without, "envoy_dispatch_outbox_send_seconds", map[string]string{"destination": destination}, slices.Repeat([]float64{0.004}, 100)...)
+	}
 	for _, c := range []struct {
 		name  string
 		delta map[string]float64
@@ -336,14 +339,14 @@ func TestTheSendLineReadsTheOutboxSendHistogramWhereTheBuildServesIt(t *testing.
 		m := measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: c.delta}, AttributionPasses: rec}), measureAttributionSendP50)
 		if c.name == "absent" {
 			if m.Gated || m.State != measureUnmeasured || m.Value != nil || m.Reason != attributionNoSignal {
-				t.Errorf("with no %s series the send line is %+v, want reported unmeasured: %s", outboxSendMetric, m, attributionNoSignal)
+				t.Errorf("with no %s series the send line is %+v, want reported unmeasured: %s", outboxRoundTripMetric, m, attributionNoSignal)
 			}
 			continue
 		}
-		want, _ := aggregateHistogram(with, outboxSendMetric, func(map[string]string) bool { return true }).interpolatedPercentile(0.5)
+		want, _ := aggregateHistogram(with, outboxRoundTripMetric, func(map[string]string) bool { return true }).interpolatedPercentile(0.5)
 		if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != want || m.ValueKind != valueInterpolated || m.Unit != unitSeconds ||
-			want <= 0.0025 || want > 0.005 || !strings.Contains(m.Reason, "100 sends") {
-			t.Errorf("with the send histogram served the send line is %+v, want the window's median %g s of its 100 sends, reported", m, want)
+			want <= 0.0025 || want > 0.005 || !strings.Contains(m.Reason, "100 publishes") {
+			t.Errorf("with the round trips served the send line is %+v, want the window's median %g s of its 100 publishes, reported", m, want)
 		}
 	}
 }
