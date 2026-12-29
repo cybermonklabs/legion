@@ -1070,7 +1070,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 
 func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, attempt *workflowstore.TaskAttempt,
 	input report.Binding) (*report.Placement, error) {
-	placement := attempt.PreparedPlacement
+	prepared := attempt.PreparedPlacement
+	placement := prepared
 	latest := attempt.LatestLaunch()
 	if latest == nil && (input.Repository == "" || input.Revision == "" || input.PullRequest == 0) ||
 		input.Repository != "" && !strings.EqualFold(input.Repository, placement.Repository) ||
@@ -1078,9 +1079,19 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 		input.PullRequest != 0 && input.PullRequest != placement.PullRequest {
 		return nil, errReportStale
 	}
-	if latest != nil && (latest.Number != 1 || latest.Retired ||
-		latest.Placement == nil || *latest.Placement != *placement) {
-		return nil, errReportStale
+	if latest != nil {
+		if latest.Number != 1 || latest.Retired || latest.Placement == nil {
+			return nil, errReportStale
+		}
+		// The first confirmation of a task that produces work adds GitHub's ids, which an import does not send.
+		confirmed := *latest.Placement
+		if prepared.RepositoryID == 0 && prepared.PullID == 0 {
+			confirmed.RepositoryID, confirmed.PullID = 0, 0
+		}
+		if confirmed != *prepared {
+			return nil, errReportStale
+		}
+		placement = latest.Placement
 	}
 	current, err := readLockedTaskPullHead(ctx, tx, placement.Repository, placement.PullRequest)
 	if err != nil {
@@ -1089,8 +1100,10 @@ func preparedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, issue string, a
 	if current.Repository != "" && (current.Ambiguous || !current.AttributionComplete || current.Issue != issue ||
 		!strings.EqualFold(current.Repository, placement.Repository) || current.State != "open" || current.Head != placement.Revision ||
 		current.InRepository == nil || !*current.InRepository ||
-		placement.RepositoryID != 0 && placement.RepositoryID != current.RepositoryID ||
-		placement.PullID != 0 && placement.PullID != current.PullRequestID) {
+		prepared.RepositoryID != 0 && prepared.RepositoryID != current.RepositoryID ||
+		prepared.PullID != 0 && prepared.PullID != current.PullRequestID ||
+		current.Identified() && placement.RepositoryID != 0 &&
+			(placement.RepositoryID != current.RepositoryID || placement.PullID != current.PullRequestID)) {
 		return nil, errReportStale
 	}
 	return placement, nil
