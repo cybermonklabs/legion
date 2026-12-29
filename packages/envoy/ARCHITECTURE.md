@@ -145,6 +145,7 @@ The three share one module, which pins their dependency versions, and one image;
   A storage reader takes the answer it waited for if that answer was valid at its first query, and otherwise reads the stored answer again and waits for one that was fetched after that query.
   A failed store refuses a `/api/v2/agents` page rather than answering rows of an older roster, while `/api/v1/agents` keeps its response from the listener after that attempted store.
   Before an ordinary fetch calls the listener, it reads the stored answer once more outside a transaction, so it makes no call where another process stored a newer answer behind a read's snapshot.
+  That read has 2 seconds, and the fetch then calls the listener; a store has 30 seconds, and the readers that wait for it then go on, so a statement that never ends holds back no later answer.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
   A connection that has not run a stage's texts yet prepares them first, in one round trip more for that stage.
   At a cut, a stage also sends its statements as one batch, between the begin and the rollback of a read-only transaction where the read holds none.

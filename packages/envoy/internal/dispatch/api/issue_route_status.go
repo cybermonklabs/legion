@@ -45,7 +45,10 @@ var errListenerSilence = fmt.Errorf("%w: the listener did not answer Dispatch's 
 
 var errListenerRefill = fmt.Errorf("%w: the listener was refilling its sessions at Dispatch's last read of them", envoy.ErrRefilling)
 
-const routeRosterTimeout = 2 * time.Second
+const (
+	routeRosterTimeout      = 2 * time.Second
+	routeRosterStoreTimeout = 30 * time.Second
+)
 
 const (
 	routeRosterTTL        = 5 * time.Second
@@ -426,16 +429,18 @@ func (s *server) fetchRouteRoster(ctx context.Context, fetch *rosterFetch, sent 
 	cache := &s.rosters
 	var answer routeRoster
 	newer := false
-	_, left, now, seen, err := s.storedRouteRosterState(ctx)
+	reading, cancel := s.clock().WithTimeout(ctx, cmp.Or(s.rosters.timeout, routeRosterTimeout))
+	_, left, now, seen, err := s.storedRouteRosterState(reading)
 	if err == nil {
 		if fetch.ahead.IsZero() {
 			sent = now
 		}
 		if left > 0 && seen.After(fetch.ahead) {
-			answer, left, _, _, err = s.storedRouteRoster(ctx)
+			answer, left, _, _, err = s.storedRouteRoster(reading)
 			newer = err == nil && left > 0
 		}
 	}
+	cancel()
 	begun := s.clock().Now()
 	if !newer {
 		answer = s.listRouteRoster(ctx)
@@ -524,8 +529,10 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 		}
 		sessions = encoded
 	}
+	storing, cancel := s.clock().WithTimeout(ctx, routeRosterStoreTimeout)
+	defer cancel()
 	var stored bool
-	err := s.deps.Store.Pool.QueryRow(ctx, storeRouteRosterQuery,
+	err := s.deps.Store.Pool.QueryRow(storing, storeRouteRosterQuery,
 		own.answered, sessions, sent, s.rosters.ttl.Seconds(), s.rosters.silenceTTL.Seconds(),
 		own.reason, own.retryAfter).Scan(&stored)
 	if err == nil {
@@ -533,7 +540,7 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 		return own, true
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		if newer, _, _, _, err := s.storedRouteRoster(ctx); err == nil {
+		if newer, _, _, _, err := s.storedRouteRoster(storing); err == nil {
 			return newer, true
 		}
 		return own, true

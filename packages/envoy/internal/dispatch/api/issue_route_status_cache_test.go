@@ -290,6 +290,80 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 	}
 }
 
+func TestAFetchThatCannotReadTheStoredAnswerAsksTheListener(t *testing.T) {
+	t.Parallel()
+	fake, gate, roster := clocktest.New(rosterTestStart), storetest.NewStatementGate(), &fakeRoster{}
+	roster.set("ses-sre", "sre")
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: rosterListenerURL(t, roster), clock: fake, tracer: gate})
+	served.rosters.ttl = pastTheRun
+	seedStoredAnswer(t, served, -time.Second)
+	reached, locked := make(chan struct{}), make(chan struct{})
+	proceed := sync.OnceFunc(func() { close(locked) })
+	testcleanup.Add(t, proceed)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == routeRosterStateQuery }, func(context.Context, *pgx.Conn) {
+		close(reached)
+		<-locked
+	})
+
+	read := startStateRead(served)
+	testwait.Receive(t, "the fetch to read the stored answer again", reached)
+	release := holdLock(t, database, `lock table route_roster in access exclusive mode`)
+	proceed()
+	awaitLockWaiters(t, database, 1)
+	bound := rosterTestStart.Add(routeRosterTimeout)
+	fake.AwaitArmedAt(t, "the limit of the fetch's read of the stored answer", bound)
+	if calls := roster.lookups.Load(); calls != 0 {
+		t.Fatalf("the fetch made %d listener calls before its read of the stored answer ended, want none", calls)
+	}
+	fake.Set(bound)
+	if got := sreReach(receiveRoster(t, "the state read to answer while no statement reads the stored answer", read)); got != "live ses-sre" {
+		t.Fatalf("the state read answered %s, want the listener's live ses-sre", got)
+	}
+	release()
+	awaitRosterStorage(t, served)
+
+	roster.end("ses-sre")
+	roster.set("ses-next", "sre")
+	expireStoredRoster(t, served)
+	if got := stateReach(t, served); got != "live ses-next" || roster.lookups.Load() != 2 {
+		t.Fatalf("the next state read answered %s with %d listener calls in all, want live ses-next with 2", got, roster.lookups.Load())
+	}
+}
+
+func TestAStoreOfAnAnswerThatDoesNotEndIsGivenUpAtItsLimit(t *testing.T) {
+	t.Parallel()
+	fake, roster := clocktest.New(rosterTestStart), &fakeRoster{}
+	roster.set("ses-sre", "sre")
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: rosterListenerURL(t, roster), clock: fake})
+	served.rosters.ttl = pastTheRun
+	seedStoredAnswer(t, served, -time.Second)
+	_, seeded := storedRosterAnswer(t, served)
+	release := holdLock(t, database, `select 1 from route_roster for update`)
+
+	waiting := startRosterRead(served)
+	awaitLockWaiters(t, database, 1)
+	bound := rosterTestStart.Add(routeRosterStoreTimeout)
+	fake.AwaitArmedAt(t, "the limit of the store", bound)
+	fake.Set(bound)
+	if got := sreReach(receiveRoster(t, "the read that waits for the store to answer", waiting)); got != "live ses-sre" {
+		t.Fatalf("the read that waited for the store answered %s, want the listener's live ses-sre", got)
+	}
+	awaitRosterStorage(t, served)
+	if _, sent := storedRosterAnswer(t, served); !sent.Equal(seeded) {
+		t.Fatalf("the store that was given up stored the answer sent at %s, want the one sent at %s kept", sent, seeded)
+	}
+	release()
+
+	roster.end("ses-sre")
+	roster.set("ses-next", "sre")
+	if got := sreReach(readRoster(t, served, t.Context())); got != "live ses-next" || roster.lookups.Load() != 2 {
+		t.Fatalf("the next read answered %s with %d listener calls in all, want live ses-next with 2", got, roster.lookups.Load())
+	}
+	if _, sent := storedRosterAnswer(t, served); !sent.After(seeded) {
+		t.Fatalf("the stored answer was sent at %s after the next read, want one newer than %s", sent, seeded)
+	}
+}
+
 func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	t.Parallel()
 	served, calls, release := heldRosterServer(t)

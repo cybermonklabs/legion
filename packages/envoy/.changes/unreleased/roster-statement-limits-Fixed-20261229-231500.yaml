@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A database read or write of the listener's answer that never ends no longer stops Dispatch from asking the listener again.
+  The read ends after 2 seconds and the write after 30 seconds.
+time: 2026-12-29T23:15:00.000000000Z
+custom:
+    Issue: roster-statement-limits
