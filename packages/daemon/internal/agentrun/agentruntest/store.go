@@ -23,6 +23,7 @@ type row struct {
 	Origin struct {
 		Kind string `json:"kind"`
 	} `json:"origin"`
+	Parent  string  `json:"parent_tool_use_id"`
 	Cost    float64 `json:"totalCostUSD"`
 	Message struct {
 		Content json.RawMessage `json:"content"`
@@ -118,6 +119,14 @@ func (a *Agent) Put(conversation, text string) string {
 		"attachment": map[string]any{"type": "queued_command", "prompt": written([]acp.ContentBlock{acp.TextBlock(text)}), "source_uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"}},
 	})
 	return id
+}
+
+// CallWithoutID writes a tool call without an ID into the conversation.
+func (a *Agent) CallWithoutID(conversation, command string) {
+	store{directory: a.ConfigDir, conversation: conversation}.write(map[string]any{
+		"type": "assistant", "uuid": uuid.NewString(),
+		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "name": "Bash", "input": map[string]any{"command": command}}}},
+	})
 }
 
 func written(blocks []acp.ContentBlock) []any {

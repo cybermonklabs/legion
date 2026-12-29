@@ -15,21 +15,21 @@ type call struct {
 	id     acp.ToolCallId
 	title  string
 	closed bool
-	saved  bool
+	owed   bool
 }
 
 type calls []call
 
-func (c *calls) read(update acpclient.Update, replay bool) {
+func (c *calls) read(update acpclient.Update, turns bool) {
 	if update.Typed == nil {
 		return
 	}
 	switch kind := update.Typed.Update; {
-	case kind.UserMessageChunk != nil && replay:
-		*c = slices.DeleteFunc(*c, func(known call) bool { return !known.saved })
+	case kind.UserMessageChunk != nil && turns:
+		*c = slices.DeleteFunc(*c, func(known call) bool { return !known.owed })
 	case kind.ToolCall != nil:
 		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCall.ToolCallId })
-		if i < 0 {
+		if i < 0 || kind.ToolCall.ToolCallId == "" {
 			i = len(*c)
 			*c = append(*c, call{id: kind.ToolCall.ToolCallId})
 		}
@@ -63,11 +63,11 @@ func (c calls) open() []journal.Call {
 }
 
 func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
-	text := "Your last turn was interrupted: the program that runs you ended in the middle of it. Nobody stopped your work on purpose."
+	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped your work on purpose."
 	if len(calls) == 0 {
 		text += "\n\nThis conversation shows no tool call of that turn without an answer."
 	} else {
-		text += "\n\nThese tool calls never got an answer, so they can have had their effect or not:\n"
+		text += "\n\nThe saved records show no answer for these tool calls, so they can have had their effect or not:\n"
 		for _, call := range calls {
 			text += "\n- `" + strings.ReplaceAll(call.Title, "\n", " ") + "`"
 		}
@@ -89,7 +89,7 @@ func failedPrompt(failure journal.TurnError, taskAgain bool) []acp.ContentBlock 
 	if reason == "" {
 		reason = "no reason was given"
 	}
-	return []acp.ContentBlock{acp.TextBlock("Your last turn failed with an error of the model, which was no fault of yours: " + reason + "\n\nThis is a new try." + goOn(taskAgain))}
+	return []acp.ContentBlock{acp.TextBlock("A turn of yours failed with an error of the model, which was no fault of yours: " + reason + "\n\nThis is a new try." + goOn(taskAgain))}
 }
 
 func pointer(message string) []acp.ContentBlock {

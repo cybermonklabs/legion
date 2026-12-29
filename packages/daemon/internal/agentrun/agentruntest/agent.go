@@ -253,6 +253,11 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 
 func (l *live) replay(row row) {
 	switch {
+	case row.Type == "user" && row.Parent != "":
+		l.update(map[string]any{
+			"sessionUpdate": "user_message_chunk", "content": acp.TextBlock(row.text()),
+			"_meta": map[string]any{"claudeCode": map[string]any{"parentToolUseId": row.Parent}},
+		})
 	case row.Type == "user" && row.Origin.Kind == "human":
 		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(row.text())})
 	case row.Type == "user":
@@ -394,7 +399,21 @@ func (t *Turn) Answer(call string) {
 		"type": "user", "uuid": uuid.NewString(),
 		"message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": call, "content": "done"}}},
 	})
+	t.Close(call)
+}
+
+// Close tells the client that a tool call has its answer, as Answer does, but writes nothing into the
+// conversation: so it is when Claude Code ends before it has written the answer.
+func (t *Turn) Close(call string) {
 	t.live.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"})
+}
+
+// Instruct writes the prompt of a subagent that this tool call started into the conversation.
+func (t *Turn) Instruct(call, text string) {
+	t.live.store.write(map[string]any{
+		"type": "user", "uuid": uuid.NewString(), "isSidechain": true, "parent_tool_use_id": call,
+		"message": map[string]any{"role": "user", "content": written([]acp.ContentBlock{acp.TextBlock(text)})},
+	})
 }
 
 // Reply shows the prompt, says text and completes the turn.

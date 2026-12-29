@@ -34,6 +34,7 @@ type state struct {
 	Ends         []End             `json:"ends,omitempty"`
 	Given        []string          `json:"given,omitempty"`
 	Retry        Retry             `json:"retry,omitzero"`
+	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
 }
 
@@ -52,6 +53,35 @@ func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
 		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, At: now}
+	}
+}
+
+func (s *state) owe(kind Kind, end End, calls []Call) {
+	if s.Owed != nil && (kind != KindProgram || end.Reason == launcherwire.EndReasonStopped || len(end.Saved) > 0 ||
+		end.Conversation != s.Owed.End.Conversation) {
+		s.Owed = nil
+	}
+	first := s.Owed == nil
+	switch end.Reason {
+	case launcherwire.EndReasonCompleted, launcherwire.EndReasonStopped:
+		if first {
+			s.Retry = Retry{}
+		}
+	case launcherwire.EndReasonInterrupted:
+		if len(end.Saved) == 0 {
+			s.Owed = &Debt{End: end, Calls: cut(calls)}
+		}
+	case launcherwire.EndReasonFailed:
+		s.Retry.Failures++
+		if first {
+			s.Retry.Kind = kind
+		}
+		if first || !end.NextTry.IsZero() {
+			s.Retry.Due = end.NextTry
+		}
+		if first && !end.NextTry.IsZero() {
+			s.Owed = &Debt{End: end}
+		}
 	}
 }
 

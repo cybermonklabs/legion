@@ -3,8 +3,8 @@
 //
 // The launcher is the ACP client of the agent program. ACP is the protocol between a client and an
 // agent program, and one turn is one prompt and its answer. The launcher starts each turn. After a
-// restart it reads here which turn was open, which ends of turns the daemon has not confirmed, and
-// what it owes to each message.
+// restart it reads here which turn was open, which ends of turns the daemon has not confirmed, what
+// it owes to each message, and which work it must take up again.
 //
 // One agent has one journal, in a directory of its own. Open takes a lock on a second file there, and
 // refuses at once, with ErrInUse, a journal that is open already. The lock ends with Close, and with
@@ -122,16 +122,13 @@ type TurnError struct {
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
-// and is zero when it does not. It counts only for a turn that ends as failed. Calls are the tool
-// calls that had no answer when the turn was interrupted, and are empty for each other reason. EndTurn
-// keeps the last 20 of them, and cuts each title at 200 characters.
+// and is zero when it does not. It counts only for a turn that ends as failed.
 type Ending struct {
 	Reason  launcherwire.EndReason `json:"reason"`
 	Model   string                 `json:"model,omitempty"`
 	CostUSD float64                `json:"cost_usd,omitempty"`
 	Error   TurnError              `json:"error,omitzero"`
 	NextTry time.Time              `json:"next_try,omitzero"`
-	Calls   []Call                 `json:"calls,omitempty"`
 }
 
 // Call is a tool call of the agent program, by its ID and its title. A title can be a whole command
@@ -139,6 +136,15 @@ type Ending struct {
 type Call struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
+}
+
+// Debt is the work that the launcher owes. End is the end of the turn that it takes up again: it goes
+// on with a turn that was interrupted, and tries a failed one again when Retry says so. Calls are the
+// tool calls without an answer that EndTurn got with an interrupted end: the last 20 of them, with
+// each title cut at 200 characters.
+type Debt struct {
+	End   End    `json:"end"`
+	Calls []Call `json:"calls,omitempty"`
 }
 
 const (
@@ -177,8 +183,9 @@ type End struct {
 }
 
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
-// failed since one completed or was stopped, and Kind is the kind of the last of them. Due is when
-// the next try is due, and is zero when the launcher does not try again.
+// failed since one completed or was stopped, and Kind is the kind of the turn that the new try is for.
+// Due is when the next try is due, and is zero when the launcher does not try again. A turn that the
+// program started itself and that completed counts only while the launcher owes nothing.
 type Retry struct {
 	Failures int       `json:"failures"`
 	Kind     Kind      `json:"kind"`
@@ -309,7 +316,7 @@ func (j *Journal) ClearLaunch() error { return j.SetLaunch(Launch{}) }
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
 // runs go, except those of the launch that the agent still has and the newest end of the present
-// conversation, which the launcher needs to know whether it owes a turn. An open turn stays open:
+// conversation, which the launcher tells to a client that follows it. An open turn stays open:
 // the caller reads it first, and ends it as interrupted.
 func (j *Journal) NewRun(run string) error {
 	return j.change(func(s *state, now time.Time) error {
@@ -403,6 +410,9 @@ func (j *Journal) Read(turn, message string) error {
 // launcher first recorded a message that has no proof yet. No earlier part of the conversation can
 // show that message. It returns false for a message with a proof and for one that the journal does not
 // know.
+//
+// A conversation keeps whole milliseconds. So the launcher answers for the message only in a later one,
+// and what a plugin writes there after the answer is later than this time.
 func (j *Journal) WaitsSince(message string) (time.Time, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -448,7 +458,8 @@ func (j *Journal) Stop(turn string) error {
 		s.Open.Stopped = true
 		for id, m := range s.Messages {
 			if m.Proof == "" && (m.Turn == turn || m.Deferred) {
-				s.Messages[id] = entry{Turn: m.Turn, Deferred: true, Stopped: true, At: now}
+				m.Deferred, m.Stopped, m.At = true, true, now
+				s.Messages[id] = m
 			}
 		}
 		return nil
@@ -458,6 +469,12 @@ func (j *Journal) Stop(turn string) error {
 // EndTurn closes the open turn and adds its end, in one save. A turn with a saved stop ends as
 // stopped, whatever reason the caller gives. A turn that completed or was stopped clears the count
 // of failed tries, a failed one adds to it, and an interrupted one leaves it.
+//
+// The same save changes what the launcher owes. An interrupted turn is owed, with the calls that had
+// no answer, and so is a failed one with a new try. The debt ends when a turn that the launcher started
+// completes or fails, when any turn is stopped, and with an end that has the key of a report or a wait.
+// A turn that the program started itself settles nothing otherwise: the debt outlasts its end, and
+// when it fails too, only the time of the new try changes.
 //
 // Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
 // because the line to the daemon refuses them there.
@@ -470,7 +487,7 @@ func (j *Journal) Stop(turn string) error {
 //
 // After a turn whose end has such a key there is no new try. When ending asks for one, EndTurn records
 // the end without it, and returns that end with ErrNoNewTry.
-func (j *Journal) EndTurn(turn string, ending Ending, keys []string) (End, error) {
+func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Call) (End, error) {
 	var end End
 	var refused error
 	err := j.change(func(s *state, now time.Time) error {
@@ -484,10 +501,6 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string) (End, error
 		if ending.Reason != launcherwire.EndReasonFailed {
 			ending.Error, ending.NextTry = TurnError{}, time.Time{}
 		}
-		if ending.Reason != launcherwire.EndReasonInterrupted {
-			ending.Calls = nil
-		}
-		ending.Calls = cut(ending.Calls)
 		var saved []string
 		for _, key := range keys {
 			if !slices.Contains(s.Given, key) {
@@ -499,17 +512,12 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string) (End, error
 			ending.NextTry = time.Time{}
 			refused = ErrNoNewTry
 		}
-		switch ending.Reason {
-		case launcherwire.EndReasonCompleted, launcherwire.EndReasonStopped:
-			s.Retry = Retry{}
-		case launcherwire.EndReasonFailed:
-			s.Retry = Retry{Failures: s.Retry.Failures + 1, Kind: open.Kind, Due: ending.NextTry}
-		}
 		number := s.Ended[open.Conversation] + 1
 		s.Ended[open.Conversation] = number
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
 			At: now, Launch: s.Launch, Saved: saved}
 		s.Ends = append(s.Ends, end)
+		s.owe(open.Kind, end, calls)
 		s.Open = nil
 		return nil
 	})
@@ -517,6 +525,17 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string) (End, error
 		return End{}, err
 	}
 	return end, errors.Join(refused, err)
+}
+
+// Owed gives what the launcher owes in the present conversation, or false when it owes nothing there.
+func (j *Journal) Owed() (Debt, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	debt := j.state.Owed
+	if debt == nil || debt.End.Conversation != j.state.Conversation.ID {
+		return Debt{}, false
+	}
+	return Debt{End: copied([]End{debt.End})[0], Calls: slices.Clone(debt.Calls)}, true
 }
 
 // Given says whether an end already got the key of this report or wait, also after the journal has
@@ -630,8 +649,7 @@ func (j *Journal) Message(id string) Message {
 	}
 }
 
-// Retry gives the failed tries in a row and the next one, or false when no turn has failed since one
-// completed or was stopped.
+// Retry gives the failed tries in a row and the next one, or false when there are none.
 func (j *Journal) Retry() (Retry, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -642,7 +660,6 @@ func copied(ends []End) []End {
 	ends = slices.Clone(ends)
 	for i := range ends {
 		ends[i].Saved = slices.Clone(ends[i].Saved)
-		ends[i].Calls = slices.Clone(ends[i].Calls)
 		if retryable := ends[i].Error.Retryable; retryable != nil {
 			value := *retryable
 			ends[i].Error.Retryable = &value
