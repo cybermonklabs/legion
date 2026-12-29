@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Preserve the selected listener revision's owning Go metadata when the role-takeover smoke
+  proof archives a nested-module or repository-root checkout.
+custom:
+  Issue: INFRA-7486

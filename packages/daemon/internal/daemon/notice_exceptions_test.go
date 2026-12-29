@@ -361,6 +361,23 @@ func TestANoticeIsQueuedAgainAtMostThreeTimes(t *testing.T) {
 	}
 }
 
+func TestAReportOfANoticeOfANegativeCountOfCopiesEndsItWithOneWarning(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	var logged bytes.Buffer
+	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	report := laneReport{"evt-negative", "delivery_failed", "notifications.role.legion-legion-legion-1-architect", "pull-request-missing on LEGION-2",
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: -1}, "legion-outbox:7", "ses_live"}
+	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
+		t.Fatalf("rehold: %v", err)
+	}
+	if got := queuedNotices(t, pool); len(got) != 0 ||
+		strings.Count(logged.String(), `level=WARN msg="outbox notice not re-held: it names a negative count of copies sent"`) != 1 || !strings.Contains(logged.String(), " resends=-1") {
+		t.Fatalf("queued %v, log %q; want no copy and one warning naming the count -1", got, logged.String())
+	}
+}
+
 func confirmedAnswer(reason, holder string) error {
 	return fmt.Errorf(`publish notice: listener returned 504 Gateway Timeout: {"reason":%q,"holder":%q}: %w`, reason, holder,
 		notify.ErrNotDelivered{Reason: reason, Holder: holder})
@@ -1117,7 +1134,8 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
+	notice := record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: phase.Implementing,
+		Reason: "Legion starts no role of the next change of " + root.Key + ": the head its branch starts from is not recorded."}
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 72
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
@@ -1162,7 +1180,8 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 		t.Fatalf("make the architect's failed claim: %v", err)
 	}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
+	notice := record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: phase.Implementing,
+		Reason: "Legion starts no role of the next change of " + root.Key + ": the head its branch starts from is not recorded."}
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 74
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
@@ -1235,7 +1254,8 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 	}}
 	runner := &outbox{supervisor: sup, records: landing, pool: pool, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
-	notice := noStartMergedHeadNotice(root, record.SuperviseRequest{Phase: phase.Implementing}, claim.IssueBranch(root.Key))
+	notice := record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: phase.Implementing,
+		Reason: "Legion starts no role of the next change of " + root.Key + ": the head its branch starts from is not recorded."}
 	row := mustOutboxRow(t, root.Key, notice, time.Now())
 	row.ID = 73
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)

@@ -59,7 +59,7 @@ func begin(ctx context.Context, db DB) (pgx.Tx, error) {
 	return tx, nil
 }
 
-// Profile is a corpus Seed writes: Production, Tenfold, Tenth, AccessTree or Scale(n).
+// Profile is a corpus Seed writes: Production, Tenfold, Tenth, AccessTree, Scale(n) or Sized(n).
 type Profile struct {
 	name   string
 	issues int
@@ -131,10 +131,13 @@ var (
 // row that the events before it left, so that trigger's time grows with the square of the events.
 func Scale(n int) Profile { return Profile{name: "scale", issues: n} }
 
+// Sized is Production's shape at n issues in its 25 projects, its trees at their sizes there.
+func Sized(n int) Profile { return Profile{name: "sized", issues: n} }
+
 // String names the profile as the corpus does.
 func (p Profile) String() string {
-	if p.name == "scale" {
-		return fmt.Sprintf("scale(%d)", p.issues)
+	if p.issues != 0 {
+		return fmt.Sprintf("%s(%d)", p.name, p.issues)
 	}
 	return p.name
 }
@@ -237,6 +240,8 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 		l = tenfoldLayout()
 	case profile == Tenth:
 		l = tenthLayout()
+	case profile.name == "sized":
+		l = sizedLayout(profile)
 	case profile == AccessTree:
 		l = accessTreeLayout()
 	case profile.name == "scale" && profile.issues > maxRankedNumber:
