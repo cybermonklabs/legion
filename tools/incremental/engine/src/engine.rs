@@ -56,6 +56,8 @@ pub struct Engine<'a> {
     given: Vec<(Option<String>, Question, Given)>,
     held: HashMap<String, Held>,
     settled: HashMap<String, Settled>,
+    /// Those that were settled since the last decision, which have no moment yet ([`Settled::at`]).
+    settled_since: Vec<String>,
     /// The unit that each output in the project is of.
     made: Makers,
     /// How many decisions there were.
@@ -299,6 +301,7 @@ impl<'a> Engine<'a> {
             given: Vec::new(),
             held: HashMap::new(),
             settled: HashMap::new(),
+            settled_since: Vec::new(),
             made: Makers::default(),
             turn: 0,
             forced: BTreeSet::new(),
@@ -346,7 +349,10 @@ impl<'a> Engine<'a> {
         self.flush()?;
         self.close_lists()?;
         self.store.keep_uses()?;
-        self.store.keep_stamps(&self.world.seen())?;
+        // Else the store has the same ones.
+        if self.world.learned() {
+            self.store.keep_stamps(&self.world.seen())?;
+        }
         self.today.close(&self.store, &self.maker)
     }
 
@@ -725,8 +731,10 @@ impl<'a> Engine<'a> {
             // that runs is such a someone for each unit that is decided meanwhile, as that one needs nothing of it.
             let at = self.begin_looks()?;
             // What was settled before this tick has its outputs in their places, and nobody who reads them started yet.
-            for one in self.settled.values_mut() {
-                one.at.get_or_insert(at);
+            for unit in self.settled_since.drain(..) {
+                if let Some(one) = self.settled.get_mut(&unit) {
+                    one.at.get_or_insert(at);
+                }
             }
             let withdrawn = self.store.withdrawn()?;
             self.today.begin(at, self.ended(), self.world.looks_number());
@@ -1258,6 +1266,7 @@ impl<'a> Engine<'a> {
         }
         self.note_made(unit, &outputs);
         // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
+        self.settled_since.push(unit.to_owned());
         self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs })
     }
 
@@ -1538,7 +1547,7 @@ impl<'a> Engine<'a> {
                     self.facts.push(told);
                 }
             }
-            Event::Stamps(stamps) => self.world.remember(stamps),
+            Event::Stamps(stamps) => self.world.learn(stamps),
             Event::Shared(name, asked) => {
                 let asked = asked.into_iter().map(|one| self.told(one)).collect::<Result<_>>()?;
                 if self.shared.insert(name.clone(), asked).is_some() {

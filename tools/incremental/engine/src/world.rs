@@ -458,9 +458,15 @@ impl World {
         }
     }
 
-    /// Takes what an earlier engine saw.
+    /// Takes what an earlier engine saw, as the store has it.
     pub fn remember(&self, stamps: Stamps) {
         self.seen.borrow_mut().extend(stamps);
+    }
+
+    /// Takes what somebody else saw since then, which the store does not have.
+    pub fn learn(&self, stamps: Stamps) {
+        self.learned.set(true);
+        self.remember(stamps);
     }
 
     /// What this one saw, with what it took.
@@ -468,7 +474,7 @@ impl World {
         self.seen.borrow()
     }
 
-    /// Whether this one took a stamp that it did not remember.
+    /// Whether this one took a stamp that it did not remember. Where not, [`World::seen`] is what the store has.
     pub fn learned(&self) -> bool {
         self.learned.get()
     }
