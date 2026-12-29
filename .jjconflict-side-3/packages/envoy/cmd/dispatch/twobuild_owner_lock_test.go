@@ -1,0 +1,446 @@
+//go:build twobuild
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
+)
+
+const (
+	previousApplication = "dispatch-previous-build"
+	currentApplication  = "dispatch-current-build"
+)
+
+var (
+	previousWriters = []string{previousApplication, api.IssuePatchApplicationName}
+	currentWriters  = []string{currentApplication, api.IssuePatchApplicationName}
+)
+
+var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner_lock\(`)
+
+func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) *dispatchProcess {
+	t.Helper()
+	options := b.options(nil)
+	url := b.databaseURL(t) + "&application_name=" + application
+	if previous {
+		options.WebDist = b.build.path("web")
+		b.a = b.build.executable().start(t, url, options)
+		waitTwoBuildHealthy(t, b.a)
+		return b.a
+	}
+	b.b = b.launchCurrent(t, url, nil)
+	waitTwoBuildReady(t, b.b)
+	return b.b
+}
+
+func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, within time.Duration, except ...uint32) (uint32, string) {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(within)
+	for {
+		rows, err := database.Pool.Query(ctx, `
+			select pid, query from pg_stat_activity
+			where datname = current_database() and application_name = any($1) and `+lockwaittest.Waiting, applications)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type backend struct {
+			PID   uint32
+			Query string
+		}
+		backends, err := pgx.CollectRows(rows, pgx.RowToStructByPos[backend])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, candidate := range backends {
+			if slices.Contains(except, candidate.PID) || !statement.MatchString(candidate.Query) {
+				continue
+			}
+			if queued, err := storetest.QueuedBehind(ctx, holder, candidate.PID); err != nil {
+				t.Fatal(err)
+			} else if queued {
+				return candidate.PID, candidate.Query
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no backend of %v running a statement matching %s, excluding PIDs %v, queued behind the lock the test holds within %s; its backends waiting on a lock: %+v",
+				applications, statement, except, within, backends)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+type crossBuildWrite struct {
+	process      *dispatchProcess
+	method, path string
+	body         string
+}
+
+func (w crossBuildWrite) send() <-chan httpAnswer {
+	answered := make(chan httpAnswer, 1)
+	go func() {
+		answer, err := w.process.trySend(w.method, w.path, w.body, asUser(dispatchTestLogin))
+		if err != nil {
+			answer = httpAnswer{status: -1, body: []byte(err.Error())}
+		}
+		answered <- answer
+	}()
+	return answered
+}
+
+func awaitAnswer(t *testing.T, answered <-chan httpAnswer, what string) httpAnswer {
+	t.Helper()
+	return testwait.Receive(t, what+" to answer", answered)
+}
+
+func awaitedLockType(t *testing.T, database *store.Store, pid uint32) string {
+	t.Helper()
+	var lockType string
+	if err := database.Pool.QueryRow(context.Background(), `select locktype from pg_locks where pid = $1 and not granted`, pid).Scan(&lockType); err != nil {
+		t.Fatalf("read the lock backend %d waits on: %v", pid, err)
+	}
+	return lockType
+}
+
+func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, second crossBuildWrite) (httpAnswer, httpAnswer, string) {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := builds.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("hold the issue's owner lock: %v", err)
+	}
+	firstAnswered := first.send()
+	firstPID, _ := queuedBackend(t, builds.database, holder, previousWriters, ownerLockStatement, 20*time.Second)
+	secondAnswered := second.send()
+	secondPID, waitingOn := queuedBackend(t, builds.database, holder, currentWriters, ownerLockStatement, 20*time.Second, firstPID)
+	if secondPID == firstPID {
+		t.Fatalf("both writes queued on backend %d, want different backends", firstPID)
+	}
+	for _, queued := range []struct {
+		pid  uint32
+		name string
+	}{{firstPID, builds.previousName()}, {secondPID, builds.currentName()}} {
+		if lockType := awaitedLockType(t, builds.database, queued.pid); lockType != "advisory" {
+			t.Errorf("the %s's write waits on a %s lock behind the issue's owner lock the test holds, want an advisory lock: neither build takes the issue's row before its write phase",
+				queued.name, lockType)
+		}
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return awaitAnswer(t, firstAnswered, "the "+builds.previousName()+"'s write of the race, once the lock on the issue was let go,"),
+		awaitAnswer(t, secondAnswered, "this build's write of the race, once the lock on the issue was let go,"),
+		waitingOn
+}
+
+func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	previous := builds.startNamed(t, true, previousApplication)
+	if protocol := registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName()); protocol != store.OwnerLockProtocol {
+		t.Fatalf("the %s registers owner lock protocol %d; want %d, this tree's, so it can serve beside this tree",
+			builds.previousName(), protocol, store.OwnerLockProtocol)
+	}
+	current := builds.startNamed(t, false, currentApplication)
+	project := uniqueProjectKey(t, "OWN")
+	current.createProject(t, project, "Owner locks")
+
+	t.Run("this build's conditional PATCH beside the previous build's PATCH", func(t *testing.T) {
+		issue, _ := current.createIssueIn(t, project, "Retitled by both builds", "A spec.\n")
+		var sequence int64
+		if err := builds.database.Pool.QueryRow(context.Background(), `select last_seq from issues where key = $1`, issue).Scan(&sequence); err != nil {
+			t.Fatal(err)
+		}
+		const previousTitle, currentTitle = "Retitled by the previous build", "Retitled by this build"
+		first, second, waitingOn := raceAcrossBuilds(t, builds, issue,
+			crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"title":"` + previousTitle + `"}`},
+			crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
+				body: fmt.Sprintf(`{"title":%q,"expected_sequence":%d}`, currentTitle, sequence)})
+		t.Logf("this build's PATCH waited in %q", waitingOn)
+		if first.status != http.StatusOK {
+			t.Fatalf("the %s's PATCH answered %s", builds.previousName(), first)
+		}
+		if second.status != http.StatusConflict || second.code() != "ISSUE_CHANGED" {
+			t.Errorf("this build's PATCH conditional on sequence %d, sent while the %s's PATCH that moved it was under way, answered %s; want 409 ISSUE_CHANGED, as it answers once that PATCH has committed",
+				sequence, builds.previousName(), second)
+		}
+		var title string
+		if err := builds.database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, issue).Scan(&title); err != nil {
+			t.Fatal(err)
+		}
+		if title != previousTitle {
+			t.Errorf("the issue's title is %q, want the %s's %q: this build read the sequence before that PATCH committed and wrote over it",
+				title, builds.previousName(), previousTitle)
+		}
+	})
+
+	t.Run("the previous build's label beside this build's labels_add", func(t *testing.T) {
+		issue, _ := current.createIssueIn(t, project, "Labelled by both builds", "A spec.\n")
+		first, second, waitingOn := raceAcrossBuilds(t, builds, issue,
+			crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"labels_add":["previous-build"]}`},
+			crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue, body: `{"labels_add":["current-build"]}`})
+		t.Logf("this build's labels_add waited in %q", waitingOn)
+		if first.status != http.StatusOK || second.status != http.StatusOK {
+			t.Fatalf("the %s's PATCH answered %s and this build's %s", builds.previousName(), first, second)
+		}
+		var labels []string
+		if err := builds.database.Pool.QueryRow(context.Background(), `select labels from issues where key = $1`, issue).Scan(&labels); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(labels, "previous-build") || !slices.Contains(labels, "current-build") {
+			t.Errorf("the issue's labels are %v; want the %s's and this build's both: this build read the labels before the %s's commit and wrote over them",
+				labels, builds.previousName(), builds.previousName())
+		}
+	})
+}
+
+const protocolZeroRefusal = " refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
+
+func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, sqlState string, want ...string) {
+	t.Helper()
+	output := p.Output.String()
+	if strings.Contains(output, p.listeningLine()) {
+		t.Fatalf("the boot started serving before it was refused:\n%s", output)
+	}
+	if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Fatalf("the refused boot exited %d, want 1:\n%s", code, output)
+	}
+	for _, part := range want {
+		if !strings.Contains(output, part) {
+			t.Errorf("the refused boot did not log %q:\n%s", part, output)
+		}
+	}
+	if sqlState != "" && !store.TextNamesSQLState(output, sqlState) {
+		t.Errorf("the refused boot did not log SQLSTATE %s:\n%s", sqlState, output)
+	}
+}
+
+func requirePublishRefusal(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	testwait.Receive(t, "the protocol-0 build to exit once its dashboard publish is refused", p.Exited)
+	requireOwnerLockRefusal(t, p, pgerrcode.CheckViolation, "dispatch: publish dashboard assets", "dashboard_builds"+protocolZeroRefusal)
+}
+
+func startProtocolZeroBuild(t *testing.T, builds *twoBuilds, legacy previousBuild, webDist string) *dispatchProcess {
+	t.Helper()
+	options := builds.options(nil)
+	options.WebDist = webDist
+	return legacy.executable().start(t, builds.databaseURL(t), options)
+}
+
+func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
+	t.Parallel()
+	legacy := openFirstRolloutBuild(t)
+	control := newTwoBuilds(t)
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+
+	t.Run("control: c-gate-retired without the refusal trigger the build publishes", func(t *testing.T) {
+		builds := control
+		ctx := t.Context()
+		if _, err := builds.database.Pool.Exec(ctx, `drop trigger dashboard_builds_owner_lock_legacy_arrival on public.dashboard_builds`); err != nil {
+			t.Fatalf("drop the dashboard publish refusal trigger: %v", err)
+		}
+		builds.startCurrent(t, nil)
+		p := startProtocolZeroBuild(t, builds, legacy, legacy.path("web"))
+		testwait.Until(t, "the protocol-0 build to publish its dashboard with the refusal trigger dropped", func() (withOutput[bool], bool) {
+			select {
+			case <-p.Exited:
+				if !p.logged("dispatch: register this server process", "server_processes"+protocolZeroRefusal) {
+					t.Fatalf("the protocol-0 build exited, and its output holds no record of the expected registration refusal:\n%s", p.Output.String())
+				}
+			default:
+			}
+			var published bool
+			if err := builds.database.Pool.QueryRow(ctx, `select exists (
+				select 1 from dashboard_builds where commit = $1 and owner_lock_protocol = 0
+			)`, legacy.commit).Scan(&published); err != nil {
+				t.Fatalf("read the protocol-0 build's dashboard publication: %v\n%s", err, p.Output.String())
+			}
+			return readWith(published, p.Output), published
+		})
+	})
+
+	current := builds.startCurrent(t, nil)
+	project := uniqueProjectKey(t, "PUB")
+	current.createProject(t, project, "Protocol zero publication")
+	before, _ := current.createIssueIn(t, project, "Before the refused publish", "A spec.\n")
+
+	requirePublishRefusal(t, startProtocolZeroBuild(t, builds, legacy, legacy.path("web")))
+
+	ctx := context.Background()
+	var published int
+	if err := builds.database.Pool.QueryRow(ctx, `select count(*) from dashboard_builds where commit = $1`, legacy.commit).Scan(&published); err != nil {
+		t.Fatal(err)
+	}
+	if published != 0 {
+		t.Errorf("dashboard_builds holds %d rows of the refused build, want none", published)
+	}
+	after, _ := current.createIssueIn(t, project, "After the refused publish", "Another spec.\n")
+	var committed int
+	if err := builds.database.Pool.QueryRow(ctx, `select count(*) from issues where key in ($1, $2)`, before, after).Scan(&committed); err != nil {
+		t.Fatal(err)
+	}
+	if committed != 2 {
+		t.Errorf("found %d of the current build's issues, want both %s and %s committed", committed, before, after)
+	}
+}
+
+//nolint:paralleltest // while the refused build boots, it holds this build's heartbeat row to processes.LiveWindow, a wall-clock bound that load could break.
+func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
+	legacy := openFirstRolloutBuild(t)
+
+	t.Run("control: c-gate-retired without the refusal trigger the build registers", func(t *testing.T) {
+		builds := newTwoBuilds(t)
+		ctx := t.Context()
+		if _, err := builds.database.Pool.Exec(ctx, `drop trigger server_processes_owner_lock_legacy_arrival on public.server_processes`); err != nil {
+			t.Fatalf("drop the process registration refusal trigger: %v", err)
+		}
+		builds.startCurrent(t, nil)
+		p := startProtocolZeroBuild(t, builds, legacy, t.TempDir())
+		waitTwoBuildHealthy(t, p)
+		var registered bool
+		if err := builds.database.Pool.QueryRow(ctx, `select exists (
+			select 1 from server_processes where owner_lock_protocol = 0
+		)`).Scan(&registered); err != nil {
+			t.Fatalf("read the protocol-0 build's registration: %v", err)
+		}
+		if !registered {
+			t.Fatalf("server_processes holds no row at protocol 0:\n%s", p.Output.String())
+		}
+		stop(t, p)
+	})
+
+	builds := newTwoBuilds(t)
+	current := builds.startCurrent(t, nil)
+	if protocol := registeredOwnerLockProtocol(t, builds.database, current, builds.currentName()); protocol != store.OwnerLockProtocol {
+		t.Fatalf("this build registered at protocol %d, want %d", protocol, store.OwnerLockProtocol)
+	}
+	ctx := context.Background()
+	var instance string
+	if err := builds.database.Pool.QueryRow(ctx, `select instance::text from server_processes`).Scan(&instance); err != nil {
+		t.Fatalf("read this build's registration: %v", err)
+	}
+
+	refused := startProtocolZeroBuild(t, builds, legacy, t.TempDir())
+	testwait.Until(t, "the protocol-0 build to exit once its registration is refused", func() (withOutput[bool], bool) {
+		var live bool
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select exists (select 1 from server_processes where instance = $1::uuid
+				and heartbeat_at > clock_timestamp() - make_interval(secs => $2))`,
+			instance, processes.LiveWindow.Seconds()).Scan(&live); err != nil {
+			t.Fatalf("read this build's heartbeat: %v", err)
+		}
+		if !live {
+			t.Fatalf("this build's process %s no longer has a heartbeat within %s", instance, processes.LiveWindow)
+		}
+		select {
+		case <-refused.Exited:
+			return readWith(true, refused.Output), true
+		default:
+			if refused.logged(refused.listeningLine()) {
+				t.Fatalf("the protocol-0 build served instead of refusing registration:\n%s", refused.Output.String())
+			}
+			return readWith(false, refused.Output), false
+		}
+	})
+	requireOwnerLockRefusal(t, refused, pgerrcode.CheckViolation, "dispatch: register this server process", "server_processes"+protocolZeroRefusal)
+
+	var registered int
+	if err := builds.database.Pool.QueryRow(ctx, `select count(*) from server_processes where owner_lock_protocol = 0`).Scan(&registered); err != nil {
+		t.Fatal(err)
+	}
+	if registered != 0 {
+		t.Errorf("server_processes holds %d rows at protocol 0, want none", registered)
+	}
+}
+
+func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.T) {
+	t.Parallel()
+	legacy := openFirstRolloutBuild(t)
+	url := storetest.Empty(t)
+	_, nats := multiprocessNATS(t)
+	dispatchSlots.reserve(t, 2)
+	previousOptions := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: legacy.path("web")}
+	previous := legacy.executable().start(t, url, previousOptions)
+	waitTwoBuildHealthy(t, previous)
+
+	ctx := context.Background()
+	database, err := store.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Pool.Close)
+	var instance, dashboardBuild string
+	if err := database.Pool.QueryRow(ctx, `select instance::text, dashboard_build from server_processes`).Scan(&instance, &dashboardBuild); err != nil {
+		t.Fatalf("read the protocol-0 process registered on its own schema: %v", err)
+	}
+	if dashboardBuild == "" {
+		t.Fatal("the protocol-0 process registered without a dashboard build")
+	}
+
+	current := currentTwoBuildExecutable(t)
+	currentOptions := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey}
+	refused := current.start(t, url, currentOptions)
+	testwait.Until(t, "this build's boot to exit once the migration's guard refuses it", func() (withOutput[bool], bool) {
+		select {
+		case <-refused.Exited:
+			return readWith(true, refused.Output), true
+		default:
+			if refused.logged(refused.listeningLine()) {
+				t.Fatalf("this build served beside the protocol-0 build:\n%s", refused.Output.String())
+			}
+			return readWith(false, refused.Output), false
+		}
+	})
+	requireOwnerLockRefusal(t, refused, "",
+		"dispatch: migrate database",
+		"cannot retire the owner lock gate: builds at owner-lock protocol 0 can still return.",
+		"server_processes instance "+instance)
+	if protocol := registeredOwnerLockProtocol(t, database, previous, "protocol-0 build"); protocol != 0 {
+		t.Fatalf("after the failed migration the only registered process is at protocol %d, want 0", protocol)
+	}
+	project := uniqueProjectKey(t, "OLD")
+	previous.createProject(t, project, "Protocol zero before the migration")
+	issue, _ := previous.createIssueIn(t, project, "Written by the only serving build", "A spec.\n")
+	var committed bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&committed); err != nil || !committed {
+		t.Fatalf("read the protocol-0 build's committed issue %s: present %t, err %v", issue, committed, err)
+	}
+
+	stop(t, previous)
+	aged, err := database.Pool.Exec(ctx, `update dashboard_builds
+		set last_live_at = now() - interval '61 minutes', last_started_at = now() - interval '62 minutes'
+		where build = $1 and last_live_at is not null`, dashboardBuild)
+	if err != nil || aged.RowsAffected() != 1 {
+		t.Fatalf("age the dashboard build %q stamped by deregistration: updated %d rows, err %v", dashboardBuild, aged.RowsAffected(), err)
+	}
+	serving := current.start(t, url, currentOptions)
+	waitTwoBuildHealthy(t, serving)
+	if protocol := registeredOwnerLockProtocol(t, database, serving, "current build"); protocol != store.OwnerLockProtocol {
+		t.Fatalf("after the migration the only registered process is at protocol %d, want %d", protocol, store.OwnerLockProtocol)
+	}
+	requirePublishRefusal(t, legacy.executable().start(t, url, previousOptions))
+}
