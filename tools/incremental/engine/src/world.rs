@@ -1386,7 +1386,9 @@ fn content_where(
 ) -> std::result::Result<String, Unread> {
     let there = fs::metadata(path).map_err(unread(path))?;
     if there.is_file() {
-        return Ok(digest(Object::File(path), &there).map_err(unread(path))? + if is_executable(&there) { " x" } else { "" });
+        return Ok(
+            digest(Object::File(path), &there).map_err(unread(path))? + if is_executable(&there) { " x" } else { "" }
+        );
     }
     if !there.is_dir() {
         return Err(unread(path)(io::Error::other(format!("{} is no file and no directory", path.display()))));
