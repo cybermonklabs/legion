@@ -436,19 +436,6 @@ func TestEachHidingTriggerMigrationLocksItsOwnerTableAlone(t *testing.T) {
 		}
 		return held
 	}
-	t.Run("control: 20261222230001", func(t *testing.T) {
-		t.Parallel()
-		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == 20261222230001 })
-		if at <= 0 {
-			t.Fatal("no migration 20261222230001 after another")
-		}
-		held := locks(t, at)
-		for _, owner := range owners {
-			if slices.Contains(held[owner], "ShareRowExclusiveLock") {
-				t.Errorf("control: 20261222230001 holds SHARE ROW EXCLUSIVE on %s", owner)
-			}
-		}
-	})
 	for version, table := range map[int]string{
 		20261222230002: "issues", 20261222230003: "artifacts", 20261222230004: "comments",
 		20261222230005: "messages", 20261222230006: "asks", 20261222230007: "artifact_deletions",

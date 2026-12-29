@@ -1344,6 +1344,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
 A process whose roles include `worker` and that runs with `DISPATCH_MIGRATE_STEP=off` needs a shared pool of at least 9, and 4 more for each `DISPATCH_MEANING_GRAPH_BUILD_CPUS` above 1, or its migrations as a [step of their own](#migrations): an index migration that it builds in the background keeps two connections until the meaning graph builds that it waits for end.
+With fewer, it starts and logs a warning that names both numbers.
 
 The shared pool keeps the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, delivery hub, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.

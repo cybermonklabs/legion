@@ -2,6 +2,7 @@ package main
 
 import (
 	"log/slog"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -132,6 +133,39 @@ func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 			}
 			if warned := len(logged.Records()) == 1; warned != row.warned {
 				t.Errorf("%v: the boot logged %d lines, want a warning %t", row.env, len(logged.Records()), row.warned)
+			}
+		})
+	}
+}
+
+func TestTheBootWarnsOfASmallPoolForADeferredMigrationBesideTheGraphBuilds(t *testing.T) {
+	t.Parallel()
+	const pool, cpus, step, roles = "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "DISPATCH_MIGRATE_STEP", "DISPATCH_ROLES"
+	for _, row := range []struct {
+		name   string
+		env    map[string]string
+		warned bool
+	}{
+		{name: "nothing set"},
+		{name: "a pool of one connection too few", env: map[string]string{roles: "worker", pool: "8"}, warned: true},
+		{name: "every role in such a pool", env: map[string]string{pool: "8"}, warned: true},
+		{name: "a pool that is large enough", env: map[string]string{roles: "worker", pool: "9"}},
+		{name: "a second CPU for the builds", env: map[string]string{roles: "worker", pool: "12", cpus: "2"}, warned: true},
+		{name: "a second CPU and four connections more", env: map[string]string{roles: "worker", pool: "13", cpus: "2"}},
+		{name: "migrations as a step of their own", env: map[string]string{roles: "worker", pool: "8", step: "on"}},
+		{name: "a process that builds nothing", env: map[string]string{roles: "api", pool: "8"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logged := &logtest.Recorder{}
+			problems := settingProblems{logger: slog.New(logged)}
+			collectBootConfig(bootEnvironment(row.env), &problems)
+			if first := problems.first(); first != nil {
+				t.Fatalf("%v: the boot refuses the settings: %v", row.env, first)
+			}
+			warned := slices.ContainsFunc(logged.Records(), func(record slog.Record) bool { return record.Message == deferredMigrationSmallPoolLine })
+			if warned != row.warned {
+				t.Errorf("%v: the boot warns of a deferred migration in a small pool: %t, want %t", row.env, warned, row.warned)
 			}
 		})
 	}

@@ -16,10 +16,9 @@ const meaningVectorRepeatPassBudget = 50 * time.Second
 
 const meaningVectorRepeatBatch = 100
 
-// Reserve a full marking statement so a pass can record the backlog before its context ends.
 const meaningVectorRepeatStatementBound = 5 * time.Second
 
-const meaningVectorRepeatBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '5s'`
+var meaningVectorRepeatBounds = `set local lock_timeout = '100ms'; ` + StatementTimeoutSetting(meaningVectorRepeatStatementBound)
 
 var meaningVectorRepeatOwedSQL = `select coalesce(array_agg(p.key), '{}') from public.projects p
 	where ` + meaningVectorPartitionHasGraph("public.meaning_vectors_partition_name(p.key)")
