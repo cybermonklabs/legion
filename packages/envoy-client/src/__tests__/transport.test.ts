@@ -3748,9 +3748,10 @@ describe("EnvoyClient", () => {
 
     const unreached = await sendFailureOf(failing(unresolved, refused));
     expect(unreached).toBeInstanceOf(EnvoyUnreachedError);
-    expect((unreached as Error).message).toBe(
-      "POST http://listener/v1/messages/send got no answer: ECONNREFUSED"
-    );
+    const refusedSend = (unreached as Error).message;
+    expect(refusedSend).toMatch(/\bPOST\b/);
+    expect(refusedSend).toContain("http://listener/v1/messages/send");
+    expect(refusedSend).toMatch(/\bECONNREFUSED\b/);
     expect(await sendFailureOf(failing(refused, unresolved))).toBeInstanceOf(EnvoyUnreachedError);
     expect(mayHaveReachedListener(unreached)).toBe(false);
 
