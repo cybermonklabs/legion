@@ -579,7 +579,6 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 		l.t.Fatalf("D has no exact binding for the replacement generation: %+v (%v)", bound, err)
 	}
 	stream := dialShim(l.t, address, spec.BootToken)
-	l.t.Cleanup(stream.end)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: spec.BootToken, SessionID: previous.start.Session, AgentID: previous.start.Session,
 		OmpSessionFile: spec.ResumeSessionFile, PluginContract: api.DaemonAPIVersion(),
