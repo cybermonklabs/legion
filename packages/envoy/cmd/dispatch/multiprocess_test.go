@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -78,19 +78,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func (p *dispatchPair) start(t *testing.T, env map[string]string) {
-	t.Helper()
-	p.startSettling(t, env, 0, 0)
-}
-
-func (p *dispatchPair) startSettling(t *testing.T, env map[string]string, settleA, settleB time.Duration) {
-	t.Helper()
-	p.a = p.startProcessSettling(t, env, settleA)
-	p.b = p.startProcessSettling(t, env, settleB)
-	p.a.waitHealthy(t)
-	p.b.waitHealthy(t)
-}
-
 func (p *dispatchPair) startEach(t *testing.T, envA, envB map[string]string) {
 	t.Helper()
 	p.a = p.startProcess(t, envA)
@@ -110,19 +97,6 @@ func (p *dispatchProcess) kill(t *testing.T) {
 func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
 	return p.startProcessSettling(t, env, 0)
-}
-
-func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
-	t.Helper()
-	proxy := testnats.StartProxy(t, p.nats)
-	process := startDispatchProcessWith(t, p.databaseURL(t),
-		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
-	p.proxies[process] = proxy
-	return process
-}
-
-func (p *dispatchPair) proxy(one *dispatchProcess) *testnats.Proxy {
-	return p.proxies[one]
 }
 
 func startPair(t *testing.T, env map[string]string) *dispatchPair {
