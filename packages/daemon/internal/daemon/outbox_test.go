@@ -2464,6 +2464,7 @@ const (
 )
 
 type listenerStandIn struct {
+	url       string
 	publisher *notify.HTTPPublisher
 	mu        sync.Mutex
 	status    int
@@ -2471,6 +2472,7 @@ type listenerStandIn struct {
 	serve     func(http.ResponseWriter, listenerwire.PublishRequest)
 	holders   map[string]string
 	published []listenerwire.PublishRequest
+	asked     []string
 }
 
 func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn {
@@ -2478,7 +2480,7 @@ func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn 
 	listener := &listenerStandIn{status: status, body: body, holders: map[string]string{}}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	listener.publisher = notify.New(server.URL, "")
+	listener.url, listener.publisher = server.URL, notify.New(server.URL, "")
 	return listener
 }
 
@@ -2487,8 +2489,9 @@ func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer l.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
+		l.asked = append(l.asked, role)
 		if holder, held := l.holders[role]; held {
-			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "capabilities": []string{}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "last_seen": time.Now().UnixMilli(), "capabilities": []string{}})
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -2514,6 +2517,15 @@ func (l *listenerStandIn) holds(role, session string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders[role] = session
+}
+
+func (l *listenerStandIn) topics() (published, asked []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, request := range l.published {
+		published = append(published, request.Topic)
+	}
+	return published, slices.Clone(l.asked)
 }
 
 func (l *listenerStandIn) publishes() []listenerwire.PublishRequest {

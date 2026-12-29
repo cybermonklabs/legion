@@ -65,6 +65,7 @@ go_library(
         "//packages/daemon/internal/reopenreport",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/rolerules",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
