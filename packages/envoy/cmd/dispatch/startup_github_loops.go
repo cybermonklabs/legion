@@ -146,7 +146,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		broker, err := openBroker(boot, slog.Default())
 		if err != nil {
 			slog.Error("dispatch: open the session at the secrets broker", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls),
 			githubapp.WithConditionalReads(startup.gitHubConditional)}
@@ -158,7 +158,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		labels, err := newMergeWindowLabels(ctx, broker, appCfg, boot.GitHubAPIBase, boot.MergeWindowCIGate, writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge window's label writer", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
