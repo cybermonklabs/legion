@@ -418,7 +418,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		return nil
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
-	r.beginNotice(row)
+	r.beginNoticeAttempt(row)
 	err := r.execute(ctx, row)
 	ended := r.nowFor(row.Kind)
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {

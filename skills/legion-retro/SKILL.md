@@ -1,6 +1,8 @@
 ---
 name: legion-retro
-description: "Use when Legion assigns a retro for an issue's delivery or close, including before or alongside the merge."
+description: "Use when the Legion daemon assigns a retro for an issue's delivery or close, before or alongside the merge or after the issue closes."
+metadata:
+  plugins: pi-legion
 ---
 
 # Legion retro

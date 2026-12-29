@@ -526,7 +526,7 @@ func sameNotice(a, b record.Notice) (bool, error) {
 	return bytes.Equal(left, right), nil
 }
 
-func (r *outbox) beginNotice(row record.OutboxRow) {
+func (r *outbox) beginNoticeAttempt(row record.OutboxRow) {
 	if row.Kind != record.OutboxKindNotice {
 		return
 	}
