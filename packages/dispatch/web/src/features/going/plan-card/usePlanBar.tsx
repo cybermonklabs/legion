@@ -93,6 +93,7 @@ export interface PlanBar {
   readonly marked: boolean;
   readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly stop: (() => void) | undefined;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly view: ReactNode;
 }
 
@@ -803,11 +804,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         ? () => (id === undefined ? stopBeforeItStarts() : live.stop())
         : undefined,
     view: (
-      <RunView
-        earlier={earlier.length === 0 ? undefined : earlier}
-        model={model}
-        viewRef={viewRef}
-      />
+      <RunView model={model} viewRef={viewRef}>
+        {earlier.length === 0 ? undefined : earlier}
+      </RunView>
     ),
   };
 }

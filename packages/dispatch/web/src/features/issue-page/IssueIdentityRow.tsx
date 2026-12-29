@@ -24,10 +24,14 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-nowrap items-center gap-x-2.5">
+    <div
+      // biome-ignore lint/plugin: main's existing spacing, which this header keeps
+      className="flex min-h-[22px] min-w-0 flex-nowrap items-center gap-x-2.5"
+    >
       <ShellNavigationButton className={pageHeaderControl} />
       <ShellSearchButton className={pageHeaderControl} />
       <div
+        // biome-ignore lint/plugin: main's existing spacing, which this header keeps
         className={`flex min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden text-xs leading-[18px] font-medium ${pageQuietText}`}
       >
         <span className="hidden min-w-0 truncate md:inline" {...authorText}>

@@ -19,6 +19,7 @@ export function ShellSearchButton({ className }: { className: string }): ReactNo
   const search = useContext(ShellSearchContext);
   if (search === undefined) return null;
   return (
+    // biome-ignore lint/plugin: a native button like the navigation button beside it; the shared design's migration replaces both
     <button
       aria-expanded={search.open}
       aria-haspopup="dialog"
