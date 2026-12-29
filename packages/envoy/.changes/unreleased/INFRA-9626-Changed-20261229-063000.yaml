@@ -5,21 +5,22 @@ body: |-
   exception once, and gave a wake up after 5 minutes. A report whose first try fails logs WARN
   `listener report kept` once and is then tried again, with at most 15 seconds between two passes
   over the kept reports. It is given up only where NATS refuses it for good, where 10,000 reports
-  or 32 MiB of them already wait, where, as before, 64 other wake reports are being sent for the
-  first time, or where the listener stops. Each report given up logs one line that names its topic
-  and its key, and counts on the new `envoy_listener_reports_dropped_total`, by `kind` and by
-  `cause` (`full`, `refused` or `stopped`). ERROR `listener exception publish failed`, which the
-  AWS webhook listener's `publish-failure` alarm counts, now says that an exception was lost, so a
-  stop of NATS alone no longer raises it for exceptions. The lines `legion wake report not
-  published; retrying until the bus takes it` and `legion wake report dropped: too many are
-  already retrying` are gone. An exception now carries a message id of its own, so one sent again
-  is stored once. The listener no longer ends itself after 10 minutes without a NATS connection,
-  and ERROR `self-health disconnected failure threshold exceeded; terminating for restart` is
-  gone: it reconnects for as long as it takes, and a restart would lose what it keeps. The health
-  check of `aws:WebhookListener`'s container asks `/healthz` until it has passed once and `/livez`
-  from then on, so ECS no longer replaces the task for a stop of NATS. A target group that you
-  give it should ask `/livez` too, and take its status `204`. At its stop the listener sends what
-  it still keeps before it closes its NATS connection, inside the time it had.
+  or 32 MiB of them already wait, or where the listener stops. A wake raised while 64 others are
+  in their first try is kept too, where it was dropped. Each report given up logs one line that
+  names its topic and its key, and counts on the new `envoy_listener_reports_dropped_total`, by
+  `kind` and by `cause` (`full`, `refused` or `stopped`). ERROR `listener exception publish
+  failed`, which the AWS webhook listener's `publish-failure` alarm counts, now says that an
+  exception was lost, so a stop of NATS alone no longer raises it for exceptions. The lines
+  `legion wake report not published; retrying until the bus takes it` and `legion wake report
+  dropped: too many are already retrying` are gone. An exception now carries a message id of its
+  own, so one sent again is stored once. The listener no longer ends itself after 10 minutes
+  without a NATS connection, and ERROR `self-health disconnected failure threshold exceeded;
+  terminating for restart` is gone: it reconnects for as long as it takes, and a restart would
+  lose what it keeps. The health check of `aws:WebhookListener`'s container asks `/healthz` until
+  it has passed once and `/livez` from then on, so ECS no longer replaces the task for a stop of
+  NATS. A target group that you give it should ask `/livez` too, and take its status `204`. At its
+  stop the listener sends what it still keeps before it closes its NATS connection, inside the
+  time it had.
 time: 2026-12-29T06:30:00Z
 custom:
   Issue: INFRA-9626

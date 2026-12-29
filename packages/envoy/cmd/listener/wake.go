@@ -387,7 +387,7 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key str
 	select {
 	case r.slots <- struct{}{}:
 	default:
-		r.keeper.drop(wake, reportDroppedFull, errFirstTriesFull)
+		r.keeper.keep(wake, errFirstTriesFull)
 		return
 	}
 	r.keeper.start(r.keeper.lifetime, wake, func() { <-r.slots })

@@ -1446,6 +1446,7 @@ GROUPS = [
         "TestUnwiredRepositoryWarningReadsEachRepositoryOncePerAge",
         "TestValidateListenerAPIAuth",
         "TestWakeReportsEndWithTheListenerAndAreCappedInFlight",
+        "TestAWakePastTheFirstTriesAtOnceIsStoredOnceNATSAnswers",
         "TestWhatADuplicateReadsOfTheKeptLane",
     ],
 ]

@@ -2909,8 +2909,8 @@ Exception topics do not produce further exception events.
 ### Kept reports
 
 The listener keeps its own reports until NATS has them (`reportKeeper`, `cmd/listener/kept_reports.go`): its exceptions, the wakes its routes report, and `listener_ready`.
-The first try runs where the report is made, and at most 64 first tries of wake reports run at once (`wakeReportsInFlight`): a wake report past them is dropped as `full`.
-A report whose first try failed logs WARN `listener report kept: its first try failed, and it is tried again until NATS takes it`, and one loop tries every kept report again: 250 ms after the first of them was kept, then after waits that double up to 15 s.
+The first try runs where the report is made, and at most 64 first tries of wake reports run at once (`wakeReportsInFlight`): a wake report past them is kept untried, as one whose first try failed.
+A report whose first try failed logs WARN `listener report kept: NATS has not taken it yet, and it is tried until NATS does`, and one loop tries every kept report again: 250 ms after the first of them was kept, then after waits that double up to 15 s.
 A failed try ends that pass for the reports of the same path, JetStream or core NATS, and puts its report last, so one report that NATS cannot take yet holds back no other for long.
 
 No time limit ends a kept report.

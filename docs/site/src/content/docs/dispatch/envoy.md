@@ -1287,8 +1287,7 @@ The listener keeps its own reports, these wakes and the exceptions of messages i
 until NATS has them, however long NATS is away.
 It does not end itself for a lost connection.
 It gives one up only where NATS refuses it for good, where 10,000 reports or 32 MiB of them already
-wait, where 64 other wake reports are being sent for the first time, or where the listener itself
-stops.
+wait, or where the listener itself stops.
 It then logs one line that names the report and counts it on `envoy_listener_reports_dropped_total`,
 by `kind` and by `cause` (`refused`, `full` or `stopped`).
 The listener's publish route refuses every wake subject, the shared one and each

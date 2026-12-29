@@ -38,13 +38,13 @@ const (
 	reportDroppedStopped = "stopped"
 )
 
-const reportKeptLine = "listener report kept: its first try failed, and it is tried again until NATS takes it"
+const reportKeptLine = "listener report kept: NATS has not taken it yet, and it is tried until NATS does"
 
 const reportsDroppedMetric = "envoy_listener_reports_dropped_total"
 
 func newReportsDroppedCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(reportsDroppedMetric,
-		"The listener's own reports that it gave up before NATS took them, by kind and cause: full (no room to keep it, or too many first tries at once), refused (NATS refused it for good), or stopped (the listener ended first)")
+		"The listener's own reports that it gave up before NATS took them, by kind and cause: full (no room to keep it), refused (NATS refused it for good), or stopped (the listener ended first)")
 	for _, kind := range []string{reportKindDelivery, reportKindRefusal, wakeKindRole, wakeKindAgent, wakeKindReady} {
 		for _, cause := range []string{reportDroppedFull, reportDroppedRefused, reportDroppedStopped} {
 			counter.Declare([2]string{"kind", kind}, [2]string{"cause", cause})
@@ -146,14 +146,22 @@ func (k *reportKeeper) open(report *listenerReport) (opened bool) {
 	return true
 }
 
+func (k *reportKeeper) keep(report *listenerReport, untried error) {
+	k.open(report)
+	k.settle(report, 0, untried)
+}
+
 func (k *reportKeeper) try(ctx context.Context, report *listenerReport) (waits bool) {
-	err := report.send(ctx)
+	return k.settle(report, 1, report.send(ctx))
+}
+
+func (k *reportKeeper) settle(report *listenerReport, tries int, err error) (waits bool) {
 	k.mu.Lock()
 	if report.over {
 		k.mu.Unlock()
 		return false
 	}
-	report.tries++
+	report.tries += tries
 	report.err = err
 	cause := ""
 	switch {

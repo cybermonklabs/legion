@@ -507,6 +507,33 @@ func TestAReportNATSRefusesIsDroppedWithALineThatNamesIt(t *testing.T) {
 	}
 }
 
+func TestAWakePastTheFirstTriesAtOnceIsStoredOnceNATSAnswers(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.Start(t)
+	client := setupPublishTestClientOn(t, url)
+	rig := newKeptRig(t, client)
+	server.Stop(t)
+	const raised = wakeReportsInFlight + 1
+	for i := range raised {
+		reportRoleWake(rig.deps, rig.cfg.logger, fmt.Sprintf("legion-%s-%s-%d-tester", wakeRowProject, wakeRowProject, i+1), false)
+	}
+	if tries, kept := len(rig.deps.wakes.slots), len(keptReports(rig.keeper)); tries != wakeReportsInFlight || kept != 1 {
+		t.Fatalf("%d first tries run and %d reports are kept, want %d and the one past them", tries, kept, wakeReportsInFlight)
+	}
+	server.Start(t)
+	rig.runClockUntil(t, "every wake to be stored or dropped", func() bool { return len(rig.unsent()) == 0 })
+	stored := map[string]int{}
+	for _, copy := range storedWakeReports(t, client) {
+		if copy.subject == bus.LegionWakeTopic {
+			stored[copy.report.Role]++
+		}
+	}
+	if len(stored) != raised || slices.Max(slices.Collect(maps.Values(stored))) != 1 {
+		t.Fatalf("the stream holds the wakes of %d roles, %v, want one of each of the %d", len(stored), stored, raised)
+	}
+	requireDropped(t, rig.keeper, map[string]int64{})
+}
+
 func TestAFullKeeperNamesWhatItDropsAndClearsItsAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -296,10 +296,21 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	if got := len(reporter.slots); got != wakeReportsInFlight {
 		t.Fatalf("%d first tries run after %d reports were raised, want every slot taken", got, wakeReportsInFlight)
 	}
-	raise("one-too-many")
-	if dropped := linesIn(logs.String(), wakeReportLostLine, map[string]any{"session": "one-too-many", "cause": reportDroppedFull}); len(dropped) != 1 {
-		t.Fatalf("the report past the cap of first tries has %d lines that name it as dropped, want one:\n%s", len(dropped), logs.String())
+	keeper.mu.Lock()
+	most := keeper.most
+	keeper.most = 1
+	keeper.mu.Unlock()
+	raise("past-the-cap")
+	if kept := keptReports(keeper); len(kept) != 1 || kept[0].tries != 0 {
+		t.Fatalf("%d reports are kept once one more was raised than first tries may run, want that one, untried:\n%s", len(kept), logs.String())
 	}
+	raise("past-the-room")
+	if dropped := linesIn(logs.String(), wakeReportLostLine, map[string]any{"session": "past-the-room", "cause": reportDroppedFull}); len(dropped) != 1 {
+		t.Fatalf("the report that found no first try and no room has %d lines that name it as dropped, want one:\n%s", len(dropped), logs.String())
+	}
+	keeper.mu.Lock()
+	keeper.most = most
+	keeper.mu.Unlock()
 	close(decide)
 	awaitKept := func(want int) {
 		t.Helper()
@@ -308,15 +319,15 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 			return fmt.Sprintf("%d kept, %d slots taken", kept, slots), kept == want && slots == 0
 		})
 	}
-	awaitKept(wakeReportsInFlight)
-	raise("after-the-kept-ones")
 	awaitKept(wakeReportsInFlight + 1)
+	raise("after-the-kept-ones")
+	awaitKept(wakeReportsInFlight + 2)
 
 	keeper.stop(endedContext())
-	if left := linesIn(logs.String(), wakeReportLostLine, map[string]any{"cause": reportDroppedStopped}); len(left) != wakeReportsInFlight+1 {
-		t.Fatalf("the listener's end named %d of the %d reports left:\n%s", len(left), wakeReportsInFlight+1, logs.String())
+	if left := linesIn(logs.String(), wakeReportLostLine, map[string]any{"cause": reportDroppedStopped}); len(left) != wakeReportsInFlight+2 {
+		t.Fatalf("the listener's end named %d of the %d reports left:\n%s", len(left), wakeReportsInFlight+2, logs.String())
 	}
-	requireDropped(t, keeper, map[string]int64{wakeKindAgent + "/" + reportDroppedFull: 1, wakeKindAgent + "/" + reportDroppedStopped: wakeReportsInFlight + 1})
+	requireDropped(t, keeper, map[string]int64{wakeKindAgent + "/" + reportDroppedFull: 1, wakeKindAgent + "/" + reportDroppedStopped: wakeReportsInFlight + 2})
 }
 
 var (
