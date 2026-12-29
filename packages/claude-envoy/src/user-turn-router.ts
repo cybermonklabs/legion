@@ -165,17 +165,20 @@ export function answerBtw(
   warn: (text: string) => void,
   taken: () => void,
   track: (write: Promise<void>) => void,
+  stopped: () => boolean,
 ): void {
   void (async () => {
     let body: string
     try {
       body = await ask(delivery.body)
     } catch (error) {
+      if (stopped()) return
       const errorReply = reply(delivery, { error: messageFor(error) })
       track(errorReply)
       await errorReply
       return
     }
+    if (stopped()) return
     let answerPosted = false
     try {
       const posting = postThenRecordTake(
@@ -655,6 +658,7 @@ export function createModUserTurnRouter<Effort>(
     await answer(delivery, said, { acceptingSessionId, outcome })
   }
 
+  let btwStopped = false
   const runBtw = (delivery: DispatchDelivery, acceptingSessionId: string): void => {
     answerBtw(
       delivery,
@@ -667,6 +671,7 @@ export function createModUserTurnRouter<Effort>(
       warn,
       () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
       (write) => void writes.track(write),
+      () => btwStopped,
     )
   }
 
@@ -739,7 +744,10 @@ export function createModUserTurnRouter<Effort>(
         },
       }
     },
-    idle: writes.idle,
+    async idle() {
+      await writes.idle()
+      btwStopped = true
+    },
     observe(event) {
       if (event.kind === "turn-complete") {
         for (const id of event.stop?.withdrawn ?? []) {

@@ -48,6 +48,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const { state, warn } = options
   const writes = routerWrites(options.taken, state, warn)
   const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
+  let btwStopped = false
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
@@ -70,6 +71,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
               warn,
               () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
               (write) => void writes.track(write),
+              () => btwStopped,
             )
           },
         }
@@ -145,7 +147,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       }
     },
-    idle: writes.idle,
+    async idle() {
+      await writes.idle()
+      btwStopped = true
+    },
     observe() {},
   }
 }
