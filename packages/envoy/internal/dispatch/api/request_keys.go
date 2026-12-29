@@ -1552,6 +1552,27 @@ func requestKeyRecoveryArgs[T recoveryPoint](ctx context.Context, point T) (args
 	return []any{claim.login, claim.key, claim.attempt, encoded, claim.createdAt}, true, nil
 }
 
+// holdRequestKeyUntilBound keeps another attempt under the request's key from taking it over until tx ends. It is for a write that
+// binds its recovery point after other rows: the key takes its projects from the rows that the point names.
+func holdRequestKeyUntilBound(ctx context.Context, tx pgx.Tx) error {
+	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
+	if !keyed {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `
+		select 1 from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
+		for no key update
+	`, claim.login, claim.key, claim.attempt, claim.createdAt)
+	if err != nil {
+		return fmt.Errorf("hold an idempotency key: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errRequestKeyTakenOver
+	}
+	return nil
+}
+
 func bindRequestKeyRecovery[T recoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
 	args, keyed, err := requestKeyRecoveryArgs(ctx, point)
 	if err != nil || !keyed {
