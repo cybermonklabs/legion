@@ -1461,6 +1461,14 @@ test.each<{
     sent: "btw",
   },
   {
+    added: ["aside"],
+    mode: "btw",
+    name: "suggests no mode that the thread's own agent does not take",
+    notices: ["Worker does not advertise BTW, so sending it records a failed attempt."],
+    party: ["btw"],
+    sent: "btw",
+  },
+  {
     added: [],
     mode: "btw",
     name: "says before the Send that the agent takes no message",
