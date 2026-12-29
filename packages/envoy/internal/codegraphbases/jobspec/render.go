@@ -117,15 +117,19 @@ func Render(opts Options) (*batchv1.Job, error) {
 		corev1.ResourceEphemeralStorage: resource.MustParse("40Gi"),
 	}
 	args := []string{"build", string(opts.Kind), "--request", strings.ReplaceAll(string(opts.Request), "$", "$$")}
-	var buckets struct {
+	var request struct {
+		Attempt    int               `json:"attempt"`
 		Test       map[string]string `json:"testBuckets"`
 		Production map[string]string `json:"productionBuckets"`
 	}
-	if err := json.Unmarshal(opts.Request, &buckets); err != nil {
-		return nil, fmt.Errorf("read builder bucket pairs: %w", err)
+	if err := json.Unmarshal(opts.Request, &request); err != nil {
+		return nil, fmt.Errorf("read builder request: %w", err)
 	}
-	args = appendBucketArgs(args, "--test-buckets", buckets.Test)
-	args = appendBucketArgs(args, "--production-buckets", buckets.Production)
+	if request.Attempt != opts.Attempt {
+		return nil, fmt.Errorf("builder request attempt %d does not match Job attempt %d", request.Attempt, opts.Attempt)
+	}
+	args = appendBucketArgs(args, "--test-buckets", request.Test)
+	args = appendBucketArgs(args, "--production-buckets", request.Production)
 	if opts.Measurements {
 		args = append(args, "--measurements")
 	}
@@ -216,8 +220,8 @@ func validateOptions(opts Options) error {
 		return fmt.Errorf("namespace, image and service account are required")
 	case opts.Chain == "" || len(validation.IsValidLabelValue(opts.Chain)) != 0:
 		return fmt.Errorf("chain must be a nonempty Kubernetes label value")
-	case opts.Attempt < 0:
-		return fmt.Errorf("attempt must be nonnegative")
+	case opts.Attempt < 1:
+		return fmt.Errorf("attempt must be positive")
 	case len(validation.IsValidLabelValue(opts.SessionID)) != 0:
 		return fmt.Errorf("session ID must be a Kubernetes label value")
 	case !utf8.Valid(opts.Request) || !json.Valid(opts.Request) || !bytes.HasPrefix(bytes.TrimSpace(opts.Request), []byte("{")):
