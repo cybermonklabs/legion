@@ -21,8 +21,10 @@ import {
   twoRoutes,
 } from "./host-records-claude-handled";
 import { heldCard } from "./host-records-claude-held-card";
+import { savedCards } from "./host-records-claude-saved-cards";
 import {
   clearedSession,
+  PLUGIN_DIR_DATA,
   savedBetweenReads,
   upgradedWithoutRecord,
 } from "./host-records-claude-sessions";
@@ -87,7 +89,6 @@ const NOTES_WRITTEN_MS = 5_000;
 const HANDED_OVER_MS = 3_000;
 const PODS_AT_ONCE = 2;
 const BY_BRIDGE = "-by-bridge";
-const PLUGIN_DIR_DATA = "plugins/data/claude-envoy-inline";
 const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 const identityHas = (record: Json, delivery: Json) => {
   const envelope = JSON.parse(delivery.data);
@@ -845,6 +846,10 @@ export class Scenarios {
     }
     if (schedule.name === "cut-off-turn") {
       await this.inOwnSessions(() => cutOffTurns(this, dir));
+      return;
+    }
+    if (schedule.name.startsWith("saved-cards-")) {
+      await this.inOwnSessions(() => savedCards(this, schedule.name, dir));
       return;
     }
     if (schedule.name === "held-card") {

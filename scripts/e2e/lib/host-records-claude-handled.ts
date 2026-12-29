@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { digestOfWords } from "../../../packages/envoy-client/src/host/identity";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import type { Host } from "./host-records-host";
 import {
@@ -345,7 +346,7 @@ export async function manyRecords(scenarios: Scenarios, host: Host): Promise<voi
               sessionMail: true,
               eventId: randomUUID(),
               sender: "host-records-load",
-              words: `load ${index}`,
+              wordsDigest: digestOfWords(`load ${index}`),
             },
             confirmation: "confirmed",
             outcome: { kind: "refused", shown: false, reason: "host-records-load" },

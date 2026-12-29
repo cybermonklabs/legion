@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderInbound } from "../../../packages/envoy-client/src/delivery";
+import { frameIdentity } from "../../../packages/envoy-client/src/host/frame-identity";
 import { runAnswers } from "./host-records-answers";
 import { codexSessions } from "./host-records-codex-answers";
 import { delayedPerson, firstRowOnly, goBack, queueRefused } from "./host-records-codex-captures";
@@ -70,7 +72,11 @@ export function names(identity: Json | undefined, delivery: Json): boolean {
   return (
     identity.source !== "agent" ||
     ((identity.sender === undefined || identity.sender === envelope.source_session) &&
-      (identity.words === undefined || identity.words === envelope.payload_summary))
+      identity.wordsDigest ===
+        frameIdentity(
+          identity.sessionId,
+          renderInbound(delivery.data, identity.sessionId, envelope.topic)
+        ).wordsDigest)
   );
 }
 

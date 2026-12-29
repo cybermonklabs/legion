@@ -19,6 +19,8 @@ import { unseenPost } from "./host-records-unseen-post";
 
 const SESSION_FILE = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/;
 const CLEAR_MS = 3_000;
+/** Where Claude Code keeps the data of a plugin that `--plugin-dir` loads, which a session after `/clear` shares. */
+export const PLUGIN_DIR_DATA = "plugins/data/claude-envoy-inline";
 
 function sessionsUnder(root: string): string[] {
   const projects = join(root, "config", "projects");
@@ -30,6 +32,23 @@ function sessionsUnder(root: string): string[] {
 
 async function rows(host: Host, words: string): Promise<number> {
   return matching(await host.stored("transcript"), host.id, words).length;
+}
+
+/** Types `/clear` into the running terminal, and gives the session that Claude Code starts after it. */
+export async function sessionAfterClear(scenarios: Scenarios, host: Host): Promise<Host> {
+  const known = new Set(sessionsUnder(host.root));
+  await host.prompt("/clear");
+  await Bun.sleep(CLEAR_MS);
+  await host.prompt(tag("typed-after-the-clear"));
+  const nextId = await until("a session of its own after /clear", () =>
+    sessionsUnder(host.root).find((session) => !known.has(session))
+  );
+  await until("the listener to register the session after /clear", async () =>
+    (await fetch(`${scenarios.rig.listener}/v1/registry/${nextId}`)).ok ? true : undefined
+  );
+  const next = scenarios.host(join(host.dir, "after-clear"), true, nextId, undefined, host.root);
+  next.pluginData = host.pluginData;
+  return next;
 }
 
 /** A person's `/clear` in the running terminal: one process, and a session of its own after it. */
@@ -57,18 +76,7 @@ export async function clearedSession(scenarios: Scenarios, host: Host): Promise<
   const first = await take(host, "one-event-to-two-sessions", event);
   const kept = await host.stored("records");
 
-  const known = new Set(sessionsUnder(host.root));
-  await host.prompt("/clear");
-  await Bun.sleep(CLEAR_MS);
-  await host.prompt(tag("typed-after-the-clear"));
-  const nextId = await until("a session of its own after /clear", () =>
-    sessionsUnder(host.root).find((session) => !known.has(session))
-  );
-  await until("the listener to register the session after /clear", async () =>
-    (await fetch(`${scenarios.rig.listener}/v1/registry/${nextId}`)).ok ? true : undefined
-  );
-  const next = scenarios.host(join(host.dir, "after-clear"), true, nextId, undefined, host.root);
-  next.pluginData = host.pluginData;
+  const next = await sessionAfterClear(scenarios, host);
   const own = await take(next, "mail-of-the-session-after-clear");
   const second = await take(next, "one-event-to-two-sessions", event, first.words);
   assert(
@@ -93,7 +101,7 @@ export async function clearedSession(scenarios: Scenarios, host: Host): Promise<
   record(join(host.dir, "sessions.jsonl"), {
     at: Date.now(),
     before: host.id,
-    next: nextId,
+    next: next.id,
     topic,
   });
   await host.capture("after-clear");

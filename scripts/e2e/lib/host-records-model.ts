@@ -86,7 +86,12 @@ export class Model {
           setup && !result && !topicTool
             ? tools.find((item: Json) => item.name === "ToolSearch")
             : undefined;
-        const tool = topicTool ?? searchTool;
+        const shellCall = result
+          ? undefined
+          : /HOST-RECORDS-SHELL:([0-9a-f-]{36})/.exec(asked)?.[1];
+        const shellTool =
+          shellCall === undefined ? undefined : tools.find((item: Json) => item.name === "Bash");
+        const tool = shellTool ?? topicTool ?? searchTool;
         const side = /(?:^|\n)HOST-RECORDS-SIDE:([0-9a-f-]{36})\s*(?:<\/btw>\s*)?$/.exec(
           words
         )?.[1];
@@ -94,9 +99,15 @@ export class Model {
         const reply =
           side === undefined ? "HOST-RECORDS-MODEL-ACK" : `HOST-RECORDS-SIDE-ANSWER-${side}`;
         const toolId = `toolu_${randomUUID()}`;
-        const toolInput = topicTool
-          ? args
-          : { query: `select:mcp__legion__${wanted}`, max_results: 5 };
+        const toolInput = shellTool
+          ? {
+              command: this.command(shellCall!),
+              description: "The call that runs",
+              timeout: 600_000,
+            }
+          : topicTool
+            ? args
+            : { query: `select:mcp__legion__${wanted}`, max_results: 5 };
         const block = tool
           ? { type: "tool_use", id: toolId, name: tool.name, input: toolInput }
           : { type: "text", text: reply };

@@ -84,11 +84,12 @@ Schedules that need a newer version are selected only with it, and `report.json`
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `queue-operation-only` (pod also runs `replacement-fence`).
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-not-taken-by-bridge`, `answer-waits`, `answer-waits-by-bridge`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn`, and with a newer Claude Code `held-card` (pod also runs `answer-behind-a-proxy`).
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-not-taken-by-bridge`, `answer-waits`, `answer-waits-by-bridge`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn`, `saved-cards-kill`, `saved-cards-clear`, `saved-cards-resume`, and with a newer Claude Code `held-card` (pod also runs `answer-behind-a-proxy`).
   The first four run for a session message and for a person's message.
   The [kill at the row](lib/host-records-kill-at-the-row.md) describes `kill-at-the-row` for all three hosts.
   The [cut-off turns](lib/host-records-claude-cut-off.md) describe `cut-off-turn`.
   The [held card](lib/host-records-claude-held-card.md) describes `held-card`, which kills the host while Claude Code keeps a card back.
+  The [saved cards](lib/host-records-claude-saved-cards.md) describe `saved-cards-kill`, `saved-cards-clear` and `saved-cards-resume`: ten messages during one tool call, and then a kill, a `/clear` or a `/resume`.
   The [answer schedules](lib/host-records-answers.md) describe those that begin with `answer-`; each `answer-waits` takes more than twelve minutes.
   The [Claude handled helper](lib/host-records-claude-handled.md) describes `message-kinds`, `side-question`, `over-20000-records`, `two-routes`, `later-attempts` and `nats-restore`.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`, which runs in a terminal, because the notice of an outage starts a turn in a Legion pane.

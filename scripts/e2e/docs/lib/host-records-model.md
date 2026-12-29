@@ -15,6 +15,7 @@ A side question `HOST-RECORDS-SIDE:<uuid>` gets an answer of its own, `HOST-RECO
 A card or a notice that quotes the question is no such question.
 
 `command(uuid)` is a shell command that calls `/shell/<uuid>` here, and `ran` counts those calls.
+A prompt with `HOST-RECORDS-SHELL:<uuid>` gets a call of the `Bash` tool with that command as its answer.
 
 `hold(marker)` keeps a matching response open until `release(marker)` is called, and `hold(uuid)` also keeps the command of that UUID from its end.
 `holdShell(marker)` keeps only the shell command from its end, so a turn whose words name the command goes on.
