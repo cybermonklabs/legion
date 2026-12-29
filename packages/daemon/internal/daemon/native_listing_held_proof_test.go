@@ -68,21 +68,9 @@ type listedProofRig struct {
 	snaps *listedProofSnapshots
 }
 
-type listedProofBoard struct {
-	*eventLogDispatch
-}
-
-func (b *listedProofBoard) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
-	if err := b.logErrs[issue]; err != nil {
-		return dispatch.EventPage{}, err
-	}
-	return storedEventsPage(issue, after, b.logs[issue])
-}
-
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
-	w.dispatch = &listedProofBoard{eventLogDispatch: client}
+	w, _, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
 	}
