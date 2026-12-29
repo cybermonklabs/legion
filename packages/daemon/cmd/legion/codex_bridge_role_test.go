@@ -76,8 +76,39 @@ while IFS= read -r event; do :; done
 	// The wiring check above holds production's bound; the missed receipt
 	// needs only a shorter one.
 	role.receiptTimeout = 2 * time.Second
-	if n, err := io.WriteString(input, lifecycleFixtureEvent); n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
+	// Write must derive its receipt deadline from that field. Record the
+	// deadline it hands the receipt reader. The watchdog ends any receipt read
+	// still pending a second past the configured bound, so a Write that keeps
+	// the 30 s constant, sets no deadline, or bypasses the seam fails here in
+	// seconds instead of waiting out its own deadline.
+	dues := make(chan time.Time, 1)
+	role.boundReceipt = func(due time.Time) error {
+		select {
+		case dues <- due:
+		default:
+		}
+		return role.output.SetReadDeadline(due)
+	}
+	output, cut := role.output, role.receiptTimeout+time.Second
+	start := time.Now()
+	watchdog := time.AfterFunc(cut, func() { _ = output.SetReadDeadline(time.Now()) })
+	n, err := io.WriteString(input, lifecycleFixtureEvent)
+	watchdog.Stop()
+	if n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("unacknowledged lifecycle event wrote %d bytes and returned %v, want a receipt deadline", n, err)
+	}
+	if elapsed := time.Since(start); elapsed > role.receiptTimeout+10*time.Second {
+		t.Fatalf("the unacknowledged lifecycle event returned after %s, want within %s, the configured receipt bound, %s, and a margin",
+			elapsed, role.receiptTimeout+10*time.Second, role.receiptTimeout)
+	}
+	select {
+	case due := <-dues:
+		if waited := due.Sub(start); waited < role.receiptTimeout || waited > cut {
+			t.Fatalf("the lifecycle write waits for its receipt until %s after the write, want from %s, the configured receiptTimeout, to %s",
+				waited, role.receiptTimeout, cut)
+		}
+	default:
+		t.Fatal("the lifecycle write bounded no receipt wait, want one bounded by receiptTimeout")
 	}
 	if got, err := os.ReadFile(seen); string(got) != lifecycleFixtureEvent || err != nil {
 		t.Fatalf("the child consumed %q, %v, want the event before it missed the receipt deadline", got, err)

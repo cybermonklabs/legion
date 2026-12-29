@@ -21,6 +21,10 @@ type codexRoleInput struct {
 	// receiptTimeout bounds the wait for each receipt. startCodexLifecycle sets
 	// it to codexLifecycleReceiptTimeout; a test may shorten it after startup.
 	receiptTimeout time.Duration
+	// boundReceipt applies the deadline of one receipt wait. It defaults to the
+	// output pipe's read deadline; a test may replace it to observe the deadline
+	// each caller, Write included, derives from receiptTimeout.
+	boundReceipt func(due time.Time) error
 }
 
 func startCodexLifecycle(ctx context.Context, env []string, dir, bun, entry, codex string, stderr io.Writer) (io.WriteCloser, error) {
@@ -79,7 +83,11 @@ func (input *codexRoleInput) Write(data []byte) (int, error) {
 }
 
 func (input *codexRoleInput) awaitReceipt(want string, due time.Time) error {
-	if err := input.output.SetReadDeadline(due); err != nil {
+	bound := input.boundReceipt
+	if bound == nil {
+		bound = input.output.SetReadDeadline
+	}
+	if err := bound(due); err != nil {
 		return err
 	}
 	line := make([]byte, len(want)+1)
