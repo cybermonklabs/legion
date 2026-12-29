@@ -143,7 +143,7 @@ func (w *Wakes) giveUp(ctx context.Context, now time.Time) error {
 		return fmt.Errorf("end the wakes past their repeats: %w", err)
 	}
 	for _, owed := range ended {
-		w.logger().Warn("broker: gave up on a wake that no send stored, so its session is not woken", "session", owed.SessionID,
+		w.logger().Warn("broker: gave up on a wake of which no send was confirmed, so its session may not be woken", "session", owed.SessionID,
 			"request", owed.RequestID, "state", owed.State, "recorded_at", owed.RecordedAt)
 	}
 	return nil
