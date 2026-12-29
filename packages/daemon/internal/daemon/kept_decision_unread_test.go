@@ -46,8 +46,10 @@ type keptFate struct {
 }
 
 type keptUntoldRead struct {
-	row int64
-	was keptFateState
+	row  int64
+	tree string
+	step int
+	was  keptFateState
 }
 
 type keptTally map[string]int
@@ -95,7 +97,7 @@ const (
 
 var (
 	keptUntoldReads   = map[keptFateState]string{keptStored: keptReadBesideStored, keptLost: keptReadBesideLost}
-	keptFurtherCauses = []string{keptReadBesideStored, keptReadBesideLost, keptReadTakenBack, keptReadAfterFailure, keptReadInTheTreeLeft}
+	keptFurtherCauses = []string{keptReadBesideStored, keptReadBesideLost, keptReadTakenBack, keptReadAfterFailure}
 )
 
 func keptUnreadBy(reason, what string) string { return reason + " " + what }
@@ -107,7 +109,7 @@ func keptUnreadElsewhere(stands keptStanding, settled bool) string {
 func (c keptCounts) unreached() []string {
 	reached := map[string]int{"sends answered stored": c.publishes[keptStores], "sends answered ended": c.publishes[keptEnds],
 		"sends whose answer was lost": c.publishes[keptLosesAnswer]}
-	for _, cause := range keptFurtherCauses {
+	for _, cause := range append(slices.Clone(keptFurtherCauses), keptReadInTheTreeLeft) {
 		reached["further reads "+cause] = c.reads[cause]
 	}
 	for _, what := range []string{keptReportedLate, keptReplacedRead, keptReplacedEnded} {
@@ -409,32 +411,56 @@ func (r *keptRun) refsRead(fate *keptFate) []string {
 	return r.refsIn(notice.CatchUp.Decided)
 }
 
-func (r *keptRun) readsOf(ref string) int {
-	reads := len(r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptRead && slices.Contains(r.refsRead(fate), ref) }))
-	for _, tree := range r.roots {
-		tasks := map[string]bool{}
-		for _, prompt := range tree.conn.Prompts() {
-			if strings.Contains(prompt.Message, ref) {
-				tasks[prompt.DeliveryID] = true
-			}
+func (r *keptRun) readsOf(ref, current string) (byTheCurrent, byOthers int) {
+	count := func(tree *keptTree, reads int) {
+		if tree != nil && tree.key == current {
+			byTheCurrent += reads
+			return
 		}
-		reads += len(tasks)
+		byOthers += reads
 	}
-	return reads
+	for _, fate := range r.fatesWhere(func(fate *keptFate) bool { return fate.state == keptRead && slices.Contains(r.refsRead(fate), ref) }) {
+		count(r.treeTopic(fate.sent.topic), 1)
+	}
+	for _, tree := range r.roots {
+		type reading struct {
+			delivery string
+			returns  int
+		}
+		tasks := map[reading]bool{}
+		for at, prompt := range tree.conn.Prompts() {
+			if !strings.Contains(prompt.Message, ref) {
+				continue
+			}
+			returns := 0
+			for _, sentBefore := range r.takenBack[prompt.DeliveryID] {
+				if at >= sentBefore {
+					returns++
+				}
+			}
+			tasks[reading{prompt.DeliveryID, returns}] = true
+		}
+		count(tree, len(tasks))
+	}
+	return byTheCurrent, byOthers
 }
 
-func (r *keptRun) heldReads(ref string, further []string) {
+func (r *keptRun) heldReads(ref, current string, further, overheard []string) {
 	for _, read := range r.untold[ref] {
 		if slices.ContainsFunc(r.told[ref], func(telling keptTelling) bool { return !telling.prompt && telling.row == read.row }) {
 			r.fatalf("%s was read twice in the catch-up of row %d and its copies", ref, read.row)
 		}
-		further = append(further, keptUntoldReads[read.was])
 	}
-	if reads := r.readsOf(ref); reads != 1+len(further) {
-		r.fatalf("%s was read %d times, want once and %d times more: %s", ref, reads, len(further), keptElsewhere(further))
+	byTheCurrent, byOthers := r.readsOf(ref, current)
+	if byTheCurrent != 1+len(further) || byOthers != len(overheard) {
+		r.fatalf("%s was read %d times by the architect of %s, want once and %d times more (%s), and %d times by the architect of a tree that its issue left, want %d (%s)",
+			ref, byTheCurrent, current, len(further), keptElsewhere(further), byOthers, len(overheard), keptElsewhere(overheard))
 	}
 	for _, cause := range further {
 		r.counts.reads.note(cause, 1)
+	}
+	if len(overheard) > 0 {
+		r.counts.reads.note(keptReadInTheTreeLeft, len(overheard))
 	}
 }
 
@@ -541,8 +567,12 @@ func (r *keptRun) readStored(fate *keptFate) {
 	if r.recordedTold(fate.row) {
 		r.fatalf("the daemon recorded the catch-up of row %d as told, whose send was %s", fate.row, was)
 	}
+	reader := ""
+	if tree := r.treeTopic(fate.sent.topic); tree != nil {
+		reader = tree.key
+	}
 	for _, ref := range r.refsRead(fate) {
-		r.untold[ref] = append(r.untold[ref], keptUntoldRead{row: fate.row, was: was})
+		r.untold[ref] = append(r.untold[ref], keptUntoldRead{row: fate.row, tree: reader, step: r.step, was: was})
 	}
 	r.startLaterFor(fate)
 	r.tracef("read-stored row %d, %s: the suspended architect came back and read it, and the daemon hears nothing of it", fate.row, was)

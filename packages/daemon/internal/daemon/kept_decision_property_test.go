@@ -585,6 +585,7 @@ type keptRun struct {
 	owedBefore                       map[string]bool
 	nobodyRead                       map[string]bool
 	untold                           map[string][]keptUntoldRead
+	takenBack                        map[string][]int
 	unreadEnds                       bool
 	rowsBefore                       int64
 	closeLog                         *keptLog
@@ -714,6 +715,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		owedBefore: map[string]bool{},
 		nobodyRead: map[string]bool{},
 		untold:     map[string][]keptUntoldRead{},
+		takenBack:  map[string][]int{},
 		closeLog:   closeLog,
 		closed:     map[uint64]bool{},
 		rowGen:     map[int64]uint64{},
@@ -2509,6 +2511,7 @@ func (r *keptRun) noteTakeBack(tree *keptTree, before string) {
 		row = origin
 	}
 	r.resent[before] = row
+	r.takenBack[before] = append(r.takenBack[before], tree.prompts)
 	delete(r.sent, before)
 	r.tracef("take-back tree=%s delivery=%s: the task of row %d, to be sent again", tree.key, before, row)
 }
@@ -2739,44 +2742,46 @@ func (r *keptRun) report() {
 func (r *keptRun) held() {
 	for _, tracked := range r.tracked {
 		owedTo, stands := r.owedTree[tracked.ref], r.treeOf(tracked.issue)
-		var owed, retold int
+		var owed int
 		var elsewhere, overheard, further []string
-		told := map[string]bool{}
-		for _, telling := range r.told[tracked.ref] {
-			line := fmt.Sprintf("at step %d by %s, the architect of %s, while %s stood in the tree of %s",
-				telling.step, telling.how, telling.tree, tracked.issue, telling.issueTree)
-			if (telling.retold || telling.afterFailedWrite) && told[telling.tree] {
-				retold++
-				cause := keptReadAfterFailure
-				if telling.retold {
-					cause = keptReadTakenBack
-				}
-				further = append(further, cause)
-				continue
-			}
-			told[telling.tree] = true
-			if telling.tree == owedTo {
-				owed++
-				continue
-			}
-			if r.leftBefore(tracked.issue, telling) {
+		readElsewhere := func(tree string, row int64, line string) {
+			if r.leftBefore(tracked.issue, tree, row) {
 				overheard = append(overheard, line)
-				further = append(further, keptReadInTheTreeLeft)
-				continue
+				return
 			}
 			elsewhere = append(elsewhere, line)
 		}
+		for _, telling := range r.told[tracked.ref] {
+			switch {
+			case telling.tree != owedTo:
+				readElsewhere(telling.tree, telling.row, fmt.Sprintf("at step %d by %s, the architect of %s, while %s stood in the tree of %s",
+					telling.step, telling.how, telling.tree, tracked.issue, telling.issueTree))
+			case owed > 0 && telling.retold:
+				further = append(further, keptReadTakenBack)
+			case owed > 0 && telling.afterFailedWrite:
+				further = append(further, keptReadAfterFailure)
+			default:
+				owed++
+			}
+		}
+		for _, read := range r.untold[tracked.ref] {
+			if read.tree == owedTo {
+				further = append(further, keptUntoldReads[read.was])
+				continue
+			}
+			readElsewhere(read.tree, read.row, fmt.Sprintf("at step %d by the catch-up of row %d, %s, the architect of %s", read.step, read.row, read.was, read.tree))
+		}
 		if owed == 1 && len(elsewhere) == 0 && len(overheard) <= 1 {
-			r.heldReads(tracked.ref, further)
+			r.heldReads(tracked.ref, owedTo, further, overheard)
 			continue
 		}
 		r.fatalf("%s, an ask of %s, which stands in the tree of %s and owes its answer to the architect of %s, was told %d times to that "+
 			"architect, %d times to another tree's architect (%s) and %d times to the architect of a tree it left by a row composed before it "+
-			"left (%s), want once, never, and at most once (%d further tellings were tasks the machine took back and sent again, or catch-ups after one whose telling write failed): a person's "+
+			"left (%s), want once, never, and at most once (that architect read it %d times more: %s): a person's "+
 			"decision kept while nobody in its tree could hear it must reach the architect of the tree its own issue stood in when it was "+
 			"told, and the architect of the tree it moved into when the move found it still kept or still held",
 			tracked.ref, tracked.issue, stands, owedTo, owed, len(elsewhere), keptElsewhere(elsewhere),
-			len(overheard), keptElsewhere(overheard), retold)
+			len(overheard), keptElsewhere(overheard), len(further), keptElsewhere(further))
 	}
 	if left := r.keptAnywhere(); len(left) != 0 {
 		r.fatalf("%d decisions are still kept after the run quiesced (%s), want none: each was named by a start or catch-up that never "+
@@ -2806,12 +2811,12 @@ func (r *keptRun) keptAnywhere() []string {
 	return left
 }
 
-func (r *keptRun) leftBefore(issue string, telling keptTelling) bool {
-	if telling.row == 0 {
+func (r *keptRun) leftBefore(issue, tree string, row int64) bool {
+	if row == 0 {
 		return false
 	}
 	for _, departure := range r.departed[issue] {
-		if departure.from == telling.tree && telling.row <= departure.rows {
+		if departure.from == tree && row <= departure.rows {
 			return true
 		}
 	}
