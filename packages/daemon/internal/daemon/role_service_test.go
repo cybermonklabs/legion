@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -83,6 +84,26 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a role message that the NATS client refuses for its length", func(t *testing.T) {
+		t.Parallel()
+		r := rowNamed(t, "a role message").served(t, rolestandin.Delivers("ses_live", 0))
+		if _, err := r.runner.pool.Exec(t.Context(), `update outbox set payload = jsonb_set(payload, '{body}', to_jsonb(repeat('a', $2::int))) where id = $1`,
+			r.id, rolestandin.MaxPayload); err != nil {
+			t.Fatalf("make the message longer than the NATS server takes: %v", err)
+		}
+		seen := watched(r)
+		r.run(t, 0)
+		if r.waits(t) {
+			t.Fatalf("the row waits for %q, want it to end: the client refuses the message however often it is sent", r.lastError(t))
+		}
+		if said := seen.logs.String(); !strings.Contains(said, messageRefusedLine) || !strings.Contains(said, nats.ErrMaxPayload.Error()) {
+			t.Fatalf("the log is %q, want the message refused with %q", said, nats.ErrMaxPayload)
+		}
+		published, asked := r.listener.topics()
+		if sends := r.service.Sends(); len(sends) != 0 || len(published) != 0 || len(asked) != 0 {
+			t.Fatalf("the role service got %d sends, and the listener the publishes %v and the questions %v; want none", len(sends), published, asked)
+		}
+	})
 	for _, row := range refusalRows {
 		for _, tc := range []struct {
 			reply rolestandin.Reply
