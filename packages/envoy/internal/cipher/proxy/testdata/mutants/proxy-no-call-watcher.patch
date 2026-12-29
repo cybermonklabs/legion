@@ -38,5 +38,5 @@
 +			return
 +		}
  	}
- 	// What ReverseProxy is handed: this request with the swap's headers and that context, and the
- 	// trace that marks the moment it may leave for the service (leaving), which is what the
+ 	// What ReverseProxy is handed: this request with the swap's headers and the trace that marks the
+ 	// moment it may leave for the service (leaving), which is what the ErrorHandler's answers below

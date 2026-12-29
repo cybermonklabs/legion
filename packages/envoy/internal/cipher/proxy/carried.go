@@ -134,7 +134,7 @@ type grantReading struct {
 }
 
 // watchCarried holds one call the proxy carries to the grants it depends on, from now until the
-// call returns, and answers its entry, which serveBound has leaveCarried let go. It is the whole
+// call returns, and answers the call, which serveBound has leaveCarried let go. It is the whole
 // of what holds such a call to its grants once it has started: no request is read on it again,
 // and the idle limit bounds nothing on a call whose service keeps sending. presented is what the
 // call's own request read of its connection's grant, and info.grant the grant it is handled for,

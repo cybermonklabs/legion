@@ -3919,7 +3919,8 @@ exchange. A read the bound ends writes `airlock proxy: a grant could not be read
 `proxy: the grant of a placeholder left after the swap could not be read` at ERROR, and the `503`
 it answers, where it answers one, is counted `failed`; a read whose command went away first
 writes the INFO line beside each instead, and that `503` is counted `cancelled`. The refusal of a
-leftover placeholder is a `403` either way, counted `refused`
+leftover placeholder is a `403` in both cases, counted `refused`. A read that the watch ends with
+its call writes the INFO line too, and the answer is the watch's own, such as a `407`
 ([Health and logs](#health-and-logs), [Metrics](#metrics)). The bound covers no call the proxy
 carries to a service, and no tunnel.
 

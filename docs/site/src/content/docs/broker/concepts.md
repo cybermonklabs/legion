@@ -1393,8 +1393,8 @@ names what is carried:
   `channel` is an id starting with `C`;
 - a `GET` on `files.slack.com`, a file's download.
 
-Before every post that carries the grant's placeholder goes, the proxy asks Slack's
-`conversations.info` about its channel with the grant's real token, and refuses the post when Slack
+Before a post that carries the grant's placeholder goes, the proxy checks its channel by Slack's
+`conversations.info`, asked with the grant's real token, and refuses the post when Slack
 calls the conversation a direct message or a group direct message (`is_im` or `is_mpim`), or when
 its answer cannot be read: Slack says only those fields, and not an id's prefix, tell a group direct
 message from a channel, and a group direct message may have a `C` id. An answer that named a channel

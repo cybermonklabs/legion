@@ -296,8 +296,8 @@ func readSlackBody(r *http.Request) ([]byte, string) {
 //     arguments, in the query and in a JSON or form body, are each one its method documents;
 //  3. on slackAPIHost, a post (readSlackPost with channelsOnlyPostKeys) whose channel is a
 //     channel's id (notAChannel). post is that channel, and "" for every other call. The caller
-//     asks Slack about its conversation (slackChannelLookup) for every post that carries the
-//     grant's placeholder.
+//     checks its conversation (slackChannelLookup) where the post carries the grant's
+//     placeholder.
 //
 // Where the body was read, read is true and body is the bytes read, which the caller serves
 // upstream in place of r's own, so the call Slack receives is the call this read.

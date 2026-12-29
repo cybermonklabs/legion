@@ -1061,11 +1061,13 @@ type gatedGrants struct {
 	gates   map[string]*readGate
 }
 
-// readGate is one shut gate: arrived closes once a read waits at it, and open lets it go on.
+// readGate is one shut gate: arrived closes once a read waits at it, and open lets it go on. outlasts
+// is nil but for a gate of shutPastItsEnd, whose read closes it once the read's context has ended.
 type readGate struct {
-	arrived chan struct{}
-	opened  chan struct{}
-	open    func()
+	arrived  chan struct{}
+	opened   chan struct{}
+	outlasts chan struct{}
+	open     func()
 }
 
 // newGatedRig is newCacheRig over a gatedGrants, whose fake is the rig's own (rig.grants).
@@ -1089,6 +1091,14 @@ func (g *gatedGrants) shut(t *testing.T, key string) *readGate {
 	g.gatesMu.Lock()
 	defer g.gatesMu.Unlock()
 	g.gates[key] = gate
+	return gate
+}
+
+// shutPastItsEnd is shut for a read that its context does not end, as where the store's answer is on
+// its way when the caller leaves.
+func (g *gatedGrants) shutPastItsEnd(t *testing.T, key string) *readGate {
+	gate := g.shut(t, key)
+	gate.outlasts = make(chan struct{})
 	return gate
 }
 
@@ -1129,7 +1139,11 @@ func (g *gatedGrants) waitUnlessEnded(ctx context.Context, key string) error {
 		select {
 		case <-gate.opened:
 		case <-ctx.Done():
-			return ctx.Err()
+			if gate.outlasts == nil {
+				return ctx.Err()
+			}
+			close(gate.outlasts)
+			<-gate.opened
 		}
 	}
 	return nil

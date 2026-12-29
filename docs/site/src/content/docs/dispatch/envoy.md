@@ -339,8 +339,8 @@ read it posts after is the airlock's `403 CHANNEL_NOT_ALLOWED`, which a private 
 answers to every call but its post; the proxy then asks Slack about the post's channel itself.
 Behind the airlock, the broker's proxy carries only a short list of exact calls of
 `LEGION_SLACK_BOT_TOKEN`, whoever's grant it is: a few reads, this post to a `C` id, and a file's
-download. It too checks every post that carries the grant's placeholder with `conversations.info`
-first.
+download. Before a post that carries the grant's placeholder, it too checks the channel by
+`conversations.info`.
 So a session that spends the token through `agent-secrets` with its own call cannot send a direct
 message either
 ([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).

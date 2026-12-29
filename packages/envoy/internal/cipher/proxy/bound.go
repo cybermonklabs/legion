@@ -191,8 +191,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// call's body has been read from the command, and the read of an access token's placeholder
 	// (exchangeToken), which comes after the exchange at the token endpoint. A long upload or a
 	// slow exchange could otherwise leave them this bound already ended, and a false ERROR line.
-	// The call carried to the service keeps the request's own context, and its watch reads under
-	// a bound of its own from the context of its grant's entry (readCarried).
+	// The call carried to the service runs on the call's own context, and its watch reads under a
+	// bound of its own from the context of its grant's entry (readCarried).
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	connection, removed, err := s.readConnection(reads, info.password)
@@ -370,11 +370,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// to the command is ended by it (commandSide).
 	toCommand := &commandSide{w: served}
 	defer toCommand.finish()
-	end, message := func(why *cutCall) { cut(why); toCommand.stop() }, cutMessage
-	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) {
-		// An upgrade is the one request whose connection outlives it. ReverseProxy joins the
-		// two connections inside the call below and copies bytes until one end closes, so it is
-		// the connection the watcher ends, the command's side first (cutJoined).
+	end, message := func(why *cutCall) { cut(why); toCommand.stop(why) }, cutMessage
+	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) && !exchange {
+		// An upgrade is the one request whose connection outlives it, but for a token request,
+		// which the proxy answers itself. ReverseProxy joins the two connections inside the call
+		// below and copies bytes until one end closes, so it is the connection the watcher ends,
+		// the command's side first (cutJoined).
 		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
 	}
 	// A bound App's call takes the slot of the account it names, which its GraphQL body may say.
@@ -560,9 +561,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// real federated token and hands the command a placeholder access token, as the
 		// application and in the tenant the name's own document names and no other.
 		document, status, code, why := s.exchangeToken(info, r, chosen, secret)
-		if status != 0 || !toCommand.start() {
-			// start answers false only for a call the watch has ended, which refuse answers with why.
+		if status != 0 {
 			refuse(status, code, why)
+			return
+		}
+		if ended := toCommand.start(); ended != nil {
+			// Not refuse: where the command left before the watch ended the call, the call's context
+			// holds the command's leaving as its cause.
+			refuseCut(w, ended)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -707,15 +713,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		refuseCut(w, why)
 		return
 	}
-	// What ReverseProxy is handed: this request with the swap's headers and that context, and the
-	// trace that marks the moment it may leave for the service (leaving), which is what the
-	// ErrorHandler's answers below say of it.
+	// What ReverseProxy is handed: this request with the swap's headers and the trace that marks the
+	// moment it may leave for the service (leaving), which is what the ErrorHandler's answers below
+	// say of it.
 	// ReverseProxy drops the hop-by-hop headers of what it is handed - the Connection header
 	// and every header it names, Keep-Alive, Te, Upgrade and the rest - before it builds what
 	// leaves, and sets back the ones an upgrade or trailers need, so the swap's headers go to it
 	// as the request's own rather than over what it built: a Connection header the command sent
 	// would otherwise reach the service, and fail every call to one that speaks HTTP/2.
-	out := leaving(w, r.WithContext(carried))
+	out := leaving(w, r)
 	out.Header = header
 
 	upstreamFailed := s.badGateway(info.host, r.URL.Path)
@@ -825,7 +831,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// These headers distinguish the service's answer from the proxy's own refusal, and a
 		// service's own Cipher-Proxy-Values-Removed never reads as the proxy's removal.
 		ModifyResponse: func(answer *http.Response) error {
-			if !toCommand.start() {
+			if toCommand.start() != nil {
 				// The watcher ended the call between the service's answer and here, so
 				// nothing of that answer has reached the command: it is refused as one the
 				// service had not answered (ErrorHandler).
@@ -1004,32 +1010,31 @@ func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuse
 type commandSide struct {
 	w       http.ResponseWriter
 	mu      sync.Mutex
-	started bool // the call's answer has begun reaching the command (start)
-	ended   bool // the watcher has ended the call (stop)
-	done    bool // serveBound has returned (finish)
+	started bool     // the call's answer has begun reaching the command (start)
+	ended   *cutCall // why the watcher has ended the call (stop), nil while it has not
+	done    bool     // serveBound has returned (finish)
 }
 
 // pastDeadline is the deadline that ends a read or a write at once: any instant before now.
 var pastDeadline = time.Unix(1, 0)
 
-// start marks the call's answer as about to be written to the command, and answers false
-// where the watcher has already ended the call, whose answer must then not be written.
-func (c *commandSide) start() bool {
+// start marks the call's answer as about to be written to the command. Where the watcher has
+// already ended the call it answers why, and that answer must not be written.
+func (c *commandSide) start() *cutCall {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.ended {
-		return false
+	if c.ended == nil {
+		c.started = true
 	}
-	c.started = true
-	return true
+	return c.ended
 }
 
-// stop ends the command's side of the call: its upload, and the service's answer where that has
-// begun reaching it.
-func (c *commandSide) stop() {
+// stop ends the command's side of the call for why: its upload, and the service's answer where that
+// has begun reaching it.
+func (c *commandSide) stop(why *cutCall) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.ended = true
+	c.ended = why
 	if c.done {
 		return
 	}
@@ -1082,8 +1087,8 @@ const cutMessage = "airlock proxy: a carried call its grant no longer carries"
 
 // cutCall is why the grant behind a carried call stopped carrying it: the status, the code and
 // the words every later call of that grant is refused with. The watch cancels the call's context
-// with it, which is how serveBound's ErrorHandler tells a call the watch ended from a service
-// that could not be reached.
+// with it, which is how serveBound tells a call the watch ended from one that it refuses itself
+// (refuseAs) and from a service that could not be reached (ErrorHandler).
 type cutCall struct {
 	status int
 	code   string

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"io"
 	"maps"
 	"net/http"
@@ -28,21 +29,11 @@ type grantedCall struct {
 // start makes the call on a goroutine of its own, its body read from body.
 func (c grantedCall) start(t *testing.T, body io.ReadCloser) *heldCall {
 	t.Helper()
-	request := c.request.WithContext(testwait.Context(t))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	t.Cleanup(cancel)
+	request := c.request.WithContext(ctx)
 	request.Body, request.GetBody, request.ContentLength = body, nil, int64(len(c.body))
-	done := make(chan called, 1)
-	client := c.r.client(c.password)
-	go func() {
-		answer, err := client.Do(request)
-		if err != nil {
-			done <- called{err: err}
-			return
-		}
-		defer answer.Body.Close()
-		read, err := io.ReadAll(answer.Body)
-		done <- called{answer: answer, body: string(read), err: err}
-	}()
-	return &heldCall{done: done}
+	return &heldCall{cancel: cancel, done: sendInBackground(c.r.client(c.password), request)}
 }
 
 // startAllButLast is start with all of the body sent but its last byte, and the function that sends
@@ -115,14 +106,11 @@ func graphQLCallOf(t *testing.T, body string) grantedCall {
 		"Authorization", "token "+rr.holder(routedApp, "acme"), "Content-Type", "application/json")
 }
 
-// newCarriedAzureRig is newAzureRig on carriedOptions.
+// newCarriedAzureRig is newCarriedRig with newAzureRig's rules and grant.
 func newCarriedAzureRig(t *testing.T) (*rig, *watchedGrants, *metrics.Registry) {
 	t.Helper()
-	watched, options, registry := carriedOptions()
-	watched.setRules(azureRules())
-	options.AzureAuthority = boundHost
-	r := newRuledRig(t, azureRules(), options)
-	r.grants = watched.fakeGrants
+	r, watched, registry := newCarriedRig(t, azureRules())
+	r.proxy.azureAuthority = boundHost
 	grantAzure(r)
 	return r, watched, registry
 }
@@ -223,6 +211,13 @@ func TestARevokedGrantEndsWhatTheProxyAsksForACall(t *testing.T) {
 		{"the token endpoint, for a token request", func(t *testing.T) (grantedCall, func(*testing.T)) {
 			return unanswered(tokenRequestCall(t))
 		}, 1},
+		{"the token endpoint, for a token request that asks for an upgrade", func(t *testing.T) (grantedCall, func(*testing.T)) {
+			c := tokenRequestCall(t)
+			c.r.protocol = protocolHTTP1
+			c.request.Header.Set("Connection", "Upgrade")
+			c.request.Header.Set("Upgrade", "websocket")
+			return unanswered(c)
+		}, 1},
 		{"the store, for the placeholder of the token an exchange got", func(t *testing.T) (grantedCall, func(*testing.T)) {
 			return unread(t, tokenRequestCall(t), "access "+azureName)
 		}, 1},
@@ -298,4 +293,34 @@ func TestASlotWithdrawnBeforeTheBodyNamesItEndsTheCallWhenItDoes(t *testing.T) {
 
 	sendLast()
 	c.endedByTheWatch(t, "the call once its body named the withdrawn slot", call, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: routedApp, slot: acme}), 0)
+}
+
+// TestATokenRequestThatOutlivesItsCommandAndItsGrantIsRefused: the command leaves while the store
+// answers for its token request, the grant ends, and the store's answer comes last. The context of
+// the call then ended for the command's leaving, and the refusal still says that the grant ended.
+func TestATokenRequestThatOutlivesItsCommandAndItsGrantIsRefused(t *testing.T) {
+	c := tokenRequestCall(t)
+	gate := c.watched.shutPastItsEnd(t, "access "+azureName)
+	call := c.start(t, io.NopCloser(strings.NewReader(c.body)))
+	testwait.Receive(t, "the store's read of the placeholder to begin", gate.arrived)
+	call.cancel()
+	testwait.Receive(t, "the command's leaving to end the read's context", gate.outlasts)
+
+	ended := make(chan struct{})
+	watch := c.r.proxy.carried
+	watch.mu.Lock()
+	for member := range watch.watches[testGrantID].members {
+		end := member.end
+		member.end = func(why *cutCall) { end(why); close(ended) }
+	}
+	watch.mu.Unlock()
+	c.watched.endGrant(c.password, c.grantID)
+	c.r.watchTick(t)
+	testwait.Receive(t, "the watch to end the call", ended)
+
+	gate.open()
+	awaitCalls(t, c.registry, 0)
+	if refusals := c.r.logs.refusals(); len(refusals) != 1 || refusals[0].fields["code"] != codeGrantNotLive {
+		t.Errorf("the proxy logged the refusals %v; want one, coded %s", refusals, codeGrantNotLive)
+	}
 }
