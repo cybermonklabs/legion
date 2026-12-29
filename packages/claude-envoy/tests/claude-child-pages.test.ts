@@ -324,3 +324,22 @@ test("a page asked for before a pane changes session does not answer after it", 
     live.runner.stop()
   }
 })
+
+test("a foreground subagent already recorded opens on the first watch", async () => {
+  const { childFile, metaFile, options } = await record("", false)
+  await writeFile(childFile, lines([childRow("c-0", null, 100, "at work")]))
+  await writeFile(
+    metaFile,
+    JSON.stringify({ agentType: "general-purpose", description: "Kid", toolUseId: "toolu_1" }),
+  )
+  const live = running(undefined, SESSION, options)
+  try {
+    await live.control(SESSION, watchRequest)
+    const cursor = await until("the cursor on the first watch", () =>
+      cursorOf(live.frames(SESSION)),
+    )
+    expect(drawn(await page(live, cursor, "_INBOX.cold"))).toEqual([said("at work")])
+  } finally {
+    live.runner.stop()
+  }
+})

@@ -144,6 +144,7 @@ export class ClaudeWork {
   readonly #subagents: Subagents
   readonly #calls = new Map<string, Call>()
   readonly #agents = new Map<string, string>()
+  readonly #waiting = new Map<string, string>()
   readonly #recorded = new Set<string>()
   readonly #resumes = new Map<string, string>()
   readonly #notices = new Set<string>()
@@ -223,7 +224,12 @@ export class ClaudeWork {
   }
 
   linkChild(agentId: string, toolUseId: string): boolean {
-    if (this.#agents.has(agentId) || !this.#subagents.has(toolUseId)) return false
+    if (this.#agents.has(agentId)) return false
+    if (!this.#subagents.has(toolUseId)) {
+      rememberBoundedEntry(this.#waiting, agentId, toolUseId, WORK_ROWS_MAX)
+      return false
+    }
+    this.#waiting.delete(agentId)
     rememberBoundedEntry(this.#agents, agentId, toolUseId, WORK_ROWS_MAX)
     this.publish()
     return true
@@ -260,6 +266,7 @@ export class ClaudeWork {
     this.#calls.clear()
     this.#notices.clear()
     this.#agents.clear()
+    this.#waiting.clear()
     this.#recorded.clear()
     this.#resumes.clear()
     this.#halted.clear()
@@ -305,6 +312,13 @@ export class ClaudeWork {
       const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
       rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
       this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
+      for (const [agentId, useId] of this.#waiting) {
+        if (useId === id && !this.#agents.has(agentId)) {
+          this.#waiting.delete(agentId)
+          rememberBoundedEntry(this.#agents, agentId, id, WORK_ROWS_MAX)
+          this.#mark(true)
+        }
+      }
     }
   }
 
