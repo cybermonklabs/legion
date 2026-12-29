@@ -54,6 +54,7 @@ export interface RefusalOutcome {
   dropped: number;
   kept: number;
   keptInTab: number;
+  reason?: string;
 }
 
 export const NOTHING_DROPPED: Readonly<RefusalOutcome> = Object.freeze({
@@ -85,6 +86,7 @@ interface RecordedUpdate {
   ordinal: number;
   seq: number | undefined;
   update: Uint8Array;
+  userEdit: boolean;
   at: number;
   stored: boolean | undefined;
   durable: boolean | undefined;
@@ -109,6 +111,7 @@ export interface PendingSyncOptions {
   artifactId: string;
   doc: Y.Doc;
   onChange(state: PendingState): void;
+  onUserEditSaved?(): void;
   remoteOrigin: unknown;
   send(update: Uint8Array): void;
   store: Promise<PendingEdits | undefined>;
@@ -407,6 +410,7 @@ export function startPendingSync({
   artifactId,
   doc,
   onChange,
+  onUserEditSaved,
   remoteOrigin,
   send,
   store,
@@ -501,7 +505,7 @@ export function startPendingSync({
     return reporting;
   };
 
-  const record = (update: Uint8Array, ordinal: number): RecordedUpdate => {
+  const record = (update: Uint8Array, ordinal: number, userEdit: boolean): RecordedUpdate => {
     const entry: RecordedUpdate = {
       at: Date.now(),
       durable: undefined,
@@ -509,6 +513,7 @@ export function startPendingSync({
       seq: undefined,
       stored: undefined,
       update,
+      userEdit,
       written: Promise.resolve(),
     };
     recorded.push(entry);
@@ -612,11 +617,11 @@ export function startPendingSync({
         return;
       case "recorded":
         for (const held of derived) {
-          record(held.update, held.ordinal);
+          record(held.update, held.ordinal, false);
         }
         derived = [];
         nextOrdinal += 1;
-        record(update, nextOrdinal);
+        record(update, nextOrdinal, origin !== CARRIED);
     }
   };
   doc.on("update", onUpdate);
@@ -671,6 +676,7 @@ export function startPendingSync({
       return;
     }
     releaseDeleted(doc, entry.update);
+    if (!destroyed && entry.userEdit) onUserEditSaved?.();
     await entry.written;
     if (entry.stored !== true || entry.seq === undefined) {
       await report();
@@ -699,6 +705,7 @@ export function startPendingSync({
     for (const entry of covered) {
       releaseDeleted(doc, entry.update);
     }
+    if (!destroyed && covered.some((entry) => entry.userEdit)) onUserEditSaved?.();
     if (coveredRows.length > 0) {
       await dropRestored(edits, coveredRows);
     }

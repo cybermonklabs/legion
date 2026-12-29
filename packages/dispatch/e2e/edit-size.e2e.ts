@@ -1,10 +1,10 @@
 /** @stack real a near-limit document refuses a browser paste, retains it for the reader and saves a later smaller edit on the Spec and Verification tabs */
 import { getArtifactText } from "./api";
+import { lastSocket } from "./document-checks";
 import { carriesClocks } from "./document-frames";
 import {
+  deleteEditorText,
   documentEditor,
-  installEditorHandles,
-  mountedEditorHandle,
   placeCaretAtEnd,
 } from "./editor";
 import {
@@ -16,6 +16,7 @@ import {
   pasteText,
   SAVED_TEN,
   seedSizeDocument,
+  settledSizeSocket,
   SIZE_WARNING,
   sizeWarning,
 } from "./edit-size";
@@ -32,9 +33,7 @@ for (const tab of ["spec", "verification"] as const) {
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
-      await installEditorHandles(page);
       const transport = await openSizeDocument(page, document);
-      transport.holdServerFrames();
       await pasteText(page, PASTE);
       await expectRefusedOnce(transport, "DOC_TOO_LARGE");
       const line = sizeWarning(page);
@@ -45,26 +44,20 @@ for (const tab of ["spec", "verification"] as const) {
         `/unsent-edits/${document.id}`
       );
       await expect(documentEditor(page)).not.toContainText(PASTE);
-      await expect
-        .poll(() => transport.serverFrames().filter((frame) => frame.socket > 0 && frame.status === 1).length)
-        .toBeGreaterThan(0);
-      await transport.releaseServerFrames();
-      await expect(page.getByRole("status", { name: /^connected/u })).toBeVisible();
+      await settledSizeSocket(page, transport, document.id, 0);
       await expect(line).toBeInViewport({ ratio: 1 });
       expect((await getArtifactText(document.id)).markdown).toBe(document.stored);
+      transport.holdServerFrames();
 
-      const handle = await mountedEditorHandle(page);
-      await handle.evaluate(({ view }) => {
-        const last = view.state.doc.lastChild;
-        if (last?.textContent !== "After insertion.") throw new Error("the last paragraph changed");
-        const from = view.state.doc.content.size - last.nodeSize;
-        view.dispatch(view.state.tr.delete(from, view.state.doc.content.size));
-      });
+      await deleteEditorText(page, LAST_PARAGRAPH);
+      await page.keyboard.press("Backspace");
       await placeCaretAtEnd(documentEditor(page));
       await page.keyboard.type(SAVED_TEN);
       await expect
         .poll(async () => (await getArtifactText(document.id)).markdown)
         .toContain(SAVED_TEN);
+      await expect(line).toBeInViewport({ ratio: 1 });
+      await transport.releaseServerFrames();
       await expect(line).toHaveCount(0);
       const saved = (await getArtifactText(document.id)).markdown;
       expect(saved).not.toContain(PASTE);
@@ -82,12 +75,15 @@ for (const tab of ["spec", "verification"] as const) {
 }
 
 // SLOW(>=2s): three edits are saved offline, then one reconnect frame reaches the real server.
-test("edit size: three offline edits combined in one frame are all refused and kept", async ({ browser }) => {
+test("edit size: three offline edits combined in one frame are all refused and kept", async ({
+  browser,
+}) => {
   const document = await seedSizeDocument("spec");
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     const transport = await openSizeDocument(page, document);
+    transport.holdClientFrames((frame) => frame.sync === "update");
     transport.hold();
     await transport.sever();
     const pieces = ["First offline ", "Second offline ", "Third offline "].map(
@@ -95,14 +91,24 @@ test("edit size: three offline edits combined in one frame are all refused and k
     );
     for (const piece of pieces) await page.keyboard.insertText(piece);
     await expect
-      .poll(async () => (await pendingEditRows(page, document.id)).filter((row) => row.kind !== "recovery").length)
+      .poll(async () =>
+        (await pendingEditRows(page, document.id)).filter((row) => row.kind !== "recovery").length
+      )
       .toBeGreaterThanOrEqual(3);
     await transport.release();
     await expect
-      .poll(() => transport.closes().filter((close) => close.code === 4413).map((close) => close.reason))
+      .poll(() =>
+        transport
+          .closes()
+          .filter((close) => close.code === 4413)
+          .map((close) => close.reason)
+      )
       .toEqual(["DOC_TOO_LARGE"]);
+    await transport.releaseClientFrames();
     await expect(sizeWarning(page)).toBeVisible();
-    await expect(sizeWarning(page)).toContainText("later edits that build on it were not saved either");
+    await expect(sizeWarning(page)).toContainText(
+      "2 later edits that build on it were not saved either. All are kept in this browser."
+    );
     const combined = transport.clientFrames().find(
       (frame) => frame.socket > 0 && frame.sync === "step2" && frame.clocks.length > 0
     );
@@ -111,17 +117,23 @@ test("edit size: three offline edits combined in one frame are all refused and k
     const closes = transport.closes().filter((close) => close.code === 4413);
     expect(combined.socket).toBe(closes[0]?.socket);
     const refusedRanges = combined.clocks;
-    await expect
-      .poll(() => transport.serverFrames().some((frame) => frame.socket > combined.socket && frame.auth?.scope === "read-write"))
-      .toBe(true);
+    await settledSizeSocket(page, transport, document.id, combined.socket);
+    await page.clock.fastForward(30_000);
+    const beforeReconnect = lastSocket(transport);
+    await transport.sever();
+    await settledSizeSocket(page, transport, document.id, beforeReconnect);
+    await expect(sizeWarning(page)).toBeVisible();
+    expect(transport.closes().filter((close) => close.code === 4413)).toHaveLength(1);
     expect(
       transport.clientFrames().filter(
-        (frame) => frame.socket > combined.socket && refusedRanges.some((range) => carriesClocks(frame, range))
+        (frame) =>
+          frame.socket > combined.socket &&
+          refusedRanges.some((range) => carriesClocks(frame, range))
       ),
       "the recovery connection resends no refused clocks"
     ).toEqual([]);
     expect((await getArtifactText(document.id)).markdown).toBe(document.stored);
-    for (const piece of pieces) await expectKeptPaste(page, document.id, piece);
+    await expectKeptPaste(page, document.id, pieces.join(""));
   } finally {
     await context.close();
   }

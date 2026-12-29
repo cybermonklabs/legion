@@ -5,10 +5,12 @@ import {
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
+  DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
 import { newFormKey } from "@legion/proof-editor/pending-rows";
+import { readKeptRows } from "@legion/proof-editor/pending-store";
 import {
   appendParagraph,
   artifactId,
@@ -62,6 +64,7 @@ import {
   loadDocumentTransport,
   pendingNotice,
   type ShownPending,
+  sizeRefusalNotice,
   wsUrl,
 } from "./connection";
 import { createEditor } from "./editor";
@@ -1039,7 +1042,7 @@ test.each([
         await waitFor(() => expect(OpenSocket.opened).toHaveLength(1));
         const query = new URL((OpenSocket.opened[0] as OpenSocket).url).searchParams;
         expect(query.get("delete_count")).toBe(sent);
-        expect(query.get("web_capabilities")).toBe("document-delete");
+        expect(query.get("web_capabilities")).toBe("document-delete,document-too-large");
         expect(query.get("schema_version")).toBe("1");
       },
       0,
@@ -1114,6 +1117,25 @@ test("the notice of an update refusal says the last edit was not saved and is ke
     `${first} 2 later edits that build on it were not saved either. All are kept in this browser.`
   );
   expect(pendingNotice("connected", { ...state, refused: 0 })).toBeUndefined();
+});
+
+test("the size refusal notice names dependent edits and where each is kept", () => {
+  const first =
+    "Your last edit was not saved: with it, this document would be over its limit of 1 MB.";
+  const advice = "To add more, shorten the text or split the document.";
+  expect(sizeRefusalNotice({ dropped: 1, kept: 1, keptInTab: 0 })).toBe(
+    `${first} It is kept in this browser. ${advice}`
+  );
+  expect(sizeRefusalNotice({ dropped: 3, kept: 2, keptInTab: 1 })).toBe(
+    `${first} 2 later edits that build on it were not saved either. 1 of them is kept in this browser and 1 in this tab. ${advice}`
+  );
+  expect(sizeRefusalNotice({ dropped: 1, kept: 1, keptInTab: 1 })).toBe(
+    `${first} It is kept in this tab. ${advice}`
+  );
+  expect(sizeRefusalNotice({ dropped: 1, kept: 0, keptInTab: 0 })).toBe(
+    `${first} It could not be kept in this browser. ${advice}`
+  );
+  expect(sizeRefusalNotice({ dropped: 0, kept: 0, keptInTab: 0 })).toBeUndefined();
 });
 
 test("the notice of an update refusal says how many of its edits are kept where the store keeps only some or none", () => {
@@ -1258,7 +1280,7 @@ test("a size refusal keeps the refused edit, preserves its reason and stops auto
     serveInYgoOrder(socket, server, "read-write", artifact);
     await waitFor(() => expect(paragraphText(connection.doc).toString()).toBe("shared"));
     const refusedAt = Y.getState(connection.doc.store, connection.doc.clientID);
-    typeInto(connection.doc, " oversized paste");
+    const refusedUpdate = changeOf(connection.doc, (doc) => typeInto(doc, " oversized paste"));
     await waitFor(() => expect(syncPayloads(socket, artifact, 2).length).toBeGreaterThan(0));
     socket.receive(
       statelessFrame(
@@ -1277,8 +1299,19 @@ test("a size refusal keeps the refused edit, preserves its reason and stops auto
       keptInTab: 0,
       reason: "DOC_TOO_LARGE",
     });
-    expect(await sendableKeys(artifact)).toHaveLength(1);
-    expect(await rowsOf(artifact)).toContainEqual(newFormKey(artifact, connection.doc.clientID, 1));
+    const refusedKey = newFormKey(artifact, connection.doc.clientID, 1);
+    const kept = (await readKeptRows(artifact, "alice")).filter((row) => row.parked);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({
+      key: refusedKey,
+      parked: true,
+      update: refusedUpdate,
+    });
+    const replay = await storeFor(artifact, -1, undefined, {
+      document: undefined,
+      login: "alice",
+    });
+    expect((await replay.restoreRows()).map((row) => row.key)).not.toContainEqual(refusedKey);
     await onFakeClock(async () => {
       await tick(60_000);
       expect(OpenSocket.opened).toHaveLength(1);
@@ -1309,7 +1342,13 @@ test("a refused update stops the connection, which parks the refused row, its pa
 
     expect(refused).toHaveLength(1);
     const answered = await refused[0];
-    expect(answered).toEqual({ changed: true, dropped: 3, kept: 3, keptInTab: 0 });
+    expect(answered).toEqual({
+      changed: true,
+      dropped: 3,
+      kept: 3,
+      keptInTab: 0,
+      reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+    });
     const dropped = answered?.dropped;
     const rows = await rowsOf(artifact);
     const sendable = await sendableKeys(artifact);
@@ -1401,7 +1440,13 @@ test("a refused reconnect SyncStep2 that holds every row parks what the refusal 
 
     refuseUpdate(second, artifact, [[1001, refusedAt]]);
 
-    expect(await refused[0]).toEqual({ changed: true, dropped: 3, kept: 3, keptInTab: 0 });
+    expect(await refused[0]).toEqual({
+      changed: true,
+      dropped: 3,
+      kept: 3,
+      keptInTab: 0,
+      reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+    });
     const rows = await rowsOf(artifact);
     const sendable = await sendableKeys(artifact);
     expect(sendable).toContainEqual(keys.a);
@@ -1426,7 +1471,7 @@ test("a close with another code, a 4413 with another reason and a refusal close 
       await waitFor(async () => expect(await rowsOf(artifact)).toEqual(kept));
 
       (await socket(0)).closeWith(4400, "another code");
-      (await socket(1)).closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON);
+      (await socket(1)).closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_TANGLED_CLOSE_REASON);
       const third = await socket(2);
       expect(refused).toEqual([]);
       third.receive(
@@ -1436,7 +1481,13 @@ test("a close with another code, a 4413 with another reason and a refusal close 
       third.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
 
       expect(refused).toHaveLength(1);
-      expect(await refused[0]).toEqual({ changed: false, dropped: 0, kept: 0, keptInTab: 0 });
+      expect(await refused[0]).toEqual({
+        changed: false,
+        dropped: 0,
+        kept: 0,
+        keptInTab: 0,
+        reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+      });
       expect(await rowsOf(artifact)).toEqual(kept);
       await settle();
       expect(OpenSocket.opened).toHaveLength(3);
@@ -1460,7 +1511,13 @@ test("a page that restores another tab's refused row sends it once, parks it at 
     serveInYgoOrder(first, server, "read-write", artifact);
     await waitFor(() => expect(syncPayloads(first, artifact, 2)).toEqual([refusedRow]));
     refuseUpdate(first, artifact, [[9001, 0]]);
-    expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
+    expect(await refused[0]).toEqual({
+      changed: true,
+      dropped: 1,
+      kept: 1,
+      keptInTab: 0,
+      reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+    });
   });
   await withProvider(artifact, async ({ outsideSchema, refused, socket, synced }) => {
     const next = await socket(0);
@@ -1491,6 +1548,7 @@ test("a refused-update close with no message and no answer keeps the frame's row
       dropped: 0,
       kept: 0,
       keptInTab: 0,
+      reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
     });
     expect(await rowsOf(artifact), "the row the close left unanswered stays").toEqual([refusedKey]);
     expect(await sendableKeys(artifact), "the row stays to send again").toEqual([refusedKey]);
@@ -1502,7 +1560,13 @@ test("a refused-update close with no message and no answer keeps the frame's row
     serveInYgoOrder(next, server, "read-write", artifact);
     await waitFor(() => expect(syncPayloads(next, artifact, 2)).toEqual([refusedRow]));
     refuseUpdate(next, artifact, [[9001, 0]]);
-    expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
+    expect(await refused[0]).toEqual({
+      changed: true,
+      dropped: 1,
+      kept: 1,
+      keptInTab: 0,
+      reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+    });
     expect(await rowsOf(artifact), "the refused row is kept").toContainEqual(refusedKey);
     expect(await sendableKeys(artifact), "the refused row parks").not.toContainEqual(refusedKey);
   });
@@ -1621,7 +1685,13 @@ test("the editor's repair of a requirement a restored row broke is never written
 
       refuseUpdate(second, artifact, [[9101, 0]]);
 
-      expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
+      expect(await refused[0]).toEqual({
+        changed: true,
+        dropped: 1,
+        kept: 1,
+        keptInTab: 0,
+        reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+      });
       const rows = await (await storeFor(artifact, -1)).restoreRows();
       const recovery = rows.find((row) => row.kind === "recovery");
       const recovered = browserDoc(9103, server);
@@ -1692,7 +1762,13 @@ test("a second tab on the document receives nothing of an update the server refu
 
       refuseUpdate(first, artifact, [[doc.clientID, refusedAt]]);
 
-      expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
+      expect(await refused[0]).toEqual({
+        changed: true,
+        dropped: 1,
+        kept: 1,
+        keptInTab: 0,
+        reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+      });
       await settle();
       expect(other.doc.getXmlFragment("prosemirror").toString()).not.toContain("refused");
       expect(syncPayloads(second, artifact, 2)).toEqual([]);
@@ -1762,7 +1838,13 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal, says 
       first.receive(syncStatusFrame(false, artifact));
       refuseUpdate(first, artifact, [[client, refusedAt]]);
       const answered = await refused[0];
-      expect(answered).toEqual({ changed: true, dropped: 2, kept: 2, keptInTab: 2 });
+      expect(answered).toEqual({
+        changed: true,
+        dropped: 2,
+        kept: 2,
+        keptInTab: 2,
+        reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+      });
       cost = {
         refused: answered?.dropped,
         refusedKept: answered?.kept,
@@ -1930,7 +2012,13 @@ test("an edit typed while the refusal's IndexedDB transaction is held open is in
       await release?.();
 
       const answered = await refused[0];
-      expect(answered).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
+      expect(answered).toEqual({
+        changed: true,
+        dropped: 1,
+        kept: 1,
+        keptInTab: 0,
+        reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+      });
       const dropped = answered?.dropped;
       const rows = await (await storeFor(artifact, -1)).restoreRows();
       expect(rows.some((row) => carries(row.update, client, typedAt))).toBe(false);

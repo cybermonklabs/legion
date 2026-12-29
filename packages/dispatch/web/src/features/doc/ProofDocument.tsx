@@ -1,3 +1,4 @@
+import { DOCUMENT_TOO_LARGE_CLOSE_REASON } from "@legion/contracts/dispatch-api-limits";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
@@ -70,7 +71,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
-import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
+import { keptEditsPath, keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -92,8 +93,13 @@ import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
-import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
-import { DISPATCH_BUSY, DispatchBusy } from "./DispatchBusy";
+import {
+  type ConnectionState,
+  colorForLogin,
+  type ShownPending,
+  sizeRefusalNotice,
+} from "./connection";
+import { DISPATCH_BUSY, DocumentNotification } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -362,11 +368,13 @@ export function ProofDocument({
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
   const [refusedEdits, setRefusedEdits] = useState<
-    Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab"> | undefined
+    Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab" | "reason"> | undefined
   >(undefined);
   const shownPending = useMemo<ShownPending | undefined>(
     () =>
-      pending === undefined || refusedEdits === undefined
+      pending === undefined ||
+      refusedEdits === undefined ||
+      refusedEdits.reason === DOCUMENT_TOO_LARGE_CLOSE_REASON
         ? pending
         : {
             ...pending,
@@ -376,6 +384,10 @@ export function ProofDocument({
           },
     [pending, refusedEdits]
   );
+  const sizeRefusal =
+    refusedEdits?.reason === DOCUMENT_TOO_LARGE_CLOSE_REASON
+      ? sizeRefusalNotice(refusedEdits)
+      : undefined;
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
   const [syncGivenUp, setSyncGivenUp] = useState(false);
@@ -1067,13 +1079,13 @@ export function ProofDocument({
               }
               refusedConnectionRef.current = connection;
               construction?.setAccess("read");
-              void outcome.then(({ changed, dropped, kept, keptInTab }) => {
+              void outcome.then(({ changed, dropped, kept, keptInTab, reason }) => {
                 if (!mounted || document !== connection) {
                   return;
                 }
                 teardown();
                 if (dropped > 0) {
-                  setRefusedEdits({ dropped, kept, keptInTab });
+                  setRefusedEdits({ dropped, kept, keptInTab, reason });
                 }
                 if (changed) {
                   setConnection("connecting");
@@ -1086,6 +1098,12 @@ export function ProofDocument({
                 );
                 updateRefusals += 1;
               });
+            },
+            onUserEditSaved: () => {
+              if (!mounted || currentSync !== sync) return;
+              setRefusedEdits((current) =>
+                current?.reason === DOCUMENT_TOO_LARGE_CLOSE_REASON ? undefined : current
+              );
             },
             onStatus: (status) => {
               if (mounted && currentSync === sync && !failed) {
@@ -1317,7 +1335,24 @@ export function ProofDocument({
           minute.
         </p>
       ) : null}
-      {busy ? <DispatchBusy /> : null}
+      {busy || sizeRefusal !== undefined ? (
+        <DocumentNotification>
+          {busy ? DISPATCH_BUSY : null}
+          {busy && sizeRefusal !== undefined ? " " : null}
+          {sizeRefusal}
+          {sizeRefusal !== undefined && refusedEdits !== undefined && refusedEdits.kept > 0 ? (
+            <>
+              {" "}
+              <Link
+                className={`underline ${linkText} ${linkHoverText}`}
+                to={keptEditsPath(artifact.id)}
+              >
+                Kept edits
+              </Link>
+            </>
+          ) : null}
+        </DocumentNotification>
+      ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
       <UnsavedInput artifactId={artifact.id} />
       {removedAdmission === undefined ? null : (

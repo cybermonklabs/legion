@@ -1,6 +1,7 @@
 /** @stack real a previous-release page sends an oversized edit to the current server once, keeps the refused edit and shows the existing refusal warning */
 import { baseUrl, getArtifactText } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
+import { lastSocket } from "./document-checks";
 import { carriesClocks } from "./document-frames";
 import {
   expectRefusedOnce,
@@ -8,6 +9,7 @@ import {
   PASTE,
   pasteText,
   seedSizeDocument,
+  settledSizeSocket,
 } from "./edit-size";
 import {
   apiPinCookie,
@@ -57,7 +59,9 @@ test("edit size: the previous-release page warns once and never resends its over
     const before = transport.clientFrames().at(-1)?.index ?? -1;
     await pasteText(page, PASTE);
     await expectRefusedOnce(transport, "DOC_UPDATE_REFUSED");
-    const warning = page.getByRole("status", { name: /Your last edit was not saved/u });
+    const warning = page.getByRole("status", {
+      name: /^(connected|offline|Connecting to the document…).*Your last edit was not saved/u,
+    });
     await expect(warning).toContainText("Your last edit was not saved");
     await expect(warning).toBeInViewport({ ratio: 1 });
     const pasteFrames = transport.clientFrames().filter(
@@ -65,8 +69,11 @@ test("edit size: the previous-release page warns once and never resends its over
     );
     expect(pasteFrames.length, "the paste reached the real document transport").toBeGreaterThan(0);
     const ranges = pasteFrames.flatMap((frame) => frame.clocks);
-    await page.clock.install();
+    await settledSizeSocket(page, transport, document.id, 0);
     await page.clock.fastForward(30_000);
+    const beforeReconnect = lastSocket(transport);
+    await transport.sever();
+    await settledSizeSocket(page, transport, document.id, beforeReconnect);
     await expect(warning).toBeVisible();
     expect(transport.closes().filter((close) => close.code === 4413)).toHaveLength(1);
     expect(

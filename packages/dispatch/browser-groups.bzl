@@ -691,6 +691,7 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
+            "e2e/edit-size.e2e.ts",
             "e2e/tester-askback-remount-probe.e2e.ts",
         ],
     },
@@ -710,12 +711,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/search-tiers.e2e.ts",
-        ],
-    },
-    {
-        "seconds": 35,
-        "specs": [
-            "e2e/edit-size.e2e.ts",
         ],
     },
 ]

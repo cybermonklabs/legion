@@ -1,12 +1,15 @@
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createIssueArtifact, createProject, getArtifactText } from "./api";
+import { admittedSocket, socketAnswers } from "./document-checks";
 import {
+  connectedDot,
   documentEditor,
   documentTransport,
-  placeCaretAtEnd,
   type DocumentTransport,
+  paste,
+  placeCaretAtEnd,
 } from "./editor";
-import { keptEditEntry, keptEditsPanel } from "./kept-edits";
+import { keptEditEntry, keptEditsPanel, pendingEditRows } from "./kept-edits";
 import { expect, type Locator, type Page } from "./test";
 
 export const SIZE_WARNING =
@@ -22,7 +25,9 @@ export function nearLimitMarkdown(): string {
   const chunk = `${paragraph.repeat(Math.floor(8000 / paragraph.length))}\n\n`;
   const end = `\n\n${LAST_PARAGRAPH}\n`;
   const bytes = 1_047_000 - end.length;
-  return `${chunk.repeat(Math.floor(bytes / chunk.length))}${paragraph.repeat(Math.ceil((bytes % chunk.length) / paragraph.length)).slice(0, bytes % chunk.length)}${end}`;
+  const remainder = bytes % chunk.length;
+  const tail = paragraph.repeat(Math.ceil(remainder / paragraph.length)).slice(0, remainder);
+  return `${chunk.repeat(Math.floor(bytes / chunk.length))}${tail}${end}`;
 }
 
 export async function seedSizeDocument(tab: "spec" | "verification") {
@@ -55,27 +60,54 @@ export async function openSizeDocument(
   page: Page,
   document: { key: string; tab: "spec" | "verification" }
 ): Promise<DocumentTransport> {
+  await page.clock.install();
   const transport = await documentTransport(page);
   await page.goto(`/issues/${document.key}/${document.tab}`);
   await expect(documentEditor(page)).toContainText(LAST_PARAGRAPH);
-  await expect(page.getByRole("status", { name: "connected", exact: true })).toBeVisible();
+  await expect(connectedDot(page)).toBeVisible();
   await placeCaretAtEnd(documentEditor(page));
   await documentEditor(page).getByText(LAST_PARAGRAPH, { exact: true }).scrollIntoViewIfNeeded();
   await expect(documentEditor(page).getByText(LAST_PARAGRAPH, { exact: true })).toBeInViewport();
   return transport;
 }
 
+export async function settledSizeSocket(
+  page: Page,
+  transport: DocumentTransport,
+  artifactId: string,
+  after: number
+): Promise<number> {
+  const socket = await admittedSocket(transport, after);
+  await expect
+    .poll(() => {
+      const answers = socketAnswers(transport, socket);
+      return (
+        transport
+          .serverFrames()
+          .some((frame) => frame.socket === socket && frame.auth?.scope === "read-write") &&
+        answers.some(({ frame, status }) => frame.sync === "step2" && status === 1) &&
+        answers.every(({ status }) => status === 1)
+      );
+    })
+    .toBe(true);
+  await expect
+    .poll(async () =>
+      (await pendingEditRows(page, artifactId)).filter((row) => !row.parked).length
+    )
+    .toBe(0);
+  await expect(connectedDot(page)).toBeVisible();
+  return socket;
+}
+
 export async function pasteText(page: Page, text: string): Promise<void> {
   await placeCaretAtEnd(documentEditor(page));
-  await documentEditor(page).evaluate((editor, text) => {
-    const clipboardData = new DataTransfer();
-    clipboardData.setData("text/plain", text);
-    editor.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData }));
-  }, text);
+  await paste(page, { html: "", text });
 }
 
 export function sizeWarning(page: Page): Locator {
-  return page.getByRole("status").filter({ hasText: SIZE_WARNING });
+  return page.getByRole("status").filter({
+    hasText: "Your last edit was not saved: with it, this document would be over its limit of 1 MB.",
+  });
 }
 
 export async function expectRefusedOnce(

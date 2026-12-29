@@ -3,6 +3,7 @@ import type {
   ConnectionStatus,
   DocumentConnection,
   PendingState,
+  RefusalOutcome,
 } from "@legion/proof-editor/transport";
 
 import { reconnectDelayMs } from "../../api/live-socket";
@@ -52,7 +53,10 @@ function keptWords(refused: number, kept: number, inTab: number): string {
   return refused === 2 ? `Both are kept in ${place}.` : `All are kept in ${place}.`;
 }
 
-function refusedNotice(pending: ShownPending): string | undefined {
+function refusedNotice(
+  pending: Pick<ShownPending, "refused" | "refusedKept" | "refusedKeptInTab">,
+  cause = "it holds content this document does not take."
+): string | undefined {
   const refused = pending.refused ?? 0;
   if (refused === 0) {
     return undefined;
@@ -60,7 +64,7 @@ function refusedNotice(pending: ShownPending): string | undefined {
   const later = refused - 1;
   const kept = Math.min(pending.refusedKept ?? refused, refused);
   const words = [
-    "Your last edit was not saved: it holds content this document does not take.",
+    `Your last edit was not saved: ${cause}`,
     later === 0
       ? undefined
       : later === 1
@@ -69,6 +73,22 @@ function refusedNotice(pending: ShownPending): string | undefined {
     keptWords(refused, kept, Math.min(pending.refusedKeptInTab ?? 0, kept)),
   ];
   return words.filter((sentence) => sentence !== undefined).join(" ");
+}
+
+export function sizeRefusalNotice(
+  outcome: Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab">
+): string | undefined {
+  const notice = refusedNotice(
+    {
+      refused: outcome.dropped,
+      refusedKept: outcome.kept,
+      refusedKeptInTab: outcome.keptInTab,
+    },
+    "with it, this document would be over its limit of 1 MB."
+  );
+  return notice === undefined
+    ? undefined
+    : `${notice} To add more, shorten the text or split the document.`;
 }
 
 export function awaitsAcknowledgement(
