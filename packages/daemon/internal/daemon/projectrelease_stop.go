@@ -520,8 +520,6 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 			switch {
 			case !ok:
 				leaves[c.Token] = true
-			case record.InWorkflow(issue) && r.taskBootStarts != nil:
-				onTasks = append(onTasks, c)
 			case record.InWorkflow(issue):
 				if _, runs := running[issue.Tree]; !runs {
 					leaves[c.Token] = true
