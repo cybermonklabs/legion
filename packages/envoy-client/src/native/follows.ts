@@ -20,6 +20,37 @@ export interface TakenOff {
   readonly reason: string;
 }
 
+export interface ListAt {
+  readonly logId: string;
+  readonly listSeq: bigint;
+}
+
+export interface SessionNews {
+  readonly answered: readonly string[];
+  readonly list?: {
+    readonly topics: readonly string[];
+    readonly leavesOut: readonly LeftOut[];
+    readonly at: ListAt;
+  };
+  readonly refused: readonly TopicRefusal[];
+  readonly takenOff: readonly TakenOff[];
+  readonly takenOn: readonly {
+    readonly topic: string;
+    readonly reason: "move" | "changed_elsewhere";
+  }[];
+  readonly followsGone?: true;
+  readonly pathChangeSaved?: string;
+  readonly listAskIsOver?: true;
+}
+
+export interface SessionMailOptions {
+  readonly changes: readonly TopicChange[];
+  readonly savedList?: { readonly at: ListAt; readonly topics: readonly string[] };
+  readonly pathChangeSaved?: string;
+  readonly listWasAsked?: boolean;
+  readonly isNew: boolean;
+}
+
 export interface StoredList {
   readonly log_id: string;
   readonly list_seq: bigint;
@@ -27,16 +58,6 @@ export interface StoredList {
   readonly topics: readonly string[];
   readonly leaves_out: readonly LeftOut[];
   readonly taken_off: readonly TakenOff[];
-}
-
-export interface SessionNews {
-  readonly answered: readonly string[];
-  readonly list?: { readonly topics: readonly string[]; readonly leavesOut: readonly LeftOut[] };
-  readonly refused: readonly TopicRefusal[];
-  readonly takenOff: readonly TakenOff[];
-  readonly later?: readonly TopicChange[];
-  readonly followsGone?: true;
-  readonly listAskIsOver?: true;
 }
 
 export interface PendingChange extends TopicChange {
@@ -63,6 +84,7 @@ export type ListAnswer =
       readonly status: "stored";
       readonly list: StoredList;
       readonly refused: readonly TopicRefusal[];
+      readonly added?: readonly string[];
       readonly later?: { readonly topics: readonly string[]; readonly until: number };
     }
   | { readonly status: "changed"; readonly list: StoredList }
@@ -75,7 +97,7 @@ interface NewsEntry {
 }
 
 export interface Follows {
-  readonly base?: { readonly log_id: string; readonly list_seq: bigint; readonly list_id: string };
+  readonly base?: { readonly log_id: string; readonly list_seq: bigint; readonly list_id?: string };
   readonly firstList?: { readonly log_id: string; readonly list_seq: bigint };
   readonly due?: "start" | "whole" | "rights";
   readonly changes: ReadonlyMap<string, PendingChange>;
@@ -86,26 +108,26 @@ export interface Follows {
   readonly open?: ListCall;
   readonly listAnswers: number;
   readonly answeredCall: number;
+  readonly otherList?: { readonly list_seq: bigint; readonly after: number };
   readonly news: readonly NewsEntry[];
   readonly newsCount: number;
   readonly list?: StoredList;
-  readonly wholeRequested: boolean;
-  readonly wholeReady: boolean;
-  readonly wholeUnknown: boolean;
+  readonly savedList?: SessionMailOptions["savedList"];
+  readonly whole: "none" | "wanted" | "saving-empty" | "ready-empty" | "ready-list";
   readonly listWasAsked: boolean;
   readonly firstPageHadGap?: boolean;
   readonly split: readonly string[];
   readonly endIsOut: boolean;
 }
 
-export function newFollows(options: {
-  readonly changes: readonly TopicChange[];
-  readonly isNew: boolean;
-  readonly listWasAsked?: boolean;
-}): Follows {
+export function newFollows(options: SessionMailOptions): Follows {
   return change(
     {
       due: "start",
+      ...(options.savedList === undefined
+        ? {}
+        : { base: { log_id: options.savedList.at.logId, list_seq: options.savedList.at.listSeq } }),
+      ...(options.savedList === undefined ? {} : { savedList: options.savedList }),
       changes: new Map(),
       saved: new Set(),
       isNew: options.isNew,
@@ -115,9 +137,7 @@ export function newFollows(options: {
       answeredCall: 0,
       news: [],
       newsCount: 0,
-      wholeRequested: false,
-      wholeReady: false,
-      wholeUnknown: false,
+      whole: "none",
       listWasAsked: options.listWasAsked ?? false,
       split: [],
       endIsOut: false,
@@ -163,12 +183,14 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
 
 export function nextList(state: Follows, now: number): ListCall | undefined {
   if (state.endIsOut || state.open !== undefined) return undefined;
-  if (state.due === "whole" && !state.wholeReady) return undefined;
+  if (state.due === "whole" && state.whole !== "ready-empty" && state.whole !== "ready-list")
+    return undefined;
   let changes: readonly PendingChange[] = [];
   if (state.due === "whole") {
-    changes = state.wholeUnknown
-      ? []
-      : [...state.changes.values()].filter((word) => word.kind === "follow");
+    changes =
+      state.whole === "ready-empty"
+        ? []
+        : [...state.changes.values()].filter((word) => word.kind === "follow");
   } else if (state.due === undefined) {
     changes = [...state.changes.values()].filter(
       (word) =>
@@ -180,7 +202,8 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
       const ends = splitting.filter((word) => word.kind === "unfollow");
       changes = ends.length > 0 ? ends : splitting.slice(0, 1);
     }
-    if (changes.length === 0 && state.saved.size === 0) return undefined;
+    if (changes.length === 0 && state.saved.size === 0 && state.otherList === undefined)
+      return undefined;
   }
   return {
     call: state.calls + 1,
@@ -210,24 +233,23 @@ export function startList(
     : { state: { ...state, calls: call.call, open: call }, call };
 }
 
-export function takeAnswer(
-  state: Follows,
-  call: ListCall,
-  answer: ListAnswer,
-  _now: number
-): Follows {
+export function takeAnswer(state: Follows, call: ListCall, answer: ListAnswer): Follows {
   if (state.endIsOut || call.version !== state.version || call.call <= state.answeredCall)
     return state;
-  const { open, ...rest } = state;
+  const { open, otherList, ...rest } = state;
   let next: Follows = {
     ...rest,
     ...(open !== undefined && open.call > call.call ? { open } : {}),
+    ...(otherList !== undefined &&
+    (answer.status === "list_too_large" || call.call <= otherList.after)
+      ? { otherList }
+      : {}),
     answeredCall: call.call,
     listAnswers: state.listAnswers + 1,
   };
   if (answer.status === "no_list") {
     const { base, ...withoutBase } = next;
-    return { ...withoutBase, due: "whole", wholeRequested: true, wholeReady: false };
+    return { ...withoutBase, due: "whole", whole: "wanted" };
   }
   if (answer.status === "list_too_large") {
     if (call.changes.length === 1 && call.changes[0]?.kind === "follow") {
@@ -242,6 +264,7 @@ export function takeAnswer(
         answered: [...word.before, word.id],
         refused: [{ topic: word.topic, reason: "list_too_large" }],
         takenOff: [],
+        takenOn: [],
       });
     }
     return {
@@ -268,12 +291,55 @@ export function takeAnswer(
   };
   const listNews = sameList(state.list, list)
     ? {}
-    : { list: { topics: list.topics, leavesOut: list.leaves_out } };
-  const takenOff = unseenTakenOff(next, list.taken_off);
+    : {
+        list: {
+          topics: list.topics,
+          leavesOut: list.leaves_out,
+          at: { logId: list.log_id, listSeq: list.list_seq },
+        },
+      };
+  const takenOff = [...unseenTakenOff(next, list.taken_off)];
+  const takenOn: SessionNews["takenOn"][number][] = [];
+  const before =
+    [...state.news].reverse().find((entry) => entry.news.list !== undefined)?.news.list?.topics ??
+    state.savedList?.topics ??
+    [];
+  const own = answer.status === "stored" ? call.changes : [];
+  for (const topic of before) {
+    if (
+      !list.topics.includes(topic) &&
+      !takenOff.some((word) => word.topic === topic) &&
+      !state.saved.has(topic) &&
+      !call.saved.includes(topic) &&
+      !state.news.some((entry) => entry.news.takenOff.some((word) => word.topic === topic)) &&
+      !state.changes.has(topic) &&
+      !own.some((word) => word.topic === topic && word.kind === "unfollow")
+    ) {
+      takenOff.push({ topic, reason: "changed_elsewhere" });
+    }
+  }
+  const added = answer.status === "stored" ? (answer.added ?? []) : [];
+  for (const topic of list.topics) {
+    if (
+      added.includes(topic) &&
+      !state.saved.has(topic) &&
+      !state.news.some((entry) =>
+        entry.news.takenOn.some((word) => word.topic === topic && word.reason === "move")
+      )
+    ) {
+      takenOn.push({ topic, reason: "move" });
+    } else if (
+      !before.includes(topic) &&
+      !state.changes.has(topic) &&
+      !own.some((word) => word.topic === topic && word.kind === "follow")
+    ) {
+      takenOn.push({ topic, reason: "changed_elsewhere" });
+    }
+  }
   if (answer.status === "changed") {
     return queueNews(
-      { ...next, ...(call.whole ? { due: "start" as const, wholeReady: false } : {}) },
-      { answered: [], refused: [], takenOff, ...listNews }
+      { ...next, ...(call.whole ? { due: "start" as const, whole: "none" as const } : {}) },
+      { answered: [], refused: [], takenOff, takenOn, ...listNews }
     );
   }
   const { due, ...withoutDue } = next;
@@ -281,10 +347,8 @@ export function takeAnswer(
   for (const topic of call.saved) saved.delete(topic);
   const changes = new Map(next.changes);
   const answered: string[] = [];
-  const later: TopicChange[] = [];
   for (const word of call.changes) {
     if (answer.later?.topics.includes(word.topic)) {
-      later.push({ id: word.id, topic: word.topic, kind: word.kind });
       const current = changes.get(word.topic);
       if (current?.id === word.id)
         changes.set(word.topic, { ...current, until: answer.later.until });
@@ -306,9 +370,7 @@ export function takeAnswer(
       changes,
       saved,
       isNew: false,
-      wholeReady: false,
-      wholeUnknown: false,
-      wholeRequested: false,
+      whole: "none",
       split: next.split.filter((id) => !answered.includes(id)),
     },
     {
@@ -317,25 +379,23 @@ export function takeAnswer(
         call.changes.some((word) => word.topic === refusal.topic && answered.includes(word.id))
       ),
       takenOff,
+      takenOn,
       ...listNews,
-      ...(later.length === 0 ? {} : { later }),
     }
   );
 }
 
 export function wholeList(state: Follows, words: readonly TopicChange[] | "not-known"): Follows {
-  if (!state.wholeRequested) return state;
+  if (state.whole !== "wanted") return state;
   const { firstPageHadGap, ...beforePage } = state;
   const next = {
     ...beforePage,
-    wholeRequested: false,
-    wholeUnknown: false,
     listWasAsked: !state.isNew,
   };
   if (words === "not-known")
     return queueNews(
-      { ...next, wholeUnknown: true },
-      { answered: [], refused: [], takenOff: [], followsGone: true }
+      { ...next, whole: "saving-empty" },
+      { answered: [], refused: [], takenOff: [], takenOn: [], followsGone: true }
     );
   const changes = new Map<string, PendingChange>();
   for (const word of words) {
@@ -357,7 +417,7 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
         : word
     );
   }
-  return { ...next, changes, wholeReady: true };
+  return { ...next, changes, whole: "ready-list" };
 }
 
 export function saveNews(state: Follows, id: number): Follows {
@@ -370,13 +430,18 @@ export function saveNews(state: Follows, id: number): Follows {
       changes.set(topic, { ...word, before: word.before.filter((older) => !ended.has(older)) });
   }
   const saved = new Set(state.saved);
-  for (const word of entry.news.takenOff) saved.add(word.topic);
+  for (const word of entry.news.takenOff)
+    if (word.reason !== "changed_elsewhere") saved.add(word.topic);
+  for (const word of entry.news.takenOn) if (word.reason === "move") saved.add(word.topic);
   return {
     ...state,
     changes,
     saved,
+    ...(entry.news.list === undefined
+      ? {}
+      : { savedList: { at: entry.news.list.at, topics: entry.news.list.topics } }),
     news: state.news.slice(1),
-    ...(entry.news.followsGone ? { wholeReady: true } : {}),
+    ...(entry.news.followsGone ? { whole: "ready-empty" as const } : {}),
     ...(entry.news.listAskIsOver ? { listWasAsked: false } : {}),
   };
 }
@@ -396,20 +461,18 @@ export function heartbeat(
   if (state.base !== undefined && state.base.log_id !== word.log_id) next = signIn(state, "log");
   else if ((word.list_seq === null || word.replaces_wanted) && state.due === undefined)
     next = signIn(state, "start");
-  else if (state.base !== undefined && word.list_seq !== null) {
-    next = { ...state, base: { ...state.base, list_seq: word.list_seq } };
-    if (
-      state.firstList !== undefined &&
-      state.firstList.log_id === word.log_id &&
-      word.list_seq < state.firstList.list_seq
-    ) {
-      next = { ...next, firstList: { log_id: word.log_id, list_seq: word.list_seq } };
-    }
-  }
+  else if (
+    state.base !== undefined &&
+    word.list_seq !== null &&
+    word.list_seq !== state.base.list_seq &&
+    state.otherList === undefined
+  )
+    next = { ...state, otherList: { list_seq: word.list_seq, after: state.calls } };
   return queueNews(next, {
     answered: [],
     refused: [],
     takenOff: unseenTakenOff(next, word.taken_off),
+    takenOn: [],
   });
 }
 
@@ -427,7 +490,13 @@ export function firstPage(
   return hasGap
     ? { state: judged, followsSlept: true }
     : {
-        state: queueNews(judged, { answered: [], refused: [], takenOff: [], listAskIsOver: true }),
+        state: queueNews(judged, {
+          answered: [],
+          refused: [],
+          takenOff: [],
+          takenOn: [],
+          listAskIsOver: true,
+        }),
         followsSlept: false,
       };
 }
@@ -441,8 +510,8 @@ function queueNews(state: Follows, news: SessionNews): Follows {
     news.answered.length === 0 &&
     news.refused.length === 0 &&
     news.takenOff.length === 0 &&
+    news.takenOn.length === 0 &&
     news.list === undefined &&
-    news.later === undefined &&
     !news.followsGone &&
     !news.listAskIsOver
   )
@@ -464,6 +533,8 @@ function unseenTakenOff(state: Follows, words: readonly TakenOff[]): readonly Ta
 function sameList(a: StoredList | undefined, b: StoredList): boolean {
   return (
     a !== undefined &&
+    a.log_id === b.log_id &&
+    a.list_seq === b.list_seq &&
     a.topics.length === b.topics.length &&
     a.topics.every((topic, at) => topic === b.topics[at]) &&
     a.leaves_out.length === b.leaves_out.length &&

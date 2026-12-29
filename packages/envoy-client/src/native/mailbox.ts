@@ -18,6 +18,8 @@ export interface SessionGap {
 
 export interface Mailbox {
   readonly store?: string;
+  readonly leftStores: ReadonlySet<string>;
+  readonly otherStore?: string;
   readonly reading: "none" | "stands" | "again";
   readonly version: number;
   readonly number: Spot;
@@ -50,6 +52,7 @@ export interface ReadCall {
   readonly store?: string;
   readonly after?: bigint;
   readonly reach?: bigint;
+  readonly otherStore?: string;
 }
 
 export interface MailPage {
@@ -68,6 +71,7 @@ export interface Unfinished {
 
 export function newMailbox(): Mailbox {
   return {
+    leftStores: new Set(),
     reading: "none",
     version: 0,
     number: { seq: 0n, log_seq: 0n, log_id: "" },
@@ -101,9 +105,21 @@ export function reread(state: Mailbox): Mailbox {
 }
 
 export function otherMailbox(state: Mailbox, store: string): Mailbox {
+  if (state.store === store) return state;
+  if (state.leftStores.has(store))
+    return state.otherStore === undefined ? { ...state, otherStore: store } : state;
+  return move(state, store);
+}
+
+function move(state: Mailbox, store: string): Mailbox {
   return {
     ...newMailbox(),
     store,
+    leftStores: new Set(
+      [...state.leftStores, ...(state.store === undefined ? [] : [state.store])].filter(
+        (left) => left !== store
+      )
+    ),
     version: state.version + 1,
     done: new Map([...state.done].map(([id, done]) => [id, { ...done, highest: 0n }])),
     savedGaps: state.savedGaps,
@@ -126,6 +142,12 @@ export function isNext(
   readonly kind: "give" | "known" | "read" | "list" | "mailbox" | "drop";
 } {
   if (!live.own) return { state, kind: "drop" };
+  if (state.store !== live.mailbox_id && state.leftStores.has(live.mailbox_id)) {
+    return {
+      state: state.otherStore === undefined ? { ...state, otherStore: live.mailbox_id } : state,
+      kind: "read",
+    };
+  }
   if (state.store !== live.mailbox_id) {
     if (state.store === undefined) {
       return { state: { ...state, store: live.mailbox_id, reach: live.seq }, kind: "read" };
@@ -181,17 +203,20 @@ export function readWanted(
 ): ReadCall | undefined {
   if (options.listDue || options.now < (options.until ?? 0)) return undefined;
   if (typeof state.rest === "object" && options.now < state.rest.until) return undefined;
-  const fromPlace = state.reading !== "stands";
-  if (!fromPlace && (!options.isFree || options.hasWaiting)) return undefined;
+  const reset = state.reading !== "stands";
+  const checkingStore = state.otherStore !== undefined;
+  const fromPlace = reset || checkingStore;
+  if (!reset && (!options.isFree || options.hasWaiting)) return undefined;
   if (!fromPlace && state.rest === "none" && state.reach <= state.number.seq && !options.gaps)
     return undefined;
   return {
     version: state.version,
-    ...(state.store !== undefined && (!fromPlace || state.reach > 0n)
+    ...(checkingStore ? { otherStore: state.otherStore } : {}),
+    ...(!checkingStore && state.store !== undefined && (!fromPlace || state.reach > 0n)
       ? { store: state.store }
       : {}),
     ...(!fromPlace ? { after: state.number.seq } : {}),
-    ...(state.reach > 0n ? { reach: state.reach } : {}),
+    ...(!checkingStore && state.reach > 0n ? { reach: state.reach } : {}),
   };
 }
 
@@ -199,7 +224,7 @@ export function takePage(
   state: Mailbox,
   after: ReadCall,
   page: MailPage,
-  keep: ReadonlySet<string> = new Set()
+  keep: ReadonlySet<string>
 ): {
   readonly kind: "page" | "stale" | "unreadable";
   readonly state: Mailbox;
@@ -225,10 +250,20 @@ export function takePage(
       copies: [],
     };
   }
-  const current =
+  let current =
     state.store !== undefined && state.store !== page.mailbox_id
-      ? otherMailbox(state, page.mailbox_id)
+      ? move(state, page.mailbox_id)
       : state;
+  if (
+    after.after === undefined &&
+    current.answered !== undefined &&
+    page.copies.some(
+      (copy) => copy.seq <= (current.answered?.seq ?? 0n) && !current.done.has(copy.id)
+    )
+  ) {
+    const { answered, ...unanswered } = current;
+    current = unanswered;
+  }
   const number =
     page.through !== undefined &&
     (after.after === undefined || page.through.seq > current.number.seq)
@@ -253,8 +288,10 @@ export function takePage(
     if (!copies.some((old) => old.seq === copy.seq)) copies.push(copy);
   }
   copies.sort((a, b) => (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0));
+  const { otherStore, ...reading } = current;
   const next = {
-    ...current,
+    ...reading,
+    ...(otherStore !== undefined && after.otherStore !== otherStore ? { otherStore } : {}),
     store: page.mailbox_id,
     number,
     reading: "stands" as const,
@@ -295,10 +332,17 @@ export function place(state: Mailbox): Spot | undefined {
   let previous: Spot | undefined;
   for (const copy of state.copies) {
     if (copy.seq > state.number.seq) break;
-    if (!state.done.has(copy.id)) return previous;
+    if (!state.done.has(copy.id)) {
+      return previous !== undefined &&
+        (state.answered === undefined || previous.seq > state.answered.seq)
+        ? previous
+        : undefined;
+    }
     previous = { seq: copy.seq, log_seq: copy.log_seq, log_id: copy.log_id };
   }
-  return state.number;
+  return state.answered === undefined || state.number.seq > state.answered.seq
+    ? state.number
+    : undefined;
 }
 
 export function handled(state: Mailbox, log: string): Copy | null {
@@ -349,7 +393,7 @@ export function acknowledge(
   answered: Spot,
   gaps: readonly SessionGap[],
   readOpen: boolean,
-  store = state.store
+  store: string
 ): Mailbox {
   if (store !== state.store) return state;
   const next = {
