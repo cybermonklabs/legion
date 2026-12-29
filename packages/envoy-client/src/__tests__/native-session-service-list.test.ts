@@ -138,6 +138,23 @@ describe("the list", () => {
     expect(new Set(refused.map(({ reason }) => reason))).toEqual(new Set(["list_full"]));
   });
 
+  test.each(["add", "remove", "saved"] as const)(
+    "one oversized %s array refuses a non-whole call without a write",
+    async (field) => {
+      const { service, program } = bench();
+      const base = await program.signIn();
+      const names = Array.from(
+        { length: 70 },
+        (_, n) => `notifications.dispatch.${n}-${"x".repeat(1_000)}`
+      );
+      const before = service.moment();
+      expect(await program.list({ start: false, base, [field]: names })).toEqual({
+        code: "list_too_large",
+      });
+      expect(service.moment().log).toEqual(before.log);
+    }
+  );
+
   test("an end counts only by the present list's id, ends the topics alone and is no loss", async () => {
     const { service, program, store } = bench();
     const first = await program.signIn();

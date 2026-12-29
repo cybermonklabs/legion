@@ -34,11 +34,13 @@ const ORDERS = [
       service.planLive(program.connection, "lost");
       store(1);
       service.loseCopy(SESSION, 1n);
-      expect(await program.page()).toEqual(expect.objectContaining({
-        gaps: [openLost(0, 1, "mailbox-2")],
-        copies: [],
-        through: new Map([[SESSION, at(1, 2)]]),
-      }));
+      expect(await program.page()).toEqual(
+        expect.objectContaining({
+          gaps: [openLost(0, 1, "mailbox-2")],
+          copies: [],
+          through: new Map([[SESSION, at(1, 2)]]),
+        })
+      );
     },
   },
   {
@@ -138,12 +140,12 @@ const ORDERS = [
     },
   },
   {
-    name: "a change that names more than 64,000 bytes of topics is refused whatever becomes of them",
+    name: "a change that names more than 64,000 bytes of topics in one field is refused whatever becomes of them",
     start: "At time 1800000000000 the session follows topic ACME-1 at log-1 list 1.",
     events:
-      "Send a non-whole change adding 70 topics, each notifications.dispatch.<decimal index>- followed by 1000 x characters, and deny each topic with no_right.",
+      "Deny 70 topics with no_right, each notifications.dispatch.<decimal index>- followed by 1000 x characters. Send a non-whole change with all 70 in add, then one with the first 40 in each of add, remove and saved.",
     wants:
-      "The whole call is list_too_large, not stored with 70 refusals. List 1 and its original topic remain unchanged.",
+      "The first call is list_too_large, not stored with 70 refusals, and list 1 with its topic remains. The second is stored as list 2 with 40 refusals: no field alone has more than 64,000 bytes, although the three together do.",
     calls:
       "Part 2, Refusal of the whole call: A request that names more topics than that is refused in the same way.",
     play: async () => {
@@ -158,6 +160,11 @@ const ORDERS = [
         code: "list_too_large",
       });
       expect(service.list(SESSION)).toMatchObject({ list_seq: 1n, topics: [A] });
+      const some = names.slice(0, 40);
+      const three = { start: false, base, add: some, remove: some, saved: some };
+      const { list, refused } = await program.stored(three);
+      expect(list).toMatchObject({ list_seq: 2n, topics: [A] });
+      expect(refused).toHaveLength(40);
     },
   },
   {

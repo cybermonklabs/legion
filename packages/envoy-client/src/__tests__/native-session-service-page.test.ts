@@ -172,7 +172,7 @@ describe("the page", () => {
   });
 
   test("the last handled copy stands only in a page that is read from the place", async () => {
-    const { service, program, store } = bench();
+    const { program, store } = bench();
     await program.signIn();
     for (const n of [1, 2, 3]) store(n);
     await program.page();

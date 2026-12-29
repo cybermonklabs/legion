@@ -9,7 +9,6 @@ export interface Recovery {
   readonly isNewLog: boolean;
   readonly isNewRecords: boolean;
   readonly isNewMailbox: boolean;
-  readonly isListLost: boolean;
   readonly losses: readonly Loss[];
   readonly untold: readonly Entry[];
 }
@@ -96,8 +95,7 @@ export function recoveryOf(
   state: ServiceState,
   session: string,
   now: number,
-  current: StoredList | undefined,
-  isMissing: boolean
+  current: StoredList | undefined
 ): Recovery {
   const { log, records, mailboxes } = state;
   const stored = records.sessions.get(session);
@@ -107,7 +105,6 @@ export function recoveryOf(
   const isNewLog = record.log_id !== log.id;
   const isNewRecords = record.records_id !== records.id;
   const isNewMailbox = record.mailbox_id !== mailboxes.id;
-  const isListLost = isMissing && !isNewLog;
   cut(record, state, entries);
   const lost = entries.filter((entry) => entry.type === "gap" || gone(entry, now));
   record.told = record.told.filter((seq) => lost.some((entry) => entry.seq === seq));
@@ -120,8 +117,8 @@ export function recoveryOf(
   const losses: readonly Loss[] = [
     ...(isNewMailbox ? [recovered(mailboxes.recovery, record.mailbox_id, now)] : []),
     ...(isNewLog ? [recovered(log.recovery, record.log_id, now)] : []),
-    ...(isNewRecords || isListLost ? [unknownLoss(now)] : []),
+    ...(isNewRecords ? [unknownLoss(now)] : []),
     ...entriesLost(entries, untold, now),
   ];
-  return { record, isNewLog, isNewRecords, isNewMailbox, isListLost, losses, untold };
+  return { record, isNewLog, isNewRecords, isNewMailbox, losses, untold };
 }
