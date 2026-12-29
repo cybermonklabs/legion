@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/comment_delivery.go b/packages/envoy/internal/dispatch/api/comment_delivery.go
+index 24e68cbc3a..f083d4e1a6 100644
+--- a/packages/envoy/internal/dispatch/api/comment_delivery.go
++++ b/packages/envoy/internal/dispatch/api/comment_delivery.go
+@@ -110,7 +110,7 @@ type resolvedDelivery struct {
+ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
+ 	target := d.target
+ 	role := routeRole(d.route)
+-	throughRoleService := role != "" && s.deps.RoleSender != nil && d.beforeSend == nil
++	throughRoleService := role != "" && s.deps.RoleSender != nil
+ 	if target.ResolveError != "" && !throughRoleService {
+ 		return sendOutcome{failure: target.ResolveError}
+ 	}
