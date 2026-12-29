@@ -166,10 +166,8 @@ func startReads(t *testing.T, store *telemetrytest.Store, statements ...string) 
 }
 
 // TestTheStoredTimelineFollowsEachChange's steps (followsEachChangeSteps) run in parts
-// (followsEachChangeParts), in the steps' order. The first part starts from the fixture store.
-// Each later part replays the writes of the steps before it, refreshes once, and repeats the
-// checks the step before it ended with (followsEachChange.boundary and
-// followsEachChange.boundaryChecks) before its own steps.
+// (followsEachChangeParts), in the steps' order, on one store: each part goes on from the store the
+// part before it left (followsEachChangeAt), so each step and its checks run once, as in one case.
 func TestTheStoredTimelineFollowsEachChangeOfACredit(t *testing.T) { runFollowsEachChange(t) }
 
 func TestTheStoredTimelineFollowsEachChangeOfAMoveBack(t *testing.T) { runFollowsEachChange(t) }
@@ -185,18 +183,18 @@ func TestTheStoredTimelineFollowsEachChangeBehindItsMark(t *testing.T) { runFoll
 func TestTheStoredTimelineFollowsEachChangeOnItsSchedule(t *testing.T) { runFollowsEachChange(t) }
 
 // followsEachChange is a part of TestTheStoredTimelineFollowsEachChange: its store, the fixture that
-// writes the steps' events, and whether the steps only replay their writes.
+// writes the steps' events, and when the part began.
 type followsEachChange struct {
 	t       *testing.T
 	store   *telemetrytest.Store
 	admin   *telemetry.Client
 	f       *timelineFixture
-	replay  bool
 	started string
+	began   time.Time
 }
 
-// followsEachChangeSteps are the case's steps, in order. A step makes its writes, and, unless it
-// replays, its refreshes and checks.
+// followsEachChangeSteps are the case's steps, in order. A step makes its writes, its refreshes
+// and its checks.
 var followsEachChangeSteps = []func(*followsEachChange){
 	(*followsEachChange).aCredit,
 	(*followsEachChange).lateDeliveriesUnfed,
@@ -219,40 +217,28 @@ var followsEachChangeSteps = []func(*followsEachChange){
 	(*followsEachChange).theSchedule,
 }
 
-// followsEachChangeSettled is the first step after the settle: the newest change past the
-// refresh's 10-second margin, then refreshes until no issue is stale.
-const followsEachChangeSettled = 16
-
-// followsEachChangeWrites are the writes the steps before each part's first step, and before the
-// last step's end, made: the case's Dispatch events (numbered from 96001) and pull request 9's
-// GitHub deliveries.
-var followsEachChangeWrites = map[int]struct{ events, deliveries int }{
-	3: {1, 4}, 6: {5, 4}, 9: {8, 4}, 12: {10, 4}, 16: {15, 4}, 18: {16, 4}, 19: {17, 4},
-}
-
 // followsEachChangeParts are the parts' first steps and ends in followsEachChangeSteps, by the
 // part's test name. TestFollowsEachChangePartsTileTheSteps checks that they run each step once.
 var followsEachChangeParts = map[string]struct{ first, end int }{
-	"TestTheStoredTimelineFollowsEachChangeOfACredit":          {0, 3},
-	"TestTheStoredTimelineFollowsEachChangeOfAMoveBack":        {3, 6},
-	"TestTheStoredTimelineFollowsEachChangeOfADeletion":        {6, 9},
-	"TestTheStoredTimelineFollowsEachChangeOfADefault":         {9, 12},
-	"TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd": {12, 16},
+	"TestTheStoredTimelineFollowsEachChangeOfACredit":          {0, 1},
+	"TestTheStoredTimelineFollowsEachChangeOfAMoveBack":        {1, 6},
+	"TestTheStoredTimelineFollowsEachChangeOfADeletion":        {6, 10},
+	"TestTheStoredTimelineFollowsEachChangeOfADefault":         {10, 14},
+	"TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd": {14, 16},
 	"TestTheStoredTimelineFollowsEachChangeBehindItsMark":      {16, 18},
 	"TestTheStoredTimelineFollowsEachChangeOnItsSchedule":      {18, 19},
 }
 
 // TestFollowsEachChangePartsTileTheSteps checks that followsEachChangeParts run every step of
-// followsEachChangeSteps once and in order, and that the writes before each part's first step and
-// after its last are known.
+// followsEachChangeSteps once and in order.
 func TestFollowsEachChangePartsTileTheSteps(t *testing.T) {
 	if problem := followsEachChangeTiling(followsEachChangeParts, len(followsEachChangeSteps)); problem != "" {
 		t.Error(problem)
 	}
 	gap := maps.Clone(followsEachChangeParts)
-	gap["TestTheStoredTimelineFollowsEachChangeOfAMoveBack"] = struct{ first, end int }{4, 6}
+	gap["TestTheStoredTimelineFollowsEachChangeOfAMoveBack"] = struct{ first, end int }{2, 6}
 	if followsEachChangeTiling(gap, len(followsEachChangeSteps)) == "" {
-		t.Error("control: parts that skip step 3 tile the steps")
+		t.Error("control: parts that skip step 1 tile the steps")
 	}
 }
 
@@ -264,11 +250,6 @@ func followsEachChangeTiling(parts map[string]struct{ first, end int }, steps in
 		if r.first != next || r.end <= r.first {
 			return fmt.Sprintf("a part runs steps %d to %d, want one that starts at step %d", r.first, r.end, next)
 		}
-		for _, at := range []int{r.first, r.end} {
-			if _, ok := followsEachChangeWrites[at]; !ok && at > 0 {
-				return fmt.Sprintf("followsEachChangeWrites holds no writes before step %d", at)
-			}
-		}
 		next = r.end
 	}
 	if next != steps {
@@ -277,33 +258,49 @@ func followsEachChangeTiling(parts map[string]struct{ first, end int }, steps in
 	return ""
 }
 
-// runFollowsEachChange runs the part of followsEachChangeParts the test names. The fixture's and the
-// case's ids come from named sequences, so a part writes the ids the parts before it wrote. With no
-// step before the part's first, it starts from the fixture store. Otherwise it replays the earlier
-// steps' writes after the fixture's, refreshes once, and repeats the checks the step before its
-// first ended with. After the settle's place, that refresh is the settle's: no check reads what the
-// 10-second margin holds back, so the replayed changes move an hour back instead of a wait.
+// followsEachChangeLeft is the part of TestTheStoredTimelineFollowsEachChange that ran last in this
+// test binary and passed, and the step it ended before: the next part goes on from its store.
+var followsEachChangeLeft struct {
+	c   *followsEachChange
+	end int
+}
+
+// runFollowsEachChange runs the part of followsEachChangeParts the test names, and leaves its store
+// to the next part if it passed.
 func runFollowsEachChange(t *testing.T) {
 	t.Helper()
 	part, ok := followsEachChangeParts[t.Name()]
 	if !ok {
 		t.Fatalf("followsEachChangeParts holds no part %s", t.Name())
 	}
-	c := startFollowsEachChange(t, part.first)
+	c := followsEachChangeAt(t, part.first)
 	for _, step := range followsEachChangeSteps[part.first:part.end] {
 		step(c)
 	}
-	c.boundary(part.end)
+	if !t.Failed() {
+		followsEachChangeLeft.c, followsEachChangeLeft.end = c, part.end
+	}
 }
 
-// startFollowsEachChange gives the part whose first step is first, with the steps before it
-// replayed and their end checked (runFollowsEachChange).
-func startFollowsEachChange(t *testing.T, first int) *followsEachChange {
+// followsEachChangeAt gives the part whose first step is first. Where the part before it passed in
+// this test binary, the part goes on from the store that part left. Otherwise, as when a part runs
+// alone, it starts from the fixture store and first runs the steps before its own, with their
+// checks.
+func followsEachChangeAt(t *testing.T, first int) *followsEachChange {
 	t.Helper()
+	began := time.Now()
+	left := followsEachChangeLeft
+	followsEachChangeLeft.c = nil
+	if left.c != nil && left.end == first {
+		c := left.c
+		c.t, c.f.T, c.began = t, t, began
+		c.store.Continue(t)
+		t.Logf("went on from the store the part before it left, before step %d, in %s", first, time.Since(began))
+		return c
+	}
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)
-	// On a store that holds its views, the part's first refresh, after the replay, starts the
-	// timeline refresh.
+	// On a store that holds its views, the fixture's refresh starts the timeline refresh.
 	needViews(t, store, timelineRefresh)
 	f := newTimelineFixture(t)
 	f.IDs = "timeline fixture"
@@ -311,21 +308,15 @@ func startFollowsEachChange(t *testing.T, first int) *followsEachChange {
 	f.Event = 96000
 	f.IDs = "stored timeline follows each change"
 	f.IDCount = 0
-	c := &followsEachChange{t: t, store: store, admin: store.Client(telemetrytest.Admin), f: f, replay: true}
+	f.send(store)
+	refreshTimeline(t, store)
+	t.Logf("starting from the fixture store took %s", time.Since(began))
+	c := &followsEachChange{t: t, store: store, admin: store.Client(telemetrytest.Admin), f: f, began: began}
+	if first > 0 {
+		t.Logf("no part before it passed in this test binary, so it runs steps 0 to %d first", first-1)
+	}
 	for _, step := range followsEachChangeSteps[:first] {
 		step(c)
-	}
-	f.send(store)
-	c.replay = false
-	if first < followsEachChangeSettled {
-		refreshTimeline(t, store)
-	} else {
-		backdateTimelineChanges(t, store)
-		refreshUntilStored(t, store)
-	}
-	if first > 0 {
-		c.boundary(first)
-		c.boundaryChecks(first)
 	}
 	return c
 }
@@ -333,57 +324,15 @@ func startFollowsEachChange(t *testing.T, first int) *followsEachChange {
 // day is a fixture time of December 2026.
 func day(day, hm string) string { return "2026-12-" + day + "T" + hm + ":00Z" }
 
-// ran logs a step or check of the case as a part runs it.
+// ran logs a step or check of the case as a part runs it, and how far into the part it is.
 func (c *followsEachChange) ran(what string) {
 	c.t.Helper()
-	c.t.Logf("ran: %s", what)
-}
-
-// boundary checks the writes the store holds against followsEachChangeWrites[at]: a part that ends
-// at a boundary proves the figures, and a later part's replay must match them.
-func (c *followsEachChange) boundary(at int) {
-	t := c.t
-	t.Helper()
-	want, ok := followsEachChangeWrites[at]
-	if !ok {
-		t.Fatalf("followsEachChangeWrites holds no writes before step %d", at)
-	}
-	if got := c.f.Event - 96000; got != int64(want.events) {
-		t.Errorf("the steps before step %d wrote %d Dispatch events, want %d", at, got, want.events)
-	}
-	wantEvents := fmt.Sprintf("%d\t96001\t%d", want.events, 96000+want.events)
-	if got := c.store.Query(t, telemetrytest.Admin, "SELECT count(), min(event_id), max(event_id) FROM events.dispatch_events FINAL WHERE event_id > 96000"); got != wantEvents {
-		t.Errorf("before step %d the store holds the case's Dispatch events (count, first, last) %q, want %q", at, got, wantEvents)
-	}
-	if got := count(t, c.store, "SELECT uniqExact(delivery_id) FROM events.github_deliveries WHERE number = 9"); got != want.deliveries {
-		t.Errorf("before step %d the store holds %d of pull request 9's GitHub deliveries, want %d", at, got, want.deliveries)
-	}
-}
-
-// boundaryChecks repeats, after a replay, the checks the step before first ended with.
-func (c *followsEachChange) boundaryChecks(first int) {
-	t := c.t
-	t.Helper()
-	if stored, live := storedAndLive(t, c.store); stored != live {
-		t.Errorf("after the replay of the steps before step %d, TL's stored visits and segments differ from the live views':\nstored %s\n  live %s", first, stored, live)
-	}
-	switch first {
-	case 3:
-		c.checkTheLateDeliveries()
-	case 12:
-		c.checkTheDefault()
-	case 16:
-		c.checkTheOpenEnd()
-	}
+	c.t.Logf("ran: %s (%s into the part)", what, time.Since(c.began).Round(time.Millisecond))
 }
 
 func (c *followsEachChange) step(what string, control bool, publish func()) {
 	t := c.t
 	t.Helper()
-	if c.replay {
-		publish()
-		return
-	}
 	c.ran(what)
 	// The previous input has been acknowledged and its refresh has finished.
 	// Keep the stored timeline, but clear the old marks so the refresh overlap
@@ -409,9 +358,6 @@ func (c *followsEachChange) step(what string, control bool, publish func()) {
 func (c *followsEachChange) repairTimeline(feed string) {
 	t := c.t
 	t.Helper()
-	if c.replay {
-		return
-	}
 	c.ran("repairing " + feed)
 	// This fixture fits in one batch. Check the repaired rows rather than
 	// recomputing them until the marks age out. The next step clears them.
@@ -421,13 +367,9 @@ func (c *followsEachChange) repairTimeline(feed string) {
 	}
 }
 
-// changedFeed changes a change feed for a step that runs; a replayed step writes through the
-// store's own feeds.
+// changedFeed changes a change feed for a step (changedFeed).
 func (c *followsEachChange) changedFeed(view string, replacements ...string) (restore func()) {
 	c.t.Helper()
-	if c.replay {
-		return func() {}
-	}
 	return changedFeed(c.t, c.store, view, replacements...)
 }
 
@@ -458,9 +400,7 @@ func (c *followsEachChange) lateDeliveries() {
 		c.f.pullRequest(9, "enqueued", day("12", "20:02"), day("12", "11:01"), nil, false)
 		c.f.pullRequest(9, "dequeued", day("12", "20:08"), day("12", "11:01"), map[string]any{"reason": "REMOVED"}, false)
 	})
-	if !c.replay {
-		c.checkTheLateDeliveries()
-	}
+	c.checkTheLateDeliveries()
 }
 
 func (c *followsEachChange) checkTheLateDeliveries() {
@@ -475,9 +415,7 @@ func (c *followsEachChange) aMove() {
 		c.credit("TL-6", day("12", "21:00"), "TL-6", "TL-5")
 		c.credit("TL-5", day("12", "21:00"), "TL-6", "TL-5")
 	})
-	if !c.replay {
-		c.checkTheMove()
-	}
+	c.checkTheMove()
 }
 
 func (c *followsEachChange) checkTheMove() {
@@ -506,9 +444,6 @@ func (c *followsEachChange) itsDeletion() {
 	c.step("the deletion of the tester's start", false, func() {
 		c.f.dispatch("TL-5", "comment.deleted", day("12", "20:35"), person, map[string]any{"id": c.started})
 	})
-	if c.replay {
-		return
-	}
 	if got := c.store.Query(c.t, telemetrytest.Admin, "SELECT count() FROM events.stage_visits WHERE project = 'TL' AND issue_key = 'TL-5' AND stage = 'tester'"); got != "0" {
 		c.t.Errorf("TL-5 has %s tester visits after its start was deleted, want 0", got)
 	}
@@ -532,9 +467,7 @@ func (c *followsEachChange) aDefault() {
 	c.step("a change of the project's default assignee", false, func() {
 		c.f.dispatch("", "settings.project_default_assignee.updated", day("11", "09:30"), person, map[string]any{"assignee": "eve@example.com"})
 	})
-	if !c.replay {
-		c.checkTheDefault()
-	}
+	c.checkTheDefault()
 }
 
 func (c *followsEachChange) checkTheDefault() {
@@ -561,9 +494,6 @@ func (c *followsEachChange) twoAsksAtOnce() {
 		c.f.ask("TL-4", "ask.answered", day("12", "09:40"), person, "ask-a", "answered", "zed@example.com")
 		c.f.ask("TL-4", "ask.answered", day("12", "09:40"), person, "ask-b", "answered", "amy@example.com")
 	})
-	if c.replay {
-		return
-	}
 	const tieWait = "SELECT person, ref FROM events.issue_intervals WHERE project = 'TL' AND issue_key = 'TL-4' AND segment = 'on a person'"
 	if got := timelineRows(t, store, tieWait); got != "zed@example.com\task/ask-a" {
 		t.Errorf("TL-4's wait on two asks opened at once names %q, want the lesser ref, ask-a, and its person, zed", got)
@@ -576,9 +506,6 @@ func (c *followsEachChange) twoAsksAtOnce() {
 }
 
 func (c *followsEachChange) anOpenEnd() {
-	if c.replay {
-		return
-	}
 	c.ran("TL-5's stored open segment ends in the read")
 	c.checkTheOpenEnd()
 	restore := changedView(c.t, c.store, "issue_timeline", "if(s.open, greatest(s.to_at, as_of), s.to_at) AS to_at", "s.to_at AS to_at")
@@ -625,14 +552,9 @@ func (c *followsEachChange) readOpenEnd() (row string, endsInRead bool) {
 func (c *followsEachChange) behindItsMark() {
 	t, f, store := c.t, c.f, c.store
 	restore := c.changedFeed("timeline_changes_facts_mv")
-	if !c.replay {
-		c.ran("a change of TL-5 behind the refresh's mark")
-		f.Publish = nil
-	}
+	c.ran("a change of TL-5 behind the refresh's mark")
+	f.Publish = nil
 	f.comment("TL-5", day("12", "21:10"), farm, "Stage started: merger tl-5-merger\nSession: ses_m5\nModel: model-c")
-	if c.replay {
-		return
-	}
 	f.send(store)
 	restore()
 	refreshTimeline(t, store)
@@ -646,9 +568,6 @@ func (c *followsEachChange) behindItsMark() {
 }
 
 func (c *followsEachChange) theReconcile() {
-	if c.replay {
-		return
-	}
 	t, store := c.t, c.store
 	c.ran("the reconcile")
 	needViews(t, store, timelineReconcile)
@@ -662,14 +581,9 @@ func (c *followsEachChange) theReconcile() {
 
 func (c *followsEachChange) theSchedule() {
 	t, f, store := c.t, c.f, c.store
-	if !c.replay {
-		c.ran("the scheduled refresh")
-		f.Publish = nil
-	}
+	c.ran("the scheduled refresh")
+	f.Publish = nil
 	f.comment("TL-5", day("12", "21:30"), farm, "Stage started: reviewer tl-5-reviewer\nSession: ses_r5\nModel: model-c")
-	if c.replay {
-		return
-	}
 	written := time.Now()
 	f.send(store)
 	if stored, live := storedAndLive(t, store); stored == live {

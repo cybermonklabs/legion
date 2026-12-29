@@ -50,7 +50,7 @@ const (
 var (
 	SeedTimelineVolume             = seedTimelineVolume
 	FirstTimelineVolumeRefresh     = firstTimelineVolumeRefresh
-	MeasureTimelineVolumeRefreshes = measureTimelineVolumeRefreshes
+	CheckTimelineVolumeFill        = checkTimelineVolumeFill
 	LogMemoryAtFailure             = logMemoryAtFailure
 	RefreshReads                   = refreshReads
 	RefreshPeak                    = refreshPeak

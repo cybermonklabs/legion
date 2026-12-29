@@ -69,17 +69,15 @@ func firstTimelineVolumeRefresh(t *testing.T, store *telemetrytest.Store) (peak 
 	return peak
 }
 
-// VolumeFill is what the fill's refreshes measured (measureTimelineVolumeRefreshes): the rows they
-// read, a refresh's peak memory in bytes, and the number of refreshes.
+// VolumeFill is what the fill's refreshes measured (checkTimelineVolumeFill): the rows they read,
+// a refresh's peak memory in bytes, and the number of refreshes.
 type VolumeFill struct{ ReadRows, Peak, Refreshes int }
 
-func measureTimelineVolumeRefreshes(t *testing.T, store *telemetrytest.Store) VolumeFill {
+// checkTimelineVolumeFill checks the store after the fill's refreshes (the first, by
+// firstTimelineVolumeRefresh, and the rest until no issue was stale, which took elapsed): every
+// changed issue stored, the query log's count of the refreshes, and their peak memory.
+func checkTimelineVolumeFill(t *testing.T, store *telemetrytest.Store, refreshes int, elapsed time.Duration) VolumeFill {
 	t.Helper()
-	defer logMemoryAtFailure(t, store)
-	firstTimelineVolumeRefresh(t, store)
-	refreshStarted := time.Now()
-	refreshes := 1 + refreshUntilStored(t, store)
-	refreshElapsed := time.Since(refreshStarted)
 	if got := count(t, store, volumeStoredRows); got != volumeChangedIssues {
 		t.Fatalf("%d refreshes stored %d distinct issues, want all %d", refreshes, got, volumeChangedIssues)
 	}
@@ -92,7 +90,7 @@ func measureTimelineVolumeRefreshes(t *testing.T, store *telemetrytest.Store) Vo
 		t.Fatalf("the query log holds %d refresh inserts with a peak of %d bytes, want %d and a measured peak", got, peak, refreshes)
 	}
 	fill := refreshReads(t, store)
-	t.Logf("the stored rows filled in %d refreshes, the %d after the first in %s; they read %d rows and a refresh's peak memory was %d bytes", refreshes, refreshes-1, refreshElapsed, fill, peak)
+	t.Logf("the stored rows filled in %d refreshes, the %d after the first in %s; they read %d rows and a refresh's peak memory was %d bytes", refreshes, refreshes-1, elapsed, fill, peak)
 	if peak > refreshPeakBound {
 		t.Errorf("a refresh of the fill used %d bytes at its peak, want at most %d", peak, refreshPeakBound)
 	}

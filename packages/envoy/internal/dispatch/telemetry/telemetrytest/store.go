@@ -329,6 +329,28 @@ func (s *Store) TakeStart(view string) bool {
 	return start
 }
 
+// Continue gives the store to t, a test that goes on from the store an earlier test left: it
+// changes nothing in the store, connects to its NATS for t, and starts its reader for t, as
+// Migrate did for the earlier test. The earlier test's cleanups closed its connection and stopped
+// its reader.
+func (s *Store) Continue(t testing.TB) {
+	t.Helper()
+	if s.running != nil {
+		t.Fatal("go on from the store: its reader still runs, so the test that left it has not ended")
+	}
+	conn, err := nats.Connect(s.NATSURL)
+	if err != nil {
+		t.Fatalf("connect to the store's NATS at %s: %v", s.NATSURL, err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	s.JS = js
+	s.StartReader(t)
+}
+
 // clearStore drops the store's databases on each server, and its logins and roles.
 func clearStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
 	for _, server := range servers {
