@@ -2627,7 +2627,10 @@ describe("what a start gives back", () => {
     const world = new World(follows("alerts"));
     const { mail } = await world.start();
     const follow = (...topics: readonly string[]) =>
-      handedOn(mail, topics.map((topic) => ({ topic, kind: "follow" as const })));
+      handedOn(
+        mail,
+        topics.map((topic) => ({ topic, kind: "follow" as const }))
+      );
     const first = [...(await follow("builds", "builds")), ...(await follow("builds"))];
     expect(marked(first)).toEqual([]);
     expect(marked(await follow("alerts"))).toEqual(["alerts"]);
