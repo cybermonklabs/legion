@@ -21,6 +21,7 @@ import {
   reread,
   type Spot,
   saveGap,
+  standingPlace,
   takePage,
 } from "../native/mailbox";
 
@@ -611,6 +612,23 @@ test("section 5: a place that went back with the session records goes out again"
   expect(place(state)).toEqual(spot(2));
   expect(isSafe(state, [], new Map(), place(state))).toBe(true);
   expect(place(acknowledge(state, spot(2), [], false, "m1"))).toBeUndefined();
+});
+
+test("GP1: a receipt for a gap alone has a place to name, also where the answered one is right", () => {
+  const read = page(newMailbox("s"), [copy(1), copy(2), copy(3)], 5).state;
+  expect(standingPlace(newMailbox("s"))).toBeUndefined();
+  expect(standingPlace(read)).toBeUndefined();
+  let state = acknowledge(complete(read, "m1", true), spot(1), [], false, "m1");
+  expect(place(state)).toBeUndefined();
+  expect(standingPlace(state)).toEqual(spot(1));
+  expect(isSafe(state, [], new Map(), standingPlace(state))).toBe(true);
+  expect(isSafe(state, [], new Map(), { ...spot(1), log_seq: 99n })).toBe(false);
+  state = complete(complete(state, "m2", true), "m3", true);
+  expect(standingPlace(state)).toEqual(spot(5));
+  state = acknowledge(state, spot(5), [], false, "m1");
+  expect(place(state)).toBeUndefined();
+  expect(standingPlace(state)).toEqual(spot(5));
+  expect(standingPlace(cut(state))).toBeUndefined();
 });
 
 test("LO1: live copies from a store left in this run cannot switch the mailbox back", () => {
