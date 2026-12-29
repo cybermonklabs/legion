@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,44 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 )
+
+func githubStackCommand() subcommand {
+	command := newSubcommand("github-stack", "Checks that the bot lands a group of one plain pull request and a native GitHub stack, as three identities: an agent profile's token of an App other than App 5341240 opens every pull request, App 5341240 approves each at its tested head through its GITHUB_LEGION_REVIEWER profile, and App 5341240 then, after a read of main, posts merge-bot on the plain pull request's head and squash-merges it at that head, and posts merge-bot on every layer's head and makes one merge-async call on the top layer with merge_method squash and sha at its tested head. It passes when main took the plain pull request's squash commit, then one squash commit per layer in stack order, each with one parent and the first on the tested main, every pull request was opened by another login than App 5341240's and reads merged by that App with its approval at its merged head from before its merge call, GitHub closed the stack, and main's tree is the staging tree, and when GitHub refuses each negative case, each on its own two-layer stack: a call with no merge_method (or one that leaves no merge commit), a lower layer without merge-bot, and a top head moved after its test, refused by the pinned sha.\nRules: main's rules must be the route's: linear history, squash as the one merge method, no merge_queue rule, no requirement that branches be up to date, merge-bot required from App 5341240, and exactly one approving review with a code owner's review (required_approving_review_count 1, require_code_owner_review true), as ruleset 12331919 holds, with no CODEOWNERS line that owns the run's files; anything else refuses the run before its first write.\nFaults: --no-merge-method, --lower-unposted, --moved-layer or --wrong-staging plants one fault in a live run's group, alone, and opens no negative case: the group's call names no merge_method, the lowest layer gets no merge-bot, the top layer's head moves after its test and before the call (GitHub's 400 or 409 for that stale sha refuses the call), or the staging holds a file no pull request holds. The check must then fail; a record that names a fault it does not show is UNKNOWN.\nTokens: GH_AUTHOR_TOKEN holds the agent profile's token, GH_REVIEWER_TOKEN App 5341240's reviewer-profile token, and GH_TOKEN App 5341240's installation token; the run refuses before any write when one is empty, and no flag takes them. Before any write, GH_TOKEN must read current_user_can_bypass never on each ruleset that applies main's linear history, pull_request or required-check rule; any other value, or none, is UNKNOWN, since a token that may bypass a ruleset merges past its rules.\nEvidence: the repository's name as GitHub answers it, the rules GitHub applies to main, current_user_can_bypass on each of their rulesets as GH_TOKEN reads it, the read of CODEOWNERS at main's head, the App's login from its own check run, each pull request's author, each layer's stack object, the staging commit, each approval, every read of main and every post, the merge answers and results, each pull request's merge with its commit's parents, the stack's open, main's head and tree at the end, and every write the run sent.\nWrites to the scratch repository.",
+		collectGithubStack, checkGithubStack)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.IntVar(&o.layers, "layers", 3, "number of stack layers, 2 through 30")
+		fs.Func("profile", "the rules main must hold, from the one profile: cutover (the default), the rules main holds from the cutover: linear history, squash alone, no merge_queue rule, one approving review with a code owner's review, and merge-bot from App 5341240 alone", func(profile string) error {
+			if profile != stackProfileCutover {
+				return fmt.Errorf("github-stack has one profile, %s, not %q", stackProfileCutover, profile)
+			}
+			return nil
+		})
+		for _, fault := range stackFaults {
+			fs.BoolFunc(fault, "plant the fault "+fault+" in a live run's group, alone; the check must then fail", func(string) error {
+				if o.fault != "" && o.fault != fault {
+					return fmt.Errorf("a run plants one fault at most, and --%s is set", o.fault)
+				}
+				o.fault = fault
+				return nil
+			})
+		}
+	}
+	command.args = func(o *options) error {
+		if o.layers < 2 || o.layers > 30 {
+			return errors.New("--layers must be from 2 through 30: a stack has two layers or more, and the merge window walks at most 30 (mergewindow.maxChain)")
+		}
+		return nil
+	}
+	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
+		repoNamed := false
+		fs.Visit(func(f *flag.Flag) { repoNamed = repoNamed || f.Name == "repo" })
+		if strings.EqualFold(o.repo, productionRepo) || !repoNamed {
+			return errors.New("github-stack requires --repo naming a scratch repository, not cybermonklabs/legion")
+		}
+		return nil
+	}
+	return command
+}
 
 const mergeAsyncWait = 5 * time.Minute
 
@@ -57,8 +96,14 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		rules = []branchRule{}
 	}
 	r.MainRules = &rules
+	protection, err := readMainProtection(ctx, c, o.repo)
+	if err != nil {
+		return err
+	}
+	r.MainProtection = &protection
 	var unmet result
 	checkStackRules(&unmet, r.MainRules)
+	checkStackProtection(&unmet, r.MainProtection)
 	if len(unmet.unknown) > 0 {
 		return fmt.Errorf("the rules on main are not the route's: %s", strings.Join(unmet.unknown, "; "))
 	}
@@ -69,7 +114,6 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	if len(unmet.unknown) > 0 {
 		return fmt.Errorf("the bot's token may bypass main's rules: %s", strings.Join(unmet.unknown, "; "))
 	}
-	required := requiredChecks(rules)
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
@@ -85,7 +129,7 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 		}
 	}
 	r.Group = &stackGroup{}
-	if err := c.landGroup(ctx, &author, &reviewer, o, prefix+"/group", required, r); err != nil {
+	if err := c.landGroup(ctx, &author, &reviewer, o, prefix+"/group", r); err != nil {
 		return err
 	}
 	if o.fault != "" {
@@ -93,7 +137,7 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	}
 	for _, name := range negativeCases {
 		r.Negatives = append(r.Negatives, negativeCase{Name: name})
-		if err := c.runNegative(ctx, &author, &reviewer, o.repo, prefix+"/"+name, required, &r.Negatives[len(r.Negatives)-1]); err != nil {
+		if err := c.runNegative(ctx, &author, &reviewer, o.repo, prefix+"/"+name, &r.Negatives[len(r.Negatives)-1]); err != nil {
 			return err
 		}
 	}
@@ -131,7 +175,7 @@ func (w *writeRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, o options, prefix string, required []requiredCheck, r *githubStackRecord) error {
+func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, o options, prefix string, r *githubStackRecord) error {
 	repo, g := o.repo, r.Group
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
@@ -159,9 +203,6 @@ func (c *apiClient) landGroup(ctx context.Context, author, reviewer *apiClient, 
 		return err
 	}
 	pulls := append([]pullRequest{plain.pullRequest}, testedPulls(g.Stack)...)
-	if err := c.awaitRequiredChecks(ctx, repo, required, pulls); err != nil {
-		return err
-	}
 	g.Reviews = []stackReview{}
 	for _, pr := range pulls {
 		if err := reviewer.approve(ctx, repo, pr.Number, pr.Head, &g.Reviews); err != nil {
@@ -237,7 +278,7 @@ func (c *apiClient) moveTopLayer(ctx context.Context, author *apiClient, repo, p
 	return moved, read, err
 }
 
-func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient, repo, prefix string, required []requiredCheck, n *negativeCase) error {
+func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient, repo, prefix string, n *negativeCase) error {
 	base, baseTree, err := c.mainHead(ctx, repo)
 	if err != nil {
 		return err
@@ -247,9 +288,6 @@ func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient
 	stack, number, _, err := author.openStack(ctx, repo, prefix, base, baseTree, 2)
 	n.Stack, n.StackNumber = stack, number
 	if err != nil {
-		return err
-	}
-	if err := c.awaitRequiredChecks(ctx, repo, required, testedPulls(n.Stack)); err != nil {
 		return err
 	}
 	n.Reviews = []stackReview{}
@@ -266,11 +304,6 @@ func (c *apiClient) runNegative(ctx context.Context, author, reviewer *apiClient
 		}
 		heads[1] = n.MovedHead
 		if err := reviewer.approve(ctx, repo, top.Number, n.MovedHead, &n.Reviews); err != nil {
-			return err
-		}
-		moved := top.pullRequest
-		moved.Head = n.MovedHead
-		if err := c.awaitRequiredChecks(ctx, repo, required, []pullRequest{moved}); err != nil {
 			return err
 		}
 	}
@@ -741,53 +774,6 @@ func (c *apiClient) mergeCommit(ctx context.Context, repo, sha string) (mergeCom
 		out.Parents = append(out.Parents, parent.SHA)
 	}
 	return out, nil
-}
-
-func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, required []requiredCheck, prs []pullRequest) error {
-	var checks []requiredCheck
-	for _, check := range required {
-		if check.Context != checknames.MergeBotCheck {
-			checks = append(checks, check)
-		}
-	}
-	bounded, cancel := context.WithTimeout(ctx, requiredChecksWait)
-	defer cancel()
-	for _, pr := range prs {
-		for {
-			missing := ""
-			runs, err := c.checks(bounded, repo, pr.Head)
-			if err != nil && bounded.Err() == nil {
-				return err
-			}
-			for _, want := range checks {
-				seen, allPassed := false, true
-				for _, run := range runs {
-					if run.Name != want.Context || run.HeadSHA != pr.Head || (want.IntegrationID != nil && run.App.ID != *want.IntegrationID) {
-						continue
-					}
-					seen = true
-					allPassed = allPassed && run.Status == "completed" && runPassed(run)
-				}
-				if !seen || !allPassed {
-					missing = want.Context
-					break
-				}
-			}
-			if err == nil && missing == "" {
-				break
-			}
-			select {
-			case <-bounded.Done():
-				return fmt.Errorf("#%d: required check %s did not succeed at head %s within %s, so the checker went no further", pr.Number, missing, pr.Head, requiredChecksWait)
-			case <-time.After(githubStackPoll):
-			}
-		}
-	}
-	return nil
-}
-
-func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, error) {
-	return pageList[checkRun](ctx, c, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs")
 }
 
 func runPassed(run checkRun) bool {

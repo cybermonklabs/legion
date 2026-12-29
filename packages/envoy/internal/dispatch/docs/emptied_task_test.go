@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -21,6 +23,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 	database := storetest.Open(t)
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

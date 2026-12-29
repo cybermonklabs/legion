@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -36,9 +35,6 @@ func runningReport(c supervise.Claim, kinds ...string) supervise.Claim {
 
 func inState(c supervise.Claim, state supervise.ClaimState) supervise.Claim {
 	c.State = state
-	if state == supervise.StateSuspended {
-		c.SuspendedBy = supervise.SuspendedByDaemon
-	}
 	return c
 }
 
@@ -100,22 +96,11 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			unreported: []string{holdName(t, claim.RoleImplementer)},
 		},
 		{
-			name: "a suspended claim that still records the round's pod holds nothing, whatever its report says",
+			name: "a queued claim, whose session ended, holds nothing, whatever its report says",
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
 					roundMember(t, claim.RoleImplementer, podUpdatePod),
-					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateSuspended),
-				}
-			},
-			now:  before,
-			wait: replacementReady,
-		},
-		{
-			name: "a retired claim holds nothing, whatever its report says",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					roundMember(t, claim.RoleImplementer, podUpdatePod),
-					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateRetired),
+					inState(runningReport(roundMember(t, claim.RoleTester, podUpdatePod), "subagent"), supervise.StateQueued),
 				}
 			},
 			now:  before,
@@ -284,12 +269,8 @@ func TestPodUpdateRoundListsNameEveryClaim(t *testing.T) {
 	if got := namesOf(claims); !slices.Equal(got, wantNames) {
 		t.Errorf("claim names = %v, want %v", got, wantNames)
 	}
-	wantStates := fmt.Sprintf("%s (working), %s (working)", wantNames[0], wantNames[1])
-	if got := roleStates(claims); got != wantStates {
-		t.Errorf("claim states = %q, want %q", got, wantStates)
-	}
 	if slices.Equal(workingClaims(claims[1:]), wantNames) ||
-		slices.Equal(namesOf(claims[1:]), wantNames) || roleStates(claims[1:]) == wantStates {
+		slices.Equal(namesOf(claims[1:]), wantNames) {
 		t.Error("the second-only list matched both claims")
 	}
 }

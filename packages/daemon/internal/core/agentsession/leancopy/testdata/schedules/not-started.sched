@@ -1,0 +1,11 @@
+# A before-tool hook refuses a call: its tool_result is not_started and no tool_started comes. The
+# result closes the call and counts toward the step's results, so the model is called again at
+# once, and the turn ends with its final reply. A core that drops the result keeps the call open,
+# calls the model no more, and the turn never ends.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "c1" executor
+tool_planned 4 "c1"
+tool_result 5 "c1" not_started
+reply 6 1 2 final none
+turn_ended 7 1 done

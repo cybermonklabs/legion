@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -219,6 +220,7 @@ func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
 	defer close(release)
 	var logged logtest.Recorder
 	logtest.SetDefault(t, &logged)
+	slog.Info("unrelated background record")
 	fake := clocktest.New(time.Time{})
 	due := fake.Now().Add(time.Second)
 	done := make(chan struct{})
@@ -234,6 +236,15 @@ func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
 	cause, _ := oneShutdownWarning(t, &logged)["error"].Any().(error)
 	if !errors.Is(cause, context.DeadlineExceeded) {
 		t.Errorf("watch timeout cause = %v, want context deadline exceeded", cause)
+	}
+	for _, levels := range [][]slog.Level{{slog.LevelInfo}, {slog.LevelWarn, slog.LevelWarn}, {slog.LevelWarn, slog.LevelError}} {
+		var records []slog.Record
+		for _, level := range levels {
+			records = append(records, slog.NewRecord(time.Time{}, level, "control", 0))
+		}
+		if _, one := onlyWarning(records); one {
+			t.Errorf("records at %v pass as one warning and no error", levels)
+		}
 	}
 }
 
@@ -272,13 +283,22 @@ func reachExitBound(t *testing.T, fake *clocktest.Fake, due time.Time, done <-ch
 func oneShutdownWarning(t *testing.T, logged *logtest.Recorder) map[string]slog.Value {
 	t.Helper()
 	records := logged.Records()
-	if len(records) != 1 || records[0].Level != slog.LevelWarn {
-		t.Fatalf("shutdown diagnostics = %v, want one warning", records)
+	warning, one := onlyWarning(records)
+	if !one {
+		t.Fatalf("shutdown diagnostics = %v, want one warning and no error", records)
 	}
 	fields := map[string]slog.Value{}
-	records[0].Attrs(func(a slog.Attr) bool {
+	warning.Attrs(func(a slog.Attr) bool {
 		fields[a.Key] = a.Value
 		return true
 	})
 	return fields
+}
+
+func onlyWarning(records []slog.Record) (slog.Record, bool) {
+	loud := slices.DeleteFunc(slices.Clone(records), func(r slog.Record) bool { return r.Level < slog.LevelWarn })
+	if len(loud) != 1 || loud[0].Level != slog.LevelWarn {
+		return slog.Record{}, false
+	}
+	return loud[0], true
 }

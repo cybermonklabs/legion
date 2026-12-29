@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -61,6 +61,26 @@ const binary = (): string => {
 
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
+const cleanup: (() => Promise<void>)[] = []
+const cleanupFailures: unknown[] = []
+const skippedCleanupFailures: unknown[] = []
+afterEach(async () => {
+  skippedCleanupFailures.push(...cleanupFailures.splice(0))
+  const failures: unknown[] = []
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step()
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  if (failures.length === 1) cleanupFailures.push(failures[0])
+  if (failures.length > 1) {
+    cleanupFailures.push(
+      new AggregateError(failures, `${failures.length} of the row's releases failed`),
+    )
+  }
+}, 150_000)
 const ROOT_PREFIX = "claude-reference"
 const makeRoot = temporaryDirectories(ROOT_PREFIX, {
   root: socketRoot(
@@ -71,6 +91,16 @@ const makeRoot = temporaryDirectories(ROOT_PREFIX, {
       }).refusal,
   ),
 })
+afterEach(() => {
+  const failures = cleanupFailures.splice(0)
+  if (failures.length > 0) throw failures[0]
+})
+afterAll(() => {
+  const lost = [...skippedCleanupFailures.splice(0), ...cleanupFailures.splice(0)]
+  if (lost.length > 0) {
+    throw new AggregateError(lost, "release failures whose report a failed afterEach skipped")
+  }
+})
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
   buildPlugin(plugin)
@@ -79,11 +109,6 @@ const WAIT_MS = 60_000
 const ASSIGNMENT = "SUBAGENT-ASSIGNMENT: report that you are done."
 const SUBAGENT_PROMPT = "Run a subagent."
 const DISPATCH_TOKEN = fixtureSecret("dsp")
-
-const cleanup: (() => Promise<void>)[] = []
-afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step()
-}, 150_000)
 
 type Block =
   | { readonly type: "text"; readonly text: string }
@@ -1189,6 +1214,51 @@ describe("over NATS", () => {
         `SessionStart ${before.index} after still-running notice but before final reply`,
         { now: Date.parse(cut), asOf: cut },
       )
+    },
+  )
+
+  test.skipIf(skipped)(
+    "a person's Send reaches a running turn as their own words, and another agent's message does not",
+    async () => {
+      const setup = await realSetUp()
+      const send = personMessage("PERSON-DURING-A-TURN")
+      const card = "AGENT-DURING-A-TURN"
+      const asThePerson = /^$|The user sent a new message|the user wrote/
+      const labelOf = (request: Seen, words: string): string => {
+        const text = textsOf(request).find((each) => each.includes(words))
+        if (text === undefined) throw new Error(`no text of the request carries ${words}`)
+        return text.slice(0, text.indexOf(words)).trimEnd().split("\n").at(-1) ?? ""
+      }
+      const sent = Promise.withResolvers<void>()
+      cleanup.push(async () => sent.resolve())
+      setup.standin.respond = async (request) => {
+        await sent.promise
+        return carries(request, send.body) && carries(request, card)
+          ? [{ type: "text", text: "Both read." }]
+          : [{ type: "tool_use", name: "Bash", input: { command: "true", description: "Go on" } }]
+      }
+      setup.routes.register(send)
+      const host = streamSession(setup, ["--session-id", setup.session])
+      const turn = host.turn("Work until both messages are here.")
+      await modConnected(setup)
+      await until("the turn's first request", () =>
+        setup.standin.messages.find((request) =>
+          carries(request, "Work until both messages are here."),
+        ),
+      )
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      await relay.hold(send).release()
+      await relay.send(card)
+      sent.resolve()
+      await turn
+
+      const last = setup.standin.messages.at(-1)
+      if (last === undefined) throw new Error("the turn sent no request")
+      expect(labelOf(last, send.body)).toMatch(asThePerson)
+      expect(labelOf(last, card)).not.toMatch(asThePerson)
+      expect(providerTexts(last.body).join("\n").split(send.body)).toHaveLength(2)
+      expect((await terminalRowTake(setup, send.id)).message_id).toBe(send.id)
+      await host.end()
     },
   )
 

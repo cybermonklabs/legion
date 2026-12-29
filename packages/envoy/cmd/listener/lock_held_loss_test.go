@@ -158,7 +158,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		cutMainConnection(t, hold, client)
 		var writeErr error
 		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
-			writeErr = rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, sessionID, "the test's write")
+			writeErr = rig.deps.consumers.storedFilterWrite(testwait.Context(t), rig.deps.registry, rig.deps.sessions, sessionID, "the test's write")
 		})
 		hold.Restore()
 		testwait.Receive(t, "the filter write to return once the connection was back", returned)
@@ -290,7 +290,7 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 		other()
 		rig.hold.Restore()
 		testwait.Receive(t, "the sweep's handover to return once the connection was back", ended)
-		rig.requireHanded(t, kept.DedupeKey, takenFrameDedupeKey(taken.DedupeKey, ack.Sequence))
+		rig.requireHanded(t, kept.DedupeKey, takenFrameDedupeKey(taken.DedupeKey, taken.Source, ack.Sequence))
 	})
 	t.Run("sweepKeptRoleLanes", func(t *testing.T) {
 		t.Parallel()

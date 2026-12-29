@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	goruntime "runtime"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,8 +17,10 @@ import (
 type projectRecords struct {
 	record.Store
 	project      string
+	starts       *sync.Map
 	wake         func(issue string, kind record.OutboxKind)
 	live         func()
+	overMoved    func(issue string, left bool)
 	catchUps     *catchUpPacing
 	gateSteps    []record.DesignStep
 	publishGates bool
@@ -28,47 +31,66 @@ func ProjectRecords(project string) record.Store {
 	return projectRecords{Store: record.NewStore(), project: project}
 }
 
+func (s projectRecords) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
+	return s.MarkStoppedBy(ctx, tx, keys, by, record.StopActorUnnamed)
+}
+
+func (s projectRecords) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error) {
+	changed, err := s.Store.MarkStoppedBy(ctx, tx, keys, by, actor)
+	if err == nil && s.starts != nil {
+		for _, key := range changed {
+			if start, active := s.starts.Load(key); active {
+				return nil, start.(*architectStart)
+			}
+		}
+	}
+	return changed, err
+}
+
 func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
 	_, err := s.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
 	return err
 }
 
-func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (string, error) {
+func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (record.StandingWrite, error) {
 	var before *record.Issue
 	if s.publishGates {
 		var err error
 		if before, err = s.Store.Issue(ctx, tx, issue.Key); err != nil {
-			return "", err
+			return record.StandingWrite{}, err
 		}
 	}
-	gatewayKey, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
+	written, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
 	if err != nil {
-		return "", err
+		return record.StandingWrite{}, err
 	}
-	if gatewayKey != "" {
-		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
+	if written.GatewayKey != "" {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: written.GatewayKey, Kind: record.OutboxKindGatewayClass})
 	}
 	if s.publishGates && issue.Project == s.project && issue.DispatchStatus != record.DoneStatus &&
 		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus) {
 		if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, issue, time.Now().UTC()); err != nil {
-			return "", err
+			return record.StandingWrite{}, err
 		}
 	}
 	if s.publishGates && before == nil && issue.Project == s.project && issue.Tree == issue.Key {
 		members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
 		if err != nil {
-			return "", err
+			return record.StandingWrite{}, err
 		}
 		for _, member := range members {
 			if member.Key != issue.Key && member.DispatchStatus != record.DoneStatus {
 				if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, member, time.Now().UTC()); err != nil {
-					return "", err
+					return record.StandingWrite{}, err
 				}
 			}
 		}
 	}
+	if written.OverMoved {
+		s.overMovedOnCommit(ctx, issue.Key, record.LeftWorkflowForGood(issue.Status))
+	}
 	s.liveOnCommit(ctx)
-	return gatewayKey, nil
+	return written, nil
 }
 
 func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
@@ -114,6 +136,18 @@ func (s projectRecords) liveOnCommit(ctx context.Context) {
 		return
 	}
 	s.live()
+}
+
+func (s projectRecords) overMovedOnCommit(ctx context.Context, issue string, left bool) {
+	if s.overMoved == nil {
+		return
+	}
+	tell := func() { s.overMoved(issue, left) }
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, tell)
+		return
+	}
+	tell()
 }
 
 func (s projectRecords) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
@@ -312,11 +346,18 @@ func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.DropStatusWrites(ctx, tx, issue)
 }
 
-func (s projectRecords) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error {
+func (s projectRecords) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error {
 	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
 		return nil
 	}
-	return s.Store.DropSetBacksOver(ctx, tx, issue, status)
+	return s.Store.DropStatusWritesBesideClose(ctx, tx, issue)
+}
+
+func (s projectRecords) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...record.StatusRowKind) error {
+	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
+		return nil
+	}
+	return s.Store.DropStatusWritesOfKinds(ctx, tx, issue, kinds...)
 }
 
 func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {

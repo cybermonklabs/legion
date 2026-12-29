@@ -86,7 +86,7 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if actor, ok = actSessionFromBody(w, r, actor, input.Actor); !ok {
+	if actor, ok = s.actSessionFromBody(w, r, actor, input.Actor); !ok {
 		return
 	}
 	if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {
@@ -147,7 +147,7 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	var project string
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return userIssueState{}, model.Event{}, fmt.Errorf("user state names %s, which no issue row holds", key)
+			return userIssueState{}, model.Event{}, errorf(apicode.NotFound, "issue %s not found", key)
 		}
 		return userIssueState{}, model.Event{}, err
 	}

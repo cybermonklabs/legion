@@ -208,7 +208,17 @@ func TestWriterFromFile(t *testing.T) {
 		{"tip-compare-unread", "day-pass", func(r *writerRecord) { r.GitHubMain = sha("c1b0") }, 3, "whether origin/main's tip " + sha("c107") + " is on GitHub's main " + sha("c1b0") + " was not read"},
 		{"bypass-actor", "day-pass", func(r *writerRecord) {
 			r.Ruleset.BypassActors = []bypassActor{{new(int64(123)), "Integration", "always"}}
-		}, 1, `ruleset bypass actor Integration 123 in mode "always" is not RepositoryRole 5 in mode "pull_request"`},
+		}, 1, `ruleset bypass actor Integration 123 in mode "always" is not RepositoryRole 5 in mode "always"`},
+		{"bypass-admin-always", "day-pass", func(r *writerRecord) {
+			r.Ruleset.BypassActors = []bypassActor{{new(int64(5)), "RepositoryRole", "always"}}
+		}, 0, ""},
+		{"bypass-admin-pull-request", "day-pass", func(r *writerRecord) {
+			r.Ruleset.BypassActors = []bypassActor{{new(int64(5)), "RepositoryRole", "pull_request"}}
+		}, 1, `ruleset bypass actor RepositoryRole 5 in mode "pull_request" is not RepositoryRole 5 in mode "always"`},
+		{"bypass-empty", "day-pass", func(r *writerRecord) { r.Ruleset.BypassActors = []bypassActor{} }, 1, "ruleset has 0 bypass actors, not exactly one"},
+		{"bypass-two-actors", "day-pass", func(r *writerRecord) {
+			r.Ruleset.BypassActors = append(r.Ruleset.BypassActors, bypassActor{new(int64(5)), "RepositoryRole", "always"})
+		}, 1, "ruleset has 2 bypass actors, not exactly one"},
 		{"bypass-null", "day-pass", func(r *writerRecord) { r.Ruleset.BypassActors = nil }, 3, "ruleset bypass_actors is unreadable"},
 		{"found-done-other-head", "day-pass", func(r *writerRecord) {
 			r.Merges[sha("c104")][0].Head.SHA = sha("a1f4")

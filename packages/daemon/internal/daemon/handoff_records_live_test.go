@@ -287,8 +287,12 @@ func (r *handoffRecordsLive) a3Refused() {
 		t.Fatalf("the planner's completion with no report = %d %+v, want 400 HANDOFF_REPORT_REQUIRED", status, failure)
 	}
 	r.note("POST /legion/v1/handoff/complete as %s with no report: %d %s: %s", planner.session, status, failure.Code, failure.Error)
-	r.holdPhase(r.a3, phase.Planning)
-	if listed := r.dispatch.handoffs(r.a3); len(listed) != 0 {
+	var listed []handoffRecord
+	r.holdPhase(r.a3, phase.Planning, func() bool {
+		listed = r.dispatch.handoffs(r.a3)
+		return len(listed) != 0
+	})
+	if len(listed) != 0 {
 		t.Fatalf("after the refusal GET /api/v1/issues/%s/handoffs = %+v, want no record", r.a3, listed)
 	}
 	r.note("GET /api/v1/issues/%s/handoffs lists no record", r.a3)
@@ -451,12 +455,9 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 			session := "ses_head_" + strings.ToLower(key) + "_" + string(role)
 			c := supervise.Claim{
 				Token: run.Claim, Project: r.project, Tree: key, Issue: key, Role: run.Role,
-				Generation: 1, State: supervise.StateRetired, Session: session, SessionFile: handoffSessionFile(session),
+				Generation: 1, State: supervise.StateQueued, Session: session, SessionFile: handoffSessionFile(session),
 				ServingGeneration: run.Ref.Generation(), GivenEntry: run.Entry.Entry, ServedEntry: run.Entry.Entry,
 				PluginContract: api.DaemonAPIVersion(),
-			}
-			if err := r.st.PutClaimTx(ctx, tx, c); err != nil {
-				return err
 			}
 			claims[role] = c
 			r.note("%s's retained %s claim %s owns task %s, %s place %d run %d, entry %d",
@@ -465,6 +466,11 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 		return nil
 	}); err != nil {
 		r.t.Fatalf("seed the completed runs of %s: %v", key, err)
+	}
+	for role, c := range claims {
+		if _, err := r.st.PutClaim(ctx, c); err != nil {
+			r.t.Fatalf("write %s's retained %s claim: %v", key, role, err)
+		}
 	}
 	return claims
 }
@@ -538,14 +544,14 @@ func (r *handoffRecordsLive) recorded(key, word string, version int, session, re
 	return latest
 }
 
-func (r *handoffRecordsLive) holdPhase(key string, want phase.Phase) {
+func (r *handoffRecordsLive) holdPhase(key string, want phase.Phase, forbidden ...func() bool) {
 	r.t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.issue(key).Phase; got != want {
-			r.t.Fatalf("%s moved to %s after the refusal, want it to stay in %s", key, got, want)
-		}
-		time.Sleep(100 * time.Millisecond)
+	var got phase.Phase
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		got = r.issue(key).Phase
+		return got != want || slices.ContainsFunc(forbidden, func(came func() bool) bool { return came() })
+	}) && got != want {
+		r.t.Fatalf("%s moved to %s after the refusal, want it to stay in %s", key, got, want)
 	}
 	r.note("read back: %s is still in %s", key, want)
 }
@@ -857,7 +863,9 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 		sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8),
 	}
 	testwait.Eventually(t, "the shim of "+string(token)+" connected", func() bool {
-		return r.d.claim(token).State == string(supervise.StateShimConnected)
+		return claimHeldIn(r.d.claim(token), supervise.StateShimConnected, func() supervise.ClaimState {
+			return storedClaimState(t, r.st.Pool(), token)
+		})
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: handoffSessionFile(session),

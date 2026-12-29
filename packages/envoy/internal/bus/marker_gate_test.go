@@ -297,7 +297,7 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			if err != nil {
 				t.Fatalf("observe the create on the server side of the cut: %v", err)
 			}
-			if err := check.FlushWithContext(ctx); err != nil {
+			if err := check.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the create observer: %v", err)
 			}
 			proxy.Cut()

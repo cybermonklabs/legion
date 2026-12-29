@@ -21,7 +21,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		want.Failure = "launch failures ran out"
 		want.FailureCause = supervise.CauseDied
 		want.FailedAt = at(11)
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the failed claim: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
@@ -29,14 +29,14 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		want.State = supervise.StateLaunching
 		want.Failure, want.FailureCause, want.FailedAt = "", "", time.Time{}
 		want.PendingCause = supervise.CauseDied
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the relaunching claim: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 
 		want.State = supervise.StateReady
 		want.PendingCause = ""
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the claim that came up: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)

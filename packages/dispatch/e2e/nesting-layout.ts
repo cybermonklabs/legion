@@ -1100,40 +1100,6 @@ export function chromeDifferences(
   return differences;
 }
 
-export type ChromeNudge = "column moved" | "margin shorter" | "panel shorter" | "panel scrolls";
-
-export async function nudgeChrome(page: Page, nudge: ChromeNudge | null): Promise<void> {
-  await page.evaluate(
-    ({ change, selectors }) => {
-      const id = "nesting-layout-chrome-nudge";
-      document.getElementById(id)?.remove();
-      if (change === null) return;
-      const panel = `${selectors.sidebar} > div`;
-      const shorter = (selector: string): string => {
-        const element = document.querySelector(selector);
-        if (element === null) throw new Error(`the page draws no ${selector} to shorten`);
-        const height = element.getBoundingClientRect().height - 2;
-        return (
-          `${selector} { box-sizing: border-box !important; height: ${height}px !important; ` +
-          "min-height: 0 !important; max-height: none !important; }"
-        );
-      };
-      const style = document.createElement("style");
-      style.id = id;
-      style.textContent =
-        change === "column moved"
-          ? `${selectors.sidebar} { left: 2px !important; }`
-          : change === "margin shorter"
-            ? shorter(selectors.priorityMargin)
-            : change === "panel shorter"
-              ? shorter(panel)
-              : `${panel} { position: static !important; }`;
-      document.head.append(style);
-    },
-    { change: nudge, selectors: CHROME_SELECTORS }
-  );
-}
-
 export interface GateCount {
   readonly count: number;
   readonly selectors: readonly string[];

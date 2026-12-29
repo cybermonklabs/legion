@@ -1,7 +1,8 @@
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
-import { errorClass, requestForText, urlForText } from "@legion/contracts/log-text";
+import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { answerText } from "./answer-text";
 import { messageOf } from "./error-text";
+import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
 import type { SubjectToken, TokenSource } from "./source";
 import {
   GRANT_TYPE_TOKEN_EXCHANGE,
@@ -78,7 +79,13 @@ export function poolIdentity(options: PoolIdentityOptions): TokenSource {
   const account = pathEscape(options.serviceAccount);
   const mintEndpoint = `${iamCredentials}/v1/projects/-/serviceAccounts/${account}:generateIdToken`;
   const securityTokenServiceShown = urlForText(securityTokenService, STS_SETTING);
-  const mintEndpointShown = requestForText(iamCredentials, mintEndpoint, IAM_SETTING);
+  // The account is named by its variable: it may hold a secret pasted there, and the token client
+  // prints these words whole while it retries a trade.
+  const mintEndpointShown = requestForText(
+    iamCredentials,
+    `${iamCredentials}/v1/projects/-/serviceAccounts/{AGENT_SECRETS_POOL_ACCOUNT}:generateIdToken`,
+    IAM_SETTING
+  );
   const send = options.fetch ?? fetch;
 
   const call = async (
@@ -190,7 +197,12 @@ export function poolIdentity(options: PoolIdentityOptions): TokenSource {
         tokenType: SUBJECT_TOKEN_TYPE_GOOGLE,
       };
     },
+    // The token client prints these words whole while it retries a trade, so a setting that may
+    // hold a secret pasted there is named by its variable: the pool audience and the account
+    // always (`POOL_AUDIENCE_VAR`, `POOL_ACCOUNT_VAR` in `environment.ts`, which imports this
+    // module), and the minted token's audience unless it is a clean URL, as `githubActionsIdentity`
+    // names it.
     describe: () =>
-      `a Google identity token for ${options.tokenAudience} minted through the workload identity pool ${options.audience} as ${options.serviceAccount}`,
+      `a Google identity token for ${isCleanUrl(options.tokenAudience) ? options.tokenAudience : `the audience ${MACHINE_AUDIENCE_VAR} names`} minted through the workload identity pool AGENT_SECRETS_POOL_AUDIENCE names as the account AGENT_SECRETS_POOL_ACCOUNT names`,
   };
 }

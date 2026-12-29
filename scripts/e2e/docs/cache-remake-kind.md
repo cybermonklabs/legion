@@ -15,7 +15,7 @@ The full proof also needs `docker`, `kubectl`, `zstd`, `sha512sum` and a tar tha
 The checkout's `HEAD` must be on `cybermonklabs/legion`.
 The script installs kind and uses the pinned node image as `shared-clone-kind.sh` does.
 All live arms use the same checkout driver, configuration, two-pod inputs, and head worker image by digest, unless `LEGION_E2E_IMAGE` names another image by digest.
-If the checkout's worker image is absent, dispatch `worker-image-build.yaml` on a ref at that commit.
+If the checkout's worker image is absent, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 
 ## Sources and arm expectations
 
