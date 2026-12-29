@@ -1469,7 +1469,7 @@ func sendItemsWindows(ctx context.Context, tx pgx.Tx, kind string, ownerKeys, id
 		b.Queue("write "+what, statement, args...)
 		restore()
 		b.Queue("delete the dropped queued ones of "+what, `
-			delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = any($2::text[]) and id <> all($3::text[])
+			delete from embedding_queue where false and kind = $1 and split_part(id, '#', 1) = any($2::text[]) and id <> all($3::text[])
 		`, kind, ownerKeys, ids)
 		return nil
 	})
