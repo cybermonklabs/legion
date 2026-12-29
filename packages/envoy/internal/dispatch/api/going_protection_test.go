@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -256,18 +255,19 @@ func TestACopyingRouteIsHeldToBothOwnerRules(t *testing.T) {
 	for _, row := range []struct {
 		pattern string
 		rules   []store.OwnerRule
+		lacks   store.OwnerRule
 		want    error
 	}{
-		{"/copies-with-both-rules", rules, nil},
-		{"/copies-without-the-fill", rules[1:], store.ErrOwnerRuleNotDeclared},
-		{"/copies-without-the-projects", rules[:1], store.ErrOwnerRuleNotDeclared},
+		{"/copies-with-both-rules", rules, "", nil},
+		{"/copies-without-the-fill", rules[1:], rules[0], store.ErrOwnerRuleNotDeclared},
+		{"/copies-without-the-projects", rules[:1], rules[1], store.ErrOwnerRuleNotDeclared},
 	} {
 		var got error
-		var heard atomic.Int64
+		expected := &expectedRefusal{rule: row.lacks}
 		made := madeUpRow()
 		made.Versions, made.Pattern, made.OwnerRules = onlyV2, row.pattern, row.rules
 		made.Handler = func(w http.ResponseWriter, r *http.Request) {
-			got = rig.copySources(context.WithValue(r.Context(), expectsUndeclaredRules{}, &heard), source)
+			got = rig.copySources(context.WithValue(r.Context(), expectsUndeclaredRules{}, expected), source)
 			w.WriteHeader(http.StatusNoContent)
 		}
 		mux := http.NewServeMux()
@@ -279,7 +279,7 @@ func TestACopyingRouteIsHeldToBothOwnerRules(t *testing.T) {
 		if !errors.Is(got, row.want) {
 			t.Errorf("%s: the copy answers %v, want %v", row.pattern, got, row.want)
 		}
-		if refused := heard.Load(); refused != 0 != (row.want != nil) {
+		if refused := expected.heard.Load(); refused != 0 != (row.want != nil) {
 			t.Errorf("%s: the run's guard heard of %d refusals, want one: %t", row.pattern, refused, row.want != nil)
 		}
 	}

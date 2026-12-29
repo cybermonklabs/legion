@@ -234,7 +234,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		if refused != nil {
 			return refused
 		}
-		if err := a.s.confirmGoingApproval(ctx, tx, request.Run, plan.Number, current.actor.ID); err != nil {
+		if err := a.s.confirmGoingApproval(workerCtx, tx, request.Run, plan.Number, current.actor.ID); err != nil {
 			return err
 		}
 		reader, err := a.s.goingPlanReader(ctx, tx, current.actor)

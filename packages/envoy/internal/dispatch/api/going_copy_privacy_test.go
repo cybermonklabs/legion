@@ -6,10 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -70,10 +67,7 @@ func TestGoingCopiedTitleRequiresItsRecordedSourceProjectAfterItBecomesPrivate(t
 		`select count(*) from going_events where request_id=$1::uuid`, question.ID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("raw copied frames = %d, %v; want none", count, err)
 	}
-	accessWrite(t, rig.database, "give the original asker access to the recorded source", func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, "bob", model.BrowserActor(brokerTestPerson))
-		return err
-	})
+	seedMember(t, rig.database, rig.deps, "bob", "full", privateTestProject)
 	allowed := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), "bob"))
 	requireTaken(t, "read the copied title with source access", allowed, http.StatusOK)
 	if !strings.Contains(allowed.Body.String(), "The copied launch title") {

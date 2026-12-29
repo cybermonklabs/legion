@@ -134,7 +134,7 @@ func requireFramesHeldAsValues(t *testing.T, database *store.Store, run string, 
 }
 
 // If this test fails because it is brittle, delete it.
-func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T) {
+func TestARunsRowIsWrittenBeforeItsInteractionNodeInOneTransaction(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	runWritesSeen(t, rig.database)
@@ -182,8 +182,8 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 		t.Fatalf("the run's rows found %+v, want its going_requests row and three going_events rows", seen)
 	}
 	row := seen[0]
-	if !row.node || !row.authored || !row.author {
-		t.Fatalf("the going_requests row found node %t, authored_by %t and its author's node %t: the node and its tuples come first",
+	if row.node || row.authored || row.author {
+		t.Fatalf("the going_requests row found node %t, authored_by %t and its author's node %t: the row comes first, because the node takes its keys from it",
 			row.node, row.authored, row.author)
 	}
 	for _, written := range []struct {
