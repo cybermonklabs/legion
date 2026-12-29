@@ -16,6 +16,7 @@ import { DocumentPane, PaneFrame } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody, type TurnActions } from "./ThreadBody";
 import { threadSubjectSource } from "./ThreadTitle";
+import { WithinIssueContext } from "./within-issue";
 
 function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
   const deleted = postDeletion(thread);
@@ -184,6 +185,22 @@ export function AskThreadPane({
 }
 
 export function ThreadPane({
+  thread,
+  turnActions,
+  withinIssue,
+}: {
+  thread: MyReplyRow;
+  turnActions?: TurnActions;
+  withinIssue?: string;
+}): ReactNode {
+  return (
+    <WithinIssueContext.Provider value={withinIssue}>
+      <ThreadPaneContent thread={thread} turnActions={turnActions} />
+    </WithinIssueContext.Provider>
+  );
+}
+
+function ThreadPaneContent({
   thread,
   turnActions,
 }: {

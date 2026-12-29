@@ -14,7 +14,7 @@ function answering(body: unknown) {
   return { client, requests };
 }
 
-describe("the approval reader inventory's client reads (T5)", () => {
+describe("the client's reads of approval answers", () => {
   // If this test fails because it is brittle, delete it.
   test("baseline HTTP reads tolerate approval additions", async () => {
     const reads = Object.entries(captured("v1-artifact.json"));
@@ -56,7 +56,7 @@ const V2_ARTIFACT = "GET /api/v2/artifacts/{id}";
 const V2_REVIEWS = "GET /api/v2/artifacts/{id}/reviews";
 const CLOSED = "must NOT have additional properties";
 
-describe("the published OpenAPI documents' verdicts on approval answers (C8, C9)", () => {
+describe("the published OpenAPI documents' verdicts on approval answers", () => {
   test("the baseline v1 document admits added approval members and the closed v2 document refuses them", () => {
     for (const name of ["v1-artifact.json", "v1-artifact-trees.json"]) {
       for (const [scenario, read] of Object.entries(captured(name))) {

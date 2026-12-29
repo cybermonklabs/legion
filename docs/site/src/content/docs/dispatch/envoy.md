@@ -500,8 +500,9 @@ the session still gets the comment on its own inbox topic, as the route, a follo
 the claimant. While the mention is still being sent, Dispatch holds that copy back until the mention
 has arrived or failed. One copy is not guaranteed: when the mention's receipt times out, Dispatch
 records it as failed though it may have landed, so the session can get the comment twice, once as
-the mention and once on its inbox topic. A session treats the second copy as the same comment. A
-comment's edit reaches every one
+the mention and once on its inbox topic. A Retry of a mention also sends the comment again,
+with a higher attempt number, as a new request. A session treats every other further copy as the
+same comment. A comment's edit reaches every one
 of these sessions, mentioned or not; a resolution or reopening reaches the route, the claimant, the
 ask's followers and the thread root's author (unless that author left the thread), mentioned or
 not. Each waits behind the new comment while that comment waits on its mention. Anything else on an
@@ -595,6 +596,7 @@ The session's subscription then ends in the agent's own program, or a person uns
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
+A reader who may not see a session, by the rule of the agents list, gets its row with no title and no state, and with `last_seen` the time of its newest open request, or 0 where it has none.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
 
 ## Topics and subscriptions
@@ -1607,6 +1609,12 @@ has not created its generation's retention durable, so it leaves the stream as i
 subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
+
+The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
+the stream holds it, and keeps atomic batches (`allow_atomic`) off. A start, a keeper pass and the
+switch to interest retention set no value of their own, and a listener of a lower stream
+generation, whose writes would drop it, leaves the stream as it is. A server that knows no fast
+batch reports no such setting, and the listener's writes carry none.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap
