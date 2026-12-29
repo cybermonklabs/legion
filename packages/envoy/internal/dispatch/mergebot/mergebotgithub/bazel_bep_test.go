@@ -368,6 +368,13 @@ func stagedBEP(stream string) string {
 	return `{"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + mergeBase + `"]}}` + "\n" + stampedBEP(stream, head)
 }
 
+func startedBEP(stream, millis string) string {
+	if millis == "" {
+		return stream
+	}
+	return strings.Replace(stream, `"started":{"command"`, `"started":{"startTimeMillis":"`+millis+`","command"`, 1)
+}
+
 const mergeBase = "cccccccccccccccccccccccccccccccccccccccc"
 const mergeEvent = `{"pull_request":22,"base_ref":"main","base_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","base":"` + mergeBase + `","head_sha":"` + other + `","kind":"pull-request"}`
 
@@ -566,7 +573,8 @@ func TestBazelSplitSummaries(t *testing.T) {
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}`
 	const failedTest = `{"label":"//pkg:x_test","configuration":"k8","status":"FAILED"}`
 	const test = common + `"command":"test","exit_code":3,"test_summaries":[` + failedTest + `],"failed_targets":[{"label":"//pkg:x_test","configuration":"k8","kind":"test_failure","status":"FAILED","phase":"test"}]}`
-	stream := stagedBEP(strings.Replace(oneJobTestBEP, `"label":"//pkg:x_test"`, `"label":"//pkg:x_test","configuration":{"id":"k8"}`, 1))
+	tests := strings.Replace(oneJobTestBEP, `"label":"//pkg:x_test"`, `"label":"//pkg:x_test","configuration":{"id":"k8"}`, 1)
+	stream := stagedBEP(startedBEP(tests, "2000"))
 	for _, tc := range []struct {
 		name, buildRecord, testRecord string
 		unknown                       bool
@@ -602,7 +610,7 @@ func TestBazelSplitSummaries(t *testing.T) {
 				files = append(files, stagingZipMember{"ci-failed-targets-build.json", []byte(tc.buildRecord)})
 			}
 			files = append(files,
-				stagingZipMember{"build.json", []byte(stagedBEP(success))},
+				stagingZipMember{"build.json", []byte(stagedBEP(startedBEP(success, "1000")))},
 				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
 			for range 2 {
 				archive := stagingZip(t, "bep.json", []byte(stream), files...)
@@ -621,6 +629,27 @@ func TestBazelSplitSummaries(t *testing.T) {
 						t.Fatalf("duplicate summary permitted attribution or lost the test: %+v", cause)
 					}
 				}
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, buildStart, testStart string
+	}{
+		{"missing build start", "", "1000"},
+		{"missing test start", "2000", ""},
+		{"equal starts", "1000", "1000"},
+		{"test started before the build", "2000", "1000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := stagingZip(t, "bep.json", []byte(stagedBEP(startedBEP(tests, tc.testStart))),
+				stagingZipMember{"build.json", []byte(stagedBEP(startedBEP(success, tc.buildStart)))},
+				stagingZipMember{"ci-failed-targets-build.json", []byte(build)},
+				stagingZipMember{"ci-failed-targets.json", []byte(test)},
+				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+			cause := oneJobBEPFailures(t, archive).StagingCause(nil, nil)
+			if cause.Unknown == "" || len(cause.Targets) != 1 ||
+				cause.Targets[0].Label != "//pkg:x_test" || cause.Targets[0].Status != "FAILED" {
+				t.Fatalf("want unknown attribution and the failed test: %+v", cause)
 			}
 		})
 	}
@@ -761,7 +790,7 @@ func TestBazelOrderWithTwoBoundSummaries(t *testing.T) {
 	blockedTest := strings.Replace(oneJobTestBEP, "\n", "\n"+blocked+"\n", 1)
 	blockedTest = strings.Replace(blockedTest, `"TESTS_FAILED","code":3`, `"BUILD_FAILURE","code":1`, 1)
 	stream := func(bep, started string) []byte {
-		bep = strings.Replace(bep, `"started":{"command"`, `"started":{"startTimeMillis":"`+started+`","command"`, 1)
+		bep = startedBEP(bep, started)
 		return []byte(`{"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + mergeBase + `"]}}` + "\n" + stampedBEP(bep, other))
 	}
 	for _, tc := range []struct {
@@ -974,12 +1003,12 @@ func TestBazelArchiveBinding(t *testing.T) {
 {"finished":{"exitCode":{"name":"SUCCESS"}},"lastMessage":true}`
 		const record = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + group + `","termination":"exited","event_file":"complete",`
 		for _, withStamp := range []bool{false, true} {
-			test := wrongBase + "\n" + oneJobTestBEP
+			test := wrongBase + "\n" + startedBEP(oneJobTestBEP, "2000")
 			if withStamp {
 				test = stampedBEP(test, head)
 			}
 			archive := stagingZip(t, "bep.json", []byte(test),
-				stagingZipMember{"build.json", []byte(wrongBase + "\n" + stampedBEP(passedBuild, head))},
+				stagingZipMember{"build.json", []byte(wrongBase + "\n" + stampedBEP(startedBEP(passedBuild, "1000"), head))},
 				stagingZipMember{"ci-failed-targets.json", []byte(record + `"command":"test","exit_code":3}`)},
 				stagingZipMember{"ci-failed-targets-build.json", []byte(record + `"command":"build","exit_code":0}`)},
 				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})

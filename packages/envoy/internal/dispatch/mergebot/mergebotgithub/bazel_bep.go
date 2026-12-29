@@ -352,8 +352,11 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 	if build.Command == "" && tests.BuildTestsOnly {
 		return "the split Bazel test has no build result"
 	}
-	if staging && tests.Command != "" {
-		if build.ExitCode != 0 || !build.Started.IsZero() && !tests.Started.IsZero() && tests.Started.Before(build.Started) {
+	if staging && build.Command != "" && tests.Command != "" {
+		if build.Started.IsZero() || tests.Started.IsZero() {
+			return "a Bazel command is missing its start time"
+		}
+		if build.ExitCode != 0 || !build.Started.Before(tests.Started) {
 			return "the staging test did not follow a successful build"
 		}
 	}
