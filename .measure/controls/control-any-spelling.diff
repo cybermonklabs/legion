@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/delivery/stored_attribution.go
++++ b/packages/envoy/internal/dispatch/delivery/stored_attribution.go
+@@ -538,7 +538,8 @@
+ 	var heldRepositoryID int64
+ 	if err := tx.QueryRow(ctx, `
+ 		select h.repo is not null, h.issue_key, r.issue_key,
+-			coalesce(h.reopen_event_at > $3::timestamptz, false), h.attribution_source, coalesce(h.held_repository_id, 0)
++			coalesce(h.reopen_event_at > $3::timestamptz, false), h.attribution_source, coalesce((select max(coalesce(held.held_repository_id, held.pull_repository_id))
++				from pull_request_heads held where lower(held.repo) = lower(pr.repo) and held.number = pr.number), 0)
+ 		from (select $1::text as repo, $2::int as number) pr
+ 		`+followedHeadJoin("pr")+`
+ 		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened, &headSource, &heldRepositoryID); err != nil {
