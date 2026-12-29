@@ -372,7 +372,15 @@ impl World {
 
     /// The same for what was looked at. Where nothing is there, or for the read of a file, that look has the answer.
     fn right_at(&self, tid: i32, path: &[u8], kind: u8) {
-        if answer::stat(path, true).is_ok_and(|there| kind != READ || there.st_mode & S_IFMT != S_IFREG) {
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        let is_asked = |place: &usize| state.spans.targets[target].has(&Item::Path(*place, kind));
+        let is_asked = state.places.get(&*key(path, kind)).is_some_and(is_asked);
+        // Only a file that is there has a stamp for its content.
+        let is_file = state.places.get(path).is_some_and(|place| state.answers[*place].stamp.is_some());
+        drop(state);
+        let needs_it = || answer::stat(path, true).is_ok_and(|there| kind != READ || there.st_mode & S_IFMT != S_IFREG);
+        if is_asked || is_file && kind != READ || !is_file && needs_it() {
             self.right(tid, path, kind);
         }
     }
@@ -544,7 +552,8 @@ impl World {
                     }
                     Got::Found(content(&sum))
                 }
-                Err(error @ (EACCES | EPERM)) => answer::from(error),
+                // Where the stamp is another one now, it may be that the work could read it.
+                Err(error @ (EACCES | EPERM)) if is_same() => answer::from(error),
                 // The stamp says that the file was there when the work asked, so a path that leads nowhere now is no answer.
                 // Nor is what a file holds that somebody writes to.
                 Ok(_) | Err(_) => Got::Unknown,

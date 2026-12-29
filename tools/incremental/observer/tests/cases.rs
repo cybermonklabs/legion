@@ -145,6 +145,14 @@ impl From<forms::Form> for Case {
         let mut case =
             case(form.name, &words, want).setup(move |d| ready(d)).put_back(move |d| again(d)).change(change);
         case.is_root = form.is_root;
+        case.during = form.meanwhile.map(|step| -> Step {
+            Box::new(move |d| {
+                let until = Instant::now() + Duration::from_secs(10);
+                while !forms::does_meanwhile(&step, d) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        });
         case
     }
 }
@@ -576,6 +584,7 @@ fn cases() -> Vec<Case> {
         gap("process: it asks for a process"),
     ));
     all.extend(forms::rights::forms().into_iter().map(Case::from));
+    all.extend(forms::meanwhile::forms().into_iter().map(Case::from));
     all.extend(small::cases());
     all.extend(outside::cases());
     let mut own_net =

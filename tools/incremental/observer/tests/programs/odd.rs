@@ -333,9 +333,38 @@ fn own_priority(way: &str) -> i64 {
     }
 }
 
+/// Lets a process of its own do the rest, and ends only after somebody else had time for a change: it makes the file `used`
+/// and waits until something is in it. It looks at that file by its own descriptor, so no question comes of the wait.
+fn waits_after() {
+    unsafe {
+        let does = fork();
+        if does == 0 {
+            return;
+        }
+        let mut how = 0;
+        waitpid(does, &raw mut how, 0);
+        let used = must(open(c"used".as_ptr(), O_RDWR | O_CREAT | O_EXCL, 0o644) as _, "used");
+        for _ in 0..10_000 {
+            let mut there: stat = std::mem::zeroed();
+            fstat(used, &raw mut there);
+            if there.st_size > 0 {
+                // It ends well, unless the kernel refuses the way itself.
+                _exit(if WIFEXITED(how) && WEXITSTATUS(how) == 3 { 3 } else { 0 });
+            }
+            usleep(1000);
+        }
+        println!("nobody answered in 10 seconds");
+        _exit(4);
+    }
+}
+
 /// Does what its words say.
 pub fn main() {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().is_some_and(|word| word == "and-waits") {
+        waits_after();
+        a.remove(0);
+    }
     // Gives up the rights of root first.
     if a.first().is_some_and(|word| word == "powerless") {
         let (head, none) = ([0x2008_0522u32, 0], [0u32; 6]);

@@ -509,7 +509,7 @@ fn a_file_that_a_look_at_its_directory_kept_is_for_a_look_at_it_alone_what_it_is
     let expected = (alone("out/run.sh"), alone("out/plain.txt"), alone("out/odd.txt"));
     let world = World::new(scratch.path(""));
     let tree = world.answer(&Question::Tree("out".to_owned()));
-    assert_eq!(world.seen().len(), 3, "the look at the directory kept each file");
+    assert_eq!(world.seen().files.len(), 3, "the look at the directory kept each file");
     assert_eq!(tree, World::new(scratch.path("")).answer(&Question::Tree("out".to_owned())));
     let of_the_tree = |name: &str| world.answer(&file(name));
     assert_eq!((of_the_tree("out/run.sh"), of_the_tree("out/plain.txt"), of_the_tree("out/odd.txt")), expected);
