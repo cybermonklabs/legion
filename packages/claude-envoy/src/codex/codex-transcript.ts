@@ -4,9 +4,11 @@ import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamDeliveredMessage,
+  type AgentStreamSubagentState,
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import type { TakenMessage } from "../taken-messages"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-cli"
@@ -20,7 +22,12 @@ import { threadIdShape } from "./codex-thread-id"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
-  | { readonly kind: "turn-ended"; readonly turnId: string | undefined; readonly at: number }
+  | {
+      readonly kind: "turn-ended"
+      readonly turnId: string | undefined
+      readonly outcome: Exclude<AgentStreamSubagentState, "running">
+      readonly at: number
+    }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
   | {
       readonly kind: "settings"
@@ -754,7 +761,13 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
-        return [{ at, kind: "turn-ended", turnId: text(payload["turn_id"]) }]
+        const outcome =
+          kind === "turn_aborted"
+            ? "incomplete"
+            : record(payload["error"]) === undefined
+              ? "completed"
+              : "failed"
+        return [{ at, kind: "turn-ended", outcome, turnId: text(payload["turn_id"]) }]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
@@ -953,6 +966,13 @@ export function followTranscript(
     letGo(opened)
     opened = undefined
   }
+  let refused: string | undefined
+  const refuse = (error: unknown): undefined => {
+    const reason = messageFor(error)
+    if (hasErrnoCode(error, "ENOENT") || reason === refused) return
+    refused = reason
+    options.warn?.(`could not open the ${options.name ?? "Codex"} transcript ${path}: ${reason}`)
+  }
   const restart = (at: number): void => {
     offset = at
     lineStart = at
@@ -1012,7 +1032,8 @@ export function followTranscript(
       do {
         again = false
         const through = requested
-        const fresh = await open(path, "r").catch(() => undefined)
+        const fresh = await open(path, "r").catch(refuse)
+        if (fresh !== undefined) refused = undefined
         let file: Stats | undefined
         if (fresh !== undefined) {
           let moved: { readonly at: number; readonly file: Stats } | undefined

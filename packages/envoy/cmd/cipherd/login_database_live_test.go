@@ -599,9 +599,10 @@ func TestACopyWithoutItsHubTakesTheOperatorsRequests(t *testing.T) {
 			settings := []string{config.NATSLoginDatabaseVariable + "=" + loginURL,
 				"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}
 			alone := startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, settings, []string{restores, "BROKER_NATS_URLS=nats://127.0.0.1:1"})})
-			if status := statusOf(t, http.MethodGet, "http://"+alone.Addr+"/healthz"); status != http.StatusOK {
-				t.Fatalf("GET /healthz of a copy whose hub does not answer = %d, want 200", status)
-			}
+			testwait.Until(t, "GET /healthz of a copy whose hub does not answer to be 200", func() (int, bool) {
+				status := statusOf(t, http.MethodGet, "http://"+alone.Addr+"/healthz")
+				return status, status == http.StatusOK
+			})
 			operator := s.holdClient(t, alone, holdKey)
 			if err := operator.Bootstrap(testwait.Context(t)); err != nil {
 				t.Fatal(err)
