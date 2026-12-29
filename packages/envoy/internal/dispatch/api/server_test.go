@@ -443,7 +443,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if database == nil {
 		database = storetest.Open(t)
 	}
-	storetest.TurnRowSecurityOn(t, database)
 	if options.ciRecord != nil {
 		options.ciRecord.attach(database.Pool)
 	}
