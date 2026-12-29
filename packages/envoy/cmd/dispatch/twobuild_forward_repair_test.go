@@ -376,7 +376,8 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		t.Helper()
 		process := build.executable.start(t, databaseURL, dispatchOptions{
 			NATSURL: rig.hub, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: build.web,
-			Env: map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile},
+			Env:                map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile},
+			ListedSettingsOnly: true,
 		})
 		waitTwoBuildHealthy(t, process)
 		testwait.Until(t, "Dispatch to connect through the broker's callout", func() (withOutput[healthBody], bool) {

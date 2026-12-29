@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natscred",
     ],
 )
 
