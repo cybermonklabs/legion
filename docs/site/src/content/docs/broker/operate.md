@@ -4492,6 +4492,8 @@ The airlock's proxy carries each call to a bound host for as long as the service
 Some calls run for a long time: a WebSocket that the proxy joined, a streamed answer, a long poll or an upload.
 The proxy reads no later request on such a call, so a watch reads the call's grant again every 13 seconds.
 The watch ends the call when the grant no longer carries it.
+The proxy reads the body of some calls before it hands them on, such as a Slack post, a call signed for AWS or a GitHub GraphQL call.
+The watch holds such a call from before the proxy reads its body.
 
 Each pod keeps one watch for each grant that at least one of its carried calls depends on.
 The first call of a grant on a pod starts the grant's watch, and the watch reads the grant 13 seconds later.
@@ -5269,7 +5271,7 @@ the release before ignores them.
 The refusal names the version, what the database records and what the image's file is:
 
 ```text
-migrations refused, none applied: version 32 is recorded as 0032_another_branch.up.sql sha256:<recorded>, and this build's file of version 32 is 0032_oauth_pod_sessions_binding.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead), add this line to 0032_oauth_pod_sessions_binding.up.sql, after the replaces lines it has (its first replaces line names the identity version 32 first shipped with): -- replaces: 0032_another_branch.up.sql sha256:<recorded>
+migrations refused, none applied: version 32 is recorded as 0032_another_branch.up.sql sha256:<recorded>, and this build's file of version 32 is 0032_oauth_pod_sessions_binding.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, and need not keep its data, reset it (drop it, create it empty and let the server migrate it); otherwise start again the release that last ran on it, unless a migration was applied since; if the edit is intended (a replaces line is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's tests show; otherwise put the landed file back, or reset a database that need not keep its data), add this line to 0032_oauth_pod_sessions_binding.up.sql, after the replaces lines it has (its first replaces line names the identity version 32 first shipped with): -- replaces: 0032_another_branch.up.sql sha256:<recorded>
 ```
 
 A refusal of the applied text says so instead (`the text applied under it has sha256 …`), and
