@@ -1,5 +1,8 @@
 {
   "properties": {
+    "after": {
+      "type": "string"
+    },
     "fields": {
       "additionalProperties": {
         "type": "string"

@@ -334,6 +334,7 @@ api.commentInput actor.owner none
 api.commentInput actor.project none
 api.commentInput actor.proven none
 api.commentInput actor.service none
+api.commentInput after issue
 api.commentInput anchor.artifact none
 api.commentInput anchor.mark_id none
 api.commentInput anchor.occurrence none
@@ -472,6 +473,7 @@ api.createAskInput actor.owner none
 api.createAskInput actor.project none
 api.createAskInput actor.proven none
 api.createAskInput actor.service none
+api.createAskInput after issue
 api.createAskInput anchor.artifact none
 api.createAskInput anchor.mark_id none
 api.createAskInput anchor.occurrence none
