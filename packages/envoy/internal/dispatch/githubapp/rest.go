@@ -227,7 +227,6 @@ func (c *Client) buildREST() error {
 				}
 				return nil, err
 			}
-			req = askedBeforeResends(req, take)
 		}
 		if call == nil {
 			return counted.RoundTrip(req)
