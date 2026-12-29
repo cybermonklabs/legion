@@ -108,6 +108,7 @@ export interface ReferenceTarget {
   readonly descriptionTree: DisplayTree | undefined;
   readonly questionDocument: string | null | undefined;
   readonly picture: string | undefined;
+  readonly answered: boolean;
   readonly missing: boolean;
   readonly refused: boolean;
   readonly known: boolean;
@@ -115,7 +116,15 @@ export interface ReferenceTarget {
 
 type ShownTarget = Omit<
   ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "questionDocument" | "refused" | "status"
+  | "answered"
+  | "cited"
+  | "deleted"
+  | "edited"
+  | "missing"
+  | "known"
+  | "questionDocument"
+  | "refused"
+  | "status"
 >;
 
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
@@ -483,6 +492,7 @@ export interface ReferenceData {
   readonly sessionKnown: boolean;
   readonly personKnown: boolean;
   readonly roleKnown: boolean;
+  readonly answered: boolean;
   readonly missing: boolean;
   readonly blockDeletion: PostDeletion | null;
   readonly documentDeletion: PostDeletion | null;
@@ -806,6 +816,15 @@ export function useReferenceData(
     (blockOfDeletedDocument && documentBlockDeletion === null) ||
     (answeredNotFound(block?.error) &&
       (goneBlockPost === undefined || (post !== undefined && blockDeletion === null)));
+  const recordReads = [
+    issue,
+    messageQueryResult,
+    projectDocument,
+    sessionArtifact,
+    ask,
+    comment,
+    architecture,
+  ];
   return {
     issue: issue?.data,
     artifact,
@@ -820,19 +839,14 @@ export function useReferenceData(
     sessionKnown: listed !== undefined || recorded?.data?.known === true,
     personKnown,
     roleKnown,
+    answered: [...recordReads, block, collaborators, people].some(
+      (read) => read?.data !== undefined
+    ),
     missing:
       (unlisted && recorded?.data?.known === false) ||
       roleUnknown ||
       blockMissing ||
-      [
-        issue,
-        messageQueryResult,
-        projectDocument,
-        sessionArtifact,
-        ask,
-        comment,
-        architecture,
-      ].some((read) => answeredNotFound(read?.error)) ||
+      recordReads.some((read) => answeredNotFound(read?.error)) ||
       (componentRoute !== undefined &&
         architecture?.data !== undefined &&
         component === undefined) ||
@@ -902,6 +916,7 @@ export function useReferenceTarget(
   options: ReferenceReadOptions
 ): ReferenceTarget {
   const {
+    answered,
     artifact,
     ask,
     block,
@@ -942,6 +957,7 @@ export function useReferenceTarget(
       break;
   }
   const headline = useReferenceHeadline(route, authoredTree, authored);
+  const wordsPending = headline === undefined && (authoredTree !== undefined || !!authored);
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted =
@@ -1015,6 +1031,7 @@ export function useReferenceTarget(
   }
   return {
     ...shown,
+    answered: answered && !wordsPending,
     cited,
     deleted,
     edited,
@@ -1180,11 +1197,13 @@ export function useReferenceHref(route: DispatchReferenceRoute | undefined): str
 
 export async function fetchReferenceHref(
   queryClient: QueryClient,
-  route: DispatchReferenceRoute
+  route: DispatchReferenceRoute,
+  { strictPin = false } = {}
 ): Promise<string | undefined> {
   if (!needsSpecSlug(route)) {
     return referenceHref(route);
   }
   const issue = await queryClient.fetchQuery(issueSummaryQuery(route.key)).catch(() => undefined);
-  return referenceHref(route, summarySpec(issue)?.slug);
+  const slug = summarySpec(issue)?.slug;
+  return strictPin && slug === undefined ? undefined : referenceHref(route, slug);
 }

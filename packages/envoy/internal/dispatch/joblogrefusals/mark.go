@@ -26,6 +26,9 @@ type mark struct {
 	class, credential, request, answer, words, lost string
 	// text is the whole line, by which a copy and its file mark are told one answer's.
 	text string
+	// quoted is the evidence of words=, read as the scanner reads a line of the answer's own (its
+	// own message as lineOwn names it), for rule (A) in decideGroup.
+	quoted evidence
 }
 
 // identified answers whether the mark names its answer: a request, an answer number or words.

@@ -15,7 +15,7 @@ type evidence uint32
 const (
 	status403 evidence = 1 << iota
 	status429
-	// statusOther is a status other than 403 or 429 a print names (a 200 among them).
+	// statusOther is a status other than 200, 403, 422 or 429 a print names.
 	statusOther
 	remaining0
 	retryAfter
@@ -28,14 +28,17 @@ const (
 	gitTransport
 	// nonGitHubHost is a print that names URLs, none of them GitHub's.
 	nonGitHubHost
+	// status200 and status422 are the statuses besides 403 and 429 that can be a refusal (refused): a
+	// query's 200 whose errors name a limit, a 422 with rate evidence.
+	status200
+	status422
 )
 
 // refusalSign is the evidence that a print may be a refusal although its words name no limit.
 const refusalSign = status403 | status429 | tooMany | rateLimitedType | remaining0 | retryAfter
 
-// refusalStatus is the evidence of an answer GitHub refuses with: a 403, a 429, or GraphQL's error
-// of the type RATE_LIMITED (GraphQL answers its errors with a 200).
-const refusalStatus = status403 | status429 | rateLimitedType
+// shownStatus is any status a print names.
+const shownStatus = status200 | status403 | status422 | status429 | statusOther
 
 var (
 	statusShapes = []*regexp.Regexp{
@@ -51,7 +54,7 @@ var (
 	remainingZero     = regexp.MustCompile(`(?i)\bx-ratelimit-remaining:\s*0\b`)
 	retryAfterHeader  = regexp.MustCompile(`(?i)\bretry-after:\s*(?:\d+|(?:mon|tue|wed|thu|fri|sat|sun), \d{2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) \d{4} \d{2}:\d{2}:\d{2} gmt)`)
 	limitSentence     = regexp.MustCompile(`API rate limit (?:already )?exceeded`)
-	secondaryWordsRe  = regexp.MustCompile(`exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit`)
+	secondaryWordsRe  = regexp.MustCompile(`exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit|was submitted too quickly`)
 	permissionWordsRe = regexp.MustCompile(`Resource not accessible by (?:integration|personal access token)|Must have admin rights|Resource protected by organization SAML enforcement|Although you appear to have the correct authorization credentials|This installation has been suspended`)
 	tooManyRequests   = []byte("Too Many Requests")
 	// rateLimitedWord is GraphQL's error type, as its JSON ("type": "RATE_LIMITED") and gh's
@@ -77,6 +80,10 @@ func atoms(text, own []byte) evidence {
 				e |= status403
 			case "429":
 				e |= status429
+			case "200":
+				e |= status200
+			case "422":
+				e |= status422
 			default:
 				e |= statusOther
 			}
@@ -180,30 +187,57 @@ func gitTransportRefusal(text []byte) bool {
 	return err == nil && strings.EqualFold(parsed.Hostname(), "github.com")
 }
 
+// refused answers whether the prints show an answer GitHub refused, by its status, as githubrate's
+// ruleKind reads one: a 403 or a 429; a 422 only with remaining 0, a Retry-After or a limit's words;
+// a query's 200 only where its errors name a limit (RATE_LIMITED or a limit's words); any other
+// status never. Where the log shows no status, GraphQL's RATE_LIMITED error.
+func refused(e evidence) bool {
+	switch {
+	case e&(status403|status429) != 0:
+		return true
+	case e&status422 != 0 && e&(remaining0|retryAfter|primaryWords|secondaryWords) != 0:
+		return true
+	case e&status200 != 0 && e&(rateLimitedType|primaryWords|secondaryWords) != 0:
+		return true
+	}
+	return e&shownStatus == 0 && e&rateLimitedType != 0
+}
+
+// excluded answers rule (A): one of the six documented messages as the answer's own message
+// excludes a 403, or an answer whose status the log does not show, unless its prints name a limit
+// too (a limit's words or GraphQL's RATE_LIMITED, githubrate's body.said); it never excludes a 429,
+// a 422 or a 200, and headers alone never undo it.
+func excluded(e evidence) bool {
+	return e&permissionWords != 0 && e&status429 == 0 && (e&status403 != 0 || e&shownStatus == 0) &&
+		e&(primaryWords|secondaryWords|rateLimitedType) == 0
+}
+
 // decide is the one rule of what is a refusal and of which class (testdata/refusal-cases.tsv),
-// over the evidence of all the prints of one answer, in this order:
+// over the evidence of all the prints of one answer, in this order, with the kind githubrate's
+// ruleKind gives on each status path:
 //  1. one of GitHub's six documented messages that are no rate limit's ("Resource not accessible
 //     by integration", "Must have admin rights", ...) as the answer's own message, never an entry
 //     of a GraphQL answer's errors, is no refusal of a 403 (or of an answer whose status the log
-//     does not show), whatever else the prints show; a 429 is a refusal whatever its message;
-//  2. a status other than 403 or 429 with no GraphQL RATE_LIMITED error, or URLs none of them
-//     GitHub's, is no refusal of GitHub's;
-//  3. remaining 0 on a refusal's status is primary;
-//  4. Retry-After on a refusal's status is secondary;
+//     does not show) where no limit is named (words, RATE_LIMITED), whatever its headers (excluded);
+//  2. an answer its status does not make a refusal (refused), or URLs none of them GitHub's, is
+//     no refusal of GitHub's;
+//  3. remaining 0 on a refusal is primary;
+//  4. Retry-After on a refusal is secondary;
 //  5. a secondary limit's words are secondary, the limit's sentence primary;
 //  6. git's own words for GitHub's 429 are git_transport;
 //  7. a 403, a 429, "Too Many Requests", RATE_LIMITED, or a rate header alone is unclassified: a
 //     refusal whose class the prints do not tell, never clean;
 //  8. anything else is no refusal.
 func decide(e evidence) (string, bool) {
+	refusal := refused(e)
 	switch {
-	case e&permissionWords != 0 && e&status429 == 0:
+	case excluded(e):
 		return "", false
-	case e&statusOther != 0 && e&refusalStatus == 0, e&nonGitHubHost != 0:
+	case e&shownStatus != 0 && !refusal, e&nonGitHubHost != 0:
 		return "", false
-	case e&remaining0 != 0 && e&refusalStatus != 0:
+	case e&remaining0 != 0 && refusal:
 		return Primary, true
-	case e&retryAfter != 0 && e&refusalStatus != 0:
+	case e&retryAfter != 0 && refusal:
 		return Secondary, true
 	case e&secondaryWords != 0:
 		return Secondary, true

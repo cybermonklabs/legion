@@ -35,27 +35,37 @@ func (t Text) Cut(sees func(project string) bool, seesUnknownReplySource func() 
 		return t.Data, nil
 	}
 	originalBody := payload["body"]
-	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
+	projected, err := projection.Apply(t.Event["payload"], payload, sees, seesUnknownReplySource)
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
 	if projected == nil {
 		return t.Data, nil
 	}
-	shown := maps.Clone(t.Event)
-	shown["payload"] = projected
-	event, err := json.Marshal(shown)
-	if err == nil && t.Delivery != nil {
-		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": t.Delivery})
-	}
-	if err != nil {
-		return nil, ErrDispatchProjectUnread
-	}
-	envelope, err := roleframe.JSONObject(roleframe.TrimBOM(t.Data))
+	document := roleframe.TrimBOM(t.Data)
+	envelope, err := roleframe.JSONObject(document)
 	if err != nil {
 		return nil, err
 	}
 	if envelope == nil {
+		return nil, ErrDispatchProjectUnread
+	}
+	stored := []byte(roleframe.JSONText(envelope["payload"]))
+	storedEvent := stored
+	if t.Delivery != nil {
+		targeted, err := roleframe.JSONObject(stored)
+		if err != nil {
+			return nil, err
+		}
+		storedEvent = targeted["event"]
+	}
+	shown := maps.Clone(t.Event)
+	shown["payload"] = projected
+	event, err := contracts.EncodeInStoredOrder(storedEvent, shown)
+	if err == nil && t.Delivery != nil {
+		event, err = contracts.EncodeInStoredOrder(stored, map[string]json.RawMessage{"event": event, "delivery": t.Delivery})
+	}
+	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
 	envelope["payload"], _ = json.Marshal(string(event))
@@ -67,7 +77,7 @@ func (t Text) Cut(sees func(project string) bool, seesUnknownReplySource func() 
 		summary := contracts.DispatchPayloadSummary(owner, kind, roleframe.JSONText(body))
 		envelope["payload_summary"], _ = json.Marshal(summary)
 	}
-	cut, err := json.Marshal(envelope)
+	cut, err := contracts.EncodeInStoredOrder(document, envelope)
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}

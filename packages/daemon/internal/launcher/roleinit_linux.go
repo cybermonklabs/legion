@@ -140,19 +140,38 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	role := filepath.Join(cfg.RolesDir, cfg.Role)
 	homes := filepath.Join(cfg.RolesDir, RoleHomesDir, cfg.Role)
 	stage := filepath.Join(homes, "stage")
-	works := filepath.Join(homes, "work")
+	works := filepath.Join(cfg.homeLayerOf(cfg.Role), "work")
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold this role's mounts to itself: %w", err)
 	}
 	if err := rolefile.RemoveTree(stage); err != nil {
 		return fmt.Errorf("clear the role's stage: %w", err)
 	}
-	layer := homeLayer{upper: filepath.Join(homes, "upper"), work: filepath.Join(works, shimwire.GenerationDir(cfg.Generation))}
-	dirs := []string{layer.upper, layer.work, stage}
+	replaced := cfg.replaced()
+	if err := makeUnlinked(cfg.homeLayersRoot()); err != nil {
+		if !cfg.MicroVM || !noRoom(err) {
+			return fmt.Errorf("make the pods' home layers directory before covering it: %w", err)
+		}
+		// A microVM role's home layer is in memory, so it needs no room on the volume: on a volume
+		// too full to make the pods' home layers directory, it starts with the directory absent,
+		// which holds nothing to hide.
+		replaced = leavingAbsent(replaced, map[string]bool{cfg.homeLayersRoot(): true})
+	}
+	// Outside a microVM the role's home layer is on the pod's volume, which no ephemeral-storage
+	// limit counts, under this pod's own directory there (RoleCover.HomeLayers).
+	layer := homeLayer{upper: filepath.Join(cfg.homeLayerOf(cfg.Role), "upper"), work: filepath.Join(works, shimwire.GenerationDir(cfg.Generation))}
+	dirs := []string{stage}
 	if cfg.MicroVM {
 		memory := filepath.Join(homes, homeLayerDir)
 		layer = homeLayer{upper: filepath.Join(memory, "upper"), work: filepath.Join(memory, "work"), memory: memory}
 		dirs = []string{memory, stage}
+	} else {
+		pods, pod := cfg.homeLayersRoot(), filepath.Base(cfg.HomeLayers)
+		for _, own := range [][]string{{"upper"}, {"work", filepath.Base(layer.work)}} {
+			if err := makeUnlinked(pods, append([]string{pod, cfg.Role}, own...)...); err != nil {
+				return fmt.Errorf("make the role's own home layer %s directory: %w", own[0], err)
+			}
+		}
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -194,7 +213,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 			return fmt.Errorf("bind %s read-only at %s: %w", source, target, err)
 		}
 	}
-	return eachReplaced(cfg.RoleCover, func(replaced roleReplacement, path string) error {
+	return eachReplacedOf(replaced, func(replaced roleReplacement, path string) error {
 		place := func(mount func() error) error {
 			if !replaced.carried {
 				return mount()
@@ -867,7 +886,7 @@ func containDeletions(cover RoleCover, microVM bool) error {
 	if microVM {
 		proc = procEmpty
 	}
-	return containCovered(cover, proc)
+	return containCovered(cover, proc, true)
 }
 
 type procCover int
@@ -878,14 +897,32 @@ const (
 	procContainer
 )
 
-func containCovered(cover RoleCover, proc procCover) error {
+// containCovered builds a namespace over the cover. The roles' temporary directory and the pods'
+// home layers directory are made before they are covered when they are not there yet, so a
+// namespace built before any role made one still hides what a role later writes there. The
+// deleter (absentMayStay) leaves one of them uncovered when the volume has no room to make it: it
+// runs no code of a role and removes only through the descriptors the trimmer passed it, so a
+// directory that is not there holds nothing it could reach, and making it would take room from the
+// full volume the deleter is there to free.
+func containCovered(cover RoleCover, proc procCover, absentMayStay bool) error {
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold the deletions' mounts to themselves: %w", err)
 	}
-	if err := makeUnlinked(cover.TempDir); err != nil {
-		return fmt.Errorf("make the roles' temporary directory before covering it: %w", err)
+	absent := map[string]bool{}
+	for _, made := range []struct{ path, what string }{
+		{cover.TempDir, "the roles' temporary directory"},
+		{cover.homeLayersRoot(), "the pods' home layers directory"},
+	} {
+		err := makeUnlinked(made.path)
+		switch {
+		case err == nil:
+		case absentMayStay && noRoom(err):
+			absent[made.path] = true
+		default:
+			return fmt.Errorf("make %s before covering it: %w", made.what, err)
+		}
 	}
-	if err := eachReplaced(cover, func(replaced roleReplacement, path string) error {
+	if err := eachReplacedOf(leavingAbsent(cover.replaced(), absent), func(replaced roleReplacement, path string) error {
 		switch {
 		case replaced.kind == roleAdmin:
 			return hideAdminSocket(path)
@@ -913,12 +950,29 @@ func containCovered(cover RoleCover, proc procCover) error {
 	return nil
 }
 
+// noRoom tells whether err says the filesystem has no room left: no block or inode (ENOSPC), or
+// none under its quota (EDQUOT).
+func noRoom(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
+
+// leavingAbsent marks optional each replaced path that absent names, so a namespace built from the
+// list leaves that path uncovered while it is not there.
+func leavingAbsent(replaced []roleReplacement, absent map[string]bool) []roleReplacement {
+	for i := range replaced {
+		if absent[replaced[i].path] {
+			replaced[i].optional = true
+		}
+	}
+	return replaced
+}
+
 func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error {
 	proc := procOwn
 	if microVM {
 		proc = procContainer
 	}
-	if err := containCovered(cover, proc); err != nil {
+	if err := containCovered(cover, proc, false); err != nil {
 		return err
 	}
 	if reviews != "" {

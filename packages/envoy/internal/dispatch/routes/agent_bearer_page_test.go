@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -89,11 +91,11 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		}
 		var lines []string
 		for _, line := range routeLines(rig.logged, "/api/v1/me/documents/{id}/read") {
-			if strings.Contains(line, "method=PUT ") {
+			if accesslogtest.Field(line, "method") == http.MethodPut {
 				lines = append(lines, line)
 			}
 		}
-		if len(lines) != 1 || !strings.Contains(lines[0], "caller_kind=token ") || !strings.Contains(lines[0], "caller="+agentBearerOwner+" ") {
+		if len(lines) != 1 || accesslogtest.Field(lines[0], "caller_kind") != "token" || accesslogtest.Field(lines[0], "caller") != agentBearerOwner {
 			t.Fatalf("the page write's access-log lines are %q, want one naming the bearer: caller_kind=token caller=%s", lines, agentBearerOwner)
 		}
 
@@ -733,7 +735,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		People:     people,
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Membership: &identity.Membership{People: people, Sessions: sessions, SignIn: flow, Rule: rule}},
+			Membership: &identity.Membership{People: people, SignIn: flow, Rule: rule}},
 		SignIn:       flow,
 		SignInRule:   rule,
 		Store:        database,
@@ -751,7 +753,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		ctx.apiDeps.LiveSocketClock = clocktest.Held()
 		ctx.apiDeps.LiveSocketPingClock = clocktest.Held()
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	server := httptest.NewServer(handler)
 	t.Cleanup(func() { testwait.Returns(t, "the rig's HTTP server to close", server.Close) })

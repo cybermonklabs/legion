@@ -80,6 +80,7 @@ type logLine struct {
 	Class      string `json:"class"`
 	Credential string `json:"credential"`
 	Result     string `json:"result"`
+	Records    int    `json:"records"`
 }
 
 func logLines(t *testing.T, written *bytes.Buffer) []logLine {
@@ -99,12 +100,17 @@ func logLines(t *testing.T, written *bytes.Buffer) []logLine {
 }
 
 // Each owed log is read once: a refused job's log writes one github_job_log_refusal line a
-// refusal, with its repository, job, run, class and credential; a clean log writes none; a log
+// refusal, with its repository, job, run, class and credential; a log with no record writes none
+// (job 2, which has no receipt step, reads log_alone, never clean);
 // GitHub no longer holds, and a repository no token reaches, each write an unread line; every row
 // read is given its result, so a second pass asks GitHub for nothing; a finished row owed past Keep
-// is deleted, and one with no result is kept and read. Mutants: the finish not giving rows their
-// result (the second pass asks again; fails); a record not written (fewer refusal lines; fails);
-// rows with no result deleted past their keep (job 6 never read; fails).
+// is deleted, and one with no result is kept and read. Each job read whole with no receipt step
+// (jobs 1 and 2) writes one github_job_log_alone line with its result and records, so a census
+// counts it apart; jobs 3, 4 and 6, not read whole, write none. Mutants: the finish not giving
+// rows their result (the second pass asks again; fails); a record not written (fewer refusal
+// lines; fails); rows with no result deleted past their keep (job 6 never read; fails);
+// m-ALONEREFUSED (the log_alone line only for a job with no record: job 1 writes none; fails);
+// m-ALONEERR (the line for every job with no receipt step: jobs 3, 4 and 6 write it; fails).
 func TestEachOwedLogIsReadOnceAndEachRefusalWritesOneLine(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -130,13 +136,15 @@ func TestEachOwedLogIsReadOnceAndEachRefusalWritesOneLine(t *testing.T) {
 	reader := &Reader{DB: pool, GitHub: github, Log: slog.New(slog.NewJSONHandler(&written, nil)), Reads: ReadsCounter(registry)}
 	reader.Pass(t.Context())
 
-	var refusals, unread []logLine
+	var refusals, unread, alone []logLine
 	for _, line := range logLines(t, &written) {
 		switch line.Msg {
 		case RefusalMsg:
 			refusals = append(refusals, line)
 		case UnreadMsg:
 			unread = append(unread, line)
+		case LogAloneMsg:
+			alone = append(alone, line)
 		}
 	}
 	primary := logLine{Msg: RefusalMsg, Repo: "example/widgets", JobID: 1, RunID: 11, RunAttempt: 1, Class: Primary, Credential: "installation"}
@@ -153,11 +161,19 @@ func TestEachOwedLogIsReadOnceAndEachRefusalWritesOneLine(t *testing.T) {
 	if len(unreadJobs) != 3 || unreadJobs[3] != ResultGone || unreadJobs[4] != ResultUnread || unreadJobs[6] != ResultGone {
 		t.Errorf("unread lines name %v, want jobs 3 and 6 gone and job 4 unread", unreadJobs)
 	}
+	slices.SortFunc(alone, func(a, b logLine) int { return int(a.JobID - b.JobID) })
+	wantAlone := []logLine{
+		{Msg: LogAloneMsg, Repo: "example/widgets", JobID: 1, RunID: 11, RunAttempt: 1, Result: ResultRefused, Records: 6},
+		{Msg: LogAloneMsg, Repo: "example/widgets", JobID: 2, RunID: 12, RunAttempt: 2, Result: ResultLogAlone},
+	}
+	if !slices.Equal(alone, wantAlone) {
+		t.Errorf("log_alone lines %+v, want %+v (each job read whole with no receipt step, once)", alone, wantAlone)
+	}
 	if slices.Sort(github.asked); !slices.Equal(github.asked, []int64{1, 2, 3, 6}) {
 		t.Errorf("GitHub was asked for the logs of %v, want 1, 2, 3 and 6", github.asked)
 	}
 	counted := string(registry.Text("envoy_dispatch_job_log_reads_total"))
-	for _, want := range []string{`result="refused"} 1`, `result="clean"} 1`, `result="gone"} 2`, `result="unread"} 1`, `result="too_large"} 0`} {
+	for _, want := range []string{`result="refused"} 1`, `result="log_alone"} 1`, `result="clean"} 0`, `result="gone"} 2`, `result="unread"} 1`, `result="too_large"} 0`} {
 		if !strings.Contains(counted, want) {
 			t.Errorf("the reads counter lacks %s:\n%s", want, counted)
 		}
@@ -307,8 +323,9 @@ func TestALogPastTheLimitWritesTheRefusalsOfWhatWasRead(t *testing.T) {
 }
 
 // A real job log (testdata/linux-exp-repo-publish.txt: a linux-exp-repo publish job that failed
-// with no refusal, its repository, App and installation names replaced) reads clean, with no line
-// written. The same log with a refusal its installation-quota step met, marked by its script with
+// with no refusal, its repository, App and installation names replaced), given the receipt "0 whole"
+// a count step that kept no mark gives, reads clean, with no line written. The same log with a
+// refusal its installation-quota step met, marked by its script with
 // the answer's request ID (request=) and printed by the mark step, writes one refusal line, the
 // mark's; with the mark step's cat finding no marks file, it writes the refusal GitHub's words name
 // and an unread line marks_lost, which the census reads as unknown. Mutants: lost marks not read
@@ -340,8 +357,8 @@ func TestARealJobLogReadsCleanAndItsRefusalOnceAndLostMarksUnknown(t *testing.T)
 	lost = strings.Replace(lost, failed, failed+markStep+
 		"2026-12-28T07:31:25.8600000Z cat: /home/runner/work/_temp/github-rate-refusals: No such file or directory\n"+
 		"2026-12-28T07:31:25.8600001Z "+failed, 1)
-	if _, err := pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt) values
-		(81, 'example/widgets', 91, 1), (82, 'example/widgets', 92, 1), (83, 'example/widgets', 93, 1)`); err != nil {
+	if _, err := pool.Exec(t.Context(), `insert into ci_job_logs_owed (job_id, repo, run_id, run_attempt, receipt) values
+		(81, 'example/widgets', 91, 1, '0 whole'), (82, 'example/widgets', 92, 1, null), (83, 'example/widgets', 93, 1, null)`); err != nil {
 		t.Fatal(err)
 	}
 	github := &fakeLogs{logs: map[int64]string{81: clean, 82: refused, 83: lost}}

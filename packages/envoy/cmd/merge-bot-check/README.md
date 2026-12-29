@@ -439,26 +439,32 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Dispatch's event log, its writes of issues' plans and acceptance runs
   (`GET /api/v2/workflow-changes`), design-gate changes and stagings by start and by end day.
   For a live run, `--source-manifest` names a JSON object with `repo` (owner/repository), `day`
-  (the same UTC date), and an `events` array with every source event of the day. Capture that
-  list separately from GitHub and Dispatch; do not use the decision journal or the checker's
-  recording to make it. Each event has `source` (`github` or `dispatch`), `kind`, `source_id`
-  (the source identifier, or an empty string if none), `number` (the pull request number, or
-  `0` for `main_push`), `head` (the commit), and `at` (the source time in RFC 3339, preserving
-  fractional seconds). An absent, unreadable, empty, or incomplete capture gives UNKNOWN. A
-  captured event missing from the timing inputs fails the check. `--record` saves the capture
-  with the evidence so `--from-file` replays it without another capture.
+  (the same UTC date), and an `events` array from an independent capture.
+  Include every source event in the UTC day for every scoped pull request, including every
+  label change and every event missing from the checker’s reads.
+  Each event has `source` (`github` or `dispatch`), `kind`, `source_id` (the source identifier,
+  or an empty string if none), `number` (the pull request number or `0` for `main_push`), `head`
+  (the commit), and `at` (the source time in RFC 3339, preserving fractional seconds).
+  The check prints the manifest path and the SHA-256 digest of the file it read.
+  An absent, unreadable, empty, or incomplete capture gives UNKNOWN. A captured event missing
+  from the timing inputs fails the check. `--record` saves the manifest with the evidence so
+  `--from-file` replays it without reading the original file again.
   Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
   or else by number, kind, head and time within 2 seconds, and a Dispatch row must carry
   Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
-  since the journal's trigger stamps the row a moment after the write. On a day the CI gate wrote
-  labels, a changed verdict that `merge-window:held` does not match needs that label's write by
-  App 5341240 after the decision. The labels route is read every day, and its writes are judged
-  whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which adds the label
+  since the journal's trigger stamps the row a moment after the write. The check judges the label
+  for each reported decision whenever the labels route answers, even when it returns no writes.
+  The labels route is read every day. If it returns HTTP 404, the check reads
+  [pull request #11123](https://github.com/cybermonklabs/legion/pull/11123), which adds the label
   writer: where #11123 had not merged when the day ended, no label write is judged; where it
   merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
   An unread source, a fork that no longer exists or a day with no event gives
   UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
-  source it could not read. For an issue-scoped event, the checker reads all pull requests credited
+  source it could not read. The GitHub collector pages one list of all pull states in creation
+  order. Updating or closing a pull request leaves its sort key unchanged. It reads details for up to
+  eight pull requests concurrently and saves them in pull request number order. If GitHub limits
+  a request, the readers pause together and retry the same request, including a continuation page.
+  For an issue-scoped event, the checker reads all pull requests credited
   to the issue from `GET /api/v2/issues/{key}/pull-requests` and rewinds later credit changes to
   find which ones were credited at the event time. An external link alone does not credit a pull
   request. Each page must give the same list `revision`; missing or different revisions give
@@ -478,6 +484,51 @@ Both help forms accept `-h` and exit successfully without reading an API.
   another clock. The
   design-gate and workflow reads leave out projects the caller does not see, so run the check with
   a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
+  For each decision whose source event is in the day, the checker considers the positions allowed
+  by the label timeline and decision journal. `held` needs `merge-window:held` on. `free` and
+  `unread` outside a peer-read gap need it off. A decision is met if the label already matches,
+  or if an App 5341240 write of the needed kind follows before the first decision on another
+  head, for the opposite state, or in a peer-read gap. One write can meet multiple decisions.
+  In a gap, an `unread` decision with a later `peer_read_until` needs the App to leave the label
+  alone until the next decision or that deadline, whichever comes first.
+
+  A decision passes when all allowed histories meet it and fails when all miss it. If the evidence
+  permits both outcomes or contradicts itself, the decision is UNKNOWN. A person's reversal of a
+  tamper before its decision and a possible late pre-gap write applied during a gap are UNKNOWN.
+  Another App can make the tamper, and unreadable actor attribution can hide a person's reversal.
+  A possible reversal leaves a decision unresolved when the label could match at the decision.
+  A day's label check fails if any decision fails, passes if every decision passes, and is
+  otherwise UNKNOWN.
+
+  | Fact | What the checker can order | Source |
+  | --- | --- | --- |
+  | K1a | Assume at most 2 s of difference between the Dispatch process and PostgreSQL clocks. | Dispatch workers and PostgreSQL run on Google hosts synchronized with Network Time Protocol. Thirty-two reads bracketed the API process minus PostgreSQL difference at −1.099243 to 0.968364 s. See `mergewindow/evaluator.go:569` and `20261223225043_merge_window_labels.up.sql:10`. |
+  | K1b | Assume at most 3 s of difference between GitHub and Dispatch process clocks. | Paired HTTP response times bracketed GitHub minus Dispatch at −1.999139 to 1.267854 s. These samples measure the API clocks. The historical issue-event producers and workers are covered by the assumption. |
+  | K1c | Assume at most 2 s of difference between GitHub and PostgreSQL clocks. | GitHub's HTTP response time and PostgreSQL's `as_of` query in `api/v2_asks.go:575` bracketed GitHub minus PostgreSQL at −1.202320 to 0.988492 s. |
+  | G1 | A GitHub event printed at second `s` happened from `s` to before `s+1 s` in GitHub time. Apply the skew bounds separately. | GitHub's issue-event `created_at`, read in `verdict_time_collect.go:179`. |
+  | G2 | Use the listed order of one pull request’s issue events. The matching independent manifest covers label changes in its UTC day, allowing 3 s of clock uncertainty at each edge. Start with both label states possible, including an opposing state left by a tamper before coverage began. A named held-label event sets the state. An unnamed event can concern the held label or another label. | The full-day source manifest and the [GitHub issue events](https://docs.github.com/en/rest/issues/events#list-issue-events-for-an-issue) list. A creation timestamp, HTTP response date or later listed event cannot establish coverage. |
+  | T1 | A known trigger precedes delivery. A match by verb, time and head leaves an unmatched trigger possible. A label webhook can still be pending or absent when the timing journal already associates a decision with a different source event. | `delivery/window_events.go:183` records the webhook's verb and `pull_request.updated_at`. `mergewindow/decisions.go:134` reads the rows owed a decision. |
+  | D1 | A pass samples its decision time before it tries to record the verdict and sends any label requests. A row filled later records its fill time. | `mergewindow/evaluator.go:569`, `mergewindow/evaluator.go:596`, and `mergewindow/decisions.go:220`. |
+  | J1 | A successful reply precedes its own journal insert. A successful request can leave the label unchanged, and one App event can match more than one request in the evidence. Only a supported link to the event gives an insert-time upper bound. | `mergewindow/ci_gate.go:243`, `mergewindow/ci_gate.go:264`, `mergewindow/ci_gate.go:272`, and `githubapp/labels.go:20`. |
+  | J2 | A refused or absent write cannot be the repair. An unknown outcome leaves open whether and when GitHub applied it. An attempt can lack a journal row. | `mergewindow/ci_gate.go:247` and `mergewindow/ci_gate.go:271`. |
+  | C1 | Decisions from different workers are strictly ordered by wall time only when the difference exceeds 4 s. A later sample of a different verdict or head bounds the latest possible close at that sample plus 4 s. An unchanged copy of the same gap does not establish a new decision. Pending and unread decisions leave optional closers. | `api/merge_window_decisions.go:51`, `mergewindow/decisions.go:170` and the evaluator's per-pass lease in `mergewindow/evaluator.go:134`. |
+  | C2 | The decisions route selects the day before, the day and the day after by source-event time. A missing decision might still close after the subject and before its repair or gap deadline. | `verdict_time_collect.go:39` and `mergewindow/decisions.go:181`. A commit of a verdict need not fill a source row. |
+  | P1 | The writer omits a request from a same-head snapshot while the process clock is before the peer-read deadline. An earlier request can still take effect during the gap. | `mergewindow/ci_gate.go:123` and `mergewindow/ci_gate.go:259`. |
+
+  The historical clock bounds are operating assumptions. The output counts definite decisions
+  that become UNKNOWN when the clocks are unordered. A journal insert with no proven event link
+  supplies a diagnostic only. The check needs the manifest to cover a gap through its latest
+  possible end or to show that an unmatched label state could not be repaired before a known
+  closer. Those comparisons give UNKNOWN when they extend beyond the covered UTC day.
+  A live recording started before one hour after the adjacent source day ends is too early to
+  judge. That wait gives the source queries time to settle.
+
+  Run the label-only measurement from `packages/envoy` with
+  `go test -tags testhooks -v -run '^TestVerdictTimeLabelMeasurements$' ./cmd/merge-bot-check`.
+  Set `VERDICT_TIME_RECORDINGS` to also measure each JSON recording in a local directory.
+  Run `python3 cmd/merge-bot-check/testdata/verdict-time/review/plants.py` to exercise the
+  historical inference mutations with Go overlays. Set `VERDICT_TIME_SIMULATIONS=10000000`
+  on `TestVerdictTimeSoundness` for a larger simulation.
 
 ## Measure how the bot lands a stack
 
@@ -517,8 +568,8 @@ It acts as three identities, as production's common case does, and reads each on
 environment; no flag takes a token, and none reaches the record:
 
 - `GH_AUTHOR_TOKEN`, an agent profile's token of an App other than App 5341240, opens every pull
-  request: it pushes the branches and opens the pull requests and their stacks. In agent-infra's
-  broker, the deployment’s proof App profile is such a profile, and it is behind the broker's
+  request: it pushes the branches and opens the pull requests and their stacks. In the deployment's
+  broker, the proof App profile is such a profile, and it is behind the broker's
   proxy: its release is a placeholder, and the proxy puts the installation token in its place only
   in a request that goes through the proxy. So run the command inside the grant, targeted to the
   scratch repository:
@@ -823,9 +874,9 @@ no gap at all.
 ## Local tests
 
 ```sh
-go test -count=1 ./cmd/merge-bot-check/
-go test -race -count=1 ./cmd/merge-bot-check/
-go vet ./cmd/merge-bot-check/
+go test -tags testhooks -count=1 ./cmd/merge-bot-check/
+go test -tags testhooks -race -count=1 ./cmd/merge-bot-check/
+go vet -tags testhooks ./cmd/merge-bot-check/
 ```
 
 The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date` on `PATH`.

@@ -21,12 +21,18 @@ body: |-
   line a script wrote (`github-rate-refusal class=<c> credential=<cred> [request=<id>] [answer=<n>]
   [words=<gh's words>]`). The prints of one answer are joined only by what names it: one request ID,
   a copy of a mark and the mark the mark step prints of the same line, a mark's `words=` and the
-  print that holds them, or one message printed in two forms in one step. Each answer's class is
-  decided once, by one rule over all its prints: a documented message that is no rate limit's
-  ("Resource not accessible by integration", "Must have admin rights"), a status other than 403 or
-  429, or URLs of hosts other than GitHub's, is no refusal; then a mark's class; then remaining 0 is
-  primary, Retry-After secondary, a secondary limit's words secondary, the limit's sentence primary,
-  git's words git_transport; any other refusal evidence is unclassified, never clean. A mark of a
+  print that holds them, gh's line and the plain lines right after it in its step (unless gh's line
+  shows one of the documented messages below as its own), or one message printed in two forms in
+  one step. Each answer's class is decided once, by one rule over all its prints, with the kind
+  githubrate's rule gives on each status: a documented message that is no rate limit's ("Resource
+  not accessible by integration", "Must have admin rights") as the answer's own message on a 403,
+  whether GitHub's print or a mark's `words=` shows it, is no refusal unless a limit's words or
+  GraphQL's RATE_LIMITED show too (headers alone do not undo it); a 429 or a 403 is a refusal, a 422
+  only with remaining 0, a Retry-After or a limit's words, a query's 200 only where its errors name
+  a limit, and any other status, or URLs of hosts other than GitHub's, never; then a mark's class;
+  then remaining 0 is primary, Retry-After secondary, a secondary limit's words (a 422's "was
+  submitted too quickly" among them) secondary, the limit's sentence primary, git's words
+  git_transport; any other refusal evidence is unclassified, never clean. A mark of a
   class this reader does not know yields to the class GitHub's words give. A run step's script
   header, Bazel's test output, shell traces, diffs and go test's own lines are skipped. No rule takes
   a record away: where a job lost marks (a copy with no file mark, the mark step's cat finding no
@@ -52,8 +58,13 @@ body: |-
 
   `envoy_dispatch_job_log_reads_total{result}` counts the rows finished; `gone`, `too_large`,
   `unread`, `marks_lost` and `no_receipt` mean refusals Dispatch could not count, so a census reads
-  UNKNOWN for those jobs' hours. Each download is one GitHub call under the caller kind
-  `ci_job_log`. The release adds the tables `ci_job_logs_owed` and `ci_job_log_downloads`.
+  UNKNOWN for those jobs' hours. `clean` is a log with no record whose receipt says `0 whole`;
+  `log_alone` is a log with no record of a job with no receipt step. Each job read whole with no
+  receipt step writes a `github_job_log_alone` line with its result and records: no receipt
+  confirms what its log shows, so a census counts those jobs apart and never reads the count of
+  their hours as complete. Each download is one GitHub call under
+  the caller kind `ci_job_log`. The release adds the tables `ci_job_logs_owed` and
+  `ci_job_log_downloads`.
 time: 2026-12-24T22:53:53Z
 custom:
   Issue: INFRA-3663

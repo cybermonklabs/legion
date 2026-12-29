@@ -185,18 +185,17 @@ type scanner struct {
 	lost   string
 	step   int
 	// pending is the print a status line, a rate header or a JSON member opened, waiting for the
-	// print of its answer; last is the line it was last added to. response is the status of the
-	// answer whose status line came last in the step: a header after a status other than 403 or
-	// 429 is a header of no refusal.
-	pending  *print
-	last     int
-	response evidence
+	// print of its answer; last is the line it was last added to. A status line's status stays with
+	// its block, so its headers and its body are read on it (refused).
+	pending *print
+	last    int
 	// doc is the JSON body the step's last line was in, while it is open; docs counts the bodies.
 	doc  *document
 	docs int
-	// fold is gh api's print of a GraphQL answer's errors ("gh: " and the first error's message,
-	// then one message a line), while its next line may follow; foldLine is its last line, and
-	// foldIn whether it is among the prints yet.
+	// fold is gh's print of an answer (gh api's print of a GraphQL answer's errors, "gh: " and the
+	// first error's message, then one message a line; or gh's line with its status and the rest of
+	// its message), while its next line may follow; foldLine is its last line, and foldIn whether
+	// it is among the prints yet.
 	fold     *print
 	foldLine int
 	foldIn   bool
@@ -226,7 +225,6 @@ func (s *scanner) flush() {
 func (s *scanner) newStep() {
 	s.flush()
 	s.step++
-	s.response = 0
 	s.doc, s.fold = nil, nil
 }
 
@@ -251,6 +249,7 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 			s.lose(text)
 			return
 		}
+		m.quoted = atoms([]byte(m.words), lineOwn([]byte(m.words)))
 		s.prints = append(s.prints, &print{line: n, at: at, step: s.step, text: string(stripped), credential: m.credential, request: m.request, mark: &m, file: inMarkStep})
 		return
 	}
@@ -260,27 +259,18 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 		return
 	}
 	// The answer's own message, where GitHub's documented messages that are no rate limit's count:
-	// a JSON body's top-level "message"; none in gh's prints of a GraphQL answer's errors (gh api's
-	// "gh: " line with no HTTP status, gh's "GraphQL: " line); else the line, with only the
-	// top-level message of a JSON object it quotes.
+	// a JSON body's top-level "message"; else the line's (lineOwn).
 	var own []byte
-	switch {
-	case doc != 0:
+	if doc != 0 {
 		own = []byte(strings.Join(top, "\n"))
-	case bytes.HasPrefix(body, graphQLPrefix), ghEntries(body):
-	default:
-		own = ownOfLine(body)
+	} else {
+		own = lineOwn(body)
 	}
 	e := atoms(body, own)
 	if statusLine.Match(body) || headerLine.Match(body) || jsonMember.Match(body) {
 		if statusLine.Match(body) {
 			s.flush()
-			s.response = e & (status403 | status429 | statusOther)
 		}
-		if s.response == statusOther {
-			e = 0
-		}
-		e &^= statusOther
 		if e != 0 {
 			if s.pending == nil {
 				s.pending = &print{line: n, at: at, step: s.step, text: string(body), credential: UnknownCredential}
@@ -305,7 +295,11 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 	if p.form == formJSON && len(top) > 0 {
 		p.echo = top[0]
 	}
-	if !annotated && ghEntries(body) {
+	// The plain lines right after gh's line are more of its answer's print: gh api's errors after a
+	// line with no status, or the rest of a message after one with it. A gh line whose own message
+	// is one of the six documented messages folds nothing, so rule (A) takes away no refusal a
+	// script prints after it.
+	if !annotated && bytes.HasPrefix(body, ghPrefix) && e&permissionWords == 0 {
 		s.fold, s.foldLine, s.foldIn = p, n, e != 0
 	}
 	if e == 0 {
@@ -341,10 +335,22 @@ func ghEntries(body []byte) bool {
 	return bytes.HasPrefix(body, ghPrefix) && !ghStatus.Match(body) && !ghBareStatus.Match(body)
 }
 
-// continues folds a line into gh api's print of a GraphQL answer's errors where it is that print's
-// next line in its step and a plain line, one more error's message: the print is one answer's, and
-// none of its messages is the answer's own. other is a line that cannot be one (an annotation, a
-// line of a JSON body). It answers whether it folded the line.
+// lineOwn answers the own message of a line that is no JSON body's: none in gh's prints of a
+// GraphQL answer's errors (gh api's "gh: " line with no HTTP status, gh's "GraphQL: " line), else
+// the line with only the top-level message of a JSON object it quotes. A mark's words= are read by
+// it too: they are gh's line of the answer.
+func lineOwn(body []byte) []byte {
+	if bytes.HasPrefix(body, graphQLPrefix) || ghEntries(body) {
+		return nil
+	}
+	return ownOfLine(body)
+}
+
+// continues folds a line into gh's print of an answer where it is that print's next line in its
+// step and a plain line: one more error's message of gh api's print of a GraphQL answer's errors,
+// none of which is the answer's own, or more of the message gh printed with its status. other is a
+// line that cannot be one (an annotation, a line of a JSON body). It answers whether it folded the
+// line.
 func (s *scanner) continues(n int, body []byte, other bool) bool {
 	f := s.fold
 	if f == nil {
@@ -873,8 +879,11 @@ func (s *scanner) groupHasCopy(find func(int) int, i int) bool {
 }
 
 // decideGroup answers the record of one answer's prints, or false where they decide no refusal.
+// Rule (A) comes before any mark's class: where GitHub's prints of the answer, or the words= a mark
+// quotes of it, show one of GitHub's six documented messages that are no rate limit's as the
+// answer's own message and no 429, the answer is no refusal, whatever class a mark names.
 func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
-	var e evidence
+	var e, quoted evidence
 	var markClass string
 	hasMark, identified, raw := false, false, false
 	record := Record{Credential: UnknownCredential, Line: s.prints[group[0]].line}
@@ -896,6 +905,7 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 			continue
 		}
 		hasMark = true
+		quoted |= p.mark.quoted
 		identified = identified || p.mark.identified()
 		if markCredential == "" && p.mark.credential != UnknownCredential {
 			markCredential = p.mark.credential
@@ -906,6 +916,9 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 	}
 	if markCredential != "" {
 		record.Credential = markCredential
+	}
+	if excluded(e | quoted) {
+		return Record{}, false
 	}
 	class, ok := markClass, markClass != ""
 	if !ok {
