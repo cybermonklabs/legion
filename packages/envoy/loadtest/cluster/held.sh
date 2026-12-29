@@ -310,10 +310,18 @@ held_window_options() {
   OPT[name]=${words[0]}
   for ((i = 1; i < ${#words[@]}; i += 2)); do
     flag=${words[i]#--}
-    [[ ${words[i]} == --* && " $REPLAY_MIX_VALUE_FLAGS " == *" $flag "* && $flag != report-note && $flag != db-reading ]] ||
-      die "tenfold: window ${words[0]} takes no ${words[i]}: it takes replay-mix's flags, each with its value"
+    [[ ${words[i]} == --* && " $REPLAY_MIX_VALUE_FLAGS api-replicas worker-replicas " == *" $flag "* && $flag != db-reading ]] ||
+      die "tenfold: window ${words[0]} takes no ${words[i]}: it takes replay-mix's flags, --api-replicas and --worker-replicas, each with its value"
     ((i + 1 < ${#words[@]})) || die "tenfold: window ${words[0]}: ${words[i]} needs a value"
-    OPT[$flag]=${words[i + 1]}
+    case $flag in
+      report-note) REPORT_NOTES+=("${words[i + 1]}") ;;
+      api-replicas | worker-replicas)
+        [[ ${words[i + 1]} =~ ^[1-9][0-9]?$ ]] || die "tenfold: window ${words[0]}: ${words[i]} '${words[i + 1]}' is not a whole number from 1 to 99"
+        [ "$(state '.layout // "all"')" = split ] || die "tenfold: window ${words[0]}: ${words[i]} is only for a run of --layout split"
+        OPT[$flag]=${words[i + 1]}
+        ;;
+      *) OPT[$flag]=${words[i + 1]} ;;
+    esac
   done
 }
 
@@ -332,6 +340,7 @@ held_step_run() {
       build_start=$(copy_build_start tenfold)
       copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$( ((tries > 1)) && echo true || echo false)" "$snapshot" "$build_start" \
         "$write_from" "$write_to" "$(duration_seconds "$duration")"
+      state_set '.copy_up = true'
       ;;
     snapshot) snapshot_take "${OPT[snapshot-class]}" "copy-$RUN" ;;
     start)
@@ -339,6 +348,7 @@ held_step_run() {
       [ -z "$(state '.from_snapshot // empty')" ] || check_dispatch_identity
       ;;
     window)
+      held_replicas
       held_copy_up
       snapshot_wait_ready
       while [ -e "$RUN_DIR/steps/$name" ]; do name+=-again; done
@@ -351,9 +361,24 @@ held_step_run() {
   esac
 }
 
+held_replicas() {
+  local want
+  [ "$(state '.layout // "all"')" = split ] || return 0
+  # shellcheck disable=SC2016 # $w, $a and $n are jq's variables
+  want=$(jq -c --arg w "$DISPATCH_WORKER" --argjson a "${OPT[api-replicas]:-1}" --argjson n "${OPT[worker-replicas]:-1}" \
+    '.deployments | map(.replicas = (if .name == $w then $n else $a end))' "$STATE") || die "tenfold: reading the run's Deployments from $STATE failed"
+  [ "$want" != "$(state '.deployments | tojson')" ] || return 0
+  dispatch_stop
+  # shellcheck disable=SC2016 # $d is jq's variable
+  state_set '.deployments = $d' --argjson d "$want"
+  note "tenfold: the copy's Dispatch runs in this window as $(dispatch_replicas | tr '\n' ' ')"
+}
+
 held_copy_up() {
   local file=$RUN_DIR/tmp/held-copy.json
-  [ -n "$(state '.window_open // empty')" ] || [ -z "$(find_pod dispatch 2>/dev/null)" ] || return 0
+  if [ "$(state '.copy_up == true and .window_open == null')" = true ] && [ -n "$(find_pod dispatch 2>/dev/null)" ]; then return 0; fi
+  state_set 'del(.copy_up)'
+  stop_copy
   held_window_clear
   postgres_up
   kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$file" ||
@@ -361,14 +386,14 @@ held_copy_up() {
   reuse_copy_run "$file"
   [ "$(psql_at dispatch "select to_regclass('public.priority_members') is not null")" != t ] ||
     psql_maintenance dispatch 'vacuum (analyze) public.priority_members' >/dev/null || die "tenfold: vacuuming priority_members after the migrate step failed"
+  state_set '.copy_up = true'
 }
 
 held_window_clear() {
   local open
   open=$(state '.window_open // empty')
   [ -n "$open" ] || return 0
-  note "tenfold: window $open did not end, so its Dispatch and each of its runner jobs stop first"
-  stop_copy
+  note "tenfold: window $open did not end, so each of its runner jobs stops first"
   # shellcheck disable=SC2016 # expanded by the runner's sh
   runner_exec sh -c 'cd /work/logs || exit 0
 for f in *-"$1".pid; do [ -f "$f" ] && [ ! -e "${f%.pid}.rc" ] && read -r pid <"$f" && kill -TERM "$pid" 2>/dev/null; done

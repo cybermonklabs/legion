@@ -74,6 +74,7 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"
 held_args
+HELD_FLAGS+=(--layout split --api-replicas 2 --worker-replicas 2)
 
 FAKE_RESTORE=refuse run_cluster tenfold "${HELD_FLAGS[@]}"
 { ((RC != 0)) && [ ! -f "$fake/lock.json" ] && ! grep -q 'HOLD:' "$tmp/out"; } ||
@@ -104,12 +105,24 @@ run_cluster next --namespace "$ns" -- window low --rate-multiple 1
 wait_for "the window low to end" grep -qF 'HOLD: window low ended with status' "$tmp/held-out"
 grep -qF 'HOLD: window low ended with status 0' "$tmp/held-out" || fail "the window low failed: $(tail -n 5 "$tmp/held-out")"
 { grep '^replay-mix-low ' "$fake/runner-starts" | grep -qF -- '-rate-multiple 1 '; } || fail "the window low did not run at its own rate: $(grep '^replay-mix-low' "$fake/runner-starts")"
+for bad in "--worker-replicas 0|is not a whole number from 1 to 99" "--db-reading a|takes no --db-reading"; do
+  # shellcheck disable=SC2086 # the command's words
+  run_cluster next --namespace "$ns" -- window bad ${bad%%|*}
+  wait_for "the window with ${bad%%|*} to be refused" grep -qF "${bad#*|}" "$tmp/held-out"
+done
+run_cluster next --namespace "$ns" -- window one-pod --api-replicas 1 --worker-replicas 1 --report-note "one pod of each role"
+wait_for "the window one-pod to end" grep -qF 'HOLD: window one-pod ended with status' "$tmp/held-out"
+grep -qF 'HOLD: window one-pod ended with status 0' "$tmp/held-out" || fail "the window one-pod failed: $(tail -n 5 "$tmp/held-out")"
+{ [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/one-pod/layout.json")" = "[1,1]" ] && [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/low/layout.json")" = "[2,2]" ]; } ||
+  fail "the window one-pod did not run with one pod of each role after one with two: $(jq -c .deployments "$run_dir/steps/one-pod/layout.json")"
+jq -e '.report_notes | index("one pod of each role")' "$run_dir/state.json" >/dev/null || fail "the window one-pod's note is not kept: $(jq -c .report_notes "$run_dir/state.json")"
 run_cluster next --namespace "$ns" -- go-on
 held_ended
 ((RC == 0)) || fail "tenfold after its holds exited $RC: $(tail -n 8 "$tmp/held-out")"
+[ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/tf/layout.json")" = "[2,2]" ] || fail "the run's own window did not run with the run's pods after the window one-pod: $(jq -c .deployments "$run_dir/steps/tf/layout.json")"
 { grep '^replay-mix-tf ' "$fake/runner-starts" | grep -qF -- '-rate-multiple 10 '; } || fail "the run's own window did not run at its rate after the window low: $(grep '^replay-mix-tf' "$fake/runner-starts")"
 [ ! -f "$fake/lock.json" ] || fail "tenfold did not run down after its last window"
-pass "tenfold holds its copy and the lock when a step fails after the load, tries nothing by itself, repeats that step alone on next -- repeat, and with --hold-before-window waits before its window, runs a window of another name and rate there, and goes on to its own"
+pass "tenfold holds its copy and the lock when a step fails after the load, tries nothing by itself, repeats that step alone on next -- repeat, and with --hold-before-window waits before its window, runs a window of another name and rate and one with one pod of each role there, and goes on to its own"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-end

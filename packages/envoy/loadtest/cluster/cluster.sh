@@ -921,7 +921,9 @@
 #                   | restore ... | copy ... | snapshot ... | start ... | replay-mix ...
 #       Gives a held tenfold, in its own pod, its next command: repeat runs the failed step again,
 #       go-on passes over it (or ends --hold-before-window), window NAME runs a window of the run's own
-#       flags with the given ones in their place, release ends the Job and leaves the run, down removes
+#       flags with the given ones in their place, and under --layout split also --api-replicas and
+#       --worker-replicas for that window alone (with --hold-before-window the hub's claim counts the
+#       run's --duration twice, for these windows), release ends the Job and leaves the run, down removes
 #       it; any other is that command of cluster.sh on the run. The Job's log holds its output.
 #   cluster.sh snapshot --namespace NS --snapshot-class CLASS [--name NAME] | --delete NAME
 #       Takes the snapshot of the run's finished copy, as tenfold's step does, under NAME (default
@@ -3258,6 +3260,7 @@ hub_claim_inputs() {
   HUB_R=${OPT[rate-multiple]:-1} HUB_M=${OPT[background-multiple]:-0} HUB_T=0 HUB_W=0
   [ -z "${OPT[background-multiple]:-}" ] || HUB_T=$(duration_seconds "${OPT[phase-duration]}")
   [ -z "${OPT[duration]:-}" ] || HUB_W=$(duration_seconds "${OPT[duration]}")
+  [ -z "${OPT[hold-before-window]:-}" ] || HUB_W=$((2 * HUB_W))
 }
 
 hub_claim_size() {
