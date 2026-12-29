@@ -2,6 +2,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -84,8 +85,23 @@ func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route apiRout
 	return notTheGatesRefusal(response, code, "")
 }
 
+// readOnlyTable is every composed route, the test hooks among them: package api's in the order of
+// its own table, since the caller walk deals its lanes by position, and then each route that table
+// does not hold.
 func readOnlyTable() []apiRoute {
-	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	own := map[string]int{}
+	for index, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		own[composedName(route)] = index
+	}
+	position := func(route apiRoute) int {
+		if index, held := own[composedName(route)]; held {
+			return index
+		}
+		return len(own)
+	}
+	table := composedTable(true)
+	slices.SortStableFunc(table, func(a, b apiRoute) int { return cmp.Compare(position(a), position(b)) })
+	return table
 }
 
 type readOnlyWalkToken struct {
