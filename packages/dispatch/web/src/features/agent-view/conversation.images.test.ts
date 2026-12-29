@@ -47,7 +47,12 @@ const toolCall: AgentStreamFrame = {
     at: 20,
     id: "a20",
     parts: [
-      { argsText: '{"path":"shot.png"}', toolCallId: "call-1", toolName: "read", type: "tool-call" },
+      {
+        argsText: '{"path":"shot.png"}',
+        toolCallId: "call-1",
+        toolName: "read",
+        type: "tool-call",
+      },
     ],
     role: "assistant",
     streaming: false,
@@ -127,6 +132,19 @@ describe("pictures a person sent through Dispatch", () => {
       contentOf([userTurn(["Here is the screen.", "[image]"], [picture("p1")])], "u10")
     ).toEqual([text("Here is the screen."), picturePart([picture("p1")])]);
   });
+
+  test("a picture address written as code, with a pasted picture beside it, draws the pasted one", () => {
+    const asCode = `Write \`![a.png](${A})\` in the body.`;
+    expect(contentOf([userTurn([asCode, "[image]"], [picture("p1")])], "u10")).toEqual([
+      text(asCode),
+      picturePart([picture("p1")]),
+    ]);
+    const fenced = `\`\`\`md\n![a.png](${A})\n\`\`\``;
+    expect(contentOf([userTurn([fenced, "[image]"], [picture("p1")])], "u10")).toEqual([
+      text(fenced),
+      picturePart([picture("p1")]),
+    ]);
+  });
 });
 
 describe("the [image] texts that give way to pictures", () => {
@@ -172,9 +190,9 @@ describe("a known row read again", () => {
 
   test("a copy that lists no pictures, or the same ones, changes nothing", () => {
     expect(mergeHistory(known, [userTurn(["Here is the screen.", "[image]"])])).toBe(known);
-    expect(mergeHistory(known, [userTurn(["Here is the screen.", "[image]"], [picture("old")])])).toBe(
-      known
-    );
+    expect(
+      mergeHistory(known, [userTurn(["Here is the screen.", "[image]"], [picture("old")])])
+    ).toBe(known);
     expect(mergeReplay(known, [userTurn(["Here is the screen.", "[image]"])])).toBe(known);
   });
 });

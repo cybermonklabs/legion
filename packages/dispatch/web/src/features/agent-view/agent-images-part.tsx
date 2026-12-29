@@ -11,6 +11,7 @@ export interface PictureReadReports {
 
 export interface PictureSession {
   readonly sessionId: string;
+  readonly replays: number;
   readonly reports?: PictureReadReports;
 }
 
