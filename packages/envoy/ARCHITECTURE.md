@@ -694,6 +694,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Its heartbeat names no address for the answer: the read service works it out from the session and the request's id, so no request can have an answer sent elsewhere.
   What only describes the session never costs it its presence: a title is repaired and a tmux place that does not fit is left out, and the host is told of any other field that does not fit.
 
+- What a session of `nativeclient` decides about its own mail stands apart from what it does (`inbox.go` for the copies, `follows.go` for the topics).
+  That code knows no clock, no network, no lock and no goroutine: it takes an event and the time, and says what is due.
+  So a test plays every order of a few events against it in a second, and a fault in the order of two answers shows there and not in a play of whole sessions.
+  What comes under another number, from another store or under older rights is judged there too, so the loop that calls the service decides nothing.
+
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
   The public package defines its own input type and converts it by value at the parser boundary.
