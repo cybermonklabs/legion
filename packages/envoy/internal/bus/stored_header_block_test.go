@@ -3,19 +3,24 @@ package bus
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestStoredHeaderBlockReadsTheRawBlock(t *testing.T) {
-	t.Parallel()
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: public})
 	client := serverClient(t, uri, WithEnvironment(testnats.SeedOnly(seed)))
@@ -37,6 +42,7 @@ func TestStoredHeaderBlockReadsTheRawBlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("publish a message with no headers: %v", err)
 	}
+	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
 
 	if block, err := client.StoredHeaderBlock(ctx, stream, plantedSeq); err != nil || !bytes.Equal(block, planted) {
 		t.Errorf("StoredHeaderBlock of the planted message = %q, %v; want %q", block, err, planted)
@@ -44,8 +50,33 @@ func TestStoredHeaderBlockReadsTheRawBlock(t *testing.T) {
 	if block, err := client.StoredHeaderBlock(ctx, stream, ack.Sequence); err != nil || block == nil || len(block) != 0 {
 		t.Errorf("StoredHeaderBlock of a message with no headers = %#v, %v; want an empty block that is not nil", block, err)
 	}
-	if block, err := client.StoredHeaderBlock(ctx, stream, ack.Sequence+1); !errors.Is(err, ErrNoMessage) {
-		t.Errorf("StoredHeaderBlock past the stream's last message = %q, %v; want ErrNoMessage", block, err)
+	if got := lines.APIErrors(t); len(got) != 0 {
+		t.Errorf("successful header reads wrote the API error lines %+v, want none", got)
+	}
+	if block, err := client.StoredHeaderBlock(ctx, "HEADER.BLOCKS", ack.Sequence); block != nil || !errors.Is(err, ErrInvalidSubject) {
+		t.Errorf("StoredHeaderBlock of an invalid stream name = %q, %v; want nil and ErrInvalidSubject", block, err)
+	}
+	if got := lines.APIErrors(t); len(got) != 0 {
+		t.Errorf("an invalid stream name wrote the API error lines %+v, want none", got)
+	}
+
+	block, err := client.StoredHeaderBlock(ctx, stream, ack.Sequence+1)
+	var refusal *jetstream.APIError
+	if block != nil || !errors.Is(err, ErrNoMessage) || !errors.As(err, &refusal) || refusal.ErrorCode != 10037 {
+		t.Errorf("StoredHeaderBlock past the stream's last message = %q, %v; want nil and ErrNoMessage wrapping the server's code 10037", block, err)
+	}
+	want := []eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "Client.StoredHeaderBlock", Code: 10037}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("the missing message wrote the API error lines %+v, want %+v", got, want)
+	}
+
+	block, err = client.StoredHeaderBlock(ctx, "MISSING_HEADER_BLOCKS", ack.Sequence)
+	if block != nil || errors.Is(err, ErrNoMessage) || !errors.As(err, &refusal) || refusal.ErrorCode != 10059 {
+		t.Errorf("StoredHeaderBlock of a missing stream = %q, %v; want nil and the server's code 10059, not ErrNoMessage", block, err)
+	}
+	want = append(want, eventlinetest.APIError{Family: "STREAM.MSG.GET", Caller: "Client.StoredHeaderBlock", Code: 10059})
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("the missing stream wrote the API error lines %+v, want %+v", got, want)
 	}
 }
 
