@@ -57,11 +57,6 @@ func TestAMemberIsSetInABodyAndInAForm(t *testing.T) {
 	if want := map[string]string{"name": "other.md", "precondition": `{"document":"sha256:1"}`}; !reflect.DeepEqual(fields, want) || content != "Two." {
 		t.Errorf("the form holds %v and the file %q, want %v and Two.", fields, content, want)
 	}
-	for _, valid := range []Template{body.WithMembers(set), changed} {
-		if got := valid.Text("name"); got != "other.md" {
-			t.Errorf("the name reads %q, want other.md", got)
-		}
-	}
 }
 
 func TestTheOptionalPartsOfADeclarationAreNamedByTheirPath(t *testing.T) {

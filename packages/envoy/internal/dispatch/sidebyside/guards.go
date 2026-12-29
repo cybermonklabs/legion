@@ -1,7 +1,6 @@
 package sidebyside
 
 import (
-	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -92,27 +91,6 @@ func (valid Template) WithText(text string) Template {
 		}
 		return parts
 	})(valid)
-}
-
-// Text answers the text a member of the body or a field of the form holds, or "".
-func (valid Template) Text(name string) string {
-	text := ""
-	if !isForm(valid) {
-		var body map[string]json.RawMessage
-		if json.Unmarshal(valid.Body, &body) == nil {
-			_ = json.Unmarshal(body[name], &text)
-		}
-		return text
-	}
-	withForm(func(parts []formPart) []formPart {
-		for _, part := range parts {
-			if part.name == name {
-				text = string(part.content)
-			}
-		}
-		return parts
-	})(valid)
-	return text
 }
 
 // optionalDepth bounds the walk of a body whose declaration holds itself.
