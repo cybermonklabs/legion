@@ -489,6 +489,8 @@ const lateNoImportedLaunch = "does not serve an imported launch"
 
 const lateAcceptedReport = "accepted"
 
+const lateDifferentFacts = "already holds different report facts"
+
 func (r *lateCompletionLive) implementation() map[string]any {
 	return map[string]any{"op": "handoff_complete", "summary": lateImplementSummary, "report": r.report("implement")}
 }
@@ -509,9 +511,12 @@ func (r *lateCompletionLive) unimportedClaimIsRefused() {
 	t := r.t
 	r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 	tester := r.workerToken(claim.RoleTester)
-	binding := handoffTaskReport(t, r.testerCall)
+	binding, _ := taskReportIdentity(t, r.testerCall.task)
 	if binding == nil {
 		t.Fatalf("the task the engine gave the tester of %s carried no report identity: %q", r.key, r.testerCall.task)
+	}
+	if _, carries := r.testerCall.input["task_report"]; carries {
+		t.Fatalf("the tester's first call carries a report identity: %v; want the completion the legacy route takes, with none", r.testerCall.input)
 	}
 	stood := r.reportInventory()
 	mark := time.Now()
@@ -666,9 +671,9 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 		call.release()
 		result = call.awaitResult(t, 2*time.Minute)
 		r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
-		if !result.isError || strings.Contains(result.text, lateNoCompletionPhase) {
-			t.Fatalf("the finished tester's repeat, which carried the report identity its task named, was answered %q; want the refusal of the route that identity names, not the phase a legacy claim is looked up by",
-				result.text)
+		if !result.isError || strings.Contains(result.text, lateNoCompletionPhase) || !strings.Contains(result.text, lateDifferentFacts) {
+			t.Fatalf("the finished tester's repeat, which carried the report identity its task named, was answered %q; want Dispatch's own refusal of a second report of that submission, which names %q, and not the phase a legacy claim is looked up by",
+				result.text, lateDifferentFacts)
 		}
 		r.sameInventory("the finished tester's repeat", stood)
 	} else {

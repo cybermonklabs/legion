@@ -499,10 +499,25 @@ func (r *lateCompletionLive) daemonRefusesAnUnimportedClaim() {
 	if kept := r.keptReports(); kept != 1 {
 		t.Fatalf("the daemon's refusal of %s left %d staged reports of %s, want only the implementer's", token, kept, r.key)
 	}
+	if under := r.reportsOfSession(session); under != 0 {
+		t.Fatalf("the daemon's refusal of %s left %d staged reports under its own session %s, want none: the route staged nothing for a claim no imported launch serves",
+			token, under, session)
+	}
 	r.sameInventory("the daemon's refusal of "+string(token), held)
 	r.note("read back: the daemon answered %s, the claim of the same role the release before left with no import, 409 %s at its own route, and wrote nothing: %s",
 		token, refusal.Code, refusal.Error)
 	r.sameReport("the implementer's", r.retained, r.implementReceipt)
+}
+
+func (r *lateCompletionLive) reportsOfSession(session string) int {
+	r.t.Helper()
+	var held int
+	if err := r.st.Pool().QueryRow(context.Background(),
+		`select count(*) from task_workflow_import_reports where issue = $1 and session = $2`, r.key, session).
+		Scan(&held); err != nil {
+		r.t.Fatalf("count the staged reports of %s under session %s: %v", r.key, session, err)
+	}
+	return held
 }
 
 func (r *lateCompletionLive) keptReports() int {
