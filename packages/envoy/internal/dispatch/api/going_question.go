@@ -35,9 +35,6 @@ func (w *changeWork) answerFirst(ctx context.Context, login string) error {
 	if err != nil || answered {
 		return err
 	}
-	// A run that was stopped after it drew its first block, and is now started again, must finish
-	// the answer it began. Its person is looking at a block with no words under it, and the
-	// judgment below is of the request alone, so it can answer differently from the first time.
 	shown, err := w.shownUnreplied(ctx)
 	if err != nil {
 		return err
