@@ -86,6 +86,7 @@ export interface RunModel {
   readonly plan: ChangePlan | undefined;
   readonly readable: boolean;
   readonly reply: string | undefined;
+  readonly spoken?: string;
   readonly status: string;
   readonly steps: readonly string[];
   readonly ticks: Ticks;
@@ -1035,6 +1036,9 @@ export function TurnView({
       {model.note === undefined ? null : (
         <p className={`min-w-0 text-sm ${dangerText}`}>{model.note}</p>
       )}
+      <p aria-live="polite" className="sr-only" role="status">
+        {model.spoken ?? ""}
+      </p>
     </div>
   );
 }

@@ -238,6 +238,7 @@ function restingModel(
     readable: live.readable,
     reject: live.reject,
     reply: local.reply,
+    spoken: local.undo === undefined ? "" : statusOf(live.phase, plan, local, undefined),
     status: statusOf(live.phase, plan, local, undefined),
     steps: local.steps,
     ticks: live.ticks,
