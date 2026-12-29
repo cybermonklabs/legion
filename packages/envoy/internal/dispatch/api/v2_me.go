@@ -165,12 +165,23 @@ func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) bool {
-	return s.requireHeldV2(w, r, id, "agent token", `select exists (
-		select 1 from agent_tokens where id = $1 and owner = $2
-		union all
-		select 1 from agent_read_tokens where id = $1 and owner = $2
-	)`,
-		errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id), owner)
+	held := false
+	if _, err := uuid.Parse(id); err == nil {
+		if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+			return q.QueryRow(r.Context(), `select exists (
+				select 1 from agent_tokens where id = $1 and owner = $2
+				union all
+				select 1 from agent_read_tokens where id = $1 and owner = $2
+			)`, id, owner).Scan(&held)
+		}); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read whether the agent token exists: %w", err))
+			return false
+		}
+	}
+	if !held {
+		s.writeHandlerError(w, r, errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id))
+	}
+	return held
 }
 
 func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -208,10 +219,10 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
+	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{}, false)
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
 		var first displaymodel.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
+		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{}, false)
 		answers.Total = first.Total
 	}
 	if err != nil {
