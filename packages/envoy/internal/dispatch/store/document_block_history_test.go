@@ -20,6 +20,7 @@ func TestTheBlockTextViewsHaveTheirCallersRights(t *testing.T) {
 	for _, c := range []struct{ view, right, statement string }{
 		{"document_block_history", "select", "select text from document_block_history"},
 		{"document_block_text_store", "select", "select kept_text from document_block_text_store"},
+		{"document_block_text_store", "update", "update document_block_text_store set kept_text = ''"},
 		{"document_block_text_store", "delete", "delete from document_block_text_store"},
 	} {
 		t.Run(c.right+" on "+c.view, func(t *testing.T) {
