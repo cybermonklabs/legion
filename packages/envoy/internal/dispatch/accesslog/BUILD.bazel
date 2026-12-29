@@ -4,6 +4,7 @@ go_library(
     name = "accesslog",
     srcs = [
         "accesslog.go",
+        "closed_by_client_context.go",
         "lines.go",
         "metrics.go",
         "shares.go",
@@ -25,6 +26,7 @@ go_test(
     name = "accesslog_test",
     srcs = [
         "accesslog_test.go",
+        "closed_by_client_context_test.go",
         "github_calls_test.go",
         "lines_test.go",
         "metrics_test.go",
