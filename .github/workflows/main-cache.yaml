@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       parts: ${{ steps.parts.outputs.parts }}
+      after_inventory_failure: ${{ steps.inventory.outcome == 'failure' && steps.publish.outcome == 'success' }}
     env:
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
     defaults:
@@ -273,6 +274,7 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
+        id: inventory
         timeout-minutes: 6
         run: |
           set -euo pipefail
@@ -325,6 +327,10 @@ jobs:
           )
 
       - name: Select affected targets with bazel-diff
+        id: affected
+        if: >-
+          success() || (!cancelled() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
@@ -392,6 +398,7 @@ jobs:
 
       - name: Divide the selection into parts
         id: parts
+        if: ${{ !cancelled() && steps.affected.outcome == 'success' }}
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/selection"
@@ -402,6 +409,8 @@ jobs:
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
+        id: publish
+        if: ${{ !cancelled() && steps.parts.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: selection
@@ -411,6 +420,9 @@ jobs:
 
   main-cache:
     needs: select
+    if: >-
+      success() || (!cancelled() && needs.select.result == 'failure' &&
+      needs.select.outputs.after_inventory_failure == 'true')
     strategy:
       fail-fast: false
       matrix:
