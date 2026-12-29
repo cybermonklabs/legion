@@ -162,6 +162,7 @@ go_test(
         "readiness_test.go",
         "reaporphans_test.go",
         "redial_test.go",
+        "rolecommands_namespace_test.go",
         "rolecommands_test.go",
         "roleinit_admin_test.go",
         "roleinit_fork_test.go",
