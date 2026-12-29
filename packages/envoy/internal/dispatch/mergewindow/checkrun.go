@@ -382,7 +382,6 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames)
 		names.copied = true
 		return name + ": " + w.heldSentences(p, v.Holders) + notes
 	case NotJudged:
-		names.copied = true
 		if len(v.confirmed) > 0 {
 			return fmt.Sprintf("%s: %s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), unreadText(v), notes)
 		}

@@ -205,7 +205,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		}
 		if f.TargetsOnly {
 			c.Complete = false
-			if why := f.OOMKills.unknownCause(); why != "" && f.Infrastructure == "" {
+			if why := f.OOMKills.unknownCause(); why != "" {
 				c.Unknown, c.UnknownNamesOnlyMembers = why, true
 			}
 			before := len(c.Targets)
@@ -215,13 +215,13 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 					if ct.Unknown == "" && target.Exit >= 128 {
 						ct.Unknown = signalFailure(target.Exit)
 					}
-					if ct.Unknown != "" && f.Infrastructure == "" {
+					if ct.Unknown != "" {
 						c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed target %s of file %d failed %s, so it names no member", target.Label, i+1, ct.Unknown), false
 					}
 					c.Targets = append(c.Targets, ct)
 				}
 			}
-			if len(c.Targets) == before && f.Infrastructure == "" {
+			if len(c.Targets) == before {
 				c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1), true
 			}
 			continue
