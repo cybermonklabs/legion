@@ -131,6 +131,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 ## The request budget
 
 Every request of the repair's GitHub client is counted before it is sent, a credential or a redirect's hop included.
+A receipt's read under its key's claim goes through that client, so the allowance bounds every receipt read, whatever GitHub says is left.
 The count is kept per key in `ci_repair_calls`, one row for each key and database minute.
 An installation's key is its id; key 0 counts each request the App's own key signs, such as an installation lookup or a token mint.
 An admission takes its key's lock, reads the database clock once, and sums the key's rows from 62 minutes before its own minute on, 63 rows, rows ahead of it included.
