@@ -210,8 +210,48 @@ for (const width of [1440, 390]) {
   });
 }
 
+const radioRows = (page: Page) =>
+  page
+    .getByTestId("radio-list")
+    .locator("label")
+    .evaluateAll((rows) => {
+      const list = rows[0]?.parentElement?.getBoundingClientRect();
+      return rows.map((row, index) => {
+        const box = row.getBoundingClientRect();
+        const above = rows[index - 1]?.getBoundingClientRect().bottom ?? list?.top;
+        return {
+          fills: box.width === list?.width,
+          gap: box.top - (above ?? 0),
+          height: box.height,
+        };
+      });
+    });
+
+for (const [width, height] of [
+  [390, 36],
+  [1440, 28],
+] as const) {
+  test(`a list of radios has rows of ${height} px over its whole width at ${width}`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const row = { fills: true, gap: 0, height };
+    expect(await radioRows(page)).toEqual([row, row]);
+  });
+}
+
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
+
+  for (const width of [390, 1440]) {
+    test(`a list of radios has rows of 44 px and no gap at ${width}`, async ({ page }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      const row = { fills: true, gap: 0, height: 44 };
+      expect(await radioRows(page)).toEqual([row, row]);
+    });
+  }
 
   test("a touch screen keeps 28 px faces at 1440 and 44 px targets", async ({ page }) => {
     await open(page, 1440);
