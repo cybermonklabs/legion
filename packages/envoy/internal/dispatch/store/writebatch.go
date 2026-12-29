@@ -15,9 +15,10 @@ type WriteBatch struct {
 	last   []*lastStatement
 	run    string
 
-	ownerRules []OwnerRule
-	switches   []ownerSwitches
-	asOwner    bool
+	ownerRules   []OwnerRule
+	requestRules []OwnerRule
+	switches     []ownerSwitches
+	asOwner      bool
 }
 
 type lastStatement struct {
@@ -146,7 +147,10 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		b.Queue(what, sql, args...)
 	}
 	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
-	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil
+	if requestRoleOf(tx) != nil {
+		rules = append(rules, b.requestRules...)
+	}
+	b.batch, b.builds, b.ownerRules, b.requestRules, b.switches = pgx.Batch{}, nil, nil, nil, nil
 	for _, rule := range rules {
 		if err := checkOwnerRule(ctx, rule); err != nil {
 			return err

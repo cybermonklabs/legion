@@ -266,6 +266,19 @@ type ownerSwitches struct{ to, back int }
 // It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)
+	b.queueAsOwner(queue)
+}
+
+// QueueInOwnerOperation queues what needs the owner's view as a part of the declared owner operation that already runs
+// around it, and under rule where the request's own role would run it.
+func QueueInOwnerOperation(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
+	if !b.asOwner {
+		b.requestRules = append(b.requestRules, rule)
+	}
+	b.queueAsOwner(queue)
+}
+
+func (b *WriteBatch) queueAsOwner(queue func(*WriteBatch)) {
 	if b.asOwner {
 		queue(b)
 		return
