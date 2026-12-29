@@ -33,6 +33,7 @@ const (
 	childAdoptionCap     = 3
 	childAdoptionSeedSeq = 1
 	childAdoptionGate    = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
+	childAdoptionWait    = 15 * time.Second
 )
 
 type childAdoptionLive struct {
@@ -260,11 +261,11 @@ func (r *childAdoptionLive) waitFor(what, key string, want func(api.Issue) bool)
 			r.t.Logf("%s as last seen: %s", key, r.describe(last, key))
 		}
 	}()
-	testwait.Eventually(r.t, what, func() bool {
+	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, what, func() bool {
 		last = r.state()
 		issue, ok := last.Issues[key]
 		return ok && want(issue)
-	}, testwait.Span(15*time.Second))
+	})
 	held = true
 	return last.Issues[key]
 }
@@ -290,7 +291,7 @@ func (r *childAdoptionLive) describe(state api.State, key string) string {
 
 func (r *childAdoptionLive) waitWaiting(key string) {
 	r.t.Helper()
-	testwait.Eventually(r.t, key+" in admission.waiting", func() bool { return r.waiting(key) })
+	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, key+" in admission.waiting", func() bool { return r.waiting(key) })
 	r.note("read back: %s is in admission.waiting %v", key, r.state().Admission.Waiting)
 }
 
@@ -305,7 +306,7 @@ func (r *childAdoptionLive) admittedInTree(key string) api.Issue {
 		return got.Phase == phase.Admitted && got.Status == "in_progress" && got.Architect != nil && got.Slot != nil
 	})
 	architect := r.token(key, claim.RoleArchitect)
-	testwait.Eventually(r.t, "the launch of "+string(architect), func() bool { return r.launched(architect) }, testwait.Span(15*time.Second))
+	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, "the launch of "+string(architect), func() bool { return r.launched(architect) })
 	if r.waiting(key) {
 		r.t.Fatalf("%s is still in admission.waiting %v", key, r.state().Admission.Waiting)
 	}
@@ -349,7 +350,7 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	r.waitWaiting(c)
 	r.publishIssue(c, "todo", r.tree, true)
 	r.note("drove %s's re-parent under %s: an issue.updated envelope, status todo, parent %s", c, r.tree, r.tree)
-	testwait.WithinPolling(t, 15*time.Second, 100*time.Millisecond, "the daemon to record "+c+" under "+r.tree+" after the re-parent", func() bool {
+	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the daemon to record "+c+" under "+r.tree+" after the re-parent", func() bool {
 		recorded := r.recorded(c)
 		return recorded != nil && recorded.Tree == r.tree && recorded.Parent != nil && *recorded.Parent == r.tree
 	})
@@ -378,7 +379,7 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	r.inTree(c, r.tree)
 	r.note("read back over %s: %s kept its slot and its own architect's claim, stayed out of the line, and is still recorded in the tree of %s", liveSettle, c, r.tree)
 	want := fmt.Sprintf("%s joined the tree of %s from the admission queue", c, r.tree)
-	testwait.Eventually(t, "the child-status notice to the architect of "+r.tree, func() bool {
+	testwait.WithinPolling(t, childAdoptionWait, 100*time.Millisecond, "the child-status notice to the architect of "+r.tree, func() bool {
 		return slices.ContainsFunc(r.architectNotices(r.tree, "child-status"), func(told listenerPublish) bool { return told.Payload == want })
 	})
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, want)
@@ -389,7 +390,7 @@ func (r *childAdoptionLive) reparentedRootWaitsForASlot() {
 	r.publishIssue(d, "todo", "", true)
 	r.waitWaiting(d)
 	r.publishIssue(d, "todo", r.tree, true)
-	testwait.Eventually(r.t, "the reparented issue to join the live tree", func() bool {
+	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, "the reparented issue to join the live tree", func() bool {
 		issue := r.recorded(d)
 		return issue != nil && issue.Tree == r.tree
 	})
