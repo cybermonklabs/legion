@@ -85,7 +85,9 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 		rig := newHourRig(t)
 		const role = "hour-outbox-told"
 		first := rig.keep(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event routed to the role"))
-		again := rig.keepAttempt(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again with no header"), 2)
+		spaced := outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again with no header")
+		spaced.DedupeKey = " " + spaced.DedupeKey
+		again := rig.keepAttempt(role, spaced, 2)
 		third := rig.keepUnder(role, outboxCopy(role, "ses_outbox_told_sender", "a Dispatch event kept again under an id that names no attempt"),
 			"an-id-that-names-no-attempt", bus.Keep{Attempt: 3})
 		listened := rig.keep(role, listenerCopy(role, "ses_listener_told_sender", "a publish the listener kept"))

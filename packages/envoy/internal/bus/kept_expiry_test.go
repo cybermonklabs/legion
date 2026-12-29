@@ -141,13 +141,18 @@ func TestARolePublicationIDNamesItsAttemptWithOrWithoutTheAttemptStated(t *testi
 
 func TestACopyOfAnOlderReleaseKeepsTheAttemptOfItsClearMessageID(t *testing.T) {
 	t.Parallel()
-	for msgID, want := range map[string]int{
-		"dispatch-7:notifications.envoy.kept.role.reviewer":                    1,
-		"dispatch-7:notifications.envoy.kept.role.reviewer:attempt:2":          2,
-		"dispatch-7:notifications.envoy.kept.role.reviewer:attempt:3:after:77": 3,
+	for _, row := range []struct {
+		key, msgID string
+		want       int
+	}{
+		{"dispatch-7", "dispatch-7:notifications.envoy.kept.role.reviewer", 1},
+		{"dispatch-7", "dispatch-7:notifications.envoy.kept.role.reviewer:attempt:2", 2},
+		{"dispatch-7", "dispatch-7:notifications.envoy.kept.role.reviewer:attempt:3:after:77", 3},
+		{" \tdispatch-7", "dispatch-7:notifications.envoy.kept.role.reviewer:attempt:3:after:77", 3},
+		{"dispatch-7", "\u00a0dispatch-7:notifications.envoy.kept.role.reviewer:attempt:2", 1},
 	} {
-		if got := KeptCopyAttempt(StoredMessage{MsgID: msgID}, "dispatch-7", "reviewer"); got != want {
-			t.Errorf("the copy stored under %q reads as attempt %d, want %d", msgID, got, want)
+		if got := KeptCopyAttempt(StoredMessage{MsgID: row.msgID}, row.key, "reviewer"); got != row.want {
+			t.Errorf("the copy of key %q stored under %q reads as attempt %d, want %d", row.key, row.msgID, got, row.want)
 		}
 	}
 }

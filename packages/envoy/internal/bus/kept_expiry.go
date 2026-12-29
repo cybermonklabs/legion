@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -276,17 +277,24 @@ func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 
 // KeptCopyAttempt is the attempt that a stored copy was kept for, as its KeptAttemptHeader names it.
 // A first attempt, an older release or size fitting can leave that header absent;
-// the unchanged clear stored id then names the attempt.
+// the clear stored id then names the attempt. NATS strips outer ASCII white space and changes CR
+// and LF to spaces in that header, without changing the envelope's key.
 func KeptCopyAttempt(stored StoredMessage, dedupeKey, role string) int {
 	if stored.Keep.Attempt > 1 {
 		return stored.Keep.Attempt
 	}
-	digits, named := strings.CutPrefix(stored.MsgID, laterPublicationPrefix(dedupeKey, role))
+	digits, named := strings.CutPrefix(storedHeaderValue(stored.MsgID), storedHeaderValue(laterPublicationPrefix(dedupeKey, role)))
 	if !named {
 		return 1
 	}
 	digits, _, _ = strings.Cut(digits, ":")
 	return max(laterAttempt(digits), 1)
+}
+
+var headerLineBreaks = strings.NewReplacer("\r", " ", "\n", " ")
+
+func storedHeaderValue(value string) string {
+	return headerLineBreaks.Replace(textproto.TrimString(value))
 }
 
 func laterAttempt(digits string) int {
