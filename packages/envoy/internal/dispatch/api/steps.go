@@ -225,16 +225,11 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		}
 	}
 
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	project, ok := s.lockRecordedIssue(w, r, tx, key)
+	tx, project, ok := s.beginRecordWrite(w, r, key)
 	if !ok {
 		return
 	}
+	defer tx.Rollback(r.Context())
 	write.ID, write.Issue, write.Project = r.PathValue("id"), key, &project
 	put := workflowstore.PutStep
 	if assignee {
@@ -345,22 +340,34 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 	return nil
 }
 
-func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string) (string, bool) {
-	err := refuseMissingIssue(r.Context(), tx, key)
-	if err == nil {
-		err = store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key))
+// lockRecordedIssue takes the lock that the writes of key's plan, steps and attestations share, so
+// they do not wait for each other, and answers the issue's project.
+func lockRecordedIssue(ctx context.Context, tx pgx.Tx, key string) (project string, err error) {
+	if err := refuseMissingIssue(ctx, tx, key); err != nil {
+		return "", err
 	}
-	var project string
-	if err == nil {
-		err = tx.QueryRow(r.Context(), `
+	if err := store.LockOwnersShared(ctx, tx, store.IssueOwner(key)); err != nil {
+		return "", err
+	}
+	err = tx.QueryRow(ctx, `
 		select project_key from issues where key = $1
 	`, key).Scan(&project)
-	}
+	return project, err
+}
+
+// beginRecordWrite opens the transaction of a write of key's steps or attestations once the write
+// has its turn, and answers the issue's project. It answers a refusal itself.
+func (s *server) beginRecordWrite(w http.ResponseWriter, r *http.Request, key string) (pgx.Tx, string, bool) {
+	var project string
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		project, err = lockRecordedIssue(ctx, tx, key)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
-		return "", false
+		return nil, "", false
 	}
-	return project, true
+	return tx, project, true
 }
 
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {

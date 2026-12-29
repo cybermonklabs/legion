@@ -20,6 +20,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "acks", Kind: kindItem, Key: "{store}",
 		NoRequestKey: true,
 		GoingExempt:  goingWritePrivacyAck,
-		Refusals:     []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal},
+		Refusals:     []apicode.Refusal{undeclaredKeyRefusal, ownerBusyRefusal, projectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal},
 	}
 })
