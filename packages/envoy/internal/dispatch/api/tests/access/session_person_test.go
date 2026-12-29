@@ -329,7 +329,9 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 		t.Fatalf("hold alice's lock: %v", err)
 	}
 	tied := make(chan error, 1)
-	go func() { tied <- core.ServerRecordSessionTokenForTest(p.rig.Served.Server, context.WithoutCancel(t.Context()), proof) }()
+	go func() {
+		tied <- core.ServerRecordSessionTokenForTest(p.rig.Served.Server, context.WithoutCancel(t.Context()), proof)
+	}()
 	testwait.Eventually(t, "the proof waits on alice's lock", func() bool {
 		var waiting bool
 		if err := p.rig.Database.Pool.QueryRow(t.Context(), `
