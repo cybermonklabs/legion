@@ -18,7 +18,8 @@ body: |-
   `ENVOY_UNAVAILABLE` for a listener that did not say who holds a role or which sessions replaced
   one, and `CHECK_PROVED_BY_CI` for a CI record Dispatch could not read answer in fixed words. On
   the routes above, a request body whose read failed, JSON or multipart, is refused 400
-  `REQUEST_BODY_UNREADABLE` as "could not read the request body". The test hooks under
-  `/api/v2/_test/` name no error text in `TEST_HOOK_FAILED` and `TEST_HOOK_UNAVAILABLE`. Dispatch
-  logs each such failure's fields, with the code and the operation, in place of its text.
+  `REQUEST_BODY_UNREADABLE` as "could not read the request body". The test hooks, under
+  `/api/v2/_test/` and their `/api/v1` paths alike, name no error text in `TEST_HOOK_FAILED` and
+  `TEST_HOOK_UNAVAILABLE`. Dispatch logs each such failure's fields, with the code and the
+  operation, in place of its text.
 time: 2026-12-29T10:00:00Z

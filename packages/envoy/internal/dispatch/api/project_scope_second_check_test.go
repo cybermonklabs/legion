@@ -16,13 +16,19 @@ import (
 )
 
 type secondProjectRead struct {
-	armed  atomic.Bool
-	seen   atomic.Int32
-	before func()
+	armed   atomic.Bool
+	outside atomic.Int32
+	inside  atomic.Int32
+	before  func()
 }
 
-func (s *secondProjectRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if s.armed.Load() && strings.Contains(data.SQL, "join public.projects p on p.key = i.project_key") && s.seen.Add(1) == 2 {
+func (s *secondProjectRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !s.armed.Load() || !strings.Contains(data.SQL, "join public.projects p on p.key = i.project_key") {
+		return ctx
+	}
+	if conn.PgConn().TxStatus() == 'I' {
+		s.outside.Add(1)
+	} else if s.inside.Add(1) == 1 {
 		s.before()
 	}
 	return ctx
@@ -33,7 +39,9 @@ func (*secondProjectRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQue
 // A status change whose issue's project turns private between the route's project check and the
 // status change's own check under its locks is refused 403 PROJECT_SCOPE, as a problem, by the
 // handler, and the route policy records no violation, since PATCH /api/v2/issues/{key} declares
-// the code.
+// the code. The route's check reads the project on the pool, outside a transaction; the status
+// change's own check reads it inside the transaction that holds its locks, and the project turns
+// private just before that read.
 func TestAProjectThatTurnsPrivateBeforeAStatusChangesOwnCheckAnswersItsDeclaredProjectScope(t *testing.T) {
 	t.Parallel()
 	reads := &secondProjectRead{}
@@ -59,8 +67,9 @@ func TestAProjectThatTurnsPrivateBeforeAStatusChangesOwnCheckAnswersItsDeclaredP
 	reads.armed.Store(true)
 	response := rig.serve(rig.caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+issue, scopedToken,
 		map[string]any{"status": "in_progress", "dry_run": true}))
-	if reads.seen.Load() < 2 {
-		t.Fatalf("the status change read its issue's project %d times, want the route's read and its own", reads.seen.Load())
+	if reads.outside.Load() < 1 || reads.inside.Load() < 1 {
+		t.Fatalf("the status change read its issue's project %d times outside a transaction and %d times inside one, want the route's read outside and its own inside",
+			reads.outside.Load(), reads.inside.Load())
 	}
 	code, _ := refusalOf(t, response)
 	if response.Code != http.StatusForbidden || code != apicode.ProjectScope.Name() ||
