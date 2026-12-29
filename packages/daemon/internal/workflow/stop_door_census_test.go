@@ -31,6 +31,7 @@ var authorizedStopDoors = map[string]int{
 
 	"stopReached: stopLeaving(receivedLeave(fact.Cause))": 1, // a stop another project supplied, fenced per source sequence
 	"stopReached: ApplyStop":                              1, // an issue at done here that Dispatch shows open is marked, not left again
+	"stopReached: MarkStopped":                            1,
 }
 
 func TestTheStopDoorsAreTheAuthorizedOnes(t *testing.T) {

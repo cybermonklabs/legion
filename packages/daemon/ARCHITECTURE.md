@@ -142,6 +142,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Dispatch's `issue.stopped` notice stops its recipient even when the ancestor's project is hidden and the notice names neither the ancestor nor its stopping sequence.
   Such a stop is recorded under the recipient's own key at the notice's own sequence, distinct from each of the recipient's status moves in the same event log.
   The record's own-key stop can therefore mean its own stop or an unseen ancestor's stop; text derived from that record must allow both.
+  Where an own-key stop has no recorded event, a `todo` clears it only when it is later than the record's cursor and than each own park, label removal and stop notice in the issue's log; a notice that reaches such a stop does not date it.
+  A session resumes a child only from the stop that the session made: once an ancestor's stop, named or hidden, reaches that child, only a person or the project's controller resumes it.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.

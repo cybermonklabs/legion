@@ -447,7 +447,7 @@ func holdingStopNotice(project string, recorded record.Issue, raw json.RawMessag
 		return false, fmt.Errorf("decode the stop notice of %s: %w", recorded.Key, err)
 	}
 	stop, ok := fact.(intake.StopReached)
-	hidden := stop.By == recorded.Key && !claim.KeyOfProject(project, recorded.StoppedBy)
+	hidden := stop.SourceHidden() && !claim.KeyOfProject(project, recorded.StoppedBy)
 	return ok && (stop.By == recorded.StoppedBy || hidden), nil
 }
 

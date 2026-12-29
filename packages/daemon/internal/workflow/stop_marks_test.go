@@ -208,11 +208,17 @@ func TestAStopThatReachesAnIssueAtDoneNamesItsSourceInTheSessionsEnd(t *testing.
 	t.Parallel()
 	const root, child, ancestor = "LEGION-208", "LEGION-209", "OTHER-7"
 	for _, tc := range []struct {
-		name string
-		by   string
+		name   string
+		by     string
+		hidden bool
+		held   bool
+		own    bool
 	}{
 		{name: "a source that Dispatch shows", by: ancestor},
-		{name: "a source that Dispatch does not show", by: child},
+		{name: "a source that Dispatch does not show", by: child, hidden: true},
+		{name: "a named ancestor reaches a session's earlier self-park", by: ancestor, held: true},
+		{name: "a hidden ancestor reaches a session's earlier self-park", by: child, hidden: true, held: true},
+		{name: "control an own stop with recipient-only scope", by: child, own: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -223,21 +229,60 @@ func TestAStopThatReachesAnIssueAtDoneNamesItsSourceInTheSessionsEnd(t *testing.
 				Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1}, phase.Done)
 			seedWorkingClaim(t, pool, child, root)
 
-			applyFacts(t, pool, readsAfter(3*time.Minute))("stop-child",
-				intake.StopReached{Issue: child, By: tc.by, Cause: record.StopBacklog, BySeq: 2, Seq: 2})
+			if tc.held {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					if _, err := records.MarkStoppedBy(t.Context(), tx, []string{child}, child, "session:ses-parent"); err != nil {
+						return err
+					}
+					_, err := records.HoldStopSeq(t.Context(), tx, child, child, 4)
+					return err
+				})
+			}
+			engine := readsAfter(3 * time.Minute)
+			if tc.own {
+				onStored(t, pool, engine, child, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+					_, err := engine.ApplyStop(ctx, tx, issue, record.StopInput{
+						Issue: child, By: child, Source: child, Cause: record.StopBacklog, BySeq: 6, Alone: true})
+					return err
+				})
+			} else {
+				applyFacts(t, pool, engine)("stop-child",
+					intake.StopReached{Issue: child, By: tc.by, Cause: record.StopBacklog, BySeq: 6, Seq: 6})
+			}
 
-			if got := issueRecord(t, pool, child).StoppedBy; got != tc.by {
-				t.Fatalf("%s after the stop is stopped by %q, want %s", child, got, tc.by)
+			wantBy, wantSeq := tc.by, int64(0)
+			if tc.hidden || tc.own {
+				wantSeq = 6
+			}
+			if tc.held {
+				wantBy, wantSeq = child, 4
+			}
+			if got := issueRecord(t, pool, child); got.StoppedBy != wantBy || got.StopSeq != wantSeq {
+				t.Fatalf("%s after the stop is held by %q at %d, want %q at %d", child, got.StoppedBy, got.StopSeq, wantBy, wantSeq)
 			}
 			rows := superviseRowsOf(t, pool, child, "end_session")
+			if tc.held {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					_, actor, err := record.NewStore().IssueStop(t.Context(), tx, child)
+					if err == nil && actor != record.StopActorUnnamed {
+						t.Errorf("the ancestor notice left actor %q, want the session's permission removed", actor)
+					}
+					return err
+				})
+				if len(rows) != 0 {
+					t.Fatalf("an ancestor notice on the held child queued %+v, want no second session end", rows)
+				}
+				return
+			}
 			if len(rows) == 0 {
 				t.Fatalf("the stop of %s queued no end of its working session", child)
 			}
 			for _, row := range rows {
-				if row.Reason == "" || tc.by == ancestor && !strings.Contains(row.Reason, ancestor) {
+				if row.Reason == "" || !tc.hidden && !strings.Contains(row.Reason, tc.by) {
 					t.Errorf("the %s's end lost the named stop source: %q", row.Role, row.Reason)
 				}
-				if tc.by == child && (strings.Contains(row.Reason, child) || strings.Contains(row.Reason, root)) {
+				if tc.hidden && (strings.Contains(row.Reason, child) || strings.Contains(row.Reason, root)) {
 					t.Errorf("the %s's end attributes the unseen source to a recorded issue: %q", row.Role, row.Reason)
 				}
 			}

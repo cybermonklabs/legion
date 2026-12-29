@@ -9,6 +9,13 @@ body: |-
   message to it says that Dispatch does not show whose stop it is. The reason of a stopped root that
   keeps its place in the waiting line now names both cases where the stop stands under the root's
   own key: a stop of the root itself, or of an issue above it that Dispatch does not show.
+
+  A session's `todo` no longer resumes a child that the session parked once the stop of an issue
+  above has reached that child, whether or not Dispatch shows whose stop it is. A person or the
+  controller resumes it. Where the record of an issue's own stop names no event, an older `todo`
+  that arrives late no longer clears a later park or a later ancestor stop. The messages
+  about an architect that cannot start, and about a production check that starts no look, also name
+  both cases where the stop stands under the issue's own key.
 time: 2026-12-29T06:11:09Z
 custom:
     Issue: INFRA-10021
