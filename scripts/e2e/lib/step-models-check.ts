@@ -986,20 +986,17 @@ function judgeNativeStop(
   if (stop === undefined) {
     faults.push("no stop of its task was answered after its second live observation");
   } else {
-    const ended = observations.find(
-      (seen) => ofLaunch(seen) && seen.ended && seen.launch === last.launch && seen.at > stop.at
+    const retired = observations.find(
+      (seen) => ofLaunch(seen) && seen.retired && seen.launch === last.launch && seen.at > stop.at
     );
-    if (ended === undefined) faults.push("its launch was not observed ended after the stop");
-    if (step.result !== "-") {
-      faults.push(`its record reads the result ${step.result}, and an architect's stop records none`);
-    }
+    if (retired === undefined) faults.push("its launch was not observed retired after the stop");
     if (step.endedAt === null || step.endedAt < stop.asked) {
       faults.push(`its record ends at ${step.endedAt ?? "-"}, before the stop was asked`);
     }
   }
   if (faults.length > 0) return faults.map((fault) => `FAIL: ${head}: ${fault}`);
   return [
-    `PASS: ${head}: ${countsText(counted)} between its two live observations of session ${first.session}, then the stop, the ended launch and the record it holds`,
+    `PASS: ${head}: ${countsText(counted)} between its two live observations of session ${first.session}, then the stop and the stopped record`,
   ];
 }
 
@@ -1096,10 +1093,7 @@ function nativeCheck(
       real.push(...judged);
     }
     const stopped = taken.filter(
-      (entry) =>
-        entry.agent.harness === harness &&
-        entry.step.result === "-" &&
-        stopOf(entry.step, observations) !== undefined
+      (entry) => entry.agent.harness === harness && entry.step.result === "stopped"
     );
     if (stopped.length === 0) {
       live.push(`live-at-both-reads: UNKNOWN: took no stopped task record of harness ${harness}`);

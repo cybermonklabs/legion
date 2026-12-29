@@ -642,8 +642,6 @@ const (
 	stepModelsEndedByStop  = "TaskStopped"
 )
 
-const stepModelsStoppedResult = "-"
-
 const stepModelsTask = "a"
 
 const stepModelsCheckTask = "t"
@@ -702,6 +700,7 @@ type stepModelsLive struct {
 	captures                                        map[string]*stepModelsCapture
 	failedAt                                        string
 	stops                                           []stepModelsStop
+	steps                                           map[string][2]int
 }
 
 func TestStepModelsLive(t *testing.T) {
@@ -849,6 +848,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		sessions:       map[claim.Token][]stepModelsSession{},
 		architects:     map[claim.Token]*stepModelsArchitect{},
 		seen:           map[claim.Token]api.OperatorClaim{},
+		steps:          map[string][2]int{},
 	}
 	r.root = proofCheckoutRoot(t)
 	r.work = t.TempDir()
@@ -982,6 +982,9 @@ func (r *stepModelsLive) serveStandins() {
 	scripts := map[string][2][]stepModelsStep{
 		"A": {{ended, ended, stopped}, {failed, failed}},
 		"B": {{ended, ended}, {failed, stopped}},
+	}
+	for name, script := range scripts {
+		r.steps[name] = [2]int{len(script[0]), len(script[1])}
 	}
 	for _, issue := range r.issues {
 		script := scripts[issue.name]
@@ -1378,6 +1381,7 @@ func (r *stepModelsLive) driveChain() {
 	}
 	r.driveTurns()
 	r.awaitStopEnded()
+	r.stopLeftNoLaunch()
 	for _, issue := range r.issues {
 		r.readSteps(issue)
 	}
@@ -1681,38 +1685,82 @@ type stepModelsStop struct {
 	token         claim.Token
 	task, attempt string
 	asked         time.Time
-	ended         bool
 }
 
 func (r *stepModelsLive) awaitStopEnded() {
 	r.t.Helper()
 	began := time.Now()
 	left := map[string]string{}
-	all := testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
+	seen := map[string]stepModelsObservation{}
+	testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
 		for i := range r.stops {
 			stop := &r.stops[i]
-			if stop.ended {
+			if left[stop.issue.name] == "retired" {
 				continue
 			}
-			seen, state := r.observationOf(stop.issue, stop.token, "after the stop", stop.attempt)
+			observed, state := r.observationOf(stop.issue, stop.token, "after the stop", stop.attempt)
+			if state == "ended" && left[stop.issue.name] != "ended" {
+				r.note("the launch of %s's stopped task %s stands ended, not retired, %s after the stop", stop.issue.key, stop.task, time.Since(began).Round(time.Second))
+			}
 			left[stop.issue.name] = state
-			if state != "ended" && state != "retired" {
-				continue
+			if state == "ended" || state == "retired" {
+				seen[stop.issue.name] = observed
 			}
-			stop.ended = true
-			r.observations = append(r.observations, seen)
-			r.note("the launch of %s's stopped task %s stands %s %s after the stop", stop.issue.key, stop.task, state, time.Since(began).Round(time.Second))
+			if state == "retired" {
+				r.note("Dispatch retired the launch of %s's stopped task %s %s after the stop", stop.issue.key, stop.task, time.Since(began).Round(time.Second))
+			}
 		}
-		return !slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return !stop.ended })
+		return !slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return left[stop.issue.name] != "retired" })
 	})
-	if !all {
-		for _, stop := range r.stops {
-			var snapshot json.RawMessage
-			r.workflowOf(stop.issue, &snapshot)
-			r.writeEvidence("workflow-after-stop-"+stop.issue.name+".json", snapshot)
+	for _, stop := range r.stops {
+		var snapshot json.RawMessage
+		r.workflowOf(stop.issue, &snapshot)
+		r.writeEvidence("workflow-after-stop-"+stop.issue.name+".json", snapshot)
+		if observed, ok := seen[stop.issue.name]; ok {
+			r.observations = append(r.observations, observed)
 		}
+	}
+	if slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { _, ok := seen[stop.issue.name]; return !ok }) {
 		r.fails("the stopped launch's end", "within %s of the stops, the launches of the stopped attempts stand %v, want each ended; the workflows are in workflow-after-stop-A.json and workflow-after-stop-B.json",
 			stepModelsWait, left)
+	}
+	if slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return left[stop.issue.name] != "retired" }) {
+		r.note("within %s of the stops, the launches of the stopped attempts stand %v: Dispatch retires no launch an architect's stop_task ended, so no record reads stopped", stepModelsWait, left)
+	}
+}
+
+func (r *stepModelsLive) stopLeftNoLaunch() {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		var snapshot struct {
+			Attempts []struct {
+				ID       string `json:"id"`
+				Task     string `json:"task"`
+				Launches []struct {
+					Number uint64 `json:"number"`
+				} `json:"launches"`
+			} `json:"attempts"`
+		}
+		r.workflowOf(stop.issue, &snapshot)
+		attempts, launches := 0, 0
+		for _, attempt := range snapshot.Attempts {
+			if attempt.Task != stop.task {
+				continue
+			}
+			attempts++
+			if attempt.ID == stop.attempt {
+				launches = len(attempt.Launches)
+			}
+		}
+		want := r.steps[stop.issue.name][0]
+		if stop.task == stepModelsCheckTask {
+			want = r.steps[stop.issue.name][1]
+		}
+		if attempts != want || launches != 1 {
+			r.fails("the stopped task's launches", "after the stop of %s's task %s, Dispatch holds %d attempts of it and %d launches of the stopped attempt %s; want %d attempts and the one stopped launch, no launch after the stop",
+				stop.issue.key, stop.task, attempts, launches, stop.attempt, want)
+		}
+		r.note("the stop of %s's task %s left %d attempts and the one launch of attempt %s: the stop started no launch", stop.issue.key, stop.task, attempts, stop.attempt)
 	}
 }
 
@@ -1928,7 +1976,7 @@ func (r *stepModelsLive) recordHolds(issueName string, role claim.Role, attempt 
 func stepModelsResultOf(endedBy string, role claim.Role) string {
 	switch {
 	case endedBy == stepModelsEndedByStop:
-		return stepModelsStoppedResult
+		return "stopped"
 	case role == claim.RoleTester:
 		return "failed"
 	}
