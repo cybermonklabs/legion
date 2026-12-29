@@ -28,10 +28,13 @@ const MANAGED_OPS = PHASE_OPS.filter(
 )
 
 function managedDescription(): string {
-  const requestBackward = PHASE_OP_SENTENCES.requestBackwardMove.replace(
-    /Return a required check[^.]*handoff_complete[^.]*\.[^\n]*\n*/,
-    "",
-  )
+  const requestBackward =
+    PHASE_OP_SENTENCES.requestBackwardMove
+      .replace(
+        /Return a required check[^.]*handoff_complete[^.]*\.[^\n]*\n*/,
+        "",
+      )
+      .trimEnd() + "\n\n"
   return (
     "Read your issue's record and report defects with `legion`. " +
     "The launcher owns report delivery; use the launcher for completions and waits.\n\n" +
