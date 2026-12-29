@@ -93,7 +93,7 @@ The three share one module, which pins their dependency versions, and one image;
   Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
 
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
-  So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
+  So a new mark or record names a person, and `unknown` for an agent (`docs.MarkAuthorOf`); the comment routes name the agent.
   A mark that an earlier build wrote keeps its agent's id.
   Such a record keeps it until Dispatch stores the record again: at an edit or a deletion in the thread, a change of the comment's state, or a reply.
   An answer to a mention's delivery stores no record, and neither does any write in a retired document.
@@ -195,6 +195,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
+  Once a write is stored, the questions to Envoy that name its recipients in the answer share one deadline of one second, which begins at the first of them; the database reads between them keep the request's context.
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/routes_table.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
@@ -493,7 +494,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
   With interest retention enabled, the session listener's retention durable keeps these messages to that age.
-  `ENVOY_CI_COPIES` stores full GitHub continuous integration bodies and oversize markers for up to 12 hours.
+  `ENVOY_CI_COPIES` stores, for up to 12 hours, a copy of each GitHub continuous integration body holding only the fields Dispatch's CI intake reads (`githubbody.ProjectCICopy`), or an oversize marker.
   `ENVOY_CI_RECEIPTS` stores a body-free receipt for Dispatch for up to 72 hours.
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
@@ -695,6 +696,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
   For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.
+  A program chooses its keys itself, so the base of a message under source `program` also holds its topic (`envoy.program.<topic> <key>`), and in the listener the program's message never counts as a repeat of a publisher's, a daemon's, a caller's or another program's.
+  The decoded durable path and each follower's session relay end a message stored on a program's topic that names another topic.
+  A subject-only durable acknowledgment does not inspect its envelope or count a mismatch.
+  A matching message reaches its follower, and its envelope's `role` field never causes the relay to copy it to a role's kept lane.
+  The host takes no program's key as the name of its event: it knows a repeat of a program's message by its event id alone.
   `ENVOY_LEGION_KEY_POLICY` stages who may publish under that family: one decision allows only the daemon's own broker token, `observe` (the default) records it on the request record line and changes no outcome, and `enforce` refuses every other caller with a retryable `403`.
   That refusal is a plain `APIError` naming `dedupe_key`, neither a capability refusal nor a publish-denied text, because the daemon's outbox finishes a row on those two and retries it under the same key on any other refusal.
   Enforcement follows evidence from real traffic that every deployed daemon's credential is allowed, because a refused notice waits in the daemon's outbox until the listener accepts it.

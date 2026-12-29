@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -20,12 +21,12 @@ type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []text.Located, origins text.Origins) map[Target]model.GraphExcerpt {
+func MentionExcerpts(markdown string, blocks []pmdoc.BlockOffset, located []text.Located, origins text.Origins) map[Target]model.GraphExcerpt {
 	starts := make([]int, len(located))
 	for i, mention := range located {
 		starts[i] = mention.Offset
 	}
-	holders := innermostBlocks(blocks, starts)
+	holders := innermostBlocks(everyBlock(blocks), starts)
 	excerpts := make(map[Target]model.GraphExcerpt)
 	for i, mention := range located {
 		if holders[i] < 0 {
