@@ -83,7 +83,7 @@ import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 // SLOW(>=2s): six Inbox rows seeded, the column read at two widths, then an answer read back.
-test("the Inbox shows a decision block in the reading pane and answers it in two taps", async ({
+test("the Inbox shows a decision block in its place in the reading pane and answers it in two taps", async ({
   browser,
 }) => {
   const seed = await seedInbox();
@@ -105,32 +105,25 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
       await expect(block).toContainText(DECISION_QUESTION);
       await expect(pane.getByTestId("pane-section-bar")).toBeVisible();
-      await expect
-        .poll(async () => {
-          const offsets = await paneOffsets(page, DECISION_BLOCK);
-          return offsets.heading - offsets.columnTop;
-        })
-        .toBeLessThanOrEqual(8);
+      await expect(block.getByText(DECISION_QUESTION, { exact: true })).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(block.getByRole("radio", { exact: true, name: "Mirror first" })).toBeInViewport({
+        ratio: 1,
+      });
       const placed = await paneOffsets(page, DECISION_BLOCK);
-      expect(placed.heading - placed.columnTop).toBeGreaterThanOrEqual(0);
-      expect(placed.block).toBeGreaterThan(placed.heading);
-      expect(placed.block).toBeGreaterThan(placed.columnBottom);
+      expect(placed.heading).toBeLessThan(placed.columnTop);
     }
 
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
-    await expect
-      .poll(async () => {
-        const offsets = await paneOffsets(page, DECISION_BLOCK);
-        return offsets.block >= offsets.columnTop - 1 && offsets.block < offsets.columnBottom;
-      })
-      .toBe(true);
-
-    const card = block.locator("article[data-testid^=ask-]");
-    const answerBox = card.locator("[data-ask-answer]");
+    const answerBox = pane.locator("[data-held-foot] [data-ask-answer]");
     await expect(answerBox).toHaveValue("");
-    await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
+    await expect(block.locator("[data-ask-answer]")).toHaveCount(0);
+    await block.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await expect(answerBox).toHaveValue("");
-    await card.getByRole("button", { exact: true, name: "Answer" }).click();
+    await pane
+      .locator("[data-held-foot]")
+      .getByRole("button", { exact: true, name: "Answer" })
+      .click();
 
     await expect(list.locator(`[data-inbox-row="${seed.decisionAskId}"]`)).toHaveCount(0);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
@@ -449,10 +442,12 @@ test("an options-only answer the server refuses keeps its question in the column
 
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
-    const card = block.locator("article[data-testid^=ask-]");
-    await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
-    await card.getByRole("button", { exact: true, name: "Answer" }).click();
+    const card = pane.locator("article[data-ask-card]");
+    await block.getByRole("radio", { exact: true, name: "Ledger first" }).click();
+    await card
+      .locator("[data-held-foot]")
+      .getByRole("button", { exact: true, name: "Answer" })
+      .click();
 
     await expect(card.getByRole("alert")).toContainText("Could not save your answer.");
     await expect(card.getByRole("alert").getByRole("button", { name: "Retry" })).toBeVisible();
@@ -477,10 +472,8 @@ test("Enter puts the focus in the selected decision block's answer field", async
     const pane = inboxPane(page);
     await page.goto(INBOX);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
-    const card = pane
-      .locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`)
-      .locator("article[data-testid^=ask-]");
-    const answerBox = card.locator("[data-ask-answer]");
+    const card = pane.locator("article[data-ask-card]");
+    const answerBox = card.locator("[data-held-foot] [data-ask-answer]");
     await expect(answerBox).toBeVisible();
     await expect(answerBox).not.toBeFocused();
 
@@ -819,11 +812,12 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
     await expect(block).toBeInViewport();
-    const card = block.locator("article[data-testid^=ask-]");
-    await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
-    await card.getByRole("button", { exact: true, name: "Answer" }).click();
+    await block.getByRole("radio", { exact: true, name: "Ledger first" }).click();
+    await pane
+      .locator("[data-held-foot]")
+      .getByRole("button", { exact: true, name: "Answer" })
+      .click();
     await expect
       .poll(async () => (await getInbox()).some((row) => row.id === seed.decisionAskId))
       .toBe(false);
@@ -918,11 +912,14 @@ test("on a phone Skip to the answer slides the strip away @phone @phone-only", a
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
+    await expect(block.getByRole("radio", { exact: true, name: "Mirror first" })).toBeInViewport();
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
-    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     const scroller = paneScroller(page);
+    await scroller.evaluate((element) => element.scrollTo({ top: 0 }));
+    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     const start = await scroller.evaluate((element) => element.scrollTop);
-    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await readingView(page).locator("button[data-ask-more]").click();
+    await readingView(page).getByRole("menuitem", { name: "Skip to the answer" }).click();
     await expect
       .poll(() => scroller.evaluate((element) => element.scrollTop))
       .toBeGreaterThan(start);

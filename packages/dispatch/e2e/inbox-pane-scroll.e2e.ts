@@ -451,7 +451,8 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
       QUESTION
     );
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
+    await pane.locator("button[data-ask-more]").click();
+    await pane.getByRole("menuitem", { name: "Skip to the answer" }).click();
 
     await rewordBelow(seed.artifactId);
     await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);

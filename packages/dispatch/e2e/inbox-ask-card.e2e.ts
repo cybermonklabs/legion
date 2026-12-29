@@ -622,10 +622,14 @@ for (const type of CARD_TYPES) {
         const seeded = await seedType(type);
         const card = await openType(page, width, seeded);
         await setOrder(card, order);
-        const overflow = await scroller(page).evaluate(
-          (column) => column.scrollHeight - column.clientHeight
-        );
-        expect(overflow, "the card is longer than the column").toBeGreaterThan(200);
+        await expect
+          .poll(
+            () => scroller(page).evaluate((column) => column.scrollHeight - column.clientHeight),
+            {
+              message: "the card is longer than the column",
+            }
+          )
+          .toBeGreaterThan(200);
         const footTops: number[] = [];
         for (const [where, part] of [
           ["start", 0],
@@ -953,6 +957,10 @@ for (const width of [1440, 390]) {
     const card = await openType(page, width, seeded);
     const block = card.locator(`[data-dispatch-ask-block="${BLOCK}"]`);
     const hour = block.getByRole("radio", { exact: true, name: "One hour" });
+    await expect(block.getByText(LEASE_QUESTION, { exact: true }), "the block").toBeVisible();
+    await expect
+      .poll(() => copiesOf(card, LEASE_QUESTION), { message: "the question's copies in the pane" })
+      .toEqual({ all: 1, inView: 1 });
     await expect(
       card.getByRole("heading", { name: WINDOW_HEADING }),
       "the section's heading"
@@ -961,10 +969,6 @@ for (const width of [1440, 390]) {
       ratio: 1,
     });
     await expect(hour, "the last option").toBeInViewport({ ratio: 1 });
-    expect(await copiesOf(card, LEASE_QUESTION), "the question's copies in the pane").toEqual({
-      all: 1,
-      inView: 1,
-    });
     await expect(block.locator("[data-ask-answer]"), "a box in the block").toHaveCount(0);
     const box = heldFoot(card).getByRole("textbox").first();
     expect(
