@@ -437,7 +437,7 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 // of the two rows was written last.
 func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clock.Real(), settle: 20 * time.Millisecond})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: clock.Real(), settle: 20 * time.Millisecond})
 	issue := createInteractionIssue(t, handler, "MOVE", "A block that moves", "Context\n\n"+regionAsk)
 	owner := "/api/v1/issues/" + issue.Key
 	region := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})["region"]
@@ -447,6 +447,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	awaitTextShows(t, handler, copied, "its open source", contains(`state="open" copied_from="`+wave+`"`), nil)
 	answerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
 	awaitTextShows(t, handler, copied, "its answered source", contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
 	settleServed(t, served)
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
