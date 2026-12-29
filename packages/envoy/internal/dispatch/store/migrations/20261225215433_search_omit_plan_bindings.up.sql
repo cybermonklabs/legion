@@ -1,3 +1,4 @@
+-- replaces: 20261225215433_search_omit_plan_bindings.up.sql sha256:9f883bad60915d86bc281102fd6ba5761eb5a482e88de0c8c3d4419665472d80
 -- The way back is an image rollback alone. Search keeps omitting plan binding values.
 -- The stored Markdown and document histories are unchanged.
 
@@ -120,4 +121,7 @@ with rebuilt as (
 delete from public.search_text_versions_spec compact using rebuilt
  where compact.id = rebuilt.id and compact.event_seq = rebuilt.event_seq;
 
+-- No legion-envoy-v58.0.2 session can read this migration's temporary view.
+-- The migration creates it on this connection and drops it after its last use.
+-- squawk-ignore ban-drop-view
 drop view pg_temp.plan_binding_version_text;

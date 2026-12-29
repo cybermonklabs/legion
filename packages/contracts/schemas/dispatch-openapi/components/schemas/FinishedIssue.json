@@ -1,5 +1,8 @@
 {
   "properties": {
+    "attempts": {
+      "type": "integer"
+    },
     "closed_at": {
       "format": "date-time",
       "type": "string"
@@ -26,6 +29,9 @@
     "failed_steps": {
       "type": "integer"
     },
+    "failures": {
+      "type": "integer"
+    },
     "fixes": {
       "type": "integer"
     },
@@ -41,6 +47,12 @@
           "type": "null"
         }
       ]
+    },
+    "plans": {
+      "items": {
+        "$ref": "#/components/schemas/PlanRecord"
+      },
+      "type": "array"
     },
     "ratings": {
       "items": {

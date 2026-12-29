@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/close", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2, Sight: sightPath,
 		Read: readNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +
-			"The answer is {issue, revision, state, blockers, disposition, close_request_id, request}: revision is the issue's last_seq; state is open " +
+			"The answer is {issue, revision, state, blockers, disposition, close_request_id, request, winning_request}: revision is the issue's last_seq; state is open " +
 			"or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, " +
 			"as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker " +
 			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
@@ -25,7 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"work. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
 			"the close. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
-			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
+			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. If every blocker is a check that can change without a new issue revision " +
+			"and Dispatch could not read one, the read gives 503 ISSUE_CHECKS_UNREADABLE. Otherwise recheck is true when every blocker " +
+			"is a check that can change without a new revision. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
 			"close_request_id is the request ID that close names: a verified close's or a parent's reasoned cancellation's close request, " +
 			"and null for a fold, an ordinary close or an open issue. A cancelled close returns its close_sequence. " +
@@ -36,7 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:     routeShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
 		Refusals: documentRefusals(undeclaredKeyRefusal, issueMissingRefusal,
-			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged}),
+			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged}, closeCheckUnreadRefusal),
 	}
 })
 
@@ -91,8 +93,22 @@ func (s *server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				if err != nil {
 					return err
 				}
+				if err := closeUnreadChecks(key, blocks); err != nil {
+					return err
+				}
+				answer.Recheck = closeChecksCanChange(blocks)
 				for _, block := range blocks {
 					answer.Blockers = append(answer.Blockers, block.blocker())
+				}
+			}
+			if answer.Disposition != nil && *answer.Disposition == model.IssueCloseVerified && answer.CloseRequestID != nil {
+				winner, found, err := readCloseRecord(ctx, tx, key, *answer.CloseRequestID)
+				if err != nil {
+					return err
+				}
+				if found {
+					visible := readerCloseRecord(winner, sees)
+					answer.WinningRequest = &visible
 				}
 			}
 			request, err := readNewestCloseRecord(ctx, tx, key)

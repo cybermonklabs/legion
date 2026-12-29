@@ -111,10 +111,17 @@ func HoldsTask(pending *Delivery) bool { return pending != nil && !pending.Relau
 
 func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.NewsOnly }
 
-func (m *Machine) queueRelaunch(ctx context.Context) error {
+func (m *Machine) queueRelaunch(ctx context.Context, becomingReady bool) error {
 	ended := m.claim.EndedWork
 	if !ended.Tells() || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
 		return nil
+	}
+	if becomingReady && ended.Cause == endStalePlugin && ended.Generation < m.claim.Generation &&
+		HoldsCapability(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
+		held, err := m.taskProcessHeld(ctx)
+		if err != nil || held {
+			return err
+		}
 	}
 	m.log.Info("supervise: the claim holds no task; a delivery of the daemon's own tells its agent what the relaunch ended",
 		"cause", ended.Cause, "ended", ended.Generation)

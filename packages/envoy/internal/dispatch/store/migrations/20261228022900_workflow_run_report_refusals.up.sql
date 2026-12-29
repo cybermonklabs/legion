@@ -1,3 +1,4 @@
+-- replaces: 20261228022900_workflow_run_report_refusals.up.sql sha256:d5406b426377eaa375b6ce2f662a3cb2d86dbee3dbc20090bbe15a43ae13cba3
 alter table workflow_run_launches add column durable_reports boolean not null default false;
 
 -- Keep the answer to a refused report even after the ordinary request key expires.
@@ -9,6 +10,8 @@ create table workflow_run_report_refusals (
     run_id uuid not null,
     launch bigint not null,
     submitter_session text not null check (submitter_session <> ''),
+    -- This HTTP status can only be 400 through 499.
+    -- squawk-ignore prefer-bigint-over-int
     status integer not null check (status >= 400 and status < 500),
     code text not null check (code <> ''),
     reason text not null check (reason <> ''),

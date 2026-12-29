@@ -10,9 +10,12 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -557,3 +560,433 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (bm25CountsF
 	}
 	return bm25CountsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }
+
+const (
+	planBindingSearchLease      = "plan-binding-search-backfill"
+	planBindingHistoryTarget    = time.Second
+	planBindingSpecIndex        = "public.search_text_versions_plan_binding_spec"
+	planBindingSpecIndexTimeout = 30 * time.Minute
+)
+
+var errPlanBindingPaused = errors.New("plan binding search backfill is paused")
+var errPlanBindingFenceBusy = errors.New("a search items writer still holds the cutover fence")
+
+// RebuildPlanBindingSearch repairs the projections that predate the database normalizer.
+// It runs after migrations and commits each keyset batch with its cursor. Cancel or pause
+// the pass to stop at that boundary. Fresh writes use the SQL normalizer throughout.
+func (s *Store) RebuildPlanBindingSearch(ctx context.Context) error {
+	var present bool
+	if err := s.Pool.QueryRow(ctx, `select to_regclass('public.plan_binding_search_backfill') is not null`).Scan(&present); err != nil {
+		return fmt.Errorf("find plan binding search cursor: %w", err)
+	}
+	if !present {
+		return errors.New("plan binding search has no backfill cursor; run the database migrations first")
+	}
+	var normalized string
+	if err := s.Pool.QueryRow(ctx, `select public.search_document_text($1)`,
+		"Literal :::ask{ in prose.\n\n[^a-b_c]: :::plan_task{#one needs=\"umbraflint\" issue=\"zkadjacent\"}\nCinnabar compass.\n:::\n").
+		Scan(&normalized); err != nil {
+		return fmt.Errorf("check the installed plan binding search normalizer: %w", err)
+	}
+	lower := strings.ToLower(normalized)
+	if !strings.Contains(lower, "cinnabar") || strings.Contains(lower, "umbraflint") || strings.Contains(lower, "zkadjacent") {
+		return errors.New("the installed search normalizer must omit plan bindings in footnotes before it removes ask markup")
+	}
+	form, err := versions.ReadForm(ctx, s.Pool)
+	if err != nil {
+		return err
+	}
+	if !duty.Exclusive(ctx, nil, s.Pool, planBindingSearchLease, time.Time{}, 0, func(ctx context.Context) {
+		if err = s.preparePlanBindingSpecIndex(ctx); err == nil {
+			err = s.rebuildPlanBindingSearch(ctx, form)
+		}
+	}) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errors.New("could not hold the plan binding search backfill lease")
+	}
+	return err
+}
+
+func (s *Store) preparePlanBindingSpecIndex(ctx context.Context) (err error) {
+	var pending, valid bool
+	if err := s.Pool.QueryRow(ctx, `
+		select b.phase <> 'done' and not b.paused,
+		       coalesce(i.indisvalid and i.indisready and i.indislive, false)
+		  from public.plan_binding_search_backfill b
+		  left join pg_catalog.pg_index i on i.indexrelid = to_regclass($1)
+		       and i.indrelid = 'public.search_text_versions'::regclass
+		 where b.singleton`, planBindingSpecIndex).Scan(&pending, &valid); err != nil {
+		return fmt.Errorf("check the plan binding search repair index: %w", err)
+	}
+	if !pending || valid {
+		return nil
+	}
+	build, cancel := context.WithTimeout(ctx, planBindingSpecIndexTimeout)
+	defer cancel()
+	pooled, err := s.acquireIndexBuildSession(build, SearchIndexLockKey, ErrSearchIndexBuildHeld)
+	if err != nil {
+		return fmt.Errorf("take a dedicated session for the plan binding search repair index: %w", err)
+	}
+	defer func() {
+		err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err)
+	}()
+	locking := s.locking
+	locking.WatchConn = s.searchIndexWatchConn
+	migration := pgmigrate.Migration{
+		Name: "plan binding search repair index", NonTransactional: true,
+		SQL: `create index concurrently if not exists search_text_versions_plan_binding_spec
+			on public.search_text_versions (spec_artifact_id, spec_version)
+			where kind = 'issue' and spec_artifact_id is not null`,
+	}
+	began := time.Now()
+	if err := locking.ExecNonTransactional(build, pooled.Conn(), migration, nil); err != nil {
+		return fmt.Errorf("build the plan binding search repair index: %w", err)
+	}
+	slog.Info("dispatch: built plan binding search repair index", "duration", time.Since(began))
+	return nil
+}
+
+func (s *Store) rebuildPlanBindingSearch(ctx context.Context, form versions.Form) error {
+	size := 1
+	for {
+		began := time.Now()
+		batch, err := s.rebuildPlanBindingBatch(ctx, form, size)
+		elapsed := time.Since(began)
+		target, measured := planBindingHistoryTarget, elapsed
+		if batch.phase == "current" {
+			target, measured = BM25CountsFillBatchTarget, max(batch.publishing, elapsed/4)
+		}
+		switch {
+		case errors.Is(err, errPlanBindingFenceBusy) || planBindingLockBusy(err):
+			size = 1
+			elapsed = max(elapsed, BM25CountsFillBatchTarget)
+		case size > 1 && err != nil && ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || ReadCancellation(ctx, err) == TimedOut):
+			size = max(size/2, 1)
+		case err != nil:
+			return err
+		default:
+			size = NextTimedBatch(size, BM25CountsFillBatch, measured, target, batch.phase != batch.next)
+			slog.Info("dispatch: committed plan binding search batch", "phase", batch.phase,
+				"next", batch.next, "rows", batch.rows, "written", batch.written,
+				"duration", elapsed, "publish", batch.publishing)
+			if batch.next == "done" {
+				return nil
+			}
+		}
+		if err := s.clk().Sleep(ctx, 3*elapsed); err != nil {
+			return err
+		}
+	}
+}
+
+func planBindingLockBusy(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
+}
+
+type planBindingBatch struct {
+	phase, next string
+	rows        int
+	written     int64
+	publishing  time.Duration
+}
+
+func (s *Store) rebuildPlanBindingBatch(ctx context.Context, form versions.Form, limit int) (planBindingBatch, error) {
+	var result planBindingBatch
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback(ctx)
+	var after *string
+	var seq int
+	var paused bool
+	err = tx.QueryRow(ctx, `select phase, after_key, after_seq, paused
+		from public.plan_binding_search_backfill where singleton`).Scan(&result.phase, &after, &seq, &paused)
+	if err != nil {
+		return result, fmt.Errorf("read the plan binding search cursor: %w", err)
+	}
+	result.next = result.phase
+	if result.phase == "done" {
+		return result, nil
+	}
+	if paused {
+		return result, errPlanBindingPaused
+	}
+	previousKey, previousSeq := after, seq
+
+	var prepare, write, next string
+	target := planBindingHistoryTarget
+	switch result.phase {
+	case "fence":
+		next = "current"
+		target = BM25CountsFillBatchTarget
+	case "current":
+		prepare, write, next = planBindingCurrentPage(form), planBindingPublishCurrent, "history"
+		target = BM25CountsFillBatchTarget
+	case "versions":
+		prepare, write, next = planBindingVersionPage(form), planBindingPublishVersions, "done"
+	case "history":
+		// A compact issue row references its artifact vector until it is made whole.
+		// Correct issue rows first; the compactor only reuses a byte-identical vector.
+		prepare, write, next = planBindingHistoryPage(form), planBindingPublishHistory, "versions"
+	default:
+		return result, fmt.Errorf("unknown plan binding search backfill phase %q", result.phase)
+	}
+	if result.phase == "versions" || result.phase == "history" {
+		var end context.CancelFunc
+		ctx, end = context.WithTimeout(ctx, planBindingHistoryTarget)
+		defer end()
+	}
+	var prepared []byte
+	if prepare != "" {
+		// A materialized primary-key page limits the rows before any Markdown is inspected.
+		if err := tx.QueryRow(ctx, prepare, after, seq, limit).Scan(&after, &seq, &result.rows, &prepared); err != nil {
+			return result, fmt.Errorf("prepare %s plan binding search batch: %w", result.phase, err)
+		}
+	}
+	if result.rows < limit {
+		result.next, after, seq = next, nil, 0
+	}
+
+	began := time.Now()
+	writeCtx, cancel := context.WithTimeout(ctx, target)
+	defer cancel()
+	if _, err := tx.Exec(writeCtx, `select set_config('lock_timeout', '100ms', true),
+		set_config('statement_timeout', least($1::bigint, coalesce(nullif(
+		    (select setting::bigint from pg_catalog.pg_settings where name = 'statement_timeout'), 0), $1))::text, true)`,
+		target.Milliseconds()); err != nil {
+		return result, err
+	}
+	if err := tx.QueryRow(writeCtx, `select paused from public.plan_binding_search_backfill where singleton
+		and phase = $1 and after_key is not distinct from $2::text and after_seq = $3 for update`,
+		result.phase, previousKey, previousSeq).Scan(&paused); err != nil {
+		return result, fmt.Errorf("recheck the plan binding search cursor before publishing: %w", err)
+	}
+	if paused {
+		return result, errPlanBindingPaused
+	}
+	switch {
+	case result.phase == "fence":
+		// Drain writes that could have called the old normalizer before the catalog commit.
+		// The fence reads no document or version and takes each lock without waiting.
+		var searchIdle bool
+		if err := tx.QueryRow(writeCtx, `select pg_try_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`).
+			Scan(&searchIdle); err != nil {
+			return result, fmt.Errorf("fence pre-normalizer search item writers: %w", err)
+		}
+		if !searchIdle {
+			return result, errPlanBindingFenceBusy
+		}
+		if _, err := tx.Exec(writeCtx, lockPlanBindingHistoricalFill); err != nil {
+			return result, fmt.Errorf("fence pre-normalizer historical fill: %w", err)
+		}
+		_, err = tx.Exec(writeCtx, `lock table public.artifact_versions, public.issues, public.search_text_versions in share mode nowait`)
+	case len(prepared) > 2:
+		switch result.phase {
+		case "current":
+			if _, err := tx.Exec(writeCtx, lockSearchItemsQuery); err != nil {
+				return result, fmt.Errorf("take the search items lock: %w", err)
+			}
+		case "history", "versions":
+			if _, err := tx.Exec(writeCtx, lockPlanBindingHistoricalFill); err != nil {
+				return result, fmt.Errorf("serialize with the historical search fill: %w", err)
+			}
+		}
+		if result.phase == "versions" {
+			var retry bool
+			err = tx.QueryRow(writeCtx, write, prepared, limit).Scan(&result.written, &retry)
+			if retry {
+				result.next, after, seq = result.phase, previousKey, previousSeq
+			}
+		} else {
+			err = tx.QueryRow(writeCtx, write, prepared).Scan(&result.written)
+		}
+	}
+	if err != nil {
+		return result, fmt.Errorf("publish %s plan binding search batch: %w", result.phase, err)
+	}
+	if _, err := tx.Exec(writeCtx, `update public.plan_binding_search_backfill
+		set phase = $1, after_key = $2, after_seq = $3 where singleton`, result.next, after, seq); err != nil {
+		return result, fmt.Errorf("advance the plan binding search cursor: %w", err)
+	}
+	if err := tx.Commit(writeCtx); err != nil {
+		return result, fmt.Errorf("commit the plan binding search batch: %w", err)
+	}
+	result.publishing = time.Since(began)
+	return result, nil
+}
+
+// The fill locks a row that can be absent or replaced during a reset. Lock the cursor
+// table itself while publishing so a fill cannot create or lock a row in the meantime.
+// Plain reads of the cursor are compatible with this lock.
+const lockPlanBindingHistoricalFill = `lock table public.search_text_versions_fill in exclusive mode nowait`
+
+func planBindingCurrentPage(form versions.Form) string {
+	return `
+	with page as materialized (
+	  select artifact_id, number, created_at
+	    from public.document_search
+	   where artifact_id >= coalesce($1::uuid, '00000000-0000-0000-0000-000000000000')
+	     and artifact_id is distinct from $1::uuid
+	   order by artifact_id limit $3
+	), inputs as materialized (
+	  select p.*, a.name, a.slug, i.key as issue_key, i.title, ` + form.TextOf("v") + ` as markdown,
+	         s.written_at is distinct from p.created_at and s.id is not null as item_behind
+	    from page p join public.artifacts a on a.id = p.artifact_id and a.kind = 'doc'
+	    join public.artifact_versions v on v.artifact_id = p.artifact_id and v.number = p.number
+	    left join public.issues i on a.is_primary and i.key = a.issue_key
+	    left join public.search_items s on s.kind = 'document' and s.id = p.artifact_id::text
+	), prepared as (
+	  select artifact_id, number, name, slug, issue_key, title,
+	         public.search_vector('', body.text)::text as document_vector,
+	         public.search_text(name) || ' ' || public.search_text(slug) || E'\n' || body.text as document_text,
+	         case when issue_key is not null then public.issue_search_vector(issue_key, title, markdown)::text end as issue_vector,
+	         case when issue_key is not null then
+	           public.search_text(issue_key) || ' ' || public.search_text(title) || E'\n' || body.text end as issue_text
+	    from inputs cross join lateral (select public.search_document_text(markdown) as text offset 0) body
+	   where markdown is not null and (item_behind or public.search_without_plan_bindings(markdown) is distinct from markdown)
+	)
+	select (select artifact_id::text from page order by artifact_id desc limit 1), $2::integer,
+	       (select count(*) from page), coalesce((select jsonb_agg(prepared) from prepared), '[]'::jsonb)`
+}
+
+const planBindingPublishCurrent = `
+	with prepared as materialized (
+	  select * from jsonb_to_recordset($1::jsonb) as p (artifact_id uuid, number integer, name text, slug text,
+	    issue_key text, title text, document_vector tsvector, document_text text, issue_vector tsvector, issue_text text)
+	), current_documents as materialized (
+	  select p.*, d.created_at as document_written_at from prepared p join public.document_search d using (artifact_id, number)
+	    join public.artifacts a on a.id = d.artifact_id and a.kind = 'doc' and (a.name, a.slug) = (p.name, p.slug)
+	   for no key update of d
+	), current_issues as materialized (
+	  select p.*, i.created_at as issue_written_at from current_documents p
+	    join public.issues i on i.key = p.issue_key and i.title = p.title
+	    join public.artifacts a on a.id = p.artifact_id and a.is_primary and a.issue_key = i.key
+	   for no key update of i
+	), documents as (
+	  update public.document_search d set search = p.document_vector from current_documents p
+	   where (d.artifact_id, d.number) = (p.artifact_id, p.number) and d.search is distinct from p.document_vector
+	  returning d.artifact_id
+	), issues as (
+	  update public.issues i set search = p.issue_vector from current_issues p
+	   where i.key = p.issue_key and i.search is distinct from p.issue_vector
+	  returning i.key
+	), items as (
+	  select 'document' as kind, artifact_id::text as id, document_text as text, document_vector as search,
+	         document_written_at as written_at
+	    from current_documents
+	  union all
+	  select 'issue', issue_key, issue_text, issue_vector, issue_written_at from current_issues
+	), refreshed as (
+	  update public.search_items s set text = p.text, search = p.search, written_at = p.written_at
+	    from items p where (s.kind, s.id) = (p.kind, p.id)
+	     and (s.text, s.search, s.written_at) is distinct from (p.text, p.search, p.written_at)
+	  returning s.id
+	)
+	select (select count(*) from documents) + (select count(*) from issues) + (select count(*) from refreshed)`
+
+func planBindingVersionPage(form versions.Form) string {
+	return `
+	with page as materialized (
+	  select id, artifact_id, number, markdown from public.artifact_versions
+	   where id >= coalesce($1::uuid, '00000000-0000-0000-0000-000000000000') and id is distinct from $1::uuid
+	   order by id limit $3
+	), inputs as materialized (
+	  select v.id, ` + form.TextOf("v") + ` as markdown
+	    from page v where v.markdown is null or strpos(v.markdown, ':::plan_task{') > 0
+	), prepared as (
+	  select id, public.search_vector('', public.search_document_text(markdown))::text as search
+	    from inputs where public.search_without_plan_bindings(markdown) is distinct from markdown
+	)
+	select (select id::text from page order by id desc limit 1), $2::integer,
+	       (select count(*) from page), coalesce((select jsonb_agg(prepared) from prepared), '[]'::jsonb)`
+}
+
+var planBindingPublishVersions = `
+	with versions as materialized (
+	  select v.id, v.artifact_id, v.number, ` + versions.SearchOf("v") + ` as previous_search, p.search
+	    from jsonb_to_recordset($1::jsonb) as p (id uuid, search tsvector)
+	    join public.artifact_versions v on v.id = p.id
+	   where v.search is distinct from p.search
+	), narrowed as materialized (
+	  select h.id, h.event_seq, ` + TextVersionPartsOf("h.search", "v.previous_search").Whole() + ` as search
+	    from versions v
+	    cross join lateral (
+	      select h.id, h.event_seq, h.search
+	        from public.search_text_versions h
+	       where h.kind = 'issue' and h.spec_artifact_id is not null
+	         and (h.spec_artifact_id, h.spec_version) = (v.artifact_id, v.number)
+	       offset 0
+	    ) h
+	   where (select m.spec_vector from public.search_text_versions_spec m
+	           where (m.id, m.event_seq) = (h.id, h.event_seq)
+	             and m.fill_token = (select token from public.search_text_versions_fill where id = 1)) = 'version'
+	   limit $2
+	), restored as (
+	  update public.search_text_versions h set search = n.search from narrowed n
+	   where h.kind = 'issue' and (h.id, h.event_seq) = (n.id, n.event_seq)
+	  returning h.id, h.event_seq
+	), kept_whole as (
+	  update public.search_text_versions_spec m set spec_vector = 'row', spec_vector_bytes = null
+	    from restored r where (m.id, m.event_seq) = (r.id, r.event_seq)
+	), repaired as (
+	  update public.artifact_versions v set search = b.search from versions b
+	   where v.id = b.id and (select count(*) from narrowed) < $2
+	  returning v.id
+	)
+	select (select count(*) from repaired) + (select count(*) from restored),
+	       (select count(*) from narrowed) >= $2`
+
+func planBindingHistoryPage(form versions.Form) string {
+	return `
+	with page as materialized (
+	  select id, event_seq, body, spec_artifact_id, spec_version from public.search_text_versions
+	   where kind = 'issue' and (id, event_seq) > (coalesce($1::text, ''), $2::integer)
+	   order by id, event_seq limit $3
+	), inputs as materialized (
+	  select p.*, ` + form.TextOf("v") + ` as markdown from page p
+	    join public.artifact_versions v on v.artifact_id = p.spec_artifact_id and v.number = p.spec_version
+	   where v.markdown is null or strpos(v.markdown, ':::plan_task{') > 0
+	), vectors as materialized (
+	  select id, event_seq, body, spec_artifact_id, spec_version,
+	         public.issue_search_vector(id, body, markdown) as search,
+	         setweight(public.search_vector('', public.search_document_text(markdown)), 'C') as spec
+	    from inputs where public.search_without_plan_bindings(markdown) is distinct from markdown
+	), prepared as (
+	  select id, event_seq, body, spec_artifact_id, spec_version, search::text as search,
+	         case when length(spec) = 0 or pg_column_size(ts_filter(search, '{a}')) + pg_column_size(spec) >= 1000000
+	              then true else search is distinct from (ts_filter(search, '{a}') || spec) end as keep_whole
+	    from vectors
+	)
+	select (select id from page order by id desc, event_seq desc limit 1),
+	       coalesce((select event_seq from page order by id desc, event_seq desc limit 1), 0),
+	       (select count(*) from page), coalesce((select jsonb_agg(prepared) from prepared), '[]'::jsonb)`
+}
+
+const planBindingPublishHistory = `
+	with matched as materialized (
+	  select p.* from jsonb_to_recordset($1::jsonb) as p
+	    (id text, event_seq integer, body text, spec_artifact_id uuid, spec_version integer, search tsvector, keep_whole boolean)
+	    join public.search_text_versions h on h.kind = 'issue' and
+	      (h.id, h.event_seq, h.body, h.spec_artifact_id, h.spec_version) =
+	      (p.id, p.event_seq, p.body, p.spec_artifact_id, p.spec_version)
+	), repaired as (
+	  update public.search_text_versions h set search = p.search from matched p
+	   where h.kind = 'issue' and (h.id, h.event_seq) = (p.id, p.event_seq) and h.search is distinct from p.search
+	  returning h.id
+	), kept_whole as (
+	  insert into public.search_text_versions_spec as m (id, event_seq, spec_vector, fill_token)
+	  select p.id, p.event_seq, 'row', f.token
+	    from matched p cross join public.search_text_versions_fill f where p.keep_whole and f.id = 1
+	  on conflict (id, event_seq) do update
+	     set spec_vector = excluded.spec_vector, spec_vector_bytes = null, fill_token = excluded.fill_token
+	   where (m.spec_vector, m.spec_vector_bytes, m.fill_token) is distinct from ('row', null::integer, excluded.fill_token)
+	), unmarked as (
+	  delete from public.search_text_versions_spec m using matched r
+	   where (m.id, m.event_seq) = (r.id, r.event_seq) and not r.keep_whole
+	)
+	select count(*) from repaired`

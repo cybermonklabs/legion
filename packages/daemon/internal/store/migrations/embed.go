@@ -36,6 +36,10 @@ const GatewayClass = 20261204093820
 
 const PhaseCompletedAtBackfill = 20261221145941
 
+const IdleReleaseRemoved = 20261225235258
+
+const UnownedReleaseRemoved = 20261225235356
+
 const ExplicitNonMergingTasks = 20261228153459
 
 const TaskRetros = 20261228153500

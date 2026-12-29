@@ -63,6 +63,8 @@ func TestTheUpgradeReleasesEverySuspendedRootArchitect(t *testing.T) {
 			('by-unknown', 'LEGION-6', 'suspended', 'unknown'),
 			('running', 'LEGION-7', 'ready', '')) seed(token, issue, state, source)`)
 
+	assertAutomaticReleaseRefusal(t, st, "20261225235258")
+	applyHistoricalReleaseSQL(t, st, idleReleaseRemovedVersion)
 	migrateThrough(t, st, claimSuspensionRemovedVersion)
 
 	const claims = `select token || ' ' || state || ' ' || (case when locator is null then 'no-process' else 'process' end) ||

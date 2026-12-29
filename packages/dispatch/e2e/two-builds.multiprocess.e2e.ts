@@ -614,6 +614,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/access",
     },
     {
+      route: "/projects/:key/finished",
+      shows: (page) => {
+        const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
+        return dist === given.dists.a ? [finished] : [finished.or(heading(page, "Page not found"))];
+      },
+      url: "/projects/CORE/finished",
+    },
+    {
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),

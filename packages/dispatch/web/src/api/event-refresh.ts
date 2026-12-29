@@ -1305,7 +1305,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [];
+    return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1314,7 +1314,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
       ? []
-      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+      : [
+          { exact: true, queryKey: projectAccessQuery(project).queryKey },
+          { queryKey: ["project-plans", project] },
+        ];
   }
   if (event.type === "access_group.changed") {
     return [];
@@ -1393,6 +1396,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
+  }
+  if (
+    event.type === "issue.closed" ||
+    event.type === "workflow.report.accepted" ||
+    (event.type === "issue.updated" &&
+      (issueChanges(event) === undefined ||
+        issueChanges(event)?.has("status") ||
+        issueChanges(event)?.has("title")))
+  ) {
+    targets.push({ queryKey: ["project-plans", project || issueProject(key)] });
   }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });

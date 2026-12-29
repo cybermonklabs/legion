@@ -682,7 +682,9 @@ func TestAForgetOfAClaimThatHasMovedSinceEndsNoMark(t *testing.T) {
 			if tc.stale {
 				asker.Generation++
 			}
-			h.m.ForgetAsk(asker, askedDelivery.ID)
+			if err := h.m.ForgetAsk(h.ctx, asker, askedDelivery.ID); err != nil {
+				t.Fatal(err)
+			}
 			want := ""
 			if tc.stale {
 				want = askedDelivery.ID

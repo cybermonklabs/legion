@@ -58,6 +58,10 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 		}
 	}
 	if !requiredOnly {
+		selected := planBindingInstallation(migrations, nil, func(int) bool { return true })
+		if !selected(planBindingRebuildVersion) {
+			check.Pending = slices.DeleteFunc(check.Pending, func(name string) bool { return name == planBindingRebuildName })
+		}
 		return check, nil
 	}
 	pending := make(map[string]bool, len(check.Pending))
@@ -95,9 +99,10 @@ func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) 
 }
 
 func requiredUnrecorded(migrations []pgmigrate.Migration, recorded map[int]bool) []pgmigrate.Migration {
+	selected := planBindingInstallation(migrations, recorded, func(int) bool { return true })
 	var required []pgmigrate.Migration
 	for _, migration := range migrations {
-		if !recorded[migration.Version] && !deferredIndexVersion(migration.Version) && !waitsForDeferredIndex(migration, recorded) {
+		if selected(migration.Version) && !recorded[migration.Version] && !deferredIndexVersion(migration.Version) && !waitsForDeferredIndex(migration, recorded) {
 			required = append(required, migration)
 		}
 	}

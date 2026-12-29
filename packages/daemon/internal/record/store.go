@@ -924,7 +924,8 @@ func pauseFreeClause(holds []pauseHold) string {
 
 func sqlText(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
-var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` and ` + outboxLaneFree + ` and ` + outboxPauseFree
+var outboxClaimable builtSQL = outboxUnleasedDue + ` and outbox.kind <> 'issue_bundle' and ` +
+	outboxInOrder + ` and ` + outboxLaneFree + ` and ` + outboxPauseFree
 
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 

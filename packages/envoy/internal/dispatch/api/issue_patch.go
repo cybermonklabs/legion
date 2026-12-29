@@ -245,6 +245,18 @@ func parkPlansStop(prior, status string) bool {
 	return isBacklogStatus(status) && !isBacklogStatus(prior)
 }
 
+func issuesWaitingOn(ctx context.Context, tx pgx.Tx, blockers []string) ([]string, error) {
+	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, issueEligibilityActor)
+	if err != nil {
+		return nil, err
+	}
+	waiting := make([]string, 0, len(notices))
+	for _, notice := range notices {
+		waiting = append(waiting, *notice.IssueKey)
+	}
+	return waiting, nil
+}
+
 // issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker
 // waits: the notice is Dispatch's, never the blocker's writer's, whose project a reader of the
 // waiting issue may not see.
@@ -413,6 +425,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		return issueWriteResult{}, err
 	}
 	var verifiedRead *verifiedCloseCheckRead
+	if call.closeRetry != nil {
+		verifiedRead = call.closeRetry.verified
+	}
 	if closes && fold == nil {
 		if err := s.probeEqualMove(ctx, call); err != nil {
 			return issueWriteResult{}, err
@@ -429,7 +444,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				return issueWriteResult{}, err
 			}
 		}
-		if call.close != nil {
+		if call.close != nil && verifiedRead == nil {
 			settleCtx := call.outliving
 			if call.closeRetry.ctx != nil {
 				settleCtx = ctx
@@ -440,7 +455,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				return issueWriteResult{}, err
 			}
 			verifiedRead = read
-		} else if call.closeRead == nil {
+		} else if call.close == nil && call.closeRead == nil {
 			edit, err := newCloseBasisEdit(input.ExternalLinks, repo, repoProvided, parent, parentProvided)
 			if err != nil {
 				return issueWriteResult{}, err
@@ -561,6 +576,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights, provenSessions, authorityChain bool
 	var project string
+	var rankDependencies []string
 	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
 	if readsProject {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
@@ -593,6 +609,17 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
 			}
+		} else if restoreRank || input.Rank != nil {
+			var rewritten []string
+			if !restoreRank {
+				for _, position := range rankPlan.Run {
+					rewritten = append(rewritten, position.Key)
+				}
+			}
+			rankDependencies, err = lockBoardOrderDependencies(ctx, tx, key, rewritten)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
 		}
 		if input.CheckAdmission {
 			if err := store.LockDeliveryEvidenceForAdmission(ctx, tx); err != nil {
@@ -600,24 +627,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			}
 		}
 		authorityChain = checkStatusRights || provenSessions || fold != nil
-		if restoreRank || (input.Rank != nil && !rankPlan.Equal) {
-			if err := boardrank.Lock(ctx, tx, project); err != nil {
-				return issueWriteResult{}, err
-			}
-		}
-	}
-
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return issueWriteResult{}, err
-			}
-			return issueWriteResult{}, nil
-		}
 	}
 
 	parentAbsent, err := readPatchIssues(ctx, tx, key, parentKey)
@@ -679,7 +688,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		named = append(named, stopOwners...)
 	}
 	if input.CheckAdmission {
 		// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
@@ -693,6 +701,36 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		}
 		named = append(named, blockers...)
 	}
+	var waiting []string
+	if input.Status != nil && dependencyWrite {
+		var done, closed bool
+		if err := tx.QueryRow(ctx, `select status = 'done', closed_at is not null from issues where key = $1`,
+			key).Scan(&done, &closed); err != nil {
+			return issueWriteResult{}, err
+		}
+		var blockers []string
+		if done != closes {
+			blockers = append(blockers, key)
+		}
+		if ruleStatus && closed && !closes {
+			ancestors, err := refs.IssueAncestors(ctx, tx, key)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			blockers = append(blockers, ancestors...)
+		}
+		waiting, err = issuesWaitingOn(ctx, tx, blockers)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	// A verified close judges refusal and replay under the subject's owners. Only a close
+	// that could write restarts to lock the full set of recipients in owner order.
+	judgeCloseFirst := call.close != nil && call.closeRetry.verified == nil && (len(waiting) != 0 || len(stopOwners) != 0)
+	if !judgeCloseFirst {
+		named = append(named, stopOwners...)
+		named = append(named, waiting...)
+	}
 	var chain []string
 	if input.Status != nil || parentProvided {
 		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain || call.close.needsManagingParent(), named...)
@@ -701,11 +739,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 	if err != nil {
 		return issueWriteResult{}, err
-	}
-	if rankPlan.Equal {
-		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
-			return issueWriteResult{}, err
-		}
 	}
 	if step != nil && step.fence != nil {
 		if err := step.fence.refuseForeignEvents(ctx, tx, step.named); err != nil {
@@ -722,6 +755,24 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
+	var heldProjects []store.Owner
+	if call.outageEnd != nil {
+		projects, err := rankOrderProjects(ctx, tx, append([]string{key}, before.BlockedBy...))
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		heldProjects = projectOwnersOf(projects, call.outageEnd.project)
+		if err := tryIssueWriteProjects(ctx, tx, heldProjects); err != nil {
+			return issueWriteResult{}, err
+		}
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if replayed {
+			return issueWriteResult{}, tx.Commit(ctx)
+		}
+	}
 	if fold != nil && before.Status == "done" {
 		if err := fold.verifyRetry(ctx, tx, key, call.writer); err != nil {
 			return issueWriteResult{}, err
@@ -735,12 +786,17 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			}
 			takingCloseLocks = false
 		}
+		call.close.cancelled = false
 		answered, err := s.judgeVerifiedClose(ctx, tx, before, call.close, verifiedRead, call.writer)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
 		if answered {
 			return issueWriteResult{issue: before, previousLastSeq: before.LastSeq}, nil
+		}
+		if judgeCloseFirst {
+			call.closeRetry.verified = verifiedRead
+			return issueWriteResult{}, errVerifiedCloseNeedsOwners
 		}
 	}
 	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
@@ -950,15 +1006,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		placeholder := "$" + strconv.Itoa(len(args))
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
 	}
-	var rankPlaced boardrank.Placed
-	if restoreRank {
-		set("rank", *mutation.rank)
-	} else if input.Rank != nil {
-		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
-			return issueWriteResult{}, err
-		}
-		set("rank", rankPlaced.Rank)
-	}
 	if priorityProvided {
 		set("priority", priority)
 	}
@@ -995,7 +1042,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		set("due_date", dueDate)
 	}
 	linksMoved := needsChange != nil && needsChange.moved()
-	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
+	changed := len(sets) > 0 || input.Rank != nil || restoreRank || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
 	var closingAsks withdrawal
 	var restore restoration
 	var restoredEvents []*model.Event
@@ -1034,23 +1081,25 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, err
 		}
 	}
-	var rankOrdersBefore rankOrders
+	var seeds []string
 	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
-		for _, position := range rankPlaced.Rewritten {
-			seeds = append(seeds, position.Key)
+		seeds = slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
+		if !restoreRank {
+			for _, position := range rankPlan.Run {
+				seeds = append(seeds, position.Key)
+			}
 		}
 		for _, descendant := range inheriting {
 			seeds = append(seeds, descendant.Key)
 		}
-		projects, err := rankOrderProjects(ctx, tx, seeds)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		if err := s.deps.Events.LockOwners(ctx, tx, rankOrderOwners(projects, actor)...); err != nil {
-			return issueWriteResult{}, err
-		}
-		if rankOrdersBefore, err = readRankOrders(ctx, tx, projects); err != nil {
+	}
+	projects, err := rankOrderProjects(ctx, tx, seeds)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if heldProjects == nil {
+		heldProjects = projectOwnersOf(projects, "")
+		if err := tryIssueWriteProjects(ctx, tx, heldProjects); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1075,6 +1124,44 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		default:
 			statusAuthority.controller = false
 		}
+	}
+	var queueComment func() (*model.Event, string, error)
+	if changed && call.comment != nil {
+		queueComment, err = s.planIssueComment(ctx, tx, ledger, issueOwner(key), call.comment.author, commentBody)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	var rankPlaced boardrank.Placed
+	switch {
+	case restoreRank:
+		if err := boardrank.TryRankKeys(ctx, tx, []string{before.Project}); err != nil {
+			return issueWriteResult{}, err
+		}
+		set("rank", *mutation.rank)
+	case input.Rank != nil:
+		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
+			return issueWriteResult{}, err
+		}
+		if rankPlaced, err = boardrank.Allocate(ctx, tx, call.rankVisibility, rankPlan); err != nil {
+			return issueWriteResult{}, err
+		}
+		set("rank", rankPlaced.Rank)
+	}
+	projects, err = rankOrderProjects(ctx, tx, seeds)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if (restoreRank || input.Rank != nil) && !dependencyWrite &&
+		slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(rankDependencies, project) }) {
+		return issueWriteResult{}, boardrank.ErrPlanChanged
+	}
+	if !holdsRankOrderProjects(heldProjects, projects) {
+		return issueWriteResult{}, boardrank.ErrPlanChanged
+	}
+	rankOrdersBefore, err := readRankOrders(ctx, tx, projects)
+	if err != nil {
+		return issueWriteResult{}, err
 	}
 	if err := boardrank.WriteRun(ctx, tx, rankPlaced.Rewritten); err != nil {
 		return issueWriteResult{}, err
@@ -1160,28 +1247,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
 	}
-	owners := []model.Event{issueOwner(key).event("", actor, nil)}
-	ownerKeys := map[string]bool{key: true}
-	addOwner := func(parentKey *string) {
-		if parentKey == nil || ownerKeys[*parentKey] {
-			return
-		}
-		ownerKeys[*parentKey] = true
-		owners = append(owners, issueOwner(*parentKey).event("", actor, nil))
-	}
-	if statusChanged {
-		addOwner(afterParent)
-	}
-	if parentChanged {
-		addOwner(before.Parent)
-		addOwner(afterParent)
-	}
-	for _, below := range inheriting {
-		addOwner(&below.Key)
-	}
-	for _, owner := range above.owners() {
-		addOwner(owner)
-	}
 	var blockers []string
 	if statusChanged && (before.Status == "done") != (status == "done") {
 		blockers = append(blockers, before.Key)
@@ -1196,11 +1261,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		return issueWriteResult{}, err
 	}
 	for _, notice := range eligibility {
-		addOwner(notice.IssueKey)
-	}
-	if len(owners) > 1 {
-		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-			return issueWriteResult{}, err
+		recipient := *notice.IssueKey
+		if recipient != key && !slices.Contains(named, recipient) && !slices.Contains(chain, recipient) &&
+			(before.Parent == nil || *before.Parent != recipient) {
+			return issueWriteResult{}, errEligibilityOwnersChanged
 		}
 	}
 	var withdrawn []model.Ask
@@ -1421,8 +1485,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	if appended, err = s.appendRankRunEvents(ctx, tx, ledger, actor, key, rankPlaced.Rewritten, appended); err != nil {
 		return issueWriteResult{}, err
 	}
-	if call.comment != nil {
-		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(key), call.comment.author, commentBody)
+	if queueComment != nil {
+		commented, stored, err := queueComment()
 		if err != nil {
 			return issueWriteResult{}, err
 		}

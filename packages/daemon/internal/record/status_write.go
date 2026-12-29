@@ -11,6 +11,13 @@ const (
 
 var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, HandOverStatusRow, CloseStatusRow}
 
+// CloseSend is the identity and known disposition of a Dispatch close request.
+type CloseSend struct {
+	RequestID        string `json:"requestID"`
+	ExpectedRevision int64  `json:"expectedRevision"`
+	RevisionRefused  bool   `json:"revisionRefused,omitempty"`
+}
+
 // StatusWrite is the payload of a status row. ApprovalSeq is the sequence of the person's approval
 // that a person's handover of a stopped root names, which the writer checks before it attributes
 // the todo.
@@ -22,6 +29,8 @@ type StatusWrite struct {
 	HandOverTree    string        `json:"handOverTree,omitempty"`
 	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
 	CloseGeneration uint64        `json:"closeGeneration,omitempty"`
+	CloseRevision   int64         `json:"closeRevision,omitempty"`
+	CloseSend       *CloseSend    `json:"closeSend,omitempty"`
 	ApprovalSeq     int64         `json:"approvalSeq,omitempty"`
 }
 

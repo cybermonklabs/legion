@@ -55,7 +55,7 @@ export type ProjectRoute =
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
 
-export const PROJECT_TABS = ["architecture", "issues", "documents", "access"] as const;
+export const PROJECT_TABS = ["architecture", "issues", "documents", "finished", "access"] as const;
 const RETIRED_PROJECT_TABS: readonly string[] = ["delivery", "pipeline"];
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;

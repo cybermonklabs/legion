@@ -97,10 +97,45 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	}
 
 	store := previousReleaseStore(t, migrations[0].Version)
+	before := recordedVersions(t, store)
+	for _, ddl := range []struct {
+		version int
+		name    string
+		table   string
+	}{
+		{20261227102834, "20261227102834_check_scope_input_wakes.up.sql", "artifact_versions"},
+		{20261228110421, "20261228110421_qualified_need_reader_floor.up.sql", "server_processes"},
+		{20261228190652, "20261228190652_qualified_need_activation.up.sql", "server_processes"},
+	} {
+		if !t.Run("Migrate waits for "+ddl.name, func(t *testing.T) {
+			holders := holdThePreviousReleasesLocks(t, store)
+			locking := store.locking
+			t.Cleanup(func() { store.locking = locking })
+			store.locking.RetryBudget = time.Second
+			err := store.Migrate(ctx)
+			var lockTimeout *pgmigrate.LockTimeoutError
+			if !errors.As(err, &lockTimeout) || lockTimeout.Migration != ddl.name ||
+				!strings.Contains(lockTimeout.Error(), "ShareRowExclusiveLock on "+ddl.table) {
+				t.Fatalf("full Migrate beside held writers returned %v, want the lock timeout of %s on %s", err, ddl.name, ddl.table)
+			}
+			if slices.Contains(recordedVersions(t, store), ddl.version) {
+				t.Fatalf("full Migrate recorded %s despite its timed-out DDL", ddl.name)
+			}
+			if problems := heldLockProblems(t, store, holders); len(problems) != 0 {
+				t.Fatalf("Migrate did not observe the held writers: %s", strings.Join(problems, "; "))
+			}
+			t.Logf("stock Migrate refused the still-held DDL without recording it: %v", lockTimeout)
+		}) {
+			t.FailNow()
+		}
+		if applied, err := store.MigrateVersions(ctx, nil, []int{ddl.version}); err != nil ||
+			!slices.Equal(applied, []int{ddl.version}) {
+			t.Fatalf("retry %s after the holder ends: applied=%v, %v", ddl.name, applied, err)
+		}
+	}
 
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
 		holders := holdThePreviousReleasesLocks(t, store)
-		before := recordedVersions(t, store)
 		start := time.Now()
 		err := store.Migrate(ctx)
 		took := time.Since(start)
@@ -108,6 +143,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
 		}
 		after := recordedVersions(t, store)
+		requirePlanBindingForwardWithoutOriginal(t, ctx, store)
 		var applied []string
 		for _, migration := range shippedMigrations(t) {
 			if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
@@ -116,7 +152,8 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		}
 		var want []string
 		for _, migration := range shippedMigrations(t) {
-			if migration.Baseline == nil && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
+			if migration.Baseline == nil && migration.Version != planBindingRebuildVersion &&
+				(slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
 				want = append(want, migration.Name)
 			}
 		}

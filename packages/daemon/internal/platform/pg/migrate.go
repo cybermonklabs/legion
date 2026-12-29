@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -79,6 +80,16 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 				return err
 			}
 		}
+		switch migration.Version {
+		case migrations.IdleReleaseRemoved:
+			if err := requireRecoverableIdleReleases(ctx, tx); err != nil {
+				return err
+			}
+		case migrations.UnownedReleaseRemoved:
+			if err := archiveSettledAutomaticReleases(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return err
 		}
@@ -97,6 +108,157 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 		return false, err
 	}
 	return ran, nil
+}
+
+const closeBundle = `(coalesce((o.payload->>'close')::boolean, false)
+	or coalesce(jsonb_array_length(o.payload->'closeRoles'), 0) > 0)`
+
+func requireRecoverableIdleReleases(ctx context.Context, tx *MigrationTx) error {
+	if _, err := tx.Exec(ctx, `lock table issue_releases, outbox, pod_releases, issues, claims,
+		project_pause_pod_holds, pod_resumes, pod_wake_backstops in share row exclusive mode`); err != nil {
+		return fmt.Errorf("lock automatic releases before idle recovery: %w", err)
+	}
+	if err := validateReleasedClaimIdentity(ctx, tx); err != nil {
+		return err
+	}
+	// The historical DELETE matches by issue and range alone. A release effect
+	// also needs the matching project, and a close never belongs to the release.
+	return refusePendingAutomaticReleases(ctx, tx, `with recoverable as (
+		select m.id, m.project, m.issue, m.first_row, m.last_row, m.suspended
+		from issue_releases m
+		join issues i on i.key = m.issue and lower(i.project) = m.project
+		where m.kind = 'idle' and not m.committed and m.project = lower(split_part(m.issue, '-', 1))
+		  and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)
+		  and not exists (
+		      select 1 from claims c
+		      where c.issue = m.issue and c.token = any(m.suspended)
+		        and c.state = 'suspended' and c.suspended_by = 'released' and c.project <> m.project)
+	), effects as (
+		select o.project, o.issue, o.id, o.lease_until,
+		    case when o.kind = 'issue_bundle' then `+closeBundle+` else false end as is_close
+		from outbox o
+		where o.kind in ('issue_release', 'issue_bundle')
+		   or (o.kind = 'supervise' and o.payload->>'op' = 'release')
+	)
+	select exists (
+		select 1 from issue_releases m
+		where not exists (select 1 from recoverable r where r.id = m.id)
+	) or exists (
+		select 1 from effects e
+		left join recoverable r on r.issue = e.issue and e.id between r.first_row and r.last_row
+		where (e.is_close and r.id is not null)
+		   or (not e.is_close and (r.id is null or r.project is distinct from lower(e.project)
+		       or e.lease_until > statement_timestamp()))
+	) or exists (
+		select 1 from outbox o
+		where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.payload ? 'releaseResume'
+		  and o.lease_until > statement_timestamp()
+	) or exists (
+		select 1 from claims c
+		left join issues i on i.key = c.issue and lower(i.project) = c.project
+		left join recoverable r on r.project = c.project and r.issue = c.issue and c.token = any(r.suspended)
+		left join lateral (
+			-- An empty named claim resolves to the default at runtime but does not suppress the historical INSERT.
+			-- Accept only the known old start shape after the migration strips releaseResume.
+			select count(*) as starts,
+				count(*) filter (where lower(o.project) = c.project and o.payload->>'tree' = i.tree
+					and o.payload->>'role' = c.role
+					and (o.lease_until is null or o.lease_until <= statement_timestamp())
+					and jsonb_typeof(o.payload->'generation') = 'number'
+					and (o.payload->>'claim') is distinct from ''
+					and coalesce(o.payload->>'issue', '') = ''
+					and coalesce(jsonb_typeof(o.payload->'task'), 'null') in ('string', 'null')
+					and coalesce(jsonb_typeof(o.payload->'releaseResume'), 'null') in ('boolean', 'null')
+					and o.payload - array['op', 'tree', 'role', 'claim', 'generation', 'task', 'issue', 'releaseResume'] = '{}'::jsonb
+					and o.payload->>'generation' = (case
+						when c.role = 'architect' and c.issue = i.tree and coalesce(i.tree_generation, 0) <> 0
+						then i.tree_generation else i.generation end)::text) as current_starts
+			from outbox o
+			where o.issue = c.issue and o.kind = 'supervise' and o.payload->>'op' = 'start'
+			  and coalesce(nullif(o.payload->>'claim', ''),
+				'legion-' || c.project || '-' || lower(c.issue) || '-' || (o.payload->>'role')) = c.token
+		) s on true
+		where c.state = 'suspended' and c.suspended_by = 'released'
+		  and not ((s.starts = 0 and r.id is not null) or (s.starts = 1 and s.current_starts = 1))
+	) or exists (select 1 from project_pause_pod_holds where ended_at is null)
+	  or exists (select 1 from pod_resumes where first_turn_at is null and closed_at is null)
+	  or exists (select 1 from pod_wake_backstops where not fired)`)
+}
+
+func validateReleasedClaimIdentity(ctx context.Context, tx *MigrationTx) error {
+	rows, err := tx.Query(ctx, `select token, project, issue, role from claims
+		where state = 'suspended' and suspended_by = 'released'`)
+	if err != nil {
+		return fmt.Errorf("read released claim identities: %w", err)
+	}
+	var token, project, issue, role string
+	_, err = pgx.ForEachRow(rows, []any{&token, &project, &issue, &role}, func() error {
+		claimToken := claim.Token(token)
+		tokenProject, validProject := claimToken.Project()
+		tokenIssue, validIssue := claimToken.IssueKey()
+		if !validProject || !validIssue || tokenProject != project || tokenIssue != issue || !claim.IsRole(claim.Role(role)) {
+			return fmt.Errorf("%s: released claim %q does not identify a role of %s/%s", settleAutomaticReleases, token, project, issue)
+		}
+		return nil
+	})
+	return err
+}
+
+func archiveSettledAutomaticReleases(ctx context.Context, tx *MigrationTx) error {
+	if _, err := tx.Exec(ctx, `lock table issue_releases, outbox, pod_releases in share row exclusive mode`); err != nil {
+		return fmt.Errorf("lock automatic releases before retirement: %w", err)
+	}
+	if err := refusePendingAutomaticReleases(ctx, tx, `select exists (select 1 from issue_releases) or exists (
+		select 1 from outbox o where o.kind = 'issue_release'
+		   or (o.kind = 'supervise' and o.payload->>'op' = 'release')
+		   or (o.kind = 'issue_bundle' and not `+closeBundle+`))`); err != nil {
+		return err
+	}
+	// Keep nonempty audit through a way back. The archive has no dependency on the old sequence,
+	// and an old daemon can reuse receipt IDs after the way back recreates that sequence.
+	if _, err := tx.Exec(ctx, `do $archive_pod_releases$
+		declare
+			reader oid;
+		begin
+			if not exists (select 1 from pod_releases) then
+				return;
+			end if;
+			if to_regclass('pod_releases_archive') is null then
+				create table pod_releases_archive (like pod_releases including constraints);
+				for reader in
+					select distinct a.grantee
+					from pg_catalog.pg_class c cross join lateral pg_catalog.aclexplode(c.relacl) a
+					where c.oid = 'pod_releases_archive'::regclass and a.grantee <> c.relowner
+				loop
+					execute 'revoke all on table pod_releases_archive from ' ||
+						case when reader = 0 then 'public' else quote_ident(pg_get_userbyid(reader)) end;
+				end loop;
+			end if;
+			lock table pod_releases_archive in share row exclusive mode;
+			insert into pod_releases_archive
+				select p.* from pod_releases p
+				where not exists (
+					select 1 from pod_releases_archive a
+					where a.project = p.project and a.issue = p.issue and a.id = p.id
+					  and row(a.*) is not distinct from row(p.*)
+				);
+		end $archive_pod_releases$`); err != nil {
+		return fmt.Errorf("archive settled pod release receipts: %w", err)
+	}
+	return nil
+}
+
+const settleAutomaticReleases = "settle pending automatic releases before removing their executor"
+
+func refusePendingAutomaticReleases(ctx context.Context, tx *MigrationTx, query string) error {
+	var pending bool
+	if err := tx.QueryRow(ctx, query).Scan(&pending); err != nil {
+		return fmt.Errorf("read automatic releases before retirement: %w", err)
+	}
+	if pending {
+		return errors.New(settleAutomaticReleases)
+	}
+	return nil
 }
 
 type MigrationTx struct{ tx pgx.Tx }

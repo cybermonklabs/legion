@@ -321,6 +321,8 @@ type ClaimView struct {
 	Claim
 	Stopping    bool
 	WakeWaiting *WakeWaiting
+
+	sessionActivity *sessionActivityRevision
 }
 
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
@@ -557,6 +559,11 @@ type Machine struct {
 	evictionWaiting atomic.Bool
 	onQuiescent     func(*Machine)
 
+	releaseAdmission   *projectReleaseAdmission
+	releaseEndActivity chan struct{}
+	sessionActivityMu  sync.Mutex
+	sessionActivity    atomic.Pointer[sessionActivityRevision]
+
 	keptPlace wakepace.KeptPlace
 	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
 	taskStartLet bool
@@ -784,7 +791,8 @@ func (m *Machine) build(c Claim, event string) {
 	m.admitted.Store(nil)
 	m.endRetires = endRetiresOf(c)
 	m.restoredDoubt = restoredDoubt{}
-	if p := c.Pending; p != nil && !p.ConfirmedAt.IsZero() && !p.Ran {
+	pull := m.taskPull(c.Pending)
+	if p := c.Pending; p != nil && !p.ConfirmedAt.IsZero() && !p.Ran && (pull == nil || !pull.Carried) {
 		switch c.State {
 		case StateReady, StateIdle, StateWorking:
 			m.doubtConfirmation(p.ID, event)
@@ -926,7 +934,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.mu.Unlock()
 		return ErrEvicted
 	}
-	defer m.unlock()
+	endActivity, err := m.waitForReleaseAdmission(ctx, ev)
+	defer m.unlockAfterReleaseEnd(endActivity)
+	if err != nil {
+		return err
+	}
 	if read != nil {
 		defer read()
 	}
@@ -1745,6 +1757,7 @@ func (m *Machine) View() ClaimView {
 	p := m.view.Load()
 	v := p.ClaimView
 	v.Claim = copyClaim(v.Claim)
+	v.sessionActivity = m.sessionActivity.Load()
 	if p.WakeWaiting != nil {
 		v.WakeWaiting = &WakeWaiting{Kind: p.WakeWaiting.Kind, At: p.due()}
 	}
@@ -1875,7 +1888,12 @@ func (m *Machine) stoppingProcess() func() {
 }
 
 func (m *Machine) unlock() {
+	m.unlockAfterReleaseEnd(nil)
+}
+
+func (m *Machine) unlockAfterReleaseEnd(endActivity chan struct{}) {
 	if m.evicted.Load() {
+		m.finishReleaseEndActivity(endActivity)
 		m.section = ""
 		m.mu.Unlock()
 		return
@@ -1892,6 +1910,7 @@ func (m *Machine) unlock() {
 	if m.rereadOwed == "" {
 		m.publish()
 	}
+	m.finishReleaseEndActivity(endActivity)
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
@@ -2159,7 +2178,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
-	case TimerTurn, TimerPromptRetry, TimerRestoredResult:
+	case TimerTurn, TimerPromptRetry, TimerRestoredResult, TimerTaskPull:
 		return true
 	default:
 		return false
@@ -4428,6 +4447,10 @@ func copyClaim(c Claim) Claim {
 		if d.TaskLaunch != nil {
 			launch := *d.TaskLaunch
 			d.TaskLaunch = &launch
+		}
+		if d.TaskPull != nil {
+			pull := *d.TaskPull
+			d.TaskPull = &pull
 		}
 		c.Pending = &d
 	}

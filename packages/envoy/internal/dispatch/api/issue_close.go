@@ -89,12 +89,14 @@ type issueCloseState struct {
 	Revision       int64               `json:"revision" minimum:"0"`
 	State          string              `json:"state" enum:"open,closed"`
 	Blockers       []issueCloseBlocker `json:"blockers" nullable:"false"`
+	Recheck        bool                `json:"recheck,omitempty"`
 	Disposition    *string             `json:"disposition" enum:"verified,ordinary,cancelled"`
 	CloseRequestID *string             `json:"close_request_id" format:"uuid"`
 	CloseSequence  int64               `json:"close_sequence,omitempty" minimum:"1"`
 	FoldedInto     string              `json:"folded_into,omitempty"`
 	Reason         string              `json:"reason,omitempty"`
 	Request        *issueCloseRecord   `json:"request"`
+	WinningRequest *issueCloseRecord   `json:"winning_request,omitempty"`
 }
 
 var (
@@ -107,6 +109,8 @@ var (
 	closeDeliveryRefusal     = apicode.Refusal{Condition: apicode.CloseDeliveryAbsent, Code: apicode.CloseDeliveryMissing}
 	closeCheckFailedRefusal  = apicode.Refusal{Condition: apicode.CloseCheckStandsFailed, Code: apicode.CloseCheckFailed}
 	closeCheckPendingRefusal = apicode.Refusal{Condition: apicode.CloseCheckNotPassed, Code: apicode.CloseCheckPending}
+	closeCheckUnreadRefusal  = apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable}
+	closeCheckRecheckRefusal = apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing}
 	closeDefectRefusal       = apicode.Refusal{Condition: apicode.CloseDefectRecorded, Code: apicode.CloseDefectOpen}
 	closeAskRefusal          = apicode.Refusal{Condition: apicode.CloseAskNotSettled, Code: apicode.CloseAskOpen}
 )
@@ -242,6 +246,12 @@ func (s *server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 			c.cancelled = true
 			return false, nil
 		}
+		if err := closeUnreadChecks(before.Key, blockers); err != nil {
+			return false, err
+		}
+		if closeChecksCanChange(blockers) {
+			return false, errorf(apicode.IssueChecksNotPassing, "%s Retry the close.", blockers[0].reason)
+		}
 		record.refuse(blockers[0].code, blockers[0].reason)
 		record.reasonDetails = blockers[0].reasonDetails
 	}
@@ -294,6 +304,8 @@ type closeBlock struct {
 	count         int
 	reason        string
 	reasonDetails []closeReasonDetail
+	recheck       bool
+	unreadable    []string
 }
 
 func (block closeBlock) blocker() issueCloseBlocker {
@@ -302,6 +314,25 @@ func (block closeBlock) blocker() issueCloseBlocker {
 		keys = []string{}
 	}
 	return issueCloseBlocker{Rule: block.code.Name(), Keys: keys, Count: block.count}
+}
+
+func closeChecksCanChange(blockers []closeBlock) bool {
+	return len(blockers) > 0 && !slices.ContainsFunc(blockers, func(block closeBlock) bool { return !block.recheck })
+}
+
+func closeUnreadChecks(issue string, blockers []closeBlock) error {
+	if !closeChecksCanChange(blockers) {
+		return nil
+	}
+	var unreadable []string
+	for _, block := range blockers {
+		unreadable = append(unreadable, block.unreadable...)
+	}
+	if len(unreadable) == 0 {
+		return nil
+	}
+	return errorf(apicode.IssueChecksUnreadable, "%s stays open: Dispatch could not read its checks %s. Retry the close.",
+		issue, strings.Join(unreadable, ", "))
 }
 
 func namedAndCounted(keys []string, hidden int) string {
@@ -396,12 +427,10 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	failed, pending := closeCheckVerdicts(checks)
 	closeProductionChecks(workflow, &failed, &pending)
 	if len(failed.keys) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
-			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
+		blocks = append(blocks, failed.blocker(before.Key, apicode.CloseCheckFailed, "stand failed"))
 	}
 	if len(pending.keys) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, count: len(pending.keys),
-			reason: fmt.Sprintf("%s stays open: its checks %s have no standing pass.", before.Key, strings.Join(pending.named, ", "))})
+		blocks = append(blocks, pending.blocker(before.Key, apicode.CloseCheckPending, "have no standing pass"))
 	}
 	lateResults, err := retainedCheckDefectIDs(ctx, q, before.Key, nil, false)
 	if err != nil {
@@ -939,13 +968,41 @@ func (s *server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 }
 
 type closeCheckList struct {
-	keys, named []string
+	keys, named, unreadable []string
+	recheck                 int
+}
+
+func (list closeCheckList) blocker(issue string, code apicode.Code, reason string) closeBlock {
+	return closeBlock{
+		code: code, keys: list.keys, count: len(list.keys), recheck: list.recheck == len(list.keys), unreadable: list.unreadable,
+		reason: fmt.Sprintf("%s stays open: its checks %s %s.", issue, strings.Join(list.named, ", "), reason),
+	}
 }
 
 func (list *closeCheckList) add(check displaymodel.CheckBlock) {
 	stands := check.PassStands
 	list.keys = append(list.keys, check.BlockID)
 	list.named = append(list.named, check.BlockID+" ("+strings.Trim(stands.Answer+", "+stands.Reason, ", ")+")")
+	unreadable := stands.Answer == model.PassStandsUnknown && closeCheckReason(check) == model.PassStandsReasonReadFailed ||
+		slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
+			return subject.Answer == model.PassStandsUnknown && subject.Reason == model.PassSubjectReasonReadFailed
+		})
+	if unreadable {
+		list.unreadable = append(list.unreadable, check.BlockID)
+	}
+	if unreadable || check.CICheck != "" || closeManualPassCanMove(check) {
+		list.recheck++
+	}
+}
+
+func closeManualPassCanMove(check displaymodel.CheckBlock) bool {
+	if check.When != checkWhenDefaultBranch && !readsTheLiveDeploy(check) {
+		return false
+	}
+	return slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return result.Verdict == "pass" && result.CommitSHA != "" && result.Retracted == nil &&
+			(result.CheckWordsMoved == nil || !*result.CheckWordsMoved)
+	})
 }
 
 func closeCheckVerdicts(checks []displaymodel.CheckBlock) (failed, pending closeCheckList) {

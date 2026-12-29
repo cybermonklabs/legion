@@ -566,6 +566,85 @@ func TestPlanEventKeepsMemberOrderOfVisibleNeeds(t *testing.T) {
 	}
 }
 
+func TestFinishedPlanHistoryRedactsInaccessibleNeeds(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
+	visible := newDependencyPlanIssue(t, tour, "shared")
+	private := newDependencyPlanIssue(t, tour, "secret")
+	waiter := newDependencyPlanIssue(t, tour, "work")
+	editToVersion(t, tour.handler, waiter.issue.Document, 2, map[string]any{
+		"op": "replace", "find": "Carry out work.", "with": "Finish work after its inputs.",
+	})
+	wantStatus(t, "record the plan with two visible dependencies", tour.serve(waiter.versionSelection(t, waiter.plan, 1, 2,
+		graphTask("work", private.need("secret"), visible.need("shared")))), http.StatusOK)
+	editToVersion(t, tour.handler, waiter.issue.Document, 3, map[string]any{
+		"op": "replace", "find": "Finish work after its inputs.", "with": "Finish work independently.",
+	})
+	wantStatus(t, "select the latest plan without dependencies", tour.serve(waiter.versionSelection(t, waiter.plan, 1, 3,
+		graphTask("work"))), http.StatusOK)
+	seedExec(t, tour.database, "finish the issue without altering its recorded plans", `
+		update issues set status = 'done', closed_at = $2 where key = $1`, waiter.issue.Key, at(10))
+
+	project := legionProjectOf(waiter.issue.Key)
+	check := func(t *testing.T, version, login string, seesPrivate bool) {
+		t.Helper()
+		path := "/api/" + version + "/projects/" + project + "/plans"
+		response := wantStatus(t, path, dispatchRequest(t, tour.handler, http.MethodGet, path, nil, login), http.StatusOK)
+		read := decodeBody[struct {
+			Issues []model.FinishedIssue `json:"issues"`
+			Items  []model.FinishedIssue `json:"items"`
+		}](t, response)
+		rows := read.Issues
+		if version == "v2" {
+			rows = read.Items
+		}
+		if len(rows) != 1 || rows[0].Issue != waiter.issue.Key {
+			t.Fatalf("expected one finished issue %s: %s", waiter.issue.Key, response.Body.String())
+		}
+		row := rows[0]
+		if row.Plan == nil || row.Plan.Version == nil || *row.Plan.Version != 3 ||
+			len(row.Plan.Tasks) != 1 || len(row.Plan.Tasks[0].QualifiedNeeds) != 0 ||
+			len(row.Plans) != 3 || row.Plans[0].Version == nil || *row.Plans[0].Version != 3 ||
+			row.Plans[1].Version == nil || *row.Plans[1].Version != 2 || len(row.Plans[1].Tasks) != 1 ||
+			row.Plans[2].Version == nil || *row.Plans[2].Version != 1 {
+			t.Fatalf("expected retained selections in version order 3, 2, 1: %s", response.Body.String())
+		}
+		if !seesPrivate && strings.Contains(response.Body.String(), private.issue.Key) {
+			t.Errorf("Finished history disclosed an inaccessible issue to %s", login)
+		}
+		var issues []string
+		for _, need := range row.Plans[1].Tasks[0].QualifiedNeeds {
+			issues = append(issues, need.Issue)
+		}
+		want := []string{visible.issue.Key}
+		if seesPrivate {
+			want = append(want, private.issue.Key)
+		}
+		slices.Sort(issues)
+		slices.Sort(want)
+		if !slices.Equal(issues, want) {
+			t.Errorf("retained version 2 needs for %s name %v, want %v", login, issues, want)
+		}
+	}
+
+	reader := tourPerson("bob")
+	wantStatus(t, "Bob can open the dependency before the visibility change",
+		private.call(t, http.MethodGet, "", reader, nil), http.StatusOK)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version+"/public", func(t *testing.T) { check(t, version, "bob", true) })
+	}
+	makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(private.issue.Key))
+	wantStatus(t, "Bob cannot open the dependency after the visibility change",
+		private.call(t, http.MethodGet, "", reader, nil), http.StatusNotFound)
+	wantStatus(t, "Bob still has access to the other dependency",
+		visible.call(t, http.MethodGet, "", reader, nil), http.StatusOK)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version+"/restricted", func(t *testing.T) { check(t, version, "bob", false) })
+		t.Run(version+"/owner", func(t *testing.T) { check(t, version, "alice", true) })
+	}
+}
+
 func makeDependencyNoticeProjectPrivate(t *testing.T, tour *routeTour, project string) {
 	t.Helper()
 	ctx := t.Context()

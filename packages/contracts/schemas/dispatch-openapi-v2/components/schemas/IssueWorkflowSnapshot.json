@@ -126,6 +126,10 @@
       "format": "int64",
       "type": "integer"
     },
+    "selected_task_keys": {
+      "$ref": "#/components/schemas/SelectedTaskKeys",
+      "description": "Exact slot keys by selected plan task ID, for the issue project's proven daemon."
+    },
     "status": {
       "type": "string"
     },

@@ -1181,7 +1181,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		if input.Report.Commit != head {
 			continue
 		}
-		pull := w.ReportedPull(input)
+		pull := w.revisionTestingPull(input)
 		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
 			known = false
 			continue
@@ -1194,6 +1194,43 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		return true
 	}
 	return matched && known
+}
+
+func (w *TaskWorkflow) revisionTestingPull(input *TaskAttempt) *TaskPull {
+	named := ResultPullRequest(input)
+	if named == nil {
+		return nil
+	}
+	pull := w.Pull(named.Repository, named.Number)
+	current := w.pullFacts(pull)
+	if !current.latest || current.repositoryID <= 0 || current.pullRequestID <= 0 ||
+		!named.MatchesIdentity(current.repositoryID, current.pullRequestID) {
+		return nil
+	}
+	// An accepted producer receipt can name a different output from its
+	// checkout. Only use placement IDs when the receipt names that same pull.
+	for _, launch := range input.Launches {
+		if !input.Report.ForLaunch(w.Issue, input.ID, uint64(launch.Number), launch.Session) || launch.Session == "" {
+			continue
+		}
+		saved := w.byAttempt[input.ID]
+		if saved.pullRepositoryID > 0 && saved.pullRequestID > 0 {
+			if saved.pullRepositoryID == current.repositoryID && saved.pullRequestID == current.pullRequestID {
+				return pull
+			}
+			return nil
+		}
+		if !saved.identityChecked && named.RepositoryID > 0 && named.PullID > 0 {
+			return pull
+		}
+		place := launch.Placement
+		if place != nil && place.PullRequest == named.Number && strings.EqualFold(place.Repository, named.Repository) &&
+			place.RepositoryID == current.repositoryID && place.PullID == current.pullRequestID {
+			return pull
+		}
+		return nil
+	}
+	return nil
 }
 
 // ReviewInputPull finds the current pull named by the review's attested producer results.
@@ -1324,6 +1361,10 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 		}
 		var ids []string
 		if number > 0 {
+			if placement.PullRequest <= 0 && (facts.pullChecks == nil || facts.pullChecks.Pulls == nil) {
+				scopeKnown = false
+				return
+			}
 			var known bool
 			ids, known = w.taskPullChecks(set, facts, pull, number)
 			if !known {
@@ -1640,55 +1681,79 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
 		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
 }
 
-// holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the
-// report of each joined input: the gate's joined carry before the merge, or the post-merge proof
-// (UnheldJoinedInputs), shows that the joined head or the protected merge commit holds that input's
-// passed commit. A joined delivery delivers its inputs' work too, and unknown evidence is not
-// delivery (R51). Each set of inputs is read before any delivery changes, so the order of the
-// attempts changes nothing.
+// holdJoinedDeliveries checks inputs before the deliveries that consume them.
+// A provisional delivery cannot remove its own inputs from an outer join.
 func (w *TaskWorkflow) holdJoinedDeliveries() {
-	joined := make(map[*TaskAttempt]map[string]*TaskAttempt)
-	for i := range w.Attempts {
-		if a := &w.Attempts[i]; a.Delivered {
-			joined[a] = w.MergeContributors(a)
+	checked := make(map[string]bool)
+	var hold func(*TaskAttempt)
+	hold = func(a *TaskAttempt) {
+		if a == nil || checked[a.ID] {
+			return
 		}
-	}
-	for a, contributors := range joined {
+		checked[a.ID] = true
+		for _, edge := range a.Inputs {
+			hold(w.Attempt(edge.Attempt))
+		}
+		if !a.Delivered {
+			return
+		}
 		pull := w.DeliveryPull(a)
-		for _, input := range contributors {
-			if input != a && !w.pullHoldsReport(pull, input.Report) {
+		if pull != nil && pull.Protected && w.hasJoinedInputs(a) && !w.landedReport(pull, a.Report) {
+			a.Delivered = false
+			return
+		}
+		for _, input := range w.MergeContributors(a) {
+			if input == a {
+				continue
+			}
+			var holds bool
+			if pull != nil && pull.Protected {
+				holds = w.landedReport(pull, input.Report)
+			} else {
+				holds = w.pullHoldsReport(pull, input.Report)
+			}
+			if !holds {
 				a.Delivered = false
-				break
+				return
 			}
 		}
 	}
+	for i := range w.Attempts {
+		hold(&w.Attempts[i])
+	}
 }
 
-// JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the
-// protected merge commit: its receipt, that commit, and the review base its launch read the commit
-// from.
+// A joined delivery owes proof of its own content even after its inputs merge independently.
+func (w *TaskWorkflow) hasJoinedInputs(source *TaskAttempt) bool {
+	joins := PlanTask(source.Definition).Joins()
+	return slices.ContainsFunc(source.Inputs, func(edge AttemptInput) bool {
+		input := w.Attempt(edge.Attempt)
+		return input != nil && PlanTask(input.Definition).ProducesWork() && (joins || !w.SeparatelyMerges(PlanTask(input.Definition)))
+	})
+}
+
+// JoinedInputProof is one receipt whose passed commit a post-merge read must find in the
+// protected merge's tree, using the review base of the launch that reported the commit.
 type JoinedInputProof struct {
 	Receipt, Commit, Base string
 }
 
-// UnheldJoinedInputs returns, sorted by receipt, the joined inputs of source that its protected
-// merged pull request does not hold yet. A post-merge read of each against the protected merge
-// commit, the tree that landed, lets the pull request hold them (R51: a verified merge can deliver
-// another task's work). It returns nil when no post-merge proof applies: pull is not source's
-// protected merge at the head source reported or at a merge inclusion proof of the commit source
-// reported (as deriveAttempts counts delivery), source is delivered already, or the gate's joined
-// carry owns that head (HasJoinedApproval, also when the gate withdrew it). It also returns nil
-// when an input has no standing pass, or no launch review base to read from: that input stays
-// unknown, so the delivery stays held.
+// UnheldJoinedInputs returns the source's own and its outstanding inputs' scopes, sorted by
+// receipt, for direct protected delivery without a managed approval. A source with a different
+// reported commit needs inclusion or existing exact landed evidence. Any unproved scope without
+// a standing pass or a recorded review base leaves the delivery held.
 func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) []JoinedInputProof {
-	if source == nil || source.Delivered || source.Report == nil || pull == nil || !pull.Protected ||
-		w.DeliveryMerge(pull) == "" || pull.Head != source.Report.Commit && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
-		w.HasJoinedApproval(pull, source.Report.ID) {
+	if source == nil || source.Report == nil || pull == nil || !pull.Protected || !w.hasJoinedInputs(source) ||
+		w.DeliveryMerge(pull) == "" || w.HasJoinedApproval(pull, source.Report.ID) {
+		return nil
+	}
+	if pull.Head != source.Report.Commit && !w.landedReport(pull, source.Report) &&
+		!w.mergeInclusions[w.mergeInclusionOf(source, pull)] {
 		return nil
 	}
 	var proofs []JoinedInputProof
 	for _, input := range w.MergeContributors(source) {
-		if input == source || w.pullHoldsReport(pull, input.Report) {
+		if w.landedReport(pull, input.Report) {
 			continue
 		}
 		launch := reportLaunch(input, pull.Repository)

@@ -366,7 +366,8 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	ctx, decided := s.decision(r, token)
 	defer decided()
 	answer, err := m.HandleTurnOutcome(ctx, supervise.RequestTurnOutcome{
-		Claim: token, Generation: req.Generation, Sequence: req.Sequence,
+		Claim: token, Generation: req.Generation, Session: req.SessionID, Sequence: req.Sequence,
+		ByBoot:  req.BootToken != "",
 		Refused: req.Outcome == claim.TurnRefused, Message: req.Message,
 		HTTPStatus: status, Unprompted: req.Unprompted, Code: code, Carried: req.Carried,
 	})

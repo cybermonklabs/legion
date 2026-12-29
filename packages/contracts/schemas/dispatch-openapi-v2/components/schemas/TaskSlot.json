@@ -7,6 +7,9 @@
     "attempt": {
       "type": "string"
     },
+    "bound_pull_delivered": {
+      "type": "boolean"
+    },
     "cancel_reason": {
       "type": [
         "null",

@@ -887,13 +887,13 @@ func openImportedUncountedRun(ctx context.Context, tx pgx.Tx, issue string, run 
 			and r.attempt = latest.attempt
 	)
 	insert into step_starts (issue, generation, task, kind, attempt, claim, started_at, run, record, entry, entry_task, given_task,
-		entry_from, entry_moved_back, plan_artifact, plan_version, branch, end_commit, given_pull_known, given_pull_repo,
-		given_pull_number, role, block_id)
+		entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, end_commit, given_pull_known,
+		given_pull_repo, given_pull_number, role, block_id)
 	select $1::text, $2::bigint, $3::text, 'step', row($4::integer, $5::bigint)::retained_attempt, $6::text, $7::timestamptz, 'open',
 		$8::jsonb, $9::bigint, coalesce(phase.entry_task, ''), coalesce(phase.given, ''), coalesce(phase.moved_from, ''),
 		coalesce(phase.entry_moved_back, false), coalesce(given.artifact_id, ''), coalesce(given.version, 0),
 		coalesce(nullif((select task.branch from plan_tasks task where task.issue = $1 and task.generation = $2 and task.task = $3), ''), $10::text),
-		'', false, '', 0, step_run_role($1, $2, $3, 'step', $4),
+		nullif($11::text, ''), nullif($12::integer, 0), '', false, '', 0, step_run_role($1, $2, $3, 'step', $4),
 		coalesce((select task.block_id from plan_tasks task where task.issue = $1 and task.generation = $2 and task.task = $3), '')
 	from counted
 	left join lateral (select plan.artifact_id, plan.version from issue_plans plan
@@ -904,7 +904,8 @@ func openImportedUncountedRun(ctx context.Context, tx pgx.Tx, issue string, run 
 		order by p.step_task = '' limit 1) phase on true
 	where not counted.stands
 	on conflict do nothing`,
-		issue, run.Generation, run.Task, run.Place, run.Starts, run.Claim, run.StartedAt, kept, run.Entry, claim.IssueBranch(issue)); err != nil {
+		issue, run.Generation, run.Task, run.Place, run.Starts, run.Claim, run.StartedAt, kept, run.Entry,
+		claim.IssueBranch(issue), run.PRRepo, run.PRNumber); err != nil {
 		return fmt.Errorf("open the uncounted run %s of %s %s/%d: %w", run.Record.ID, issue, run.Task, run.Place, err)
 	}
 	return nil
@@ -1102,6 +1103,32 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 		}
 		if archivedReplay != nil {
 			return archivedReplay
+		}
+		// The legacy HTTP writer already answered success when it durably
+		// staged these facts. Its exact receipt keeps that answer available
+		// even after adoption ends the original task launch.
+		if !replay {
+			var kept report.Facts
+			var receipt report.Receipt
+			err := tx.QueryRow(ctx, `select facts, receipt from task_workflow_import_reports
+				where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4 and receipt is not null`,
+				issue, attempt, int64(generation), session).Scan(&kept, &receipt)
+			switch {
+			case err == nil && !receipt.ForLaunch(issue, attempt, generation, session):
+				return ErrLegacyTaskReportNotCurrent
+			case err == nil:
+				// An assigned side review's pull comes from the daemon, not the
+				// HTTP body. Retain the original assignment on replay.
+				if selected.Role == string(claim.RoleReviewer) && facts.PullRequest == nil {
+					kept.PullRequest = nil
+				}
+				if !kept.SameAs(facts) {
+					return ErrLegacyTaskReportChanged
+				}
+				return nil
+			case !errors.Is(err, pgx.ErrNoRows):
+				return err
+			}
 		}
 		var replaced bool
 		if replay {

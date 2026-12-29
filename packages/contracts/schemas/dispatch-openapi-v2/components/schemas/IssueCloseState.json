@@ -40,6 +40,9 @@
     "reason": {
       "type": "string"
     },
+    "recheck": {
+      "type": "boolean"
+    },
     "request": {
       "anyOf": [
         {
@@ -61,6 +64,9 @@
         "closed"
       ],
       "type": "string"
+    },
+    "winning_request": {
+      "$ref": "#/components/schemas/IssueCloseRecord"
     }
   },
   "required": [

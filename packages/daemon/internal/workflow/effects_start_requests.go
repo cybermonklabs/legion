@@ -135,6 +135,7 @@ type startMarks struct {
 	owedEffect           int64
 	obligation           *record.ObligationRef
 	obligationGeneration uint64
+	worker               claim.Token
 }
 
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
@@ -142,7 +143,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
-	worker, err := e.taskWorkerNamed(ctx, tx, s, role)
+	worker, err := e.startWorkerNamed(ctx, tx, s, role, marks.worker)
 	if err != nil {
 		return err
 	}
@@ -152,6 +153,17 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
 	start.StartAt = retainedNextChangeStartAt(s, role)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
+}
+
+func (e *Engine) startWorkerNamed(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, worker claim.Token) (claim.Token, error) {
+	if worker == "" {
+		return e.taskWorkerNamed(ctx, tx, s, role)
+	}
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.SuperviseClaimNamed(project, s.issue.Key, role, worker)
 }
 
 type readmissionKey struct{}
@@ -192,15 +204,18 @@ func retainedNextChangeStartAt(s TaskScope, role claim.Role) *record.StartAt {
 		MergedHead: issue.NextChangeStart.Head, ImplementationRole: implementationRole}
 }
 
+func (s TaskScope) startPhase() phase.Phase {
+	if s.join != "" {
+		return s.join
+	}
+	return s.workPhase()
+}
+
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks, floor int) record.SuperviseRequest {
 	issue := s.issue
 	view := s.of(role)
-	queuedPhase := s.workPhase()
-	if s.join != "" {
-		queuedPhase = s.join
-	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
-		Generation: issue.GenerationOf("start", role), Phase: queuedPhase, Entry: entry, ResendEntry: marks.resend,
+		Generation: issue.GenerationOf("start", role), Phase: s.startPhase(), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(view),
 		Readmission: marks.readmission, OwedEffect: marks.owedEffect, Obligation: marks.obligation, ObligationGeneration: marks.obligationGeneration}

@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -820,11 +821,14 @@ func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Cli
 // pull request is merged, and where the base came from. A commit list names no base, so a head
 // whose base came from neither GitHub's answer of the same read (baseRead) nor the event that
 // carries it (baseEvent) files no keys at all.
+// A GitHub pull response can also bind its base commit to both ends of a same-repository pull.
 type commitHead struct {
-	sha, base string
-	merged    bool
-	baseRead  bool
-	baseEvent bool
+	sha, base   string
+	baseSHA     string
+	compareRepo string
+	merged      bool
+	baseRead    bool
+	baseEvent   bool
 }
 
 var errCommitsOfNoHead = errors.New("the commit list names no head to file it under")
@@ -870,6 +874,8 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // where the list proves another head or none, readAt reads the head's own commits through GitHub's
 // comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
 // two pull requests of one read whose commits are of one head and base compare once.
+// A refused pull-commit read can use the complete range of two observed commits in one
+// repository. The memo keeps that validation separate from a comparison against a branch.
 type CommitMessageReads struct {
 	mu       sync.Mutex
 	reads    map[pullRequestKey]*commitMessageRead
@@ -879,6 +885,7 @@ type CommitMessageReads struct {
 type comparedCommits struct {
 	repo       string
 	base, head string
+	exact      bool
 }
 
 type commitMessageRead struct {
@@ -917,32 +924,41 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 	return list, held.err
 }
 
-func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
+func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) (messages []string, exactRange bool, err error) {
 	list, err := m.read(ctx, waits, client, token, owner, repo, number)
+	base := at.base
 	if err != nil {
-		return nil, err
+		refused, ok := errors.AsType[*githubapp.StatusError](err)
+		// No page was requested if minting the installation token failed.
+		if list.Pages != 1 || !ok || refused.Status != http.StatusNotFound ||
+			at.baseSHA == "" || !strings.EqualFold(at.compareRepo, owner+"/"+repo) {
+			return nil, false, err
+		}
+		base, exactRange = at.baseSHA, true
+	} else if at.proves(list) {
+		return list.Messages, false, nil
 	}
-	if at.proves(list) {
-		return list.Messages, nil
+	if at.sha == "" || base == "" {
+		return nil, false, errCommitsOfNoHead
 	}
-	if at.sha == "" || at.base == "" {
-		return nil, errCommitsOfNoHead
-	}
-	compared, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
+	compared, err := m.compare(ctx, waits, client, token, owner, repo, base, at.sha, exactRange)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return append([]string{}, compared.Messages...), nil
+	return append([]string{}, compared.Messages...), exactRange, nil
 }
 
-func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {
+func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string, exact bool) (githubapp.CommitList, error) {
 	fetch := func() (githubapp.CommitList, error) {
+		if exact {
+			return client.CompareExactCommits(ctx, owner, repo, base, head, maxCommitPages, commitPageLimit, token, pageRetry(waits))
+		}
 		return client.CompareCommits(ctx, owner, repo, base, head, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 	}
 	if m == nil {
 		return fetch()
 	}
-	key := comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}
+	key := comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head, exact: exact}
 	m.mu.Lock()
 	held, found := m.compares[key]
 	if !found {

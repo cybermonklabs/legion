@@ -1,0 +1,5 @@
+kind: Added
+body: The Dispatch Finished tab lists closed issues with their recorded plan selections, duration, attempts, failures, fixes and retrospective ratings. Steps links each recorded run to its agent session.
+time: 2026-12-25T05:14:39Z
+custom:
+  Issue: INFRA-3570

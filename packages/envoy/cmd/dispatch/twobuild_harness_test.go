@@ -49,6 +49,11 @@ func openPreviousBuild(t *testing.T) previousBuild {
 	return openBuild(t, previousBuildVariable, "--previous-release")
 }
 
+func openPreviousServerBuild(t *testing.T) previousBuild {
+	t.Helper()
+	return openBuildWithCLI(t, previousBuildVariable, "--previous-release", false)
+}
+
 func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
 	t.Helper()
 	buildArguments := "--commit " + release
@@ -62,6 +67,11 @@ func openPinnedBuild(t *testing.T, variable, release, what, pin string) previous
 
 func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	t.Helper()
+	return openBuildWithCLI(t, variable, buildArguments, true)
+}
+
+func openBuildWithCLI(t *testing.T, variable, buildArguments string, needsCLI bool) previousBuild {
+	t.Helper()
 	dir, set := os.LookupEnv(variable)
 	if !set {
 		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
@@ -72,6 +82,9 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	}
 	var missing []string
 	for _, part := range previousBuildParts {
+		if part.path == "dispatch.js" && !needsCLI {
+			continue
+		}
 		info, err := os.Stat(filepath.Join(dir, part.path))
 		switch {
 		case err != nil:

@@ -65,6 +65,8 @@ type launcherSession struct {
 	readsWorkspace   bool
 	credentialWait   bool
 
+	frameSlot chan struct{}
+
 	mu                 sync.Mutex
 	conn               net.Conn
 	write              *shimwire.Writer
@@ -84,7 +86,7 @@ func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStar
 
 func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *launcherSession {
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
-		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
+		frameSlot: make(chan struct{}, 1), ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
 		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
@@ -384,37 +386,19 @@ func (d *launchers) request(ctx context.Context, token claim.Token, podUID strin
 }
 
 func (d *launchers) requestSession(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string) (shimwire.Frame, *launcherSession, error) {
+	return d.requestSessionChecked(ctx, session, frame, id, nil)
+}
+
+func (d *launchers) requestSessionChecked(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string, check func(context.Context) error) (shimwire.Frame, *launcherSession, error) {
 	waiter := make(chan shimwire.Frame, 1)
-	session.mu.Lock()
-	if session.closed || session.write == nil {
-		session.mu.Unlock()
-		return nil, nil, errors.New("launcher connection closed")
+	if err := d.writeRequest(ctx, session, frame, id, waiter, check); err != nil {
+		return nil, nil, err
 	}
-	session.waiters[id] = waiter
-	deadline := time.Now().Add(apiTimeout)
-	ctxBound := false
-	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
-		deadline, ctxBound = until, true
-	}
-	err := session.conn.SetWriteDeadline(deadline)
-	if err == nil {
-		err = d.writeFrame(ctx, session, frame)
-		_ = session.conn.SetWriteDeadline(time.Time{})
-	}
-	session.mu.Unlock()
 	defer func() {
 		session.mu.Lock()
 		delete(session.waiters, id)
 		session.mu.Unlock()
 	}()
-	if err != nil {
-		session.close()
-		if errors.Is(err, os.ErrDeadlineExceeded) && (ctxBound || ctx.Err() != nil) {
-			<-ctx.Done()
-			return nil, nil, fmt.Errorf("%w: %w", ctx.Err(), err)
-		}
-		return nil, nil, err
-	}
 	select {
 	case answer, ok := <-waiter:
 		if !ok {
@@ -432,13 +416,74 @@ func (d *launchers) requestSession(ctx context.Context, session *launcherSession
 	}
 }
 
+func (d *launchers) writeRequest(ctx context.Context, session *launcherSession, frame shimwire.Frame, id string, waiter chan shimwire.Frame, check func(context.Context) error) error {
+	beforeFrame := func(err error) error {
+		if check != nil {
+			return fmt.Errorf("%w: %w", runtime.ErrProjectStopNotSent, err)
+		}
+		return err
+	}
+	select {
+	case session.frameSlot <- struct{}{}:
+		defer func() { <-session.frameSlot }()
+	case <-ctx.Done():
+		return beforeFrame(ctx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		return beforeFrame(err)
+	}
+	if check != nil {
+		if err := check(ctx); err != nil {
+			return beforeFrame(err)
+		}
+		if err := ctx.Err(); err != nil {
+			return beforeFrame(err)
+		}
+	}
+	session.mu.Lock()
+	if session.closed || session.write == nil {
+		session.mu.Unlock()
+		return beforeFrame(errors.New("launcher connection closed"))
+	}
+	session.waiters[id] = waiter
+	session.mu.Unlock()
+
+	deadline := time.Now().Add(apiTimeout)
+	ctxBound := false
+	if until, ok := ctx.Deadline(); ok && until.Before(deadline) {
+		deadline, ctxBound = until, true
+	}
+	if err := session.conn.SetWriteDeadline(deadline); err != nil {
+		session.close()
+		return beforeFrame(err)
+	}
+	if check != nil && !runtime.ProjectStopFrameFrom(ctx).Begin() {
+		_ = session.conn.SetWriteDeadline(time.Time{})
+		session.mu.Lock()
+		delete(session.waiters, id)
+		session.mu.Unlock()
+		return errors.Join(runtime.ErrProjectStopNotSent, context.Cause(ctx))
+	}
+	err := d.writeFrame(ctx, session, frame)
+	_ = session.conn.SetWriteDeadline(time.Time{})
+	if err == nil {
+		return nil
+	}
+	session.close()
+	if errors.Is(err, os.ErrDeadlineExceeded) && (ctxBound || ctx.Err() != nil) {
+		<-ctx.Done()
+		return fmt.Errorf("%w: %w", ctx.Err(), err)
+	}
+	return err
+}
+
 func (d *launchers) writeFrame(ctx context.Context, session *launcherSession, frame shimwire.Frame) error {
 	cut := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(cut)
 		_ = session.conn.SetWriteDeadline(time.Now())
 	})
-	err := session.write.WriteFrame(frame)
+	err := session.write.WriteFrameContext(ctx, frame)
 	if !stop() {
 		<-cut
 	}
@@ -643,7 +688,35 @@ func (d *launchers) volumeReported(s *launcherSession, report shimwire.LauncherV
 func sliceWaiter(sequence string, index int) string { return sequence + "/" + strconv.Itoa(index) }
 
 func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
-	answer, session, err := d.request(ctx, token, podUID, command, command.ID)
+	return d.stopChecked(ctx, token, podUID, command, nil)
+}
+
+func (d *launchers) stopChecked(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop, check func(context.Context) error) error {
+	if check != nil {
+		runtime.ProjectStopFrameFrom(ctx).Arm()
+	}
+	session, err := d.await(ctx, token, podUID)
+	if err != nil {
+		if check != nil {
+			err = fmt.Errorf("%w: %w", runtime.ErrProjectStopNotSent, err)
+		}
+		return fmt.Errorf("launcher %s did not connect: %w", token, err)
+	}
+	var checkWorker func(context.Context) error
+	if check != nil {
+		checkWorker = func(ctx context.Context) error {
+			if err := check(ctx); err != nil {
+				return err
+			}
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			if child := session.state.Child; child == nil || child.Generation != command.Generation {
+				return fmt.Errorf("the launcher of %s no longer has the release's selected generation %d", token, command.Generation)
+			}
+			return nil
+		}
+	}
+	answer, session, err := d.requestSessionChecked(ctx, session, command, command.ID, checkWorker)
 	if err != nil {
 		return err
 	}

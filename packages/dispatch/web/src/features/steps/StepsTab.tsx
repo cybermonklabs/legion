@@ -1,3 +1,4 @@
+import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
@@ -26,6 +27,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { AgentName } from "../refs/AgentName";
 import { useStepsCatchUp } from "./steps-catch-up";
 import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
 
@@ -272,7 +274,13 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
                 {row.type === "" ? NONE : row.type}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
-                <Identifier value={row.agent} />
+                {isSessionId(row.session) ? (
+                  <AgentName sessionId={row.session} storedTitle={row.agent || undefined} />
+                ) : (
+                  <span title={row.session || undefined}>
+                    <Identifier value={row.agent || row.session} />
+                  </span>
+                )}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
                 <Identifier value={row.model} />

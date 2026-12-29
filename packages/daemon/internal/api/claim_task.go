@@ -121,7 +121,15 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Forget != "" {
-		m.ForgetAsk(c, req.Forget)
+		deciding, decided := s.decision(r, c.Token)
+		err := m.ForgetAsk(deciding, c, req.Forget)
+		decided()
+		if err != nil {
+			if !ended() {
+				s.claimFailure(w, r, "a task request", c.Token, err)
+			}
+			return
+		}
 		s.writeAnswer(w, r, AnswerClaimTask, http.StatusOK, ClaimTaskResponse{})
 		return
 	}
@@ -150,21 +158,38 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 			"task_attempt", taskAttempt(run), "head", head, "delivery", body.DeliveryID, "rule", rule, "at", s.now().UTC())
 		s.writeAnswer(w, r, AnswerClaimTask, http.StatusOK, body)
 	}
-	answerTask := func(c supervise.Claim) bool {
-		if c.Pending == nil || c.Pending.TaskLaunch == nil {
+	answerTask := func(chosen supervise.Claim) bool {
+		if chosen.Pending == nil || chosen.Pending.TaskLaunch == nil {
 			return false
 		}
-		launch := *c.Pending.TaskLaunch
-		if err := s.currentTaskDelivery(r.Context(), c, launch); err != nil {
+		if chosen.Token != c.Token || chosen.Generation != c.Generation || chosen.Session != c.Session ||
+			!bytes.Equal(chosen.CapabilityHash, c.CapabilityHash) || chosen.Locator == nil || c.Locator == nil ||
+			chosen.Locator.Incarnation != c.Locator.Incarnation {
+			answer(taskRuleNoTask, nil, "", ClaimTaskResponse{})
+			return true
+		}
+		launch := *chosen.Pending.TaskLaunch
+		if err := s.currentTaskDelivery(r.Context(), chosen, launch); err != nil {
 			answer(taskRuleNoTask, nil, "", ClaimTaskResponse{})
 			return true
 		}
 		current := m.View().Claim
-		if !matchesTaskDelivery(current, c.Generation, c.Pending.ID, launch) || !sameWorkerProof(c, current) {
+		if !matchesTaskDelivery(current, chosen.Generation, chosen.Pending.ID, launch) || !sameWorkerProof(chosen, current) {
 			answer(taskRuleNoTask, nil, "", ClaimTaskResponse{})
 			return true
 		}
-		asked := m.AskExactTask(current, current.Pending.ID, launch, ended)
+		guard := func(ctx context.Context, worker supervise.Claim, delivery supervise.Delivery, writeEvents bool, save func(context.Context) error) (bool, error) {
+			return store.GuardNativeTaskPull(ctx, s.pool, s.dispatchProject, worker, delivery, writeEvents, save)
+		}
+		deciding, decided := s.decision(r, c.Token)
+		asked, err := m.AskExactTask(deciding, chosen, chosen.Pending.ID, launch, ended, guard)
+		decided()
+		if err != nil {
+			if !ended() {
+				s.claimFailure(w, r, "a task request", current.Token, err)
+			}
+			return true
+		}
 		if asked.DeliveryID == "" {
 			answer(taskRuleNoTask, nil, "", ClaimTaskResponse{})
 			return true
@@ -336,16 +361,11 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
 	if !ok || s.pause == nil {
 		return errors.New("the daemon has no current task delivery authority")
 	}
-	eligible, err := client.TaskLaunchEligible(ctx, launch, c.Session, c.Pending.TaskLaunchProof)
-	if err != nil || !eligible {
-		return errors.New("Dispatch could not confirm this task delivery for the claim's session")
+	if c.Pending == nil || c.Pending.TaskLaunch == nil || *c.Pending.TaskLaunch != launch {
+		return errors.New("the claim no longer holds that task delivery")
 	}
-	if s.pool == nil {
-		return errors.New("the daemon cannot read the task delivery's custody")
-	}
-	held, err := store.TaskDeliveryHeld(ctx, s.pool, launch, c.Pending.TaskLaunchProof, c.Token, c.Generation, c.Session)
-	if err != nil || !held {
-		return errors.New("the daemon has no current process and session for this task delivery")
+	if err := CheckTaskDeliveryCustody(ctx, client, s.pool, c, *c.Pending); err != nil {
+		return err
 	}
 	if s.projectRelease != nil {
 		release, found, err := s.projectRelease.Read(ctx)
@@ -362,6 +382,26 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
 	}
 	if stoppedBy != "" {
 		return errors.New("the issue's stop does not permit task delivery")
+	}
+	return nil
+}
+
+// CheckTaskDeliveryCustody confirms the exact launch both in Dispatch and in the claim store.
+func CheckTaskDeliveryCustody(ctx context.Context, client dispatch.TaskWorkflowClient, pool *store.Pool, c supervise.Claim, delivery supervise.Delivery) error {
+	if delivery.TaskLaunch == nil {
+		return errors.New("the claim holds no task launch")
+	}
+	launch := *delivery.TaskLaunch
+	eligible, err := client.TaskLaunchEligible(ctx, launch, c.Session, delivery.TaskLaunchProof)
+	if err != nil || !eligible {
+		return errors.New("Dispatch could not confirm this task delivery for the claim's session")
+	}
+	if pool == nil {
+		return errors.New("the daemon cannot read the task delivery's custody")
+	}
+	held, err := store.TaskDeliveryHeld(ctx, pool, launch, delivery.TaskLaunchProof, c.Token, c.Generation, c.Session)
+	if err != nil || !held {
+		return errors.New("the daemon has no current process and session for this task delivery")
 	}
 	return nil
 }

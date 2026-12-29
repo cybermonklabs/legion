@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -64,12 +65,37 @@ func (c Claim) LastRefusal() string {
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
 	m.turnOutcomeFailed = false
+	p := m.claim.Pending
+	var pull *TaskPullAnswer
+	if p != nil && p.TaskLaunch != nil && r.Unprompted && r.Carried != "" {
+		if r.Generation != m.claim.Generation || p.ID != r.Carried {
+			return nil
+		}
+		sessionMatches := r.Session == m.claim.Session || r.ByBoot && r.Session == ""
+		if m.claim.Session == "" || !sessionMatches {
+			return claim.InvalidSecret
+		}
+		if m.carriesPending() {
+			if err := m.persist(ctx); err != nil {
+				return err
+			}
+		}
+		pull = m.uncontestedTaskPull(p)
+		if pull == nil {
+			return nil
+		}
+		if pull.Clean {
+			return m.persist(ctx)
+		}
+	}
 	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message}
 	codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
 	unpromptedRefusal := r.Unprompted && r.Refused
 	beforeClean := unpromptedRefusal && m.cleanTurnAfter(o)
 	back := askBackNone
-	if unpromptedRefusal && !beforeClean {
+	if unpromptedRefusal && pull != nil {
+		back = askBackNative
+	} else if unpromptedRefusal && !beforeClean {
 		window := m.claim.TurnOutcomes
 		at, seen := slices.BinarySearchFunc(window, o, compareTurnOutcomes)
 		if !seen && len(window)-at < m.turnOutcomeWindow() {
@@ -90,7 +116,7 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
 		"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
 		"refusedRun", m.claim.RefusedRun())
-	if !kept || r.Generation != m.claim.Generation {
+	if r.Generation != m.claim.Generation || (!kept && pull == nil) {
 		return m.persist(ctx)
 	}
 	if codex && r.Unprompted && r.Carried != "" {
@@ -101,6 +127,15 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 		if m.newestTurnOutcome(o) {
 			m.providerErrorRunOver("supervise: a turn ended with no provider error; the run of provider errors is over",
 				"generation", r.Generation, "sequence", r.Sequence, "unprompted", r.Unprompted)
+		}
+		if pull != nil {
+			completed := *pull
+			completed.Clean = true
+			if p.ConfirmedAt.IsZero() {
+				return m.confirmAskedTask(ctx, askedTask{delivery: p.ID, pull: &completed}, nil)
+			}
+			p.TaskPull = &completed
+			m.carryPending = true
 		}
 	case r.Unprompted:
 		return m.unpromptedTurnEnded(ctx, r, beforeClean, back)

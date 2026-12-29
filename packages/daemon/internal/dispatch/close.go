@@ -12,6 +12,13 @@ import (
 // issue's current one; a new request at the current revision, under a new request ID, may close it.
 const CloseRevisionStale = "CLOSE_REVISION_STALE"
 
+const (
+	CloseCheckFailed      = "CLOSE_CHECK_FAILED"
+	CloseCheckPending     = "CLOSE_CHECK_PENDING"
+	CloseChecksNotPassing = "ISSUE_CHECKS_NOT_PASSING"
+	CloseChecksUnreadable = "ISSUE_CHECKS_UNREADABLE"
+)
+
 type CloseRequest struct {
 	RequestID        string `json:"request_id"`
 	ExpectedRevision int64  `json:"expected_revision"`
@@ -31,19 +38,42 @@ type CloseRecord struct {
 
 // RequestClose asks Dispatch's verified close for the issue. Dispatch decides from its own basis.
 func (c *HTTPClient) RequestClose(ctx context.Context, issue string, request CloseRequest) (CloseRecord, error) {
-	var record CloseRecord
-	err := c.request(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue)+"/close", request, &record)
-	return record, err
+	var reply struct {
+		CloseRecord
+		ExpectedRevision *int64 `json:"expected_revision"`
+		Revision         *int64 `json:"revision"`
+	}
+	if err := c.request(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue)+"/close", request, &reply); err != nil {
+		return CloseRecord{}, err
+	}
+	record := reply.CloseRecord
+	if record.Issue != issue || record.RequestID != request.RequestID || record.Code != "" ||
+		reply.ExpectedRevision == nil || *reply.ExpectedRevision != request.ExpectedRevision ||
+		reply.Revision == nil || *reply.Revision < 0 ||
+		record.Outcome != "closed" && record.Outcome != "already_closed" ||
+		record.Outcome == "closed" && *reply.Revision <= request.ExpectedRevision {
+		return CloseRecord{}, fmt.Errorf("Dispatch returned no matching close receipt for %s at revision %d", issue, request.ExpectedRevision)
+	}
+	record.ExpectedRevision, record.Revision = *reply.ExpectedRevision, *reply.Revision
+	return record, nil
 }
 
-// CloseState is Dispatch's answer to GET /api/v2/issues/{key}/close: whether the issue is closed,
-// verified or ordinary once it is, and the record of its newest close request, if it has one.
+type CloseBlocker struct {
+	Rule string `json:"rule"`
+}
+
+// CloseState is Dispatch's answer to GET /api/v2/issues/{key}/close, including what blocks
+// verified close and the newest and winning close requests, when present.
 type CloseState struct {
-	Issue       string       `json:"issue"`
-	Revision    int64        `json:"revision"`
-	State       string       `json:"state"`
-	Disposition string       `json:"disposition"`
-	Request     *CloseRecord `json:"request"`
+	Issue          string         `json:"issue"`
+	Revision       int64          `json:"revision"`
+	State          string         `json:"state"`
+	Blockers       []CloseBlocker `json:"blockers"`
+	Recheck        bool           `json:"recheck"`
+	Disposition    string         `json:"disposition"`
+	Request        *CloseRecord   `json:"request"`
+	CloseRequestID string         `json:"close_request_id"`
+	WinningRequest *CloseRecord   `json:"winning_request"`
 }
 
 // ReadCloseState reads what blocks the issue's verified close and how it closed.

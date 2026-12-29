@@ -30,6 +30,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.resumeQueuedLegacyOwners(ctx, tx, owners); err != nil {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, e.recoverLegacyJoinWaits(ctx, tx, owners)
 }
 
@@ -157,6 +160,7 @@ type queuedOwner struct {
 	role  claim.Role
 	token claim.Token
 	run   record.RoleRun
+	entry record.Run
 }
 
 type phaseOwners struct {
@@ -216,24 +220,26 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 		if err != nil {
 			return phaseOwners{}, err
 		}
+		runs = slices.DeleteFunc(runs, func(run record.Run) bool {
+			return run.Mark != record.RunOpen || run.Ref.Generation() != issue.Generation
+		})
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return phaseOwners{}, err
 		}
 		var answered []claim.Token
 		for _, step := range OpenStepsOf(issue) {
-			token, err := StepWorker(project, issue.Key, step, runs)
-			if err != nil {
-				return phaseOwners{}, err
+			entry, open := record.RunOfStep(runs, issue.Key, step)
+			if !open || entry.Role != step.Role {
+				continue
 			}
-			if slices.Contains(answered, token) {
+			token, ours := entry.ClaimOf(project)
+			held, queuedHere := queued[token]
+			if !ours || !queuedHere || slices.Contains(answered, token) {
 				continue
 			}
 			answered = append(answered, token)
-			held, ok := queued[token]
-			if !ok {
-				continue
-			}
+
 			run := held.run
 			if held.role != step.Role {
 				if run, err = e.store.RoleRun(ctx, tx, token, issue, step.Role); err != nil {
@@ -244,7 +250,7 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 			if err != nil {
 				return phaseOwners{}, err
 			}
-			owners.queued = append(owners.queued, queuedOwner{scope: scope, root: root, role: step.Role, token: token, run: run})
+			owners.queued = append(owners.queued, queuedOwner{scope: scope, root: root, role: step.Role, token: token, run: run, entry: entry})
 		}
 	}
 	return owners, nil
@@ -286,13 +292,58 @@ func (e *Engine) queuedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return queued, nil
 }
 
+func (e *Engine) resumeQueuedLegacyOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+	for _, owner := range owners.queued {
+		issue := owner.scope.issue
+		held := owner.run.Claim
+		if issue.Project != e.cfg.Project || held == nil || held.State != supervise.StateQueued || held.Tree != owner.root.Key {
+			continue
+		}
+		if held.StopHolds() || ActingStop(owner.run, owner.root) != 0 || owner.queuedStartCoversEntry() {
+			continue
+		}
+		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(owner.token) {
+			continue
+		}
+		native, err := store.TaskClaimHeldIn(ctx, tx, owner.token)
+		if err != nil {
+			return err
+		}
+		if native {
+			continue
+		}
+		if _, err := e.startQueuedOwner(ctx, tx, owner, owner.entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (owner queuedOwner) queuedStartCoversEntry() bool {
+	at := owner.scope.startPhase()
+	task := owner.entry.Ref.Task().String()
+	for _, row := range owner.run.Queued {
+		start := row.Request
+		// The outbox only fences numbered entries. An unnumbered start can still do the work.
+		if StartActs(row, 0, at) && start.Tree == owner.root.Key &&
+			(start.PlanTask == "" || start.PlanTask == task) &&
+			(start.Entry == 0 || start.Entry >= owner.entry.Entry.Entry) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) startQueuedOwner(ctx context.Context, tx pgx.Tx, owner queuedOwner, entry record.Run) (behind bool, err error) {
-	if OwedEntry(owner.run, owner.root, owner.role, entry.Entry.Entry) {
-		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, entry, nil, startMarks{ruleResume: true})
+	marks := startMarks{ruleResume: true, worker: owner.token}
+	// Boot already checked for stops and queued starts that can deliver this entry.
+	if GivenEntry(owner.run, owner.role) < entry.Entry.Entry {
+		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, entry, nil, marks)
 	}
 	resume, err := e.ResumeTask(ctx, tx, owner.scope.of(owner.role))
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
+	marks.resumeTask, marks.resend, marks.reasserts = true, true, true
+	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, marks)
 }

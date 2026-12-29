@@ -53,7 +53,7 @@ func sortProjectSandboxes(listed []runtime.ProjectSandbox) {
 
 func (r *Runtime) projectSandbox(u *unstructured.Unstructured) runtime.ProjectSandbox {
 	labels := u.GetLabels()
-	listed := runtime.ProjectSandbox{Name: u.GetName(), Kind: projectSandboxKind(labels)}
+	listed := runtime.ProjectSandbox{Name: u.GetName(), UID: string(u.GetUID()), Kind: projectSandboxKind(labels)}
 	if listed.Kind == runtime.ProjectSandboxIssue {
 		listed.Issue, listed.Tree = labels[labelIssue], labels[labelTree]
 	}
@@ -63,6 +63,28 @@ func (r *Runtime) projectSandbox(u *unstructured.Unstructured) runtime.ProjectSa
 		listed.ConfiguredImage = r.configuredImageDrift(pod) == nil
 	}
 	return listed
+}
+
+// CheckProjectReleaseWorker reads the selected Sandbox and its exact living Pod from the API server.
+func (r *Runtime) CheckProjectReleaseWorker(ctx context.Context, target runtime.ProjectSandbox) error {
+	owner, err := r.sandboxClient().Get(ctx, target.Name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read the release's Sandbox %s: %w", target.Name, err)
+	}
+	labels := owner.GetLabels()
+	if target.UID == "" || string(owner.GetUID()) != target.UID || owner.GetDeletionTimestamp() != nil ||
+		labels[labelProject] != r.project || projectSandboxKind(labels) != target.Kind ||
+		labels[labelIssue] != target.Issue || labels[labelTree] != target.Tree {
+		return fmt.Errorf("the release's Sandbox %s no longer matches its inventory", target.Name)
+	}
+	pod, err := r.apiPod(ctx, target.Name)
+	if err != nil {
+		return err
+	}
+	if !ownedBy(pod, owner.GetUID()) || string(pod.UID) != target.PodUID || pod.DeletionTimestamp != nil || terminal(pod) {
+		return fmt.Errorf("the release's Pod of Sandbox %s no longer matches its inventory", target.Name)
+	}
+	return nil
 }
 
 func projectSandboxKind(labels map[string]string) runtime.ProjectSandboxKind {

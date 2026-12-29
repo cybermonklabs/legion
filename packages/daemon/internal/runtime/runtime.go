@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -75,6 +76,9 @@ type RepositoryCacheGate interface {
 var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
 var ErrSessionStore = errors.New("the session store could not be asked")
+
+// ErrProjectStopNotSent certifies that this STOP attempt did not reach the frame writer.
+var ErrProjectStopNotSent = errors.New("the exact project STOP did not send a frame")
 
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
 
@@ -403,11 +407,65 @@ const (
 
 type ProjectSandbox struct {
 	Name            string
+	UID             string
 	Kind            ProjectSandboxKind
 	Issue           string
 	Tree            string
 	PodUID          string
 	ConfiguredImage bool
+}
+
+type projectReleaseWorkerKey struct{}
+
+// WithProjectReleaseWorker binds a release STOP to its inventoried Sandbox and Pod.
+func WithProjectReleaseWorker(ctx context.Context, worker ProjectSandbox) context.Context {
+	return context.WithValue(ctx, projectReleaseWorkerKey{}, worker)
+}
+
+// ProjectReleaseWorker returns the worker identity attached to a release STOP.
+func ProjectReleaseWorker(ctx context.Context) (ProjectSandbox, bool) {
+	worker, ok := ctx.Value(projectReleaseWorkerKey{}).(ProjectSandbox)
+	return worker, ok
+}
+
+// ProjectStopFrame lets a checked STOP and its deadline race for the frame writer.
+type ProjectStopFrame struct{ state atomic.Uint32 }
+
+const (
+	stopFrameUntracked uint32 = iota
+	stopFrameArmed
+	stopFrameWriting
+	stopFramePrevented
+)
+
+type projectStopFrameKey struct{}
+
+// TrackProjectStopFrame attaches a witness to one exact STOP invocation.
+func TrackProjectStopFrame(ctx context.Context, frame *ProjectStopFrame) context.Context {
+	return context.WithValue(ctx, projectStopFrameKey{}, frame)
+}
+
+// ProjectStopFrameFrom reports the witness attached for this invocation, if any.
+func ProjectStopFrameFrom(ctx context.Context) *ProjectStopFrame {
+	frame, _ := ctx.Value(projectStopFrameKey{}).(*ProjectStopFrame)
+	return frame
+}
+
+// Arm opts a checked transport into the frame boundary before it can write.
+func (f *ProjectStopFrame) Arm() {
+	if f != nil {
+		f.state.CompareAndSwap(stopFrameUntracked, stopFrameArmed)
+	}
+}
+
+// Begin takes the witness under the writer gate before any bytes can be written.
+func (f *ProjectStopFrame) Begin() bool {
+	return f == nil || f.state.CompareAndSwap(stopFrameArmed, stopFrameWriting)
+}
+
+// Prevent guarantees that this tracked invocation can never enter the frame writer.
+func (f *ProjectStopFrame) Prevent() bool {
+	return f != nil && (f.state.CompareAndSwap(stopFrameArmed, stopFramePrevented) || f.state.Load() == stopFramePrevented)
 }
 
 type workspaceReadBudgetKey struct{}

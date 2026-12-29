@@ -98,7 +98,19 @@ func (s *server) planPendingItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
 	source refs.PendingSource, at time.Time, cites bool, read *itemReads,
 ) (model.ReferenceChanges, writequeue.Step, error) {
-	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, cites, nil, nil, read)
+	targets, write, err := s.preparePendingItem(ctx, tx, writer, kind, itemID, body, source, at, cites, read)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
+	changes, err := refs.CountedChanges(ctx, tx, targets)
+	return changes, write, err
+}
+
+func (s *server) preparePendingItem(
+	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
+	source refs.PendingSource, at time.Time, cites bool, read *itemReads,
+) ([]refs.Target, writequeue.Step, error) {
+	return s.prepareItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, cites, nil, nil, read)
 }
 
 func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, queue writeQueue, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit) (model.ReferenceChanges, error) {
@@ -112,12 +124,17 @@ func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, queue
 func (s *server) planEditedItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
 ) (model.ReferenceChanges, writequeue.Step, error) {
-	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) []refs.Target {
+	targets, write, err := s.prepareItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) []refs.Target {
 		return refs.EditedTargets(previous, body, s.deps.Origins, found)
 	}, nil)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
+	changes, err := refs.CountedChanges(ctx, tx, targets)
+	return changes, write, err
 }
 
-func (s *server) planItemWrite(
+func (s *server) prepareItemWrite(
 	ctx context.Context,
 	tx pgx.Tx,
 	writer model.Actor,
@@ -129,10 +146,10 @@ func (s *server) planItemWrite(
 	carried *refs.CarriedEdit,
 	edited func(found []text.Ref) []refs.Target,
 	read *itemReads,
-) (model.ReferenceChanges, writequeue.Step, error) {
+) ([]refs.Target, writequeue.Step, error) {
 	index, err := read.itemIndex(ctx, tx, kind, itemID)
 	if err != nil {
-		return model.ReferenceChanges{}, nil, err
+		return nil, nil, err
 	}
 	if edited != nil {
 		index = index.Edited()
@@ -143,10 +160,10 @@ func (s *server) planItemWrite(
 	}
 	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, s.deps.Origins, at, located, carried)
 	if err != nil {
-		return model.ReferenceChanges{}, nil, err
+		return nil, nil, err
 	}
 	var replacement refs.Replacement
-	var changes model.ReferenceChanges
+	var targets []refs.Target
 	if cites {
 		found := text.Refs(located)
 		moved := indexing.Moved()
@@ -155,14 +172,12 @@ func (s *server) planItemWrite(
 		}
 		held, err := read.heldTargets(ctx, tx, string(kind), itemID)
 		if err != nil {
-			return model.ReferenceChanges{}, nil, err
+			return nil, nil, err
 		}
-		if replacement, changes, err = planHeldReferences(ctx, tx, held, string(kind), itemID, found, moved); err != nil {
-			return model.ReferenceChanges{}, nil, err
-		}
-		replacement = replacement.SettlingForms()
+		replacement = refs.PlanReplaceFrom(held, string(kind), itemID, found, nil).SettlingForms()
+		targets = slices.Concat(replacement.Changed(), moved)
 	}
-	return changes, func(b *store.WriteBatch) error {
+	return targets, func(b *store.WriteBatch) error {
 		indexing.Queue(b)
 		if cites {
 			replacement.Queue(b)

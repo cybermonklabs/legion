@@ -17,6 +17,14 @@ type TaskLaunchExecutionClient interface {
 	PutTaskLaunchExecution(context.Context, string, string, uint64, report.LaunchExecution) error
 }
 
+type TaskExactCloseClient interface {
+	CloseTaskReleaseExact(context.Context, string, string, report.TaskExactCloseInput) (TaskRelease, error)
+}
+
+type ProjectTaskAbortClient interface {
+	AbortProjectTaskRelease(context.Context, string, string, report.ProjectTaskAbortInput) (report.ProjectTaskAbortReceipt, error)
+}
+
 type TaskWorkflowClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
 	TakeTask(context.Context, string, string, TaskTake) (TaskGrant, error)
@@ -97,15 +105,16 @@ type WorkflowSnapshot struct {
 	Asks                   []WorkflowAsk                   `json:"asks"`
 	Admission              WorkflowAdmission               `json:"admission"`
 	Plan                   *WorkflowPlan                   `json:"plan"`
-	PlanTask               *WorkflowTaskSlot               `json:"plan_task"`
-	Tasks                  []WorkflowTaskSlot              `json:"tasks"`
-	Attempts               []WorkflowAttempt               `json:"attempts"`
-	FailureRounds          []WorkflowFailureRound          `json:"failure_rounds"`
-	Checks                 []WorkflowCheckSet              `json:"checks"`
-	PullRequests           []WorkflowPull                  `json:"pull_requests"`
-	Defects                []WorkflowDefect                `json:"defects"`
-	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
-	People                 *WorkflowPeople                 `json:"people,omitempty"`
+	report.WorkflowPlanSelection
+	PlanTask      *WorkflowTaskSlot      `json:"plan_task"`
+	Tasks         []WorkflowTaskSlot     `json:"tasks"`
+	Attempts      []WorkflowAttempt      `json:"attempts"`
+	FailureRounds []WorkflowFailureRound `json:"failure_rounds"`
+	Checks        []WorkflowCheckSet     `json:"checks"`
+	PullRequests  []WorkflowPull         `json:"pull_requests"`
+	Defects       []WorkflowDefect       `json:"defects"`
+	CIFailures    []WorkflowCIFailure    `json:"ci_failures"`
+	People        *WorkflowPeople        `json:"people,omitempty"`
 }
 
 type WorkflowOpeningGitHubReference struct {
@@ -226,6 +235,7 @@ type WorkflowTaskSlot struct {
 	Role                   string                    `json:"role"`
 	Serves                 *string                   `json:"serves"`
 	MergeOccurrence        *string                   `json:"merge_occurrence"`
+	BoundPullDelivered     bool                      `json:"bound_pull_delivered,omitempty"`
 	ReadinessRevision      int64                     `json:"readiness_revision"`
 	Attempt                string                    `json:"attempt,omitempty"`
 	TeamRun                string                    `json:"team_run,omitempty"`
@@ -635,6 +645,19 @@ func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLa
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {
 	return c.taskRelease(ctx, issue, task, "close", close)
+}
+
+func (c *HTTPClient) CloseTaskReleaseExact(ctx context.Context, issue, task string, input report.TaskExactCloseInput) (TaskRelease, error) {
+	return c.taskRelease(ctx, issue, task, "close-exact", input)
+}
+
+func (c *HTTPClient) AbortProjectTaskRelease(ctx context.Context, issue, task string, input report.ProjectTaskAbortInput) (report.ProjectTaskAbortReceipt, error) {
+	var receipt report.ProjectTaskAbortReceipt
+	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/release/abort", input, &receipt)
+	if err == nil && (receipt.Task != task || receipt.ReleaseID != input.ReleaseID || receipt.RestoredAttempt != input.Attempt) {
+		err = fmt.Errorf("Dispatch returned another Abort result for %s task %s", issue, task)
+	}
+	return receipt, err
 }
 
 func (c *HTTPClient) OpenTaskRelease(ctx context.Context, issue, task string, open TaskReleaseOpen) (TaskRelease, error) {

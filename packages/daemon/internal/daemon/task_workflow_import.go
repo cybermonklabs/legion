@@ -137,9 +137,23 @@ func decodeTaskImportSource(issue string, stage store.TaskWorkflowImportStage) (
 func (s legacyTaskWorkflow) openedUncountedRuns(issue string, input dispatch.TaskWorkflowImport) []store.LegacyTaskRun {
 	var opened []store.LegacyTaskRun
 	for _, run := range s.Runs {
-		if run.Uncounted && findImportAttempt(input.Attempts, run.ID(issue)) != nil {
-			opened = append(opened, run)
+		attempt := findImportAttempt(input.Attempts, run.ID(issue))
+		if !run.Uncounted || attempt == nil {
+			continue
 		}
+		run.PRRepo, run.PRNumber = "", 0
+		// The decoded capture supplies the run's identity. Only the sealed
+		// launch supplies the pull placement that was written to Dispatch.
+		launch := slices.IndexFunc(attempt.Launches, func(l dispatch.TaskImportLaunch) bool {
+			return !l.Retired && l.Agent == run.Claim
+		})
+		if launch >= 0 {
+			place := attempt.Launches[launch].Placement
+			if place != nil && place.RepositoryID > 0 && place.PullID > 0 && place.PullRequest > 0 {
+				run.PRRepo, run.PRNumber = place.Repository, place.PullRequest
+			}
+		}
+		opened = append(opened, run)
 	}
 	return opened
 }

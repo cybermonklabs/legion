@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +36,7 @@ type taskHintRead struct {
 	hint            intake.IssueHint
 	discoverOutside bool
 	refreshRank     bool
+	requireWorkflow bool
 	complete        []func(error)
 }
 
@@ -83,6 +83,10 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 }
 
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+	return q.offerRead(ctx, hint, complete, false)
+}
+
+func (q *taskIssueQueue) offerRead(ctx context.Context, hint intake.IssueHint, complete func(error), requireWorkflow bool) bool {
 	if q.life != nil {
 		ctx = q.life
 	}
@@ -95,7 +99,7 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
 	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
 		hint.Kind == "issue.pull_request_attribution_changed")
-	if hint.Reload && pending.reload != nil {
+	if hint.Reload && pending.reload != nil && pending.reload.requireWorkflow == requireWorkflow {
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
 		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
 		if hint.Revision > pending.reload.hint.Revision {
@@ -111,7 +115,7 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 		q.mu.Unlock()
 		return false
 	}
-	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside, refreshRank: refreshRank}
+	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside, refreshRank: refreshRank, requireWorkflow: requireWorkflow}
 	if complete != nil {
 		item.complete = append(item.complete, complete)
 	}
@@ -137,7 +141,7 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 					return err
 				}
 			}
-			err := q.reconcile(ctx, current)
+			err := q.reconcileRead(ctx, current, item.requireWorkflow)
 			if discoverOutside && ctx.Err() == nil {
 				err = errors.Join(err, q.discoverOutsideGrants(ctx, current.Issue))
 			}
@@ -176,6 +180,10 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 }
 
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
+	return q.reconcileRead(ctx, hint, false)
+}
+
+func (q *taskIssueQueue) reconcileRead(ctx context.Context, hint intake.IssueHint, requireWorkflow bool) error {
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -183,7 +191,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	}
 	snapshot, err := q.client.WorkflowSnapshot(ctx, hint.Issue)
 	if err != nil {
-		if dispatch.Missing(err) {
+		if !requireWorkflow && dispatch.Missing(err) {
 			return nil
 		}
 		return err
@@ -1974,6 +1982,10 @@ func (q *taskIssueQueue) offerRosterIssue(ctx context.Context, issue string, rev
 var errTaskRosterOfferRefused = errors.New("the reconcile queue held two reconciles of the issue")
 
 func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, complete func(error)) error {
+	return q.enqueueRead(ctx, hint, complete, false)
+}
+
+func (q *taskIssueQueue) enqueueRead(ctx context.Context, hint intake.IssueHint, complete func(error), requireWorkflow bool) error {
 	if !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) && !q.tracksOutsideIssue(hint.Issue) {
 		return fmt.Errorf("cannot reconcile issue %q for project %s", hint.Issue, q.work.dispatchProject)
 	}
@@ -1985,7 +1997,7 @@ func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, com
 		q.mu.Lock()
 		room := q.room
 		q.mu.Unlock()
-		if q.offer(ctx, hint, complete) {
+		if q.offerRead(ctx, hint, complete, requireWorkflow) {
 			return nil
 		}
 		select {
@@ -2003,11 +2015,13 @@ func (w *workflowRuntime) wakeTaskIssue(ctx context.Context, issue string) error
 	return w.taskIssues.enqueue(ctx, hint, w.taskIssues.retryAfter(w.life, hint))
 }
 
+// The outbox uses this read to settle an obligation, which a missing Workflow
+// route cannot authorize. Keep it separate from ordinary best-effort hints.
 func (w *workflowRuntime) readAffectedTaskIssue(ctx context.Context, issue string) error {
 	applied := make(chan error, 1)
-	if err := w.taskIssues.enqueue(ctx, intake.IssueHint{Issue: issue, Reload: true}, func(err error) {
+	if err := w.taskIssues.enqueueRead(ctx, intake.IssueHint{Issue: issue, Reload: true}, func(err error) {
 		applied <- err
-	}); err != nil {
+	}, true); err != nil {
 		return err
 	}
 	select {
@@ -2258,7 +2272,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		SelectedWork:   selectedTaskWork(snapshot),
 		AllTasksCancelled: snapshot.Plan != nil && snapshot.Plan.Source == "owner" &&
 			snapshot.Plan.ArtifactID != nil && snapshot.Plan.Version != nil &&
-			snapshot.Plan.Tasks != nil && len(snapshot.Plan.Tasks) == 0 &&
+			snapshot.Plan.Tasks != nil && len(snapshot.Plan.Tasks) == 0 && len(snapshot.SelectedTaskKeys) == 0 &&
 			slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 				return slot.Cancelled && slot.CancelReason != nil
 			}),
@@ -2309,6 +2323,46 @@ func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {
 	return snapshot.PlanTask.Attempt
 }
 
+// Older Dispatch versions omit the selected key. A single surviving slot or a sole cancelled slot still identifies the task.
+func selectedLegacyTaskSlot(matches []dispatch.WorkflowTaskSlot) dispatch.WorkflowTaskSlot {
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	var selected dispatch.WorkflowTaskSlot
+	for _, slot := range matches {
+		if slot.Cancelled {
+			continue
+		}
+		if selected.Key != "" {
+			return dispatch.WorkflowTaskSlot{}
+		}
+		selected = slot
+	}
+	return selected
+}
+
+func exactSelectedTaskSlots(snapshot dispatch.WorkflowSnapshot, slots map[string]dispatch.WorkflowTaskSlot) bool {
+	if snapshot.SelectedTaskKeys == nil {
+		return true
+	}
+	if snapshot.Plan == nil || len(snapshot.SelectedTaskKeys) != len(snapshot.Plan.Tasks) {
+		return false
+	}
+	for _, task := range snapshot.Plan.Tasks {
+		slot := slots[snapshot.SelectedTaskKeys[task.ID]]
+		if slot.Key == "" || slot.ID != task.ID {
+			return false
+		}
+	}
+	for _, slot := range snapshot.Tasks {
+		selected := slots[snapshot.SelectedTaskKeys[slot.ID]]
+		if !slot.Cancelled && slot.ClosedAt == nil && selected.Cancelled {
+			return false
+		}
+	}
+	return true
+}
+
 func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {
 	if snapshot.Plan == nil {
 		return nil
@@ -2335,16 +2389,33 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 			}
 		}
 	}
-	slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
+	slotsByKey := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
+	var slotsByID map[string][]dispatch.WorkflowTaskSlot
+	if snapshot.SelectedTaskKeys == nil {
+		slotsByID = make(map[string][]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
+	}
 	for _, slot := range snapshot.Tasks {
-		slots[slot.ID] = slot
+		slotsByKey[slot.Key] = slot
+		if slotsByID != nil {
+			slotsByID[slot.ID] = append(slotsByID[slot.ID], slot)
+		}
+	}
+	if !exactSelectedTaskSlots(snapshot, slotsByKey) {
+		return []taskgraph.TaskSettlement{{}}
 	}
 	selected := make([]taskgraph.TaskSettlement, 0, len(snapshot.Plan.Tasks))
 	for _, task := range snapshot.Plan.Tasks {
 		if task.Role == "retro" {
 			continue
 		}
-		slot := slots[task.ID]
+		slot := slotsByKey[snapshot.SelectedTaskKeys[task.ID]]
+		if slotsByID != nil {
+			slot = selectedLegacyTaskSlot(slotsByID[task.ID])
+		}
+		if slot.Key == "" || slot.ID != task.ID {
+			selected = append(selected, taskgraph.TaskSettlement{})
+			continue
+		}
 		attempt := finished[slot.Key]
 		held := slot.Attempt != ""
 		if attempt != nil && (attempt.Current != held || held && attempt.ID != slot.Attempt) {
@@ -2359,8 +2430,18 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 		if child := slot.Child; child != nil {
 			done = !child.Open && child.Status == "done"
 		}
+		settled := slot.CompletedWithoutCommit || done && slot.ClosedAt == nil
+		if settled && !slot.Cancelled && attempt != nil && attempt.Delivered {
+			key := fmt.Sprintf("generated/production/%d/%s", snapshot.Plan.Generation, slot.Key)
+			if check, ok := slotsByKey[key]; ok && !check.Cancelled {
+				pass := finished[check.Key]
+				settled = pass != nil && slices.ContainsFunc(pass.Inputs, func(input dispatch.WorkflowInput) bool {
+					return input.Attempt == attempt.ID
+				})
+			}
+		}
 		selected = append(selected, taskgraph.TaskSettlement{
-			Finished: slot.CompletedWithoutCommit || done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
+			Finished: settled, Cancelled: slot.Cancelled,
 		})
 	}
 	for _, slot := range snapshot.Tasks {
@@ -2373,7 +2454,7 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 			continue
 		}
 		launch := attempt.Launches[len(attempt.Launches)-1]
-		if launch.Session != "" && !launch.Retired && launch.EndedAt == nil {
+		if launch.Session != "" && !launch.Retired && launch.EndedAt == nil && !slot.BoundPullDelivered {
 			return append(selected, taskgraph.TaskSettlement{})
 		}
 	}
@@ -2381,23 +2462,12 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 }
 
 func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	request := dispatch.CloseRequest{
-		RequestID:        uuid.NewSHA1(closeRequestNamespace, fmt.Appendf(nil, "task/%s/%d", snapshot.Issue, snapshot.Revision)).String(),
-		ExpectedRevision: snapshot.Revision,
-	}
-	_, err := w.requestClose(ctx, snapshot.Issue, request)
-	if err == nil {
+	if w.engine == nil || snapshot.Revision <= 0 {
 		return nil
 	}
-	var refusal *dispatch.Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
-		switch refusal.Code {
-		case dispatch.CloseRevisionStale, "CLOSE_CHILD_OPEN", "CLOSE_PULL_REQUEST_OPEN", "CLOSE_DELIVERY_MISSING",
-			"CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN":
-			return nil
-		}
-	}
-	return fmt.Errorf("ask Dispatch to close %s at revision %d: %w", snapshot.Issue, snapshot.Revision, err)
+	return store.TransactScoped(ctx, w.pool, "queue the close of a settled task workflow", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status, snapshot.Revision)
+	})
 }
 
 func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispatch.TaskPlanClient, snapshot dispatch.WorkflowSnapshot, generation uint64, defaults []taskgraph.Role) error {
@@ -2467,6 +2537,15 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 	if !snapshot.Open || snapshot.Status == record.DoneStatus || len(snapshot.Tasks) == 0 || len(snapshot.PullRequests) == 0 {
 		return false
+	}
+	if snapshot.SelectedTaskKeys != nil {
+		slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
+		for _, slot := range snapshot.Tasks {
+			slots[slot.Key] = slot
+		}
+		if !exactSelectedTaskSlots(snapshot, slots) {
+			return false
+		}
 	}
 	backlog := snapshot.Status == "backlog"
 	releasedResults := make(map[string]string)
@@ -2553,7 +2632,7 @@ func taskCloseReportedPull(attempt dispatch.WorkflowAttempt) *report.ResultPullR
 }
 
 func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	if w.engine == nil || !closesDelivered(snapshot) {
+	if w.engine == nil || snapshot.Revision <= 0 || !closesDelivered(snapshot) {
 		return nil
 	}
 	pulls := make([]record.PullRequest, 0, len(snapshot.PullRequests))
@@ -2568,6 +2647,6 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 				return err
 			}
 		}
-		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status)
+		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status, snapshot.Revision)
 	})
 }

@@ -20,7 +20,7 @@ import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { membersQuery, projectAsksWaitingCountQuery } from "../../api/queries";
-import { queryRetry } from "../../api/query-client";
+import { APP_QUERY_DEFAULTS, queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -65,7 +65,8 @@ function renderPage(
   blockedOnYou = 0,
   sources: ArchitectureSource[] | ApiError | "pending" = [],
   memberKind: "full" | "restricted" = "full",
-  beforeMe?: () => void | Promise<void>
+  beforeMe?: () => void | Promise<void>,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const { list: boardIssues } = answerBoardReads([]);
   answerRequests(http.get("/api/v1/issues", () => Response.json([])));
@@ -115,7 +116,6 @@ function renderPage(
   const getArchitecture = spyOn(api, "getArchitecture").mockImplementation(
     () => Promise.withResolvers<never>().promise
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const entries = typeof path === "string" ? [path] : [...path];
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
@@ -153,6 +153,182 @@ function renderPage(
     whoAmI,
   };
 }
+
+test("Finished opens the project only after its Plans request succeeds", async () => {
+  const answer = Promise.withResolvers<Response>();
+  const requested = Promise.withResolvers<URL>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", ({ request }) => {
+      requested.resolve(new URL(request.url));
+      return answer.promise;
+    })
+  );
+  const page = renderPage("/projects/CORE/finished");
+  try {
+    await screen.findByText("Loading project…");
+    expect(screen.queryByRole("heading", { name: "Core" })).not.toBeInTheDocument();
+    expect((await requested.promise).searchParams.get("offset")).toBe("0");
+    answer.resolve(Response.json({ items: [], limit: 50, offset: 0, total: 0 }));
+    await screen.findByRole("heading", { name: "Core" });
+    await screen.findByRole("table", { name: "Finished issues" });
+    expect(screen.getByRole("tab", { name: "Finished" })).toHaveAttribute("aria-selected", "true");
+  } finally {
+    answer.resolve(Response.json({ items: [], limit: 50, offset: 0, total: 0 }));
+    page.restore();
+  }
+});
+
+test("returning to a warm Finished offset checks project access", async () => {
+  let allowed = true;
+  const offsets: string[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", ({ request }) => {
+      const offset = new URL(request.url).searchParams.get("offset") ?? "";
+      offsets.push(offset);
+      if (!allowed) {
+        return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+      }
+      return Response.json({ items: [], total: 2, limit: 1, offset: Number(offset) });
+    })
+  );
+  const page = renderPage("/projects/CORE/finished");
+  page.queryClient.setQueryDefaults(["project-plans", "CORE"], { staleTime: Infinity });
+  const user = userEvent.setup();
+  try {
+    const firstPrevious = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Previous page",
+    });
+    expect(heldNotDisabled(firstPrevious, "Previous page")).toBe(true);
+    await user.click(firstPrevious);
+    expect(offsets).toEqual(["0"]);
+    await user.click(await screen.findByRole("button", { name: "Next page" }));
+    const previous = await waitFor(() => {
+      const button = screen.getByRole("button", { name: "Previous page" });
+      expect(button).not.toHaveAttribute("aria-disabled", "true");
+      return button;
+    });
+    const lastNext = screen.getByRole<HTMLButtonElement>("button", { name: "Next page" });
+    expect(heldNotDisabled(lastNext, "Next page")).toBe(true);
+    await user.click(lastNext);
+    expect(offsets).toEqual(["0", "1"]);
+    await user.click(previous);
+    const next = await waitFor(() => {
+      const button = screen.getByRole("button", { name: "Next page" });
+      expect(button).not.toHaveAttribute("aria-disabled", "true");
+      return button;
+    });
+    allowed = false;
+    await user.click(next);
+    const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(heading).toHaveTextContent("Page not found");
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    expect(offsets).toEqual(["0", "1", "0", "1"]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("reopening Finished aborts the pending answer from the previous visit", async () => {
+  const releaseFirst = Promise.withResolvers<void>();
+  let firstSignal: AbortSignal | undefined;
+  let reads = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async ({ request }) => {
+      reads += 1;
+      if (reads === 1) {
+        firstSignal = request.signal;
+        await releaseFirst.promise;
+        return Response.json({ items: [], total: 0, limit: 50, offset: 0 });
+      }
+      return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+    })
+  );
+  const page = renderPage(["/projects/CORE/issues", "/projects/CORE/finished"]);
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(firstSignal).toBeDefined());
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() => expect(firstSignal?.aborted).toBe(true));
+    await user.click(await screen.findByRole("tab", { name: "Finished" }));
+    await act(async () => releaseFirst.resolve());
+    const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(heading).toHaveTextContent("Page not found");
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    expect(reads).toBe(2);
+  } finally {
+    releaseFirst.resolve();
+    page.restore();
+  }
+});
+
+test.each([
+  [403, "PROJECT_ACCESS_REQUIRED"],
+  [404, "PROJECT_NOT_FOUND"],
+] as const)("an open Finished page clears its content on the first %i", async (status, code) => {
+  let reads = 0;
+  const heldRetry = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async () => {
+      reads++;
+      if (reads === 1) {
+        return Response.json({ items: [], limit: 50, offset: 0, total: 0 });
+      }
+      if (reads > 2) await heldRetry.promise;
+      return Response.json({ code, error: "Project not found" }, { status });
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  try {
+    await screen.findByRole("heading", { name: "Core" });
+    await screen.findByRole("table", { name: "Finished issues" });
+    act(() => {
+      void client.invalidateQueries({ queryKey: ["project-plans", "CORE"] });
+    });
+    await screen.findByRole("heading", { name: "Page not found" }, { timeout: 1500 });
+    expect(screen.queryByRole("heading", { name: "Core" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Finished issues" })).not.toBeInTheDocument();
+    expect(reads).toBe(2);
+  } finally {
+    heldRetry.resolve();
+    page.restore();
+  }
+});
+
+test("Finished opens a newly readable project missing from the warm directory", async () => {
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", () =>
+      Response.json({ items: [], limit: 50, offset: 0, total: 0 })
+    )
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  client.setQueryData(["projects"], []);
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  try {
+    await screen.findByRole("heading", { name: "Core" }, { timeout: 1500 });
+    await screen.findByRole("table", { name: "Finished issues" });
+  } finally {
+    page.restore();
+  }
+});
 
 const coreAccess = {
   project: "CORE",

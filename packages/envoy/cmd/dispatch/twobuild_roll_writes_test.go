@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,7 +29,7 @@ const rollFixtureMarkdown = "- [x] rollfixturedone\n- [ ] rollfixtureopen\n- [ ]
 
 func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
+	builds := newTwoBuildsOf(t, openPreviousServerBuild(t))
 	database := builds.database
 	own := rollOwnApplications(t, database)
 	rollAuditOwedRows(t, database)
@@ -71,6 +72,7 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	}
 	created := writes.atOnce(creates)
 	writes.requireLanded(t, "the issue creates")
+	writes.requireOverlap(t)
 	for at, writer := range writers {
 		var issue struct {
 			Key               string `json:"key"`
@@ -190,6 +192,152 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 				t.Errorf("the %s logged %q:\n%s", builds.buildName(process), failure, strings.Join(lines, ""))
 			}
 		}
+	}
+}
+
+func TestMixedCreatesDoNotHoldRankWhileWaitingForTheProjectOwner(t *testing.T) {
+	t.Parallel()
+	for _, schedule := range []struct {
+		name     string
+		previous int
+	}{
+		{"one_previous_create_and_current_create", 1},
+		{"two_previous_creates_and_current_create", 2},
+	} {
+		t.Run(schedule.name, func(t *testing.T) {
+			requireMixedCreateOverlap(t, schedule.previous)
+		})
+	}
+}
+
+func requireMixedCreateOverlap(t *testing.T, previousCreates int) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	builds := newTwoBuildsOf(t, openPreviousServerBuild(t))
+	database := builds.database
+	dispatchSlots.reserve(t, 2)
+	own := rollOwnApplications(t, database)
+	previous := builds.startPrevious(t, map[string]string{"PGAPPNAME": rollPreviousApplication})
+	current := builds.startCurrent(t, map[string]string{"PGAPPNAME": rollCurrentApplication})
+	if got := defectsServerCommit(t, previous); got != builds.build.commit {
+		t.Fatalf("previous writer served commit %q, want %s", got, builds.build.commit)
+	}
+	if got := defectsServerCommit(t, current); got != builds.executable.stamp {
+		t.Fatalf("current writer served commit %q, want %s", got, builds.executable.stamp)
+	}
+	project := uniqueProjectKey(t, "RC")
+	previous.createProject(t, project, "Creates on the same board")
+	before := rollDeadlocks(t, database)
+
+	owner, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Rollback(context.WithoutCancel(ctx))
+	if err := store.LockOwners(ctx, owner, store.ProjectOwner(project)); err != nil {
+		t.Fatal(err)
+	}
+	ownerPID := owner.Conn().PgConn().PID()
+
+	rankAvailable := func() bool {
+		t.Helper()
+		var available bool
+		if err := database.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project).Scan(&available); err != nil {
+			t.Fatal(err)
+		}
+		return available
+	}
+	rank, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rank.Rollback(context.WithoutCancel(ctx))
+	if _, err := rank.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+		t.Fatal(err)
+	}
+	if rankAvailable() {
+		t.Fatal("the rank observer missed the rank lock held by another backend")
+	}
+	if err := rank.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	total := previousCreates + 1
+	jobs := make([]rollJob, 0, total)
+	for n := range total {
+		name, process := "previous", previous
+		if n == previousCreates {
+			name, process = "current", current
+		}
+		jobs = append(jobs, rollJob{build: name, process: process, requests: []rollRequest{{
+			method: http.MethodPost, path: "/api/v1/issues", status: http.StatusCreated,
+			body: jsonBody(t, map[string]any{
+				"project": project, "title": fmt.Sprintf("Mixed create %d", n+1), "force": true,
+				"spec": fmt.Sprintf("# Specification\n\nMixed create specimen %d.\n", n+1),
+			}),
+		}}})
+	}
+	writes := &rollWrites{}
+	done := make(chan [][][]byte, 1)
+	go func() { done <- writes.atOnce(jobs) }()
+
+	type waiting struct {
+		previous, current []int32
+		noXID             bool
+	}
+	seen := testwait.Until(t, "the real HTTP creates to wait on their shared project owner", func() (waiting, bool) {
+		var waits waiting
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(pid order by pid) filter (where application_name = $2), array[]::integer[]),
+			       coalesce(array_agg(pid order by pid) filter (where application_name = $3), array[]::integer[]),
+			       coalesce(bool_and(backend_xid is null), false)
+			from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock'
+			  and application_name in ($2, $3) and query like '%public.owner_lock(%'
+			  and $1::integer = any(pg_blocking_pids(pid))
+		`, ownerPID, rollPreviousApplication, rollCurrentApplication).Scan(&waits.previous, &waits.current, &waits.noXID); err != nil {
+			t.Fatal(err)
+		}
+		return waits, len(waits.previous) == previousCreates && len(waits.current) == 1
+	})
+	if !seen.noXID || !rankAvailable() {
+		t.Fatalf("creates waiting for owner backend %d hold an XID or the rank lock: %+v", ownerPID, seen)
+	}
+	t.Logf("previous backends %v and current backend %v wait for owner %d while another backend can take rank",
+		seen.previous, seen.current, ownerPID)
+	if err := owner.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	answers := testwait.Receive(t, "all overlapping creates to return", done)
+	writes.requireLanded(t, "the overlapping creates")
+	writes.requireOverlap(t)
+
+	keys := make([]string, 0, len(answers))
+	for _, answer := range answers {
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(answer[0], &issue); err != nil || !strings.HasPrefix(issue.Key, project+"-") {
+			t.Fatalf("create did not return an issue in %s: %v (%q)", project, err, answer[0])
+		}
+		keys = append(keys, issue.Key)
+	}
+	var count, matched, ranks, events int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*), count(*) filter (where key = any($2::text[])),
+		       count(distinct rank) filter (where rank <> ''),
+		       (select count(*) from events where issue_key = any($2::text[]) and type = 'issue.created')
+		from issues where project_key = $1
+	`, project, keys).Scan(&count, &matched, &ranks, &events); err != nil ||
+		count != total || matched != total || ranks != total || events != total {
+		t.Fatalf("overlapping creates committed %d issues with %d matching keys, %d distinct ranks and %d create events, want %d each: %v",
+			count, matched, ranks, events, total, err)
+	}
+	stop(t, previous)
+	stop(t, current)
+	rollAwaitProcessBackendsEnded(t, database, own)
+	if after := rollDeadlocks(t, database); after != before {
+		t.Fatalf("overlapping creates changed the database's deadlock count from %d to %d", before, after)
 	}
 }
 

@@ -1,6 +1,10 @@
 package report
 
-import "time"
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
 
 // TaskTake requests custody at the readiness revision returned by the snapshot.
 type TaskTake struct {
@@ -134,6 +138,27 @@ type TaskWorkflow struct {
 	OpeningGitHubReference *OpeningGitHubReference `json:"opening_github_reference,omitempty"`
 }
 
+// WorkflowPlanSelection is returned to the issue project's proven daemon with the v2 Workflow read.
+type WorkflowPlanSelection struct {
+	SelectedTaskKeys SelectedTaskKeys `json:"selected_task_keys,omitempty" nullable:"false" description:"Exact slot keys by selected plan task ID, for the issue project's proven daemon."`
+}
+
+// SelectedTaskKeys maps the plan's task IDs to their exact slot keys.
+// Absence identifies an older server. An explicit null is invalid.
+type SelectedTaskKeys map[string]string
+
+func (selected *SelectedTaskKeys) UnmarshalJSON(data []byte) error {
+	var keys map[string]string
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	if keys == nil {
+		return errors.New("selected_task_keys must be an object when present")
+	}
+	*selected = keys
+	return nil
+}
+
 // OpeningGitHubReference records the native import's original GitHub subject.
 type OpeningGitHubReference struct {
 	Repository   string `json:"repository"`
@@ -165,6 +190,7 @@ type TaskSlot struct {
 	ClosedAt               *time.Time             `json:"closed_at,omitempty"`
 	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
 	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
+	BoundPullDelivered     bool                   `json:"bound_pull_delivered,omitempty"`
 	Cancelled              bool                   `json:"cancelled"`
 	CancelReason           *string                `json:"cancel_reason"`
 	Ready                  bool                   `json:"ready"`

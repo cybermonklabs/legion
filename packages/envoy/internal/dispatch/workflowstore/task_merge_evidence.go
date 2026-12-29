@@ -167,7 +167,7 @@ func FailingNames(items []MissingEvidence) []string {
 	return names
 }
 
-// JoinedContentScope is one joined input commit and the base on which it was reviewed.
+// JoinedContentScope is a reviewed commit and the base on which it was reviewed.
 type JoinedContentScope struct {
 	Base   string `json:"base"`
 	Commit string `json:"commit"`
@@ -432,6 +432,7 @@ func (w *TaskWorkflow) NeedsIndependentPass(task PlanTask) bool {
 // MergeProducer returns the one current attempt whose result binds the pull request and that
 // merges separately. It returns nil when no attempt binds the pull request or when more than one does.
 func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
+	observed := w.Pull(repo, number)
 	var producer *TaskAttempt
 	var separatelyMerges bool
 	for i := range w.Attempts {
@@ -441,7 +442,11 @@ func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
 			continue
 		}
 		pull := ResultPullRequest(a)
-		if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
+		if observed != nil && observed.Protected {
+			if w.DeliveryPull(a) != observed {
+				continue
+			}
+		} else if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
 			continue
 		}
 		selected := w.Plan.TaskByKey(a.TaskKey)
@@ -630,9 +635,17 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	}
 	var joinedProof *JoinedMergeProof
 	if accepted && len(missing) == 0 && len(joinedScopes) != 0 {
-		tree, err := reads.JoinedTree(ctx, head, joinedHead, joinedScopes)
-		if err != nil {
-			return MergeEvidence{}, err
+		var tree string
+		if launch := reportLaunch(producer, repo); launch != nil && commitid.Valid(launch.ReviewBase) && !commitid.Zero(launch.ReviewBase) {
+			scope := JoinedContentScope{Base: launch.ReviewBase, Commit: joinedHead}
+			if !slices.Contains(joinedScopes, scope) {
+				joinedScopes = append(joinedScopes, scope)
+			}
+			var err error
+			tree, err = reads.JoinedTree(ctx, head, joinedHead, joinedScopes)
+			if err != nil {
+				return MergeEvidence{}, err
+			}
 		}
 		if tree == "" {
 			missing = append(missing, NewMissingJoinedMergeContent(producer.TaskKey, head, joinedHead))

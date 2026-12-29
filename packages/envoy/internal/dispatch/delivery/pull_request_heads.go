@@ -2228,6 +2228,7 @@ type headAttributionResult struct {
 	rank                 int
 	named                bool
 	messages             []string
+	exactCommitRange     bool
 	commits              *commitKeys
 	ownHead              bool
 	complete             bool
@@ -2369,7 +2370,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		readCtx, cancel = read.bound(ctx)
 		defer cancel()
 	}
-	messagesRead, readErr := messages.readAt(readCtx, waits, client, func() (string, error) { return token(readCtx) }, owner, repo, number, read.at)
+	messagesRead, exactRange, readErr := messages.readAt(readCtx, waits, client, func() (string, error) { return token(readCtx) }, owner, repo, number, read.at)
 	if readErr != nil {
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
 			return headAttributionResult{source: string(sourceNone)}, limited
@@ -2384,6 +2385,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	facts.CommitMessages = messagesRead
 	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
 	attributed.messages = messagesRead
+	attributed.exactCommitRange = exactRange
 	return attributed, err
 }
 
@@ -2406,7 +2408,9 @@ func readInputsOf(attributed headAttributionResult, checkedAt *time.Time, named 
 	if checkedAt == nil || !attributed.complete {
 		return nil
 	}
-	if attributed.messages != nil && !named {
+	// A NULL digest can keep a legacy commit-message attribution. An exact comparison
+	// must be read again when only the branch name is available.
+	if attributed.exactCommitRange || attributed.messages != nil && !named {
 		return &standsForNoInputs
 	}
 	return &attributed.inputsDigest
@@ -2419,7 +2423,7 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 		verifiedRepository = headRepositoryOf(payload, repoFull)
 		author = payload.User.Login
 	}
-	return PullRequestHead{
+	head := PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
 		VerifiedHeadRepository: verifiedRepository,
 		PullRequestAuthor:      author,
@@ -2430,16 +2434,28 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 		ReadVia:          readVia,
 		PullRepositoryID: payload.Base.Repo.ID, PullRequestID: payload.ID,
 		EventAt: payload.UpdatedAt, CheckedAt: checkedAt, MergeCommitSHA: mergeCommitOf(payload),
-		MergedAt: payload.MergedAt, commitKeys: readCommitKeys(payloadCommitHead(payload), attributed.messages),
-		readInputs: readInputsOf(attributed, checkedAt, true),
+		MergedAt: payload.MergedAt, readInputs: readInputsOf(attributed, checkedAt, true),
 	}
+	// The stored keys bind a base branch. This range was complete at one particular base commit.
+	if !attributed.exactCommitRange {
+		head.commitKeys = readCommitKeys(payloadCommitHead(payload), attributed.messages)
+	}
+	return head
 }
 
 func payloadCommitHead(payload pullRequestPayload) commitHead {
-	return commitHead{
+	at := commitHead{
 		sha: payload.Head.SHA, base: payload.Base.Ref,
 		merged: payload.Merged || payload.MergedAt != nil, baseRead: true,
 	}
+	base := payload.Base.SHA
+	if payload.Head.Repo != nil && payload.Base.Repo.ID > 0 && payload.Head.Repo.ID == payload.Base.Repo.ID &&
+		strings.EqualFold(payload.Head.Repo.FullName, payload.Base.Repo.FullName) &&
+		len(base) == len(at.sha) && base != at.sha &&
+		commitid.Valid(base) && !commitid.Zero(base) && commitid.Valid(at.sha) && !commitid.Zero(at.sha) {
+		at.baseSHA, at.compareRepo = base, payload.Base.Repo.FullName
+	}
+	return at
 }
 
 type headCommitKeys struct {

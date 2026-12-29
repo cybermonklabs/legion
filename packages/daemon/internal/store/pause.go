@@ -291,6 +291,9 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 				return fmt.Errorf("mark the rows pause %d holds: %w", pause.ID, err)
 			}
 		}
+		if _, err := tx.Exec(ctx, holdPausedSandboxCheckCloses, pause.Project); err != nil {
+			return fmt.Errorf("retain the legacy Close requests held by pause %d: %w", pause.ID, err)
+		}
 		if out.Pause, err = scanPause(tx.QueryRow(ctx, `update project_pauses
 			set ended_at = $2, ended_by_kind = $3, ended_by_session = $4 where id = $1 returning `+pauseColumns,
 			pause.ID, req.At, string(req.By.Kind), req.By.Session)); err != nil {

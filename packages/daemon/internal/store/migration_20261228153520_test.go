@@ -1,12 +1,18 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -198,7 +204,7 @@ func TestTheSandboxCheckCutoverNeedsBothCloseForms(t *testing.T) {
 	t.Parallel()
 	st := seedSandboxCheckCutover(t)
 	applyVersion(t, st, roundAndCloseReadNothingVersion)
-	const rolesPredicate = "\n\t\t\tor coalesce(jsonb_array_length(payload->'closeRoles'), 0) > 0"
+	const rolesPredicate = "or coalesce(jsonb_array_length(b.payload->'closeRoles'), 0) > 0"
 	if n := strings.Count(queueSandboxCheckCloses, rolesPredicate); n != 1 {
 		t.Fatalf("the control found %d close-role predicates to remove, want 1", n)
 	}
@@ -572,6 +578,16 @@ func TestTheSandboxCheckCutoverKeepsInspectionTreeFences(t *testing.T) {
 
 func TestTheSandboxCheckCutoverDoesNotQueueClosesWhilePaused(t *testing.T) {
 	t.Parallel()
+	testSandboxCheckCutoverKeepsPausedCloses(t, false)
+}
+
+func TestTheSandboxCheckCutoverKeepsClosesWhenResumePrecedesBoot(t *testing.T) {
+	t.Parallel()
+	testSandboxCheckCutoverKeepsPausedCloses(t, true)
+}
+
+func testSandboxCheckCutoverKeepsPausedCloses(t *testing.T, resumeFirst bool) {
+	t.Helper()
 	st := seedSandboxCheckCutover(t)
 	migrateThrough(t, st, roundAndCloseReadNothingVersion-1)
 	execAll(t, st, `insert into project_pauses (project, began_at, by_kind, reason)
@@ -594,14 +610,109 @@ func TestTheSandboxCheckCutoverDoesNotQueueClosesWhilePaused(t *testing.T) {
 				issue, view.Found, view.Paused, view.Waiting, view.IssueSuspendQueued)
 		}
 	}
+	const originals = `select (to_jsonb(b) - 'held_by_pause')::text from outbox b
+		where b.project = 'LEGION' and b.kind = 'issue_bundle'
+		and (b.payload @> '{"close": true}'::jsonb or b.payload ? 'closeRoles')`
+	before := rowsAsText(t, st, originals+` and b.issue in ('LEGION-101', 'LEGION-102', 'LEGION-107') order by b.id`)
+	if len(before) != 3 {
+		t.Fatalf("setup: %d original close bundles, want 3", len(before))
+	}
+	const workspaceBundles = `select issue from outbox
+		where project = 'LEGION' and kind = 'issue_bundle' and issue in ('LEGION-103', 'LEGION-104')`
+	workspaceBefore := rowsAsText(t, st, workspaceBundles+` order by issue`)
+	if want := []string{"LEGION-103", "LEGION-104"}; !slices.Equal(workspaceBefore, want) {
+		t.Fatalf("setup: workspace-only bundles = %q, want %q", workspaceBefore, want)
+	}
+	const claims = `select to_jsonb(c)::text from claims c where c.project = 'legion' order by c.token`
+	claimsBefore := rowsAsText(t, st, claims)
+	assertDeferred := func(wantOpen bool) {
+		t.Helper()
+		if got := rowsAsText(t, st, originals+` order by b.id`); !slices.Equal(got, before) {
+			t.Errorf("retained Close authority = %q, want the original rows %q", got, before)
+		}
+		if got := rowsAsText(t, st, `select b.issue from outbox b join project_pauses p on p.id = b.held_by_pause
+			where b.project = 'LEGION' and b.kind = 'issue_bundle' and p.project = b.project and (p.ended_at is null) = $1
+			order by b.issue`, wantOpen); !slices.Equal(got, []string{"LEGION-101", "LEGION-102", "LEGION-107"}) {
+			t.Errorf("bundles marked with the project's pause = %q", got)
+		}
+		if got := rowsAsText(t, st, `select issue || ' ' || kind from outbox where project = 'LEGION'
+			and (kind = 'issue_suspend' or (kind = 'supervise' and payload->>'op' = 'end_session'))
+			order by id`); len(got) != 0 {
+			t.Errorf("deferred bundles produced physical Close effects %q, want none", got)
+		}
+		if got := rowsAsText(t, st, claims); !slices.Equal(got, claimsBefore) {
+			t.Error("deferring a Close changed the project's claims")
+		}
+	}
+
+	assertNotDispatchable := func() {
+		t.Helper()
+		records := record.NewStore()
+		ctx, now := t.Context(), time.Now()
+		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			due, err := records.DueRows(ctx, tx, "LEGION", "", nil, now)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(due, func(r record.OutboxRow) bool { return r.Kind == record.OutboxKindControllerNotice }) {
+				t.Error("setup: an unrelated controller notice must be dispatchable")
+			}
+			if slices.ContainsFunc(due, func(r record.OutboxRow) bool { return r.Kind == "issue_bundle" }) {
+				t.Error("the ordinary outbox offered a retained Close bundle")
+			}
+			var id int64
+			if err := tx.QueryRow(ctx, `select id from outbox where issue = 'LEGION-101' and kind = 'issue_bundle'`).Scan(&id); err != nil {
+				return err
+			}
+			if _, claimed, err := records.ClaimRow(ctx, tx, id, now, time.Minute); err != nil {
+				return err
+			} else if claimed {
+				t.Error("the ordinary outbox leased a retained Close bundle")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	applyVersion(t, st, roundAndCloseReadNothingVersion)
+	if !resumeFirst {
+		retireSandboxChecksFor(t, st, "LEGION")
+		assertDeferred(true)
+		assertNotDispatchable()
+	}
+	discardResumeMarker := resumeFirst && os.Getenv("LEGION_TEST_PAUSED_CLOSE_RESUME_FAULT") == "discard-marker"
+	if discardResumeMarker {
+		execAll(t, st, `create function discard_paused_close_resume_marker()
+			returns trigger language plpgsql as $$
+			begin
+				new.held_by_pause := old.held_by_pause;
+				return new;
+			end; $$`,
+			`create trigger discard_paused_close_resume_marker before update of held_by_pause on outbox
+			for each row when (old.project = 'LEGION' and old.kind = 'issue_bundle' and old.id in (1, 2, 6))
+			execute function discard_paused_close_resume_marker()`)
+	}
+	if _, err := st.Resume(t.Context(), ResumeRequest{
+		Project: "LEGION", By: PauseActor{Kind: PauseByOperator}, At: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if discardResumeMarker {
+		execAll(t, st, `drop trigger discard_paused_close_resume_marker on outbox`)
+	}
+	assertDeferred(false)
+	assertNotDispatchable()
+	if resumeFirst {
+		if got := rowsAsText(t, st, workspaceBundles+` and held_by_pause is null order by issue`); !slices.Equal(got, workspaceBefore) {
+			t.Errorf("resume held or retired workspace-only bundles: got %q, want %q", got, workspaceBefore)
+		}
+	}
 	retireSandboxChecksFor(t, st, "LEGION")
-
-	if got := rowsAsText(t, st, `select issue || ' ' || kind from outbox where project = 'LEGION'
-		and (kind in ('issue_suspend', 'issue_bundle') or (kind = 'supervise' and payload->>'op' = 'end_session'))
-		order by id`); len(got) != 0 {
-		t.Errorf("paused project's queued checks or new close rows = %q, want none", got)
+	assertDeferred(false)
+	assertNotDispatchable()
+	if got := rowsAsText(t, st, workspaceBundles+` order by issue`); len(got) != 0 {
+		t.Errorf("boot retained workspace-only bundles %q", got)
 	}
 	assertSandboxCutoverPayloads(t, st, "OTHER-101", "issue_bundle",
 		`{"tree":"OTHER-100","generation":1,"treeGeneration":1,"role":"","launcher":true,"close":true,"podUid":"pod-other-project"}`)

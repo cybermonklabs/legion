@@ -18,6 +18,8 @@ func TestTheUpgradeLeavesNoQueuedRowOfTheIdleReleaseOrItsBackstop(t *testing.T) 
 		(4, 'supervise', 'LEGION-1', '{"op":"release","tree":"LEGION-1","role":"implementer","generation":1}', 0, now(), ''),
 		(5, 'supervise', 'LEGION-1', '{"op":"start","tree":"LEGION-1","role":"implementer","generation":1,"task":"Continue.","releaseResume":true}', 0, now(), '')`)
 
+	assertAutomaticReleaseRefusal(t, st, "20261225235258")
+	applyHistoricalReleaseSQL(t, st, idleReleaseRemovedVersion)
 	migrateThrough(t, st, backstopWakesRemovedVersion)
 
 	if got, want := rowsAsText(t, st, `select id::text from outbox order by outbox.id`), []string{"2", "3", "5"}; !reflect.DeepEqual(got, want) {

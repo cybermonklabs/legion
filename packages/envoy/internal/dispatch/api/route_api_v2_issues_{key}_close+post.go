@@ -25,6 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
 			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
+			"If every blocker is a check that can change without a new issue revision, Dispatch leaves the request ID available for retry " +
+			"and gives 503 ISSUE_CHECKS_UNREADABLE for a failed read or 409 ISSUE_CHECKS_NOT_PASSING for a check that has not passed. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
 			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +
 			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled task that merges separately gives CLOSE_DELIVERY_MISSING until it " +
@@ -63,6 +65,8 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
+			closeCheckUnreadRefusal,
+			closeCheckRecheckRefusal,
 		),
 	}
 })

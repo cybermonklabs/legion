@@ -142,13 +142,41 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	if attempt != nil {
 		w.deriveHeldTaskSlot(slot, attempt)
 	}
+	slot.BoundPullDelivered = false
 	if !w.Open || slot.ClosedAt != nil || slot.Cancelled || slot.ReleaseRequired ||
 		duty.role != generatedMerger && attempt != nil && attempt.Report != nil {
 		return true
 	}
+	slot.BoundPullDelivered = duty.role == generatedMerger && attempt != nil &&
+		attempt.TaskKey == slot.Key && w.boundMergerPullDelivered(attempt)
 	inputs, ready := w.generatedInputs(duty)
 	slot.Ready = ready && w.readyForTaskInputs(slot, inputs)
 	return true
+}
+
+func (w *TaskWorkflow) boundMergerPullDelivered(attempt *TaskAttempt) bool {
+	if !w.Open || !attempt.Current || w.RevokedByFold(attempt) || attempt.Report != nil {
+		return false
+	}
+	launch := attempt.LatestLaunch()
+	if launch == nil || launch.Session == "" || launch.Retired || launch.EndedAt != nil ||
+		launch.ScopeEndedAt != nil || w.launchBinding(attempt.ID, launch.Number) == "" {
+		return false
+	}
+	placement := launch.Placement
+	if placement == nil || placement.RepositoryID <= 0 || placement.PullID <= 0 {
+		return false
+	}
+	source := w.MergerSource(attempt)
+	if source == nil || !source.Delivered {
+		return false
+	}
+	pull := w.DeliveryPull(source)
+	if pull == nil || w.DeliveryMerge(pull) == "" {
+		return false
+	}
+	facts := w.pullFacts(pull)
+	return facts.repositoryID == placement.RepositoryID && facts.pullRequestID == placement.PullID
 }
 
 // VisibleTaskSlots includes closed generated work so its release can be opened explicitly.

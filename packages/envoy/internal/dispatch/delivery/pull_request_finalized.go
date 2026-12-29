@@ -32,7 +32,7 @@ const finalizedRowsQuery = `
 	` + store.PullRequestDefaultBranchJoins + `
 	cross join lateral (select ` + store.ProtectedPullRequestMerge + ` as protected) judged
 	left join lateral (
-		select e.payload->>'protected' as protected
+		select e.payload
 		from events e
 		where e.issue_key = h.issue_key and e.type = '` + FinalizedEventType + `'
 			and lower(e.payload->>'repository') = lower(h.repo) and e.payload->>'number' = h.number::text
@@ -40,8 +40,9 @@ const finalizedRowsQuery = `
 		order by e.seq desc limit 1
 	) previous on true
 	where h.attribution_complete and h.issue_key is not null and h.state in ('merged', 'closed')
-		and not exists (
-			select 1 where previous.protected = judged.protected::text)`
+		and (previous.payload @> jsonb_build_object(
+			'number', h.number, 'head', h.head_sha, 'merge', coalesce(h.merge_commit_sha, ''),
+			'state', h.state, 'base', coalesce(h.base_ref, ''), 'protected', judged.protected)) is not true`
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
@@ -51,7 +52,7 @@ const finalizedWrittenHeads = finalizedRowsQuery + `
 const finalizedCorrections = `
 	select distinct on (lower(repo), number, issue_key, state) *
 	from (` + finalizedRowsQuery + `
-		and lower(h.repo) = lower($1) and previous.protected is not null) corrections
+		and lower(h.repo) = lower($1) and previous.payload is not null) corrections
 	order by lower(repo), number, issue_key, state, repo collate "C"`
 
 func finalizedEvents(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) ([]model.Event, error) {

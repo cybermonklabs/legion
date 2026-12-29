@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // PageRetry wraps one page request. Delivery uses it to keep its own retry clock and
@@ -543,13 +545,17 @@ type CommitList struct {
 type listedCommit struct {
 	SHA    string `json:"sha"`
 	Commit struct {
-		Message string `json:"message"`
+		Message *string `json:"message"`
 	} `json:"commit"`
 }
 
 func (l *CommitList) add(commits []listedCommit) {
 	for _, commit := range commits {
-		l.Messages = append(l.Messages, commit.Commit.Message)
+		var message string
+		if commit.Commit.Message != nil {
+			message = *commit.Commit.Message
+		}
+		l.Messages = append(l.Messages, message)
 		l.Last = commit.SHA
 	}
 }
@@ -557,7 +563,7 @@ func (l *CommitList) add(commits []listedCommit) {
 // PullRequestCommits reads the commits GitHub lists for pull request number, the commits of its
 // current head, at most maxPages pages of 100.
 func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
-	return c.readCommits(ctx, RepoPath(owner, repo)+fmt.Sprintf("/pulls/%d/commits", number), fmt.Sprintf("PR #%d", number), maxPages, limit, token, retry,
+	return c.readCommits(ctx, RepoPath(owner, repo)+fmt.Sprintf("/pulls/%d/commits", number), fmt.Sprintf("PR #%d", number), pageWalk{maxPages: maxPages}, limit, token, retry,
 		func(body []byte) ([]listedCommit, error) {
 			var commits []listedCommit
 			err := json.Unmarshal(body, &commits)
@@ -571,24 +577,77 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 // a pull request's own list (PullRequestCommits) is not. GitHub pages a comparison only when asked
 // for pages, and answers at most 250 commits otherwise.
 func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head string, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
-	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
-	return c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,
-		func(body []byte) ([]listedCommit, error) {
-			var comparison struct {
-				Commits []listedCommit `json:"commits"`
-			}
-			err := json.Unmarshal(body, &comparison)
-			return comparison.Commits, err
-		})
+	return c.compareCommitList(ctx, owner, repo, base, head, pageWalk{maxPages: maxPages}, limit, token, retry, false)
 }
 
-func (c *Client) readCommits(ctx context.Context, path, what string, maxPages int, limit int64, token func() (string, error), retry PageRetry, decode func([]byte) ([]listedCommit, error)) (CommitList, error) {
+// CompareExactCommits accepts only a complete, nonempty comparison between two observed commits.
+// The pages must agree on the comparison and end at the supplied head.
+func (c *Client) CompareExactCommits(ctx context.Context, owner, repo, base, head string, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
+	if maxPages <= 0 || len(base) != len(head) || base == head ||
+		!commitid.Valid(base) || commitid.Zero(base) || !commitid.Valid(head) || commitid.Zero(head) {
+		return CommitList{}, errors.New("an exact comparison requires distinct whole commit IDs and a positive page limit")
+	}
+	walk := pageWalk{maxPages: maxPages, capped: PageLimitError(maxPages), consecutive: true}
+	return c.compareCommitList(ctx, owner, repo, base, head, walk, limit, token, retry, true)
+}
+
+func (c *Client) compareCommitList(ctx context.Context, owner, repo, base, head string, walk pageWalk, limit int64, token func() (string, error), retry PageRetry, exact bool) (CommitList, error) {
+	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
+	var total int
+	var mergeBase string
+	seen := make(map[string]struct{})
+	list, err := c.readCommits(ctx, path, base+"..."+head, walk, limit, token, retry, func(body []byte) ([]listedCommit, error) {
+		var comparison struct {
+			Base struct {
+				SHA string `json:"sha"`
+			} `json:"base_commit"`
+			Total   int            `json:"total_commits"`
+			Commits []listedCommit `json:"commits"`
+		}
+		if err := json.Unmarshal(body, &comparison); err != nil || !exact {
+			return comparison.Commits, err
+		}
+		if comparison.Base.SHA != base || comparison.Total <= 0 || len(comparison.Commits) == 0 ||
+			total != 0 && comparison.Total != total {
+			return nil, errors.New("the comparison page does not name the requested base and a consistent commit count")
+		}
+		sha, err := comparisonMergeBase(body, owner, repo, base, head, true)
+		if err != nil {
+			return nil, err
+		}
+		if commitid.Zero(sha) || len(sha) != len(base) || sha == head || mergeBase != "" && sha != mergeBase {
+			return nil, errors.New("the comparison pages do not agree on a merge base behind the head")
+		}
+		total, mergeBase = comparison.Total, sha
+		for _, commit := range comparison.Commits {
+			if !commitid.Valid(commit.SHA) || commitid.Zero(commit.SHA) || len(commit.SHA) != len(head) ||
+				commit.SHA == base || commit.SHA == mergeBase || commit.Commit.Message == nil {
+				return nil, errors.New("the comparison page contains an incomplete commit")
+			}
+			if _, duplicate := seen[commit.SHA]; duplicate {
+				return nil, errors.New("the comparison repeats a commit")
+			}
+			seen[commit.SHA] = struct{}{}
+		}
+		return comparison.Commits, nil
+	})
+	if err == nil && exact && (len(list.Messages) != total || list.Last != head) {
+		err = errors.New("the comparison did not return every commit through the requested head")
+	}
+	return list, err
+}
+
+func (c *Client) readCommits(ctx context.Context, path, what string, walk pageWalk, limit int64, token func() (string, error), retry PageRetry, decode func([]byte) ([]listedCommit, error)) (CommitList, error) {
 	if c == nil {
 		return CommitList{}, ErrNoAppKey
 	}
 	var list CommitList
 	var items int
-	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages, items: &items}, func(target string, page int) (*github.Response, bool, error) {
+	walk.perPage = 100
+	if !walk.consecutive {
+		walk.items = &items
+	}
+	err := c.walkPages(path, walk, func(target string, page int) (*github.Response, bool, error) {
 		current, err := token()
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the commits of %s page %d: %w", what, page, err)

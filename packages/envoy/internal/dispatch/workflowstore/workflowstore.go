@@ -366,9 +366,11 @@ type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time
 	Plan               *Plan
+	Plans              []Plan
 	Ratings            []Rating
 	StartedAt, EndedAt *time.Time
 	FailedSteps        int
+	Attempts, Failures int
 	Experiment         *StepExperiment
 	SetModelSteps      SetModelSteps
 	Fixes              int
@@ -408,6 +410,7 @@ type Window struct {
 type PlansFilter struct {
 	PlannedOrRated bool
 	Limit          int
+	Offset         int
 }
 
 // PlansRead is what ProjectPlans answers: the issues it lists, newest close first; Total, every

@@ -253,11 +253,14 @@ type FinishedIssue struct {
 	Title           string        `json:"title"`
 	ClosedAt        time.Time     `json:"closed_at"`
 	Plan            *PlanRecord   `json:"plan"`
+	Plans           []PlanRecord  `json:"plans,omitempty"`
 	Ratings         []PlanRating  `json:"ratings"`
 	StartedAt       *time.Time    `json:"started_at"`
 	EndedAt         *time.Time    `json:"ended_at"`
 	DurationSeconds *int64        `json:"duration_seconds"`
 	FailedSteps     int           `json:"failed_steps"`
+	Attempts        *int          `json:"attempts,omitempty"`
+	Failures        *int          `json:"failures,omitempty"`
 	Experiment      *string       `json:"experiment"`
 	Variant         *string       `json:"variant"`
 	SetModelSteps   SetModelSteps `json:"set_model_steps"`

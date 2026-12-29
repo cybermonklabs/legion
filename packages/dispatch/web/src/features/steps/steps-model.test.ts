@@ -15,7 +15,7 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
         needs: null,
         steps: [
           defaultRuns.implement1,
-          defaultRuns.review1,
+          { ...defaultRuns.review1, session: "omp:review-original" },
           defaultRuns.implement2,
           record({ id: "retro-1", kind: "retro", step: 0, type: "" }),
           defaultRuns.merge1,
@@ -56,6 +56,7 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
     model: "openai/gpt-6.1-sol",
     returnedTo: "step 2",
     role: "reviewer",
+    session: "omp:review-original",
     setModel: "",
     started: "2026-11-16T10:00:00Z",
     state: "failed",

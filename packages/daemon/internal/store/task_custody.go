@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -479,10 +480,15 @@ func (s *Store) TaskProcessHeld(ctx context.Context, c supervise.Claim) (bool, e
 
 func TaskClaimHeld(ctx context.Context, pool *Pool, token claim.Token) (bool, error) {
 	return ReadOnly(ctx, pool, "read the claim’s task custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var held bool
-		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)
-		return held, err
+		return TaskClaimHeldIn(ctx, tx, token)
 	})
+}
+
+// TaskClaimHeldIn reads task custody of a claim in the caller's transaction.
+func TaskClaimHeldIn(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	var held bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)
+	return held, err
 }
 
 // TaskClaimsHeld reads which of tokens hold task custody, as HasTaskClaim reads one.
@@ -517,19 +523,73 @@ func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
 
 func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, proof claim.TaskLaunchProof, token claim.Token, generation uint64, session string) (bool, error) {
 	return ReadOnly(ctx, pool, "read the task delivery’s custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var held bool
-		err := tx.QueryRow(ctx, `select exists (
-			select 1 from task_agent_launches l join task_issue_custody t on t.team_run = l.team_run
-			join claims c on c.token = l.claim_token and c.issue = t.issue
-			where l.issue = $1 and l.task_key = $2 and l.attempt::text = $3 and l.launch = $4
-			and l.claim_token = $5 and c.generation = $6 and l.process_generation = $6
-			and l.session = $7 and c.session = $7 and l.session <> ''
-			and t.team_run::text = $8 and l.binding_id::text = $9 and l.ended_at is null
-			and c.locator = l.process_locator and c.state in ('ready','idle','working')
-			and c.process_ended_generation is distinct from c.generation
-		)`, launch.Issue, launch.Task, launch.Attempt, launch.Launch, token, generation, session, proof.TeamRun, proof.BindingID).Scan(&held)
-		return held, err
+		return taskDeliveryHeld(ctx, tx, launch, proof, token, generation, session)
 	})
+}
+
+func taskDeliveryHeld(ctx context.Context, tx pgx.Tx, launch claim.TaskLaunch, proof claim.TaskLaunchProof, token claim.Token, generation uint64, session string) (bool, error) {
+	var held bool
+	err := tx.QueryRow(ctx, `select exists (
+		select 1 from task_agent_launches l join task_issue_custody t on t.team_run = l.team_run
+		join claims c on c.token = l.claim_token and c.issue = t.issue
+		where l.issue = $1 and l.task_key = $2 and l.attempt::text = $3 and l.launch = $4
+		and l.claim_token = $5 and c.generation = $6 and l.process_generation = $6
+		and l.session = $7 and c.session = $7 and l.session <> ''
+		and t.team_run::text = $8 and l.binding_id::text = $9 and l.ended_at is null
+		and c.locator = l.process_locator and c.state in ('ready','idle','working')
+		and c.process_ended_generation is distinct from c.generation
+	)`, launch.Issue, launch.Task, launch.Attempt, launch.Launch, token, generation, session, proof.TeamRun, proof.BindingID).Scan(&held)
+	return held, err
+}
+
+// GuardNativeTaskPull orders the local offer or replay against committed stops and exact custody.
+func GuardNativeTaskPull(ctx context.Context, pool *Pool, dispatchProject string, c supervise.Claim, d supervise.Delivery, writeEvents bool, save func(context.Context) error) (bool, error) {
+	if d.TaskLaunch == nil {
+		return false, nil
+	}
+	scope := treelock.None()
+	switch {
+	case writeEvents:
+		scope = treelock.Exclusive()
+	case save != nil:
+		scope = treelock.ForClaims(string(c.Token))
+	}
+	var allowed bool
+	err := TransactScoped(ctx, pool, "authorize a native task pull", scope, func(ctx context.Context, tx pgx.Tx) error {
+		allowed = false
+		var source string
+		err := tx.QueryRow(ctx, `select stopped_by from issues where key = $1 for share`, c.Issue).Scan(&source)
+		if errors.Is(err, pgx.ErrNoRows) || source != "" {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var claimStopped bool
+		err = tx.QueryRow(ctx, `select stopped_start_row <> 0 and last_start_row <= greatest(stopped_start_row, 0)
+			from claims where token = $1 for share`, string(c.Token)).Scan(&claimStopped)
+		if errors.Is(err, pgx.ErrNoRows) || claimStopped {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, paused, err := readOpenPause(ctx, tx, dispatchProject, ""); err != nil || paused {
+			return err
+		}
+		if err := refuseWhileProjectReleasing(ctx, tx, c.Project); err != nil {
+			if errors.Is(err, errProjectReleaseRunning) {
+				return nil
+			}
+			return err
+		}
+		allowed, err = taskDeliveryHeld(ctx, tx, *d.TaskLaunch, d.TaskLaunchProof, c.Token, c.Generation, c.Session)
+		if err != nil || !allowed || save == nil {
+			return err
+		}
+		return save(ctx)
+	})
+	return allowed && err == nil, err
 }
 
 func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, token claim.Token, generation uint64) error {

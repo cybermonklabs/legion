@@ -321,10 +321,13 @@ func tellOwnerLogged(t *testing.T, r *acceptanceRig, service *roleServiceStandIn
 	if sends := service.sends(); len(sends) != 1 {
 		t.Fatalf("the owner step went out %d times, want once", len(sends))
 	}
-	if err := r.pool.QueryRow(r.ctx, `select owner_told_session from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = 1`,
-		r.issue.Key).Scan(&told); err != nil {
+	var attemptType string
+	if err := r.pool.QueryRow(r.ctx, `select owner_told_session, pg_typeof(attempt)::text
+		from step_starts where issue = $1 and kind = 'step' and (attempt).place = 5 and (attempt).starts = 1`,
+		r.issue.Key).Scan(&told, &attemptType); err != nil {
 		t.Fatalf("read whom the owner step reached: %v", err)
 	}
+	t.Logf("read step_starts.attempt (%s) at place 5, start 1", attemptType)
 	return told, loggedLines(t, logs.String(), "superseded")
 }
 

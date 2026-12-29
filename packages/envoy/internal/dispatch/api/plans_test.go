@@ -623,6 +623,89 @@ func TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	}
 }
 
+func TestFinishedPlansKeepSelectionsAndPageTheirIssues(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issues := createListedIssues(t, handler, "LEG", 2)
+	old, recent := issues[0], issues[1]
+	id, document := uuid.NewString(), uuid.NewString()
+	actor := daemonSessionOf("LEG")
+	putPlanRecordOK(t, handler, old, id, defaultPlanBody(actor, 1))
+	for version, steps := range [][]string{{"implementer"}, {"implementer", "reviewer"}} {
+		putPlanRecordOK(t, handler, old, id, map[string]any{
+			"actor": actor, "generation": 1, "source": "owner",
+			"artifact_id": document, "version": version + 1,
+			"tasks": []map[string]any{{"id": "default", "steps": steps}},
+		})
+	}
+	tag, err := database.Pool.Exec(t.Context(), `
+		update workflow_tuples set at = $2 where seq = (
+			select max(seq) from workflow_tuples
+			where from_kind = 'plan' and from_id = $1 and kind = 'tasks' and asserted
+		)`, id, at(0))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set the later selection's earlier clock: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	recordRuns(t, handler, "LEG", old,
+		run{"step", "implementer", 1, new(at(1)), new(at(2)), "failed"},
+		run{"step", "implementer", 1, new(at(2)), new(at(4)), "passed"},
+	)
+	closeIssueAt(t, handler, database, old, at(10))
+	closeIssueAt(t, handler, database, recent, at(11))
+
+	type finished struct {
+		Issue    string             `json:"issue"`
+		Plan     *model.PlanRecord  `json:"plan"`
+		Plans    []model.PlanRecord `json:"plans"`
+		Attempts *int               `json:"attempts"`
+		Failures *int               `json:"failures"`
+	}
+	first := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/LEG/plans?limit=1&offset=0", nil, "alice")
+	if first.Code != http.StatusOK {
+		t.Fatalf("first page answered %d: %s", first.Code, first.Body.String())
+	}
+	page1 := decodeBody[page[finished]](t, first)
+	if page1.Total != 2 || len(page1.Items) != 1 || page1.Items[0].Issue != recent {
+		t.Fatalf("first page is %+v, want %s of two issues", page1, recent)
+	}
+
+	second := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/LEG/plans?limit=1&offset=1", nil, "alice")
+	if second.Code != http.StatusOK {
+		t.Fatalf("second page answered %d: %s", second.Code, second.Body.String())
+	}
+	page2 := decodeBody[page[finished]](t, second)
+	if page2.Total != 2 || page2.Offset != 1 || len(page2.Items) != 1 || page2.Items[0].Issue != old {
+		t.Fatalf("second page is %+v, want %s of two issues", page2, old)
+	}
+	check := func(row finished) {
+		t.Helper()
+		if row.Plan == nil || row.Plan.Version == nil || *row.Plan.Version != 2 ||
+			len(row.Plans) != 3 || row.Plans[0].Version == nil || *row.Plans[0].Version != 2 ||
+			row.Plans[1].Version == nil || *row.Plans[1].Version != 1 ||
+			row.Plans[2].Source != "default" || row.Plans[2].ArtifactID != nil ||
+			len(row.Plans[1].Tasks) != 1 ||
+			!slices.Equal(row.Plans[1].Tasks[0].Steps, []string{"implementer"}) {
+			t.Fatalf("selections are %s, want owner versions 2 and 1 followed by the default", asJSON(t, row))
+		}
+		if row.Attempts == nil || *row.Attempts != 2 || row.Failures == nil || *row.Failures != 1 {
+			t.Fatalf("attempts and failures are %s, want 2 and 1", asJSON(t, row))
+		}
+	}
+	check(page2.Items[0])
+
+	legacy := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans", nil, "alice")
+	if legacy.Code != http.StatusOK {
+		t.Fatalf("v1 answered %d: %s", legacy.Code, legacy.Body.String())
+	}
+	legacyRead := decodeBody[struct {
+		Issues []finished `json:"issues"`
+	}](t, legacy)
+	if len(legacyRead.Issues) != 2 || legacyRead.Issues[1].Issue != old {
+		t.Fatalf("v1 answered %+v, want two issues with %s second", legacyRead, old)
+	}
+	check(legacyRead.Issues[1])
+}
+
 func plannedOrRatedProject(t *testing.T) (http.Handler, []string) {
 	t.Helper()
 	handler, database := newTestHandlerWithStore(t)

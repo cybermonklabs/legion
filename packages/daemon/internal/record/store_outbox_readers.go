@@ -191,6 +191,18 @@ func (s *Postgres) CloseRequestQueued(ctx context.Context, tx pgx.Tx, issue stri
 	return queued, nil
 }
 
+// AutomaticCloseQueued includes leased rows and rows written before the decision marker existed.
+func AutomaticCloseQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, revision int64) (bool, error) {
+	var queued bool
+	err := tx.QueryRow(ctx, `select exists(select 1 from outbox where issue = $1 and kind = $2
+		and payload->>'kind' = $3 and payload->>'closeGeneration' = $4::text
+		and (payload->>'closeRevision')::bigint >= $5)`, issue, OutboxKindDispatchStatus, CloseStatusRow, fmt.Sprint(generation), revision).Scan(&queued)
+	if err != nil {
+		return false, fmt.Errorf("read pending automatic close of %s at revision %d: %w", issue, revision, err)
+	}
+	return queued, nil
+}
+
 func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false)

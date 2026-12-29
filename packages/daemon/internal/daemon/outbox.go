@@ -500,7 +500,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...rec
 			}
 			return err
 		}
-		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+		finish := r.records.FinishOutbox
+		if row.Kind == record.OutboxKindDispatchStatus && len(follow) != 0 {
+			finish = r.records.FinishLeasedOutbox
+		}
+		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
 		for _, next := range follow {
@@ -1226,31 +1230,104 @@ func (f *finishedWith) Error() string {
 }
 
 func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
+	sent := payload.CloseSend
+	if sent != nil && sent.RevisionRefused {
+		return r.refreshAutomaticClose(ctx, row.Issue)
+	}
 	if r.requestClose == nil {
 		return errors.New("the close request executor has no Dispatch close route")
 	}
-	if stands, err := closeStands(ctx, r, row, payload); err != nil || !stands {
-		return err
+	save := func(before, after *record.CloseSend) error {
+		return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.WriteCloseSend(ctx, tx, row, before, after)
+		})
 	}
 	for range statusWriteReads {
-		issue, err := r.dispatch.IssueRow(ctx, row.Issue)
-		if err != nil {
-			return fmt.Errorf("read Dispatch issue %s before its close request: %w", row.Issue, err)
-		}
-		if issue.Status == record.DoneStatus {
-			closed, err := r.closedByRow(ctx, row)
-			if err != nil {
+		if sent == nil {
+			if stands, err := closeStands(ctx, r, row, payload); err != nil || !stands {
 				return err
 			}
-			r.log.Info("outbox close request found the issue closed in Dispatch and asked nothing; the daemon takes the close from its event",
-				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "closed_by_this_row", closed)
-			return r.closeTaken(row, payload, closed)
+			issue, err := r.dispatch.IssueRow(ctx, row.Issue)
+			if err != nil {
+				return fmt.Errorf("read Dispatch issue %s before its close request: %w", row.Issue, err)
+			}
+			if issue.Status == record.DoneStatus {
+				closed, err := r.closedByRow(ctx, row)
+				if err != nil {
+					return err
+				}
+				r.log.Info("outbox close request found the issue closed in Dispatch and asked nothing; the daemon takes the close from its event",
+					"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "closed_by_this_row", closed)
+				return r.closeTaken(row, payload, closed)
+			}
+			if payload.CloseRevision != 0 && issue.LastSeq != payload.CloseRevision {
+				return r.refreshAutomaticClose(ctx, row.Issue)
+			}
+			if payload.Reason == "" {
+				if r.closeState == nil {
+					return errors.New("the automatic close request executor has no Dispatch close state route")
+				}
+				state, err := r.closeState(ctx, row.Issue)
+				if err != nil {
+					return fmt.Errorf("read Dispatch close state of %s: %w", row.Issue, err)
+				}
+				if state.Issue != row.Issue || state.Blockers == nil || (state.State != "open" && state.State != "closed") {
+					return fmt.Errorf("read Dispatch close state of %s: invalid issue, state, or blockers", row.Issue)
+				}
+				if state.Revision != issue.LastSeq || state.State == "closed" {
+					return r.refreshAutomaticClose(ctx, row.Issue)
+				}
+				if state.Recheck {
+					return wait.Routine(wait.Errorf("the checks for %s still hold its close and can change at revision %d", row.Issue, state.Revision))
+				}
+				if slices.ContainsFunc(state.Blockers, func(blocker dispatch.CloseBlocker) bool {
+					return blocker.Rule == dispatch.CloseCheckFailed || blocker.Rule == dispatch.CloseCheckPending
+				}) {
+					return nil
+				}
+			}
+			// Earlier automatic rows must reevaluate delivery at the revision they would close.
+			if payload.CloseRevision == 0 && payload.Reason == "" {
+				if client, ok := r.dispatch.(dispatch.TaskWorkflowClient); ok {
+					snapshot, err := client.WorkflowSnapshot(ctx, row.Issue)
+					if err != nil {
+						return fmt.Errorf("read the current delivery before closing %s: %w", row.Issue, err)
+					}
+					if snapshot.Issue != row.Issue || snapshot.Revision != issue.LastSeq || !closesDelivered(snapshot) {
+						return r.refreshAutomaticClose(ctx, row.Issue)
+					}
+				}
+			}
+			sent = &record.CloseSend{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
+			if err := save(nil, sent); err != nil {
+				return err
+			}
 		}
-		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
+		request := dispatch.CloseRequest{RequestID: sent.RequestID, ExpectedRevision: sent.ExpectedRevision}
 		answer, err := r.requestClose(ctx, row.Issue, request)
 		var refusal *dispatch.Error
-		if errors.As(err, &refusal) && refusal.Code == dispatch.CloseRevisionStale {
-			continue
+		if errors.As(err, &refusal) {
+			if status := closeRefusalStatus(refusal.Code); status != 0 && refusal.Status != status {
+				return wait.Routine(wait.Errorf("ask Dispatch to close %s: unexpected HTTP %d for %s (want %d)",
+					row.Issue, refusal.Status, refusal.Code, status))
+			}
+			switch refusal.Code {
+			case dispatch.CloseRevisionStale:
+				if payload.CloseRevision != 0 {
+					return r.refreshRefusedAutomaticClose(ctx, row, payload, sent, err)
+				}
+				if err := save(sent, nil); err != nil {
+					return err
+				}
+				sent = nil
+				continue
+			case dispatch.CloseChecksNotPassing, dispatch.CloseChecksUnreadable:
+				// Dispatch answered without storing this request. Compute the same ID if the revision still stands.
+				if err := save(sent, nil); err != nil {
+					return err
+				}
+				return wait.Routine(wait.Errorf("ask Dispatch to close %s: %s", row.Issue, err))
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("ask Dispatch to close %s: %w", row.Issue, err)
@@ -1266,6 +1343,55 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 	return fmt.Errorf("ask Dispatch to close %s: the issue changed under each of the %d reads this attempt made", row.Issue, statusWriteReads)
 }
 
+// closeRefusalStatus recognizes the verified Close route's specific refusal codes.
+func closeRefusalStatus(code string) int {
+	switch code {
+	case dispatch.CloseRevisionStale, dispatch.CloseChecksNotPassing, dispatch.CloseCheckFailed, dispatch.CloseCheckPending,
+		"CLOSE_REQUEST_REUSED", "CLOSE_CHILD_OPEN", "CLOSE_PULL_REQUEST_OPEN", "CLOSE_DELIVERY_MISSING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN":
+		return http.StatusConflict
+	case dispatch.CloseChecksUnreadable, "ISSUE_CHECKS_CHANGED":
+		return http.StatusServiceUnavailable
+	case "CLOSE_CALLER_FORBIDDEN":
+		return http.StatusForbidden
+	case "CLOSE_INPUT":
+		return http.StatusBadRequest
+	default:
+		return 0
+	}
+}
+
+func (r *outbox) refreshRefusedAutomaticClose(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, sent *record.CloseSend, cause error) error {
+	refused := *sent
+	refused.RevisionRefused = true
+	follow, told := closeRefusalTold(r, row, payload, cause)
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.WriteCloseSend(ctx, tx, row, sent, &refused); err != nil {
+			return err
+		}
+		if err := follow(ctx, tx); err != nil {
+			return err
+		}
+		if told != nil {
+			pg.OnCommit(ctx, told)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return r.refreshAutomaticClose(ctx, row.Issue)
+}
+
+func (r *outbox) refreshAutomaticClose(ctx context.Context, issue string) error {
+	if r.readAffectedIssue == nil {
+		return wait.Routine(wait.Errorf("the daemon cannot read the workflow of %s before finishing its stale close", issue))
+	}
+	if err := r.readAffectedIssue(ctx, issue); err != nil {
+		return wait.Routine(wait.Errorf("reread the workflow of %s before finishing its stale close: %s", issue, err))
+	}
+	return nil
+}
+
 const closeAnsweredLine = "outbox close request answered: "
 
 func (r *outbox) closedByRow(ctx context.Context, row record.OutboxRow) (bool, error) {
@@ -1276,9 +1402,13 @@ func (r *outbox) closedByRow(ctx context.Context, row record.OutboxRow) (bool, e
 	if err != nil {
 		return false, fmt.Errorf("read the close of %s, which Dispatch shows done: %w", row.Issue, err)
 	}
-	newest := state.Request
-	return state.Disposition == "verified" && newest != nil && newest.Outcome == closedOutcome &&
-		newest.RequestID == closeRequestID(r.dispatchProject, row, newest.ExpectedRevision), nil
+	winner := state.WinningRequest
+	if winner == nil && state.Request != nil && (state.CloseRequestID == "" || state.CloseRequestID == state.Request.RequestID) {
+		winner = state.Request
+	}
+	return state.Disposition == "verified" && winner != nil && winner.Outcome == closedOutcome &&
+		(state.CloseRequestID == "" || state.CloseRequestID == winner.RequestID) &&
+		winner.RequestID == closeRequestID(r.dispatchProject, row, winner.ExpectedRevision), nil
 }
 
 func (r *outbox) closeTaken(row record.OutboxRow, payload record.StatusWrite, closed bool) error {
@@ -1295,6 +1425,10 @@ func (r *outbox) closeTaken(row record.OutboxRow, payload record.StatusWrite, cl
 func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func()) {
 	told := fmt.Sprintf("Dispatch did not close %s, and the daemon will not ask again: %s. The issue stays open; "+
 		"once what blocks the close is gone, close_root asks Dispatch again.", row.Issue, storetext.FarSideError(cause.Error()))
+	if payload.CloseRevision != 0 {
+		told = fmt.Sprintf("Dispatch did not close %s: %s. This close request ended. "+
+			"A later settled workflow revision can queue a new close request.", row.Issue, storetext.FarSideError(cause.Error()))
+	}
 	if payload.Reason != "" {
 		told += fmt.Sprintf(" The reason the close posts is on no issue; it begins %q.", refusedPreview(payload.Reason))
 	}

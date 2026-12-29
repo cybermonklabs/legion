@@ -11,6 +11,7 @@ go_library(
         "people_notices.go",
         "people_waits.go",
         "plans.go",
+        "project_release_close.go",
         "pull_request_acceptance.go",
         "qualified_need_edges.go",
         "read.go",

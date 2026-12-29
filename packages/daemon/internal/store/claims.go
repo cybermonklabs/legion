@@ -1123,6 +1123,9 @@ type storedTaskLaunch struct {
 	DeliveryID string `json:"delivery_id"`
 	claim.TaskLaunch
 	claim.TaskLaunchProof
+	Pull        *supervise.TaskPullAnswer `json:"pull,omitempty"`
+	PullClosed  bool                      `json:"pull_closed,omitempty"`
+	PullRetryAt time.Time                 `json:"pull_retry_at,omitzero"`
 }
 
 func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
@@ -1169,7 +1172,8 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	}
 	var taskLaunch *storedTaskLaunch
 	if d.TaskLaunch != nil {
-		taskLaunch = &storedTaskLaunch{DeliveryID: d.ID, TaskLaunch: *d.TaskLaunch, TaskLaunchProof: d.TaskLaunchProof}
+		taskLaunch = &storedTaskLaunch{DeliveryID: d.ID, TaskLaunch: *d.TaskLaunch, TaskLaunchProof: d.TaskLaunchProof,
+			Pull: d.TaskPull, PullClosed: d.TaskPullClosed, PullRetryAt: d.TaskPullRetryAt}
 	}
 	unconfirmed := d.ConfirmedAt.IsZero()
 	if unconfirmed {
@@ -1663,6 +1667,9 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if taskLaunch != nil && taskLaunch.DeliveryID == *deliveryID {
 			c.Pending.TaskLaunch = &taskLaunch.TaskLaunch
 			c.Pending.TaskLaunchProof = taskLaunch.TaskLaunchProof
+			c.Pending.TaskPull = taskLaunch.Pull
+			c.Pending.TaskPullClosed = taskLaunch.PullClosed
+			c.Pending.TaskPullRetryAt = taskLaunch.PullRetryAt
 		}
 		if !c.Pending.PhaseAssignment {
 			c.Pending.PhaseAssignmentRevision = 0

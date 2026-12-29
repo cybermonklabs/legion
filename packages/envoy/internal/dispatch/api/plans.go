@@ -1046,6 +1046,11 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 				tasks = append(tasks, &issue.Plan.Tasks[i])
 			}
 		}
+		for _, selection := range issue.Plans {
+			for i := range selection.Tasks {
+				tasks = append(tasks, &selection.Tasks[i])
+			}
+		}
 	}
 	if _, err := redactVisiblePlanReferences(ctx, q, tasks); err != nil {
 		return finishedIssuesRead{}, err
@@ -1062,10 +1067,15 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 			StartedAt: issue.StartedAt, EndedAt: issue.EndedAt, FailedSteps: issue.FailedSteps,
 			SetModelSteps: model.SetModelSteps(issue.SetModelSteps),
 			Fixes:         issue.Fixes,
+			Attempts:      new(issue.Attempts),
+			Failures:      new(issue.Failures),
 		}
 		if issue.Plan != nil {
 			plan := planRecord(*issue.Plan)
 			listed.Plan = &plan
+		}
+		for _, selection := range issue.Plans {
+			listed.Plans = append(listed.Plans, planRecord(selection))
 		}
 		if issue.Experiment != nil {
 			drawn := *issue.Experiment

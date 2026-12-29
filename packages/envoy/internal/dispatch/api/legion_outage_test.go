@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
@@ -210,6 +211,82 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 1 {
 		t.Fatalf("issues = %d, want one outage issue", got)
 	}
+}
+
+func TestFirstOutageCommentAttributesItsOwnSpecReference(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	issue := brokerTestProject + "-1"
+	ref := "dispatch://" + issue + "/spec"
+	opened := decodeBody[legionOutageRecord](t, wantStatus(t, "open the outage citing only its spec",
+		r.send(t, "open", outageJoin(1, 1, "A/x", ref)), http.StatusOK))
+	if opened.Issue != issue {
+		t.Fatalf("outage opened %q, want %q", opened.Issue, issue)
+	}
+	var document, comment string
+	var eventTypes []string
+	var eventIDs, sequences []int64
+	var payload model.CommentEventPayload
+	if err := r.database.Pool.QueryRow(t.Context(), `
+		select a.id::text, c.id::text,
+			(select array_agg(type order by id) from events where issue_key = $1),
+			(select array_agg(id order by id) from events where issue_key = $1),
+			(select array_agg(seq order by id) from events where issue_key = $1),
+			(select payload from events where issue_key = $1 and type = 'comment.created')
+		from artifacts a join comments c on c.issue_key = a.issue_key
+		where a.issue_key = $1 and a.is_primary
+	`, issue).Scan(&document, &comment, &eventTypes, &eventIDs, &sequences, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(eventTypes, []string{"issue.created", "comment.created"}) ||
+		!slices.Equal(sequences, []int64{1, 2}) || len(eventIDs) != 2 || eventIDs[0] <= 0 || eventIDs[1] <= eventIDs[0] {
+		t.Fatalf("events for %s in order: types %v, IDs %v, sequences %v", issue, eventTypes, eventIDs, sequences)
+	}
+	if payload.Comment.ID != comment || payload.Comment.IssueKey == nil || *payload.Comment.IssueKey != issue {
+		t.Fatalf("stored comment %s on %s differs from the event's comment %+v", comment, issue, payload.Comment)
+	}
+	requireIndexedMentions(t, r.handler, "outage comment", "dispatch://"+issue+"/comment/"+comment, ref)
+	want := []model.ChangedReference{{Kind: "artifact", ID: document, Ref: ref}, {Kind: "issue", ID: issue}}
+	if got := payload.ReferencesChanged; !slices.Equal(got, want) || payload.ReferencesChangedTruncated {
+		t.Fatalf("outage spec reference changes = %+v, want %+v", got, want)
+	}
+	t.Logf("spec-only cited document %s and its owning issue %s; event types %v, IDs %v, sequences %v",
+		document, issue, eventTypes, eventIDs, sequences)
+}
+
+func TestSavedOutageEndReplaysUnderAFreshKeyWhileItsIssueOwnerIsHeld(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	opened := decodeBody[legionOutageRecord](t, wantStatus(t, "open the outage",
+		r.send(t, "open", outageJoin(1, 1, "A/x", "no pod")), http.StatusOK))
+	end := map[string]any{"action": "end", "item": 1, "effect": 2}
+	first := wantStatus(t, "end the outage", r.send(t, "first-end", end), http.StatusOK)
+	firstRecord := decodeBody[legionOutageRecord](t, first)
+	if !firstRecord.Ended || firstRecord.Issue != opened.Issue {
+		t.Fatalf("end outcome %+v, want the closed outage %s", firstRecord, opened.Issue)
+	}
+	handler, pid := oneConnectionHandler(t, r.deps)
+	hold := holdKeyOwner(t, r.database, opened.Issue)
+	defer hold.Release()
+	const replayKey = "fresh-end-key"
+	request := r.caller.presenting(t, http.MethodPost, r.path, "daemon", end)
+	request.Header.Set(contracts.IdempotencyKeyHeader, replayKey)
+	rowEvents := countRows(t, r.database, `select count(*) from events where issue_key = $1`, opened.Issue)
+	reply := answeredAtOnce(t, hold, handler, pid, request, "the saved outage end under a fresh HTTP key")
+	if reply.Code != http.StatusOK || reply.Body.String() != first.Body.String() {
+		t.Fatalf("replayed end answered %d %s, want 200 %s", reply.Code, reply.Body, first.Body)
+	}
+	if got := countRows(t, r.database, `select count(*) from request_keys where idempotency_key = $1 and status = 200`, replayKey); got != 1 {
+		t.Fatalf("the fresh HTTP key has %d successful receipts, want one", got)
+	}
+	if got := countRows(t, r.database, `select count(*) from events where issue_key = $1`, opened.Issue); got != rowEvents {
+		t.Fatalf("replay left %d issue events, want the original %d", got, rowEvents)
+	}
+	if got := countRows(t, r.database, `select count(*) from core_outage_effects where project = $1 and item = 1 and operation = 'end'`, brokerTestProject); got != 1 {
+		t.Fatalf("saved outage end has %d effects, want one", got)
+	}
+	requireReadOnlyIssueHold(t, hold.Tx, opened.Issue)
+	t.Logf("the daemon received 200 on the fresh HTTP key with one saved end effect and no additional event while %s's owner stayed held", opened.Issue)
 }
 
 // A private project's daemon opens the project's outage although the token's person is not on the

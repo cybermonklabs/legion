@@ -59,8 +59,8 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome,
 		return err
 	}
 	if back != askBackNone {
-		restored := back == askBackRetired && m.claim.RecordedSessionBackend() == runtime.BackendCodex
-		return m.providerErrorClears(ctx, cause, restored)
+		atomic := back == askBackNative || back == askBackRetired && m.claim.RecordedSessionBackend() == runtime.BackendCodex
+		return m.providerErrorClears(ctx, cause, atomic)
 	}
 	return m.persist(ctx)
 }
@@ -121,14 +121,18 @@ func classifyProviderError(status int, code string) providerErrorClass {
 	return class
 }
 
-func (m *Machine) providerErrorClears(ctx context.Context, cause string, restored bool) error {
+func (m *Machine) providerErrorClears(ctx context.Context, cause string, atomic bool) error {
 	p := m.claim.Pending
 	p.ProviderErrorRetries++
 	p.ProviderErrorNote = providerErrorTask(cause)
 	after := promptRetryDelay(p.ProviderErrorRetries)
 	var written error
-	if restored {
-		m.arm(TimerPromptRetry, after, p.ID)
+	if atomic {
+		at := m.deps.Clock.Now().Add(after)
+		if p.TaskLaunch != nil {
+			p.TaskPullRetryAt = at
+		}
+		m.armAt(TimerPromptRetry, at, p.ID)
 		written = m.putClaimAndPending(ctx)
 	} else {
 		written = m.putClaimAndDelivery(ctx, m.stored(), *p)
@@ -137,7 +141,7 @@ func (m *Machine) providerErrorClears(ctx context.Context, cause string, restore
 	if err := m.saved(m.claimWriteFailed("PutClaimAndDelivery", written)); err != nil {
 		return err
 	}
-	if !restored {
+	if !atomic {
 		m.arm(TimerPromptRetry, after, p.ID)
 	}
 	m.log.Info("supervise: this provider error can clear; the task goes to the same session again after a wait",

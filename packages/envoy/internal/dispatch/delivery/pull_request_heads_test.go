@@ -1108,6 +1108,130 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 	}
 }
 
+func TestARefusedPullCommitListUsesOnlyTheCompleteObservedRange(t *testing.T) {
+	t.Parallel()
+	const (
+		repo  = deliveryRepo
+		base  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		head  = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		older = "cccccccccccccccccccccccccccccccccccccccc"
+	)
+	repositoryID := testRepositoryID(repo)
+	for _, row := range []struct {
+		name         string
+		pullStatus   int
+		rangeStatus  int
+		rangeBase    string
+		rangeLast    string
+		rangeCount   int
+		paged        bool
+		headRepoID   int64
+		wantCompare  int64
+		wantComplete bool
+	}{
+		{"missing pull endpoint with complete comparison", 404, 200, base, head, 1, false, repositoryID, 1, true},
+		{"unreadable comparison remains unknown", 404, 404, base, head, 1, false, repositoryID, 1, false},
+		{"empty comparison remains unknown", 404, 200, base, "", 0, false, repositoryID, 1, false},
+		{"truncated comparison remains unknown", 404, 200, base, head, 2, false, repositoryID, 1, false},
+		{"different last commit remains unknown", 404, 200, base, older, 1, false, repositoryID, 1, false},
+		{"different base remains unknown", 404, 200, older, head, 1, false, repositoryID, 1, false},
+		{"forbidden pull commits remain unknown", 403, 200, base, head, 1, false, repositoryID, 0, false},
+		{"different repository identity remains unknown", 404, 200, base, head, 1, false, repositoryID + 1, 0, false},
+		{"complete paged comparison", 404, 200, base, head, 2, true, repositoryID, 2, true},
+		{"different base on second page remains unknown", 404, 200, older, head, 2, true, repositoryID, 2, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 6)
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/commits/"+older+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{
+					"id": 287, "number": 239, "title": "Tidy the walk", "body": "",
+					"html_url": "https://github.com/acme/widgets/pull/239",
+					"state":    "open", "updated_at": "2026-02-05T00:00:00Z",
+					"head": map[string]any{"ref": "topic", "sha": head,
+						"repo": map[string]any{"id": row.headRepoID, "full_name": repo}},
+					"base": map[string]any{"ref": "main", "sha": base,
+						"repo": map[string]any{"id": repositoryID, "full_name": repo}},
+				}})
+			})
+			var pullReads atomic.Int64
+			fake.handle("GET /repos/acme/widgets/pulls/239/commits", func(w http.ResponseWriter, _ *http.Request) {
+				pullReads.Add(1)
+				w.WriteHeader(row.pullStatus)
+				fmt.Fprint(w, `{"message":"cannot list pull request commits"}`)
+			})
+			var compared atomic.Int64
+			fake.handle("GET /repos/acme/widgets/compare/"+base+"..."+head, func(w http.ResponseWriter, r *http.Request) {
+				compared.Add(1)
+				if row.rangeStatus != http.StatusOK {
+					w.WriteHeader(row.rangeStatus)
+					fmt.Fprint(w, `{"message":"Not Found"}`)
+					return
+				}
+				replyBase, last, message := row.rangeBase, row.rangeLast, issue+": tidy the walk"
+				if row.paged {
+					message = "tidy the walk"
+					if r.URL.Query().Get("page") == "1" {
+						next := githubtest.URL(r, r.URL.Path) + "?per_page=100&page=2"
+						w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next"`, next))
+						replyBase, last, message = base, older, issue+": prepare the walk"
+					}
+				}
+				commits := []any{}
+				if last != "" {
+					commits = append(commits, map[string]any{"sha": last, "commit": map[string]any{"message": message}})
+				}
+				mustEncode(t, w, map[string]any{"status": "ahead", "total_commits": row.rangeCount,
+					"base_commit":       map[string]any{"sha": replyBase},
+					"merge_base_commit": map[string]any{"sha": replyBase}, "commits": commits})
+			})
+			pulls, err := NewAttributor().ReadCommitPulls(ctx, pool, fake.newTestClient(), new(CommitMessageReads), repo, older, time.Now())
+			if err != nil || len(pulls.Heads) != 1 {
+				t.Fatalf("read the older commit's pull: %+v, error %v, want the observed pull", pulls, err)
+			}
+			if got := pullReads.Load(); got != 1 {
+				t.Fatalf("the pull's commits were requested %d times, want 1", got)
+			}
+			got := pulls.Heads[0]
+			if got.AttributionComplete != row.wantComplete {
+				t.Fatalf("PR #239 attribution complete = %t, issue = %v, want complete = %t",
+					got.AttributionComplete, got.IssueKey, row.wantComplete)
+			}
+			if row.wantComplete && (got.IssueKey == nil || *got.IssueKey != issue || got.AttributionSource != string(sourceCommitMessage)) {
+				t.Fatalf("PR #239 = %+v, want the commit-message attribution to %s", got, issue)
+			}
+			if got.commitKeys != nil {
+				t.Fatalf("PR #239 filed commit keys under a mutable branch: %+v", got.commitKeys)
+			}
+			if !row.wantComplete && (got.IssueKey != nil || got.CheckedAt != nil) {
+				t.Fatalf("PR #239 = %+v, want unread with no new attribution", got)
+			}
+			if got := compared.Load(); got != row.wantCompare {
+				t.Fatalf("the exact base and head were read %d times, want %d", got, row.wantCompare)
+			}
+			if row.wantComplete {
+				if written, err := StoreCommitPulls(ctx, pool, nil, pulls); err != nil || written != 1 {
+					t.Fatalf("store the exact range's pull: wrote %d, error %v", written, err)
+				}
+				var digest *string
+				if err := pool.QueryRow(ctx, `select read_inputs_digest from pull_request_heads
+					where repo = $1 and number = 239`, repo).Scan(&digest); err != nil {
+					t.Fatalf("read the stored input digest: %v", err)
+				}
+				if digest == nil || *digest != standsForNoInputs {
+					t.Fatal("the exact range stored a reusable input digest under a branch name")
+				}
+				kept, err := readKeptHead(ctx, pool, repo, 239, head, "main", keptRead{digest: "later envelope inputs"})
+				if err != nil || kept != nil {
+					t.Fatalf("the exact range was reused for a branch-only read: %+v, error %v", kept, err)
+				}
+			}
+		})
+	}
+}
+
 func TestAnUnreadableRepositoryStampsThePullRequestHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1804,6 +1928,28 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 		}
 		if repos := headRepos(t, ctx, pool, limited); len(repos) != 0 {
 			t.Fatalf("rate-limited head stored in %v, want no row", repos)
+		}
+	})
+
+	t.Run("invalid base keeps the pull commit refusal", func(t *testing.T) {
+		const number = 534
+		fake.handle("GET /repos/acme/gadgets/pulls/534", func(w http.ResponseWriter, _ *http.Request) {
+			payload := gadgetsPullPayload(number, "the work", sha)
+			repository := map[string]any{"id": testRepositoryID(gadgetsRepo), "full_name": gadgetsRepo}
+			payload["base"].(map[string]any)["sha"] = "main"
+			payload["base"].(map[string]any)["repo"] = repository
+			payload["head"].(map[string]any)["repo"] = repository
+			mustEncode(t, w, payload)
+		})
+		fake.handle("GET /repos/acme/gadgets/pulls/534/commits", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		})
+		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, number, now)
+		if err != nil || !ok {
+			t.Fatalf("fresh head: answered = %t, error = %v", ok, err)
+		}
+		if head := readHead(t, ctx, pool, gadgetsRepo, number); head.CheckedAt == nil || !head.CheckedAt.Equal(now) {
+			t.Fatalf("a refused pull commit list with an invalid base stamped %v, want %s", head.CheckedAt, now)
 		}
 	})
 }

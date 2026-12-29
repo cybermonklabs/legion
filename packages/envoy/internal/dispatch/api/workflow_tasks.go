@@ -26,7 +26,8 @@ import (
 type issueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
 	report.WorkflowIssueFacts
-	Plan               *model.PlanRecord                `json:"plan"`
+	Plan *model.PlanRecord `json:"plan"`
+	report.WorkflowPlanSelection
 	People             workflowstore.WorkflowPeople     `json:"people"`
 	Asks               []workflowIssueAsk               `json:"asks" nullable:"false"`
 	Approval           workflowApprovalBasis            `json:"approval" required:"true"`
@@ -79,6 +80,12 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.provesProjectDaemon)
+	if plan := answer.TaskWorkflow.Plan; reader.provesProjectDaemon(answer.TaskWorkflow.Project) && plan.TaskForm() {
+		answer.SelectedTaskKeys = make(report.SelectedTaskKeys, len(plan.Tasks))
+		for _, task := range plan.Tasks {
+			answer.SelectedTaskKeys[task.ID] = task.TaskKey()
+		}
+	}
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
 	if wantsDisplayTrees(r) {
 		trees := builtDisplayTrees(true)
@@ -218,6 +225,17 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		s.writeHandlerError(w, r, errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
 		return
 	}
+	if err := refuseMissingIssue(ctx, tx, key); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = errorf(apicode.IssueNotFound, "issue not found")
+		}
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := refuseMissingTaskTeam(ctx, tx, key, teamIssue); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	lock := store.LockDeliveryEvidence
 	if graphWrite {
 		lock = lockDeploymentIssueDependencies
@@ -232,6 +250,10 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 	}
 	err = taskSourceScope(ctx, tx, writer, key)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := refuseMissingTaskTeam(ctx, tx, key, teamIssue); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -278,6 +300,17 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 	}
 	s.publish(ctx, appending...)
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func refuseMissingTaskTeam(ctx context.Context, tx pgx.Tx, issue, team string) error {
+	if team == "" || team == issue {
+		return nil
+	}
+	err := refuseMissingIssue(ctx, tx, team)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.RunReportForbidden, "the take requires the executing team's proven current architect session")
+	}
+	return err
 }
 
 func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {

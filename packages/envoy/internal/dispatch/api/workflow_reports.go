@@ -297,6 +297,57 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 	read.id = workflowstore.ReportPullIdentity{RepositoryID: repositoryID, PullID: pullID}
 }
 
+// An imported name is part of the old report subject. It cannot become a
+// provider identity during acceptance from whichever pull has that name now.
+func (write *runReportWrite) importedProducerPull(launch workflowstore.RunLaunch, taskKey string, output *report.ResultPullRequest) (workflowstore.ReportPullIdentity, bool, error) {
+	ctx := write.request.Context()
+	var place *report.Placement
+	err := write.tx.QueryRow(ctx, `with imported as (
+		select a from workflow_task_imports i cross join lateral jsonb_array_elements(i.contents->'attempts') a
+		where i.issue_key = $1 and a->>'id' = $2
+		union all
+		select contents->'attempt' from workflow_task_import_continuations where issue_key = $1 and run_id::text = $2
+	)
+	select l->'placement' from imported cross join lateral jsonb_array_elements(a->'launches') l
+	where a->>'legacy_task' <> '' and coalesce(a->>'legacy_place', '0') <> '0'
+	  and l->>'number' = $3::bigint::text and l->>'binding_id' = $4 and l->>'session' = $5`,
+		write.issue, write.run, launch.Number, launch.BindingID, launch.Session).Scan(&place)
+	var id workflowstore.ReportPullIdentity
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return id, false, nil
+	case err != nil:
+		return id, false, err
+	case place == nil || place.Repository == "" || place.PullRequest <= 0:
+		return id, true, nil
+	case output != nil && (output.Number != place.PullRequest || !strings.EqualFold(output.Repository, place.Repository)):
+		return id, true, nil
+	}
+	id = workflowstore.ReportPullIdentity{RepositoryID: place.RepositoryID, PullID: place.PullID}
+	if !id.Known() {
+		err = write.tx.QueryRow(ctx, `select original_repository_id, original_pull_request_id
+			from workflow_task_pull_requests where issue_key = $1 and task_key = $2
+			  and repo = lower($3) and number = $4 and original_branch = $5
+			  and original_repository_id > 0 and original_pull_request_id > 0`,
+			write.issue, taskKey, place.Repository, place.PullRequest, place.PlaceKey).Scan(&id.RepositoryID, &id.PullID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return workflowstore.ReportPullIdentity{}, true, nil
+		}
+		if err != nil {
+			return workflowstore.ReportPullIdentity{}, true, err
+		}
+		original := report.ResultPullRequest{RepositoryID: place.RepositoryID, PullID: place.PullID}
+		if !original.MatchesIdentity(id.RepositoryID, id.PullID) {
+			return workflowstore.ReportPullIdentity{}, true, nil
+		}
+		id.Attributed = true
+	}
+	if output != nil && !output.MatchesIdentity(id.RepositoryID, id.PullID) {
+		return workflowstore.ReportPullIdentity{}, true, conflictingReportPull(output, "this report names IDs different from the original imported pull")
+	}
+	return id, true, nil
+}
+
 // reportPullIdentity binds a task report's pull request to immutable GitHub IDs. A launch that recorded
 // IDs fixes them. A launch that recorded none, because an earlier release launched it or GitHub did not
 // answer at launch, has them confirmed now and recorded on it. Only an unreadable identity is refused
@@ -1144,7 +1195,14 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	needsPullIdentity := taskReport != nil && workflowstore.PlanTask(taskReport.attempt.Definition).ProducesWork()
-	identity, err := write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity)
+	var identity workflowstore.ReportPullIdentity
+	var imported bool
+	if needsPullIdentity {
+		identity, imported, err = write.importedProducerPull(launch, taskReport.attempt.TaskKey, input.PullRequest)
+	}
+	if err == nil && !imported {
+		identity, err = write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity)
+	}
 	if err != nil {
 		return write.keepRefusal(launch.Number, err)
 	}

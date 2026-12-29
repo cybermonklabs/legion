@@ -208,7 +208,9 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 }
 
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2", string(OutboxKindDispatchStatus), issue); err != nil {
+	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2
+		and not (payload->>'kind' is not distinct from $3 and payload ? 'closeSend')`,
+		string(OutboxKindDispatchStatus), issue, string(CloseStatusRow)); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
 	return nil
@@ -227,8 +229,10 @@ func (s *Postgres) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue
 	for _, kind := range kinds {
 		named = append(named, string(kind))
 	}
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = any($3)",
-		string(OutboxKindDispatchStatus), issue, named); err != nil {
+	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = any($3)
+		and not (payload->>'kind' is not distinct from $4 and
+			(payload ? 'closeSend' or (lease_token <> '' and lease_until > now())))`,
+		string(OutboxKindDispatchStatus), issue, named, string(CloseStatusRow)); err != nil {
 		return fmt.Errorf("drop the queued %v status writes of %s: %w", named, issue, err)
 	}
 	return nil

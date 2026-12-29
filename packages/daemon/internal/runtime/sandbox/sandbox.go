@@ -820,6 +820,16 @@ func podContainer(role claim.Role) string {
 }
 
 func (r *Runtime) checkLocator(loc runtime.Locator) error {
+	if err := r.checkLocatorNamespace(loc); err != nil {
+		return err
+	}
+	if name := r.sandboxOf(loc.Claim); loc.Sandbox.Name != name {
+		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, name)
+	}
+	return nil
+}
+
+func (r *Runtime) checkLocatorNamespace(loc runtime.Locator) error {
 	if err := loc.Validate(); err != nil {
 		return err
 	}
@@ -828,17 +838,54 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 		return fmt.Errorf("sandbox runtime: locator %s is a %s locator", loc.Claim, loc.Runtime)
 	case loc.Sandbox.Namespace != r.namespace:
 		return fmt.Errorf("sandbox runtime: locator %s is in namespace %s, not %s", loc.Claim, loc.Sandbox.Namespace, r.namespace)
-	case loc.Sandbox.Name != r.sandboxOf(loc.Claim):
-		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, r.sandboxOf(loc.Claim))
 	}
 	return nil
 }
 
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
+// ProjectTaskProcessAlive verifies the original worker from the API and its launcher.
+func (r *Runtime) ProjectTaskProcessAlive(ctx context.Context, worker runtime.ProjectSandbox, loc runtime.Locator) (bool, error) {
+	if err := r.checkLocator(loc); err != nil {
+		return false, err
+	}
+	if worker.UID == "" || worker.Name != loc.Sandbox.Name || worker.PodUID != loc.Sandbox.PodUID {
+		return false, nil
+	}
+	if err := r.CheckProjectReleaseWorker(ctx, worker); err != nil {
+		return false, err
+	}
+	state, connected := r.launchers.state(loc.Claim, worker.PodUID)
+	return connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation, nil
+}
+
 func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
+	}
+	if target, ok := runtime.ProjectReleaseWorker(ctx); ok {
+		pod, target, err := r.readProjectReleaseProcess(ctx, target, loc)
+		if err != nil {
+			return fmt.Errorf("%w: %w", runtime.ErrProjectStopNotSent, err)
+		}
+		observed := r.projectReleaseProcessObservation(loc, pod)
+		if observed.Kind == runtime.Gone {
+			r.forgetIf(loc)
+			return nil
+		}
+		if pod == nil {
+			return fmt.Errorf("%w: %s", runtime.ErrProjectStopNotSent, observed.Detail)
+		}
+		return r.stopLauncher(ctx, loc, func(stopping context.Context) error {
+			latest, _, err := r.readProjectReleaseProcess(stopping, target, loc)
+			if err != nil {
+				return err
+			}
+			if latest == nil || latest.DeletionTimestamp != nil || terminal(latest) {
+				return fmt.Errorf("the release worker %s no longer stands for STOP", loc.Claim)
+			}
+			return nil
+		})
 	}
 	s, err := r.storedSandbox(loc.Sandbox.Name)
 	if err != nil {
@@ -869,9 +916,20 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 			return fmt.Errorf("suspend %s: its launcher is not connected and dials a stream this daemon has moved from (%s), so no stop can reach its process, which may still run", loc.Claim, moved)
 		}
 	}
+	return r.stopLauncher(ctx, loc, nil)
+}
+
+func (r *Runtime) stopLauncher(ctx context.Context, loc runtime.Locator, check func(context.Context) error) error {
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+	frame := r.stopFrame(loc.Sandbox.Generation)
+	var err error
+	if check == nil {
+		err = r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, frame)
+	} else {
+		err = r.launchers.stopChecked(stopping, loc.Claim, loc.Sandbox.PodUID, frame, check)
+	}
+	if err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)

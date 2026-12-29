@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -162,10 +163,15 @@ func (e *Engine) renamePartner(repo string) string {
 	return ""
 }
 
-// CloseDelivered queues the close of an issue that Dispatch shows delivered with its checks passed, unless a status write of it still waits.
-func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status string) error {
-	if _, waiting, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindDispatchStatus); err != nil || waiting {
-		return err
+// CloseDelivered records one automatic Close decision for each exact delivered revision.
+func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status string, revision int64) error {
+	if status == record.DoneStatus {
+		return nil
+	}
+	if revision == 0 {
+		if _, waiting, err := e.store.OutboxWaiting(ctx, tx, key, record.OutboxKindDispatchStatus); err != nil || waiting {
+			return err
+		}
 	}
 	issue := record.Issue{Key: key, Generation: 1}
 	stored, err := e.store.Issue(ctx, tx, key)
@@ -175,8 +181,19 @@ func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status stri
 	if stored != nil {
 		issue = *stored
 	}
-	// status is Dispatch's own status in the snapshot. The close request names it as the status it
-	// closes over, where e.status reads Dispatch's status, not the workflow's.
-	issue.DispatchStatus = status
-	return e.status(ctx, tx, issue, phase.Done, "")
+	if revision == 0 {
+		issue.DispatchStatus = status
+		return e.status(ctx, tx, issue, phase.Done, "")
+	}
+	queued, err := record.AutomaticCloseQueued(ctx, tx, key, issue.Generation, revision)
+	if err != nil || queued {
+		return err
+	}
+	newDecision, err := e.store.MarkProcessed(ctx, tx, "automatic-close", fmt.Sprintf("%s/%d/%d", key, issue.Generation, revision))
+	if err != nil || !newDecision {
+		return err
+	}
+	request := record.CloseRequest(status, "", issue.Generation)
+	request.CloseRevision = revision
+	return e.enqueue(ctx, tx, key, request)
 }

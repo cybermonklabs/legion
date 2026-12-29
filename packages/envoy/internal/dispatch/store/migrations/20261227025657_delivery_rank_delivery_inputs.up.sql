@@ -1,3 +1,4 @@
+-- replaces: 20261227025657_delivery_rank_delivery_inputs.up.sql sha256:c31e81bebb840d88736db1e22e69b07f82cede187866e9bcd4f1146cae78e04c
 -- Delivery and plan writes can move a project's order without an issue update. Stage the
 -- affected owners per transaction and take their revision locks in key order at commit.
 set local lock_timeout = '500ms';
@@ -6,6 +7,10 @@ set local lock_timeout = '500ms';
 create function issue_planned_blocker_delivery_enabled() returns boolean
   language sql immutable parallel safe as $$ select false $$;
 
+-- legion-envoy-v58.0.2 has no caller of this function. The original and
+-- this rename shipped together. The next statement keeps the original
+-- SQL signature for callers and answers by the done-only rule until cutover.
+-- squawk-ignore renaming-object
 alter function issue_unmet_blockers(jsonb) rename to issue_unmet_planned_blockers;
 
 create function issue_unmet_blockers(blocker_facts jsonb)

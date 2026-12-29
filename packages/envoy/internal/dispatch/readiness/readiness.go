@@ -22,7 +22,7 @@ const (
 	PassDashboardAssets    = "dashboard-assets"
 )
 
-var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
+var embeddedMigrations = sync.OnceValues(store.RequiredServingVersions)
 
 // Build identifies the executable and dashboard and the passes their settings require.
 type Build struct {

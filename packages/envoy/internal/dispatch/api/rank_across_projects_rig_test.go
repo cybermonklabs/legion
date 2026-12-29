@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -24,6 +23,7 @@ import (
 type crossRankTrace struct {
 	mu         sync.Mutex
 	statements []crossRankStatement
+	running    map[uint32]*crossRankExecution
 	pause      func(crossRankStatement) bool
 	paused     bool
 	arrived    chan crossRankStatement
@@ -38,6 +38,17 @@ type crossRankStatement struct {
 	Args    []any
 }
 
+type crossRankExecution struct {
+	request string
+	sql     []string
+}
+
+type crossRankActive struct {
+	pids       []int32
+	statements []string
+	executions map[uint32]*crossRankExecution
+}
+
 type crossRankRequest struct{}
 type crossRankPaused struct{}
 
@@ -46,7 +57,10 @@ func crossRankMark(ctx context.Context, name string) context.Context {
 }
 
 func newCrossRankTrace(pause func(crossRankStatement) bool) *crossRankTrace {
-	return &crossRankTrace{pause: pause, arrived: make(chan crossRankStatement, 1), released: make(chan struct{})}
+	return &crossRankTrace{
+		running: make(map[uint32]*crossRankExecution), pause: pause,
+		arrived: make(chan crossRankStatement, 1), released: make(chan struct{}),
+	}
 }
 
 func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -58,6 +72,7 @@ func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.statements = append(r.statements, s)
+	r.running[s.PID] = &crossRankExecution{request: name, sql: []string{data.SQL}}
 	if r.pause != nil && !r.paused && r.pause(s) {
 		r.paused = true
 		return context.WithValue(ctx, crossRankPaused{}, s)
@@ -72,9 +87,12 @@ func (r *crossRankTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, da
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	execution := &crossRankExecution{request: name}
+	r.running[conn.PgConn().PID()] = execution
 	for _, queued := range data.Batch.QueuedQueries {
 		s := crossRankStatement{Request: name, PID: conn.PgConn().PID(), SQL: queued.SQL, Args: slices.Clone(queued.Arguments)}
 		r.statements = append(r.statements, s)
+		execution.sql = append(execution.sql, s.SQL)
 		if r.pause != nil && !r.paused && r.pause(s) {
 			r.paused = true
 			ctx = context.WithValue(ctx, crossRankPaused{}, s)
@@ -85,7 +103,8 @@ func (r *crossRankTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, da
 
 func (r *crossRankTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (r *crossRankTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+func (r *crossRankTrace) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	r.finished(conn)
 	s, ok := ctx.Value(crossRankPaused{}).(crossRankStatement)
 	if !ok || data.Err != nil {
 		return
@@ -97,7 +116,8 @@ func (r *crossRankTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pg
 	}
 }
 
-func (r *crossRankTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (r *crossRankTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	r.finished(conn)
 	s, ok := ctx.Value(crossRankPaused{}).(crossRankStatement)
 	if !ok || data.Err != nil {
 		return
@@ -107,6 +127,12 @@ func (r *crossRankTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	case <-r.released:
 	case <-ctx.Done():
 	}
+}
+
+func (r *crossRankTrace) finished(conn *pgx.Conn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.running, conn.PgConn().PID())
 }
 
 func (r *crossRankTrace) Release() { r.release.Do(func() { close(r.released) }) }
@@ -152,7 +178,47 @@ func (r *crossRankTrace) txBackend(name string) uint32 {
 	return pid
 }
 
+func (r *crossRankTrace) backends(name string) []int32 {
+	var pids []int32
+	for _, statement := range r.of(name) {
+		pid := int32(statement.PID)
+		if !slices.Contains(pids, pid) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func (r *crossRankTrace) activeStatements(name string) crossRankActive {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	active := crossRankActive{executions: make(map[uint32]*crossRankExecution)}
+	for pid, running := range r.running {
+		if running.request != name {
+			continue
+		}
+		active.executions[pid] = running
+		for _, statement := range running.sql {
+			active.pids = append(active.pids, int32(pid))
+			active.statements = append(active.statements, statement)
+		}
+	}
+	return active
+}
+
+func (r *crossRankTrace) stillRunning(pid uint32, active crossRankActive) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	execution := active.executions[pid]
+	return execution != nil && execution == r.running[pid]
+}
+
 func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
+	r.t.Helper()
+	return r.awaitBackendBehind(holder.Conn().PgConn().PID(), name, answer)
+}
+
+func (r *crossRankRig) awaitBackendBehind(holder uint32, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
 	r.t.Helper()
 	return testwait.Until(r.t, name+" to queue behind the held lock", func() (uint32, bool) {
 		select {
@@ -160,16 +226,47 @@ func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *ht
 			r.t.Fatalf("%s answered %d %s before it queued behind the held lock", name, early.Code, early.Body)
 		default:
 		}
-		pid := r.trace.txBackend(name)
-		if pid == 0 {
-			return 0, false
-		}
-		queued, err := storetest.QueuedBehind(context.Background(), holder, pid)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		return pid, queued
+		pid := r.backendBehind(holder, name)
+		return pid, pid != 0
 	})
+}
+
+func (r *crossRankRig) backendBehind(holder uint32, name string) uint32 {
+	r.t.Helper()
+	return r.backendBehindDuring(holder, r.trace.activeStatements(name))
+}
+
+func (r *crossRankRig) backendBehindDuring(holder uint32, active crossRankActive) uint32 {
+	r.t.Helper()
+	var pid uint32
+	err := r.db.Pool.QueryRow(context.Background(), `with recursive blockers(request_pid, pid) as (
+		select activity.pid, unnest(pg_blocking_pids(activity.pid))
+		from unnest($2::int[], $3::text[]) request(pid, sql) join pg_stat_activity activity using (pid)
+		where activity.pid <> $1 and activity.state = 'active'
+			and starts_with(request.sql, activity.query)
+		union
+		select request_pid, unnest(pg_blocking_pids(blockers.pid)) from blockers
+	) select coalesce((select request_pid from blockers where pid = $1 order by request_pid limit 1), 0)`,
+		holder, active.pids, active.statements).Scan(&pid)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if !r.trace.stillRunning(pid, active) {
+		return 0
+	}
+	return pid
+}
+
+func requireReadOnlyIssueHold(t *testing.T, tx pgx.Tx, key string) {
+	t.Helper()
+	var hasXID, holdsOwner bool
+	err := tx.QueryRow(t.Context(), `select pg_current_xact_id_if_assigned() is not null, exists (
+		select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted
+			and objsubid = 2 and classid = $1::int::oid and objid = hashtext('issue:' || $2)::oid
+	)`, store.OwnerLockNamespace, key).Scan(&hasXID, &holdsOwner)
+	if err != nil || hasXID || !holdsOwner {
+		t.Fatalf("owner control on %s has xid=%v, holds owner=%v, error=%v; want false, true", key, hasXID, holdsOwner, err)
+	}
 }
 
 func (r *crossRankRig) issue(project, rank string, ordinal int) string {
@@ -402,13 +499,17 @@ func (r *crossRankRig) rankKeyWaiter(project, name string, answer <-chan *httpte
 			r.t.Fatalf("%s answered %d %s before it waited for the board rank key of %s", name, early.Code, early.Body, project)
 		default:
 		}
-		pid := r.trace.txBackend(name)
-		var waiting bool
-		if err := r.db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where not granted and pid = $2 and `+crossRankKeyLock+`)`,
-			key, pid).Scan(&waiting); err != nil {
+		var pid uint32
+		active := r.trace.activeStatements(name)
+		if err := r.db.Pool.QueryRow(context.Background(), `select coalesce((select lock.pid
+			from pg_locks lock join pg_stat_activity activity using (pid)
+			join unnest($2::int[], $3::text[]) request(pid, sql) using (pid)
+			where not granted and activity.state = 'active'
+				and starts_with(request.sql, activity.query) and `+crossRankKeyLock+` order by lock.pid limit 1), 0)`,
+			key, active.pids, active.statements).Scan(&pid); err != nil {
 			r.t.Fatal(err)
 		}
-		return pid, pid != 0 && waiting
+		return pid, r.trace.stillRunning(pid, active)
 	})
 }
 

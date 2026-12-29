@@ -491,7 +491,7 @@ func corpusFiles(t *testing.T, dir string) []string {
 
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	t.Parallel()
-	build := openPreviousBuild(t)
+	build := openPreviousServerBuild(t)
 	previousRecordsRoomState := hasTable(t, soloDatabase(t, build.executable()), "doc_room_state")
 	t.Logf("previous build %s records document room state: %t", build.commit, previousRecordsRoomState)
 	builds := newTwoBuildsOf(t, build)

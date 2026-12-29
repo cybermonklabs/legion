@@ -21,7 +21,8 @@ func TestSuspensionMigrationsConvertRemovedSourcesAndRefuseThem(t *testing.T) {
 	if got, want := rowsAsText(t, st, sources), []string{"five unknown", "four exit", "one released", "six daemon", "three controller", "two operator"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("before the migrations = %q, want %q", got, want)
 	}
-	migrateThrough(t, st, idleRemoved)
+	assertAutomaticReleaseRefusal(t, st, "20261225235258")
+	applyHistoricalReleaseSQL(t, st, idleRemoved)
 	if got, want := rowsAsText(t, st, sources), []string{"five unknown", "four exit", "one daemon", "six daemon", "three controller", "two operator"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after idle release removal = %q, want %q", got, want)
 	}

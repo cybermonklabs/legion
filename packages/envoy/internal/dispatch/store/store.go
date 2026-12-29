@@ -62,6 +62,39 @@ func EmbeddedVersions() ([]pgmigrate.Migration, error) {
 	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
 }
 
+// RequiredServingVersions lists the embedded versions a current server needs. The
+// forward search installer supplies the original migration's functions, and the
+// cursor records the separate rebuild of stored projections.
+func RequiredServingVersions() ([]pgmigrate.Migration, error) {
+	migrations, err := EmbeddedVersions()
+	if err != nil {
+		return nil, err
+	}
+	selected := planBindingInstallation(migrations, nil, pgmigrate.Through(math.MaxInt))
+	return slices.DeleteFunc(migrations, func(m pgmigrate.Migration) bool { return !selected(m.Version) }), nil
+}
+
+const (
+	planBindingRebuildVersion   = 20261225215433
+	planBindingRebuildName      = "20261225215433_search_omit_plan_bindings.up.sql"
+	planBindingRebuildSHA256    = "9f883bad60915d86bc281102fd6ba5761eb5a482e88de0c8c3d4419665472d80"
+	planBindingInstallerVersion = 20261229061041
+	planBindingInstallerName    = "20261229061041_search_plan_values_before_asks.up.sql"
+	planBindingInstallerSHA256  = "3750cdcad1bacdc61f2921f55452e72ac2a1f9ec56bb239effe1c122efdf2e02"
+)
+
+func planBindingInstallation(migrations []pgmigrate.Migration, recorded map[int]bool, selected func(int) bool) func(int) bool {
+	if (recorded[planBindingInstallerVersion] || selected(planBindingInstallerVersion)) &&
+		slices.ContainsFunc(migrations, isPlanBindingInstaller) {
+		return func(version int) bool { return version != planBindingRebuildVersion && selected(version) }
+	}
+	return selected
+}
+
+func isPlanBindingInstaller(m pgmigrate.Migration) bool {
+	return m.Version == planBindingInstallerVersion && m.Name == planBindingInstallerName && m.Checksum == planBindingInstallerSHA256
+}
+
 const poolSizeParam = "pool_max_conns"
 
 const DSNSetting = "DATABASE_URL"
@@ -521,7 +554,8 @@ func MigrationCount() (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("migrations refused: %w", err)
 	}
-	return pgmigrate.PlanRun(migrations, nil, pgmigrate.Through(math.MaxInt)).Len(), nil
+	selected := planBindingInstallation(migrations, nil, pgmigrate.Through(math.MaxInt))
+	return pgmigrate.PlanRun(migrations, nil, selected).Len(), nil
 }
 
 func MigrationsDigest() (string, error) {
@@ -606,7 +640,7 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 	if err != nil {
 		return nil, err
 	}
-	selected := selection(recorded)
+	selected := planBindingInstallation(migrations, recorded, selection(recorded))
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
 		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
 	}) {
@@ -635,7 +669,8 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
 			return applied, err
 		}
-		plan = pgmigrate.PlanRun(migrations, recorded, selection(recorded))
+		selected = planBindingInstallation(migrations, recorded, selection(recorded))
+		plan = pgmigrate.PlanRun(migrations, recorded, selected)
 	}
 	for _, migration := range plan.Steps {
 		if s.beforeStep != nil {
@@ -854,6 +889,18 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		fixes = recorded
 		if applied {
 			return nil
+		}
+		if migration.Version == planBindingRebuildVersion && migration.Name == planBindingRebuildName && migration.Checksum == planBindingRebuildSHA256 {
+			var installed bool
+			if err := tx.QueryRow(ctx, `select exists (
+				select from `+pgx.Identifier{versionTable}.Sanitize()+`
+				where version = $1::bigint and name = $2::text and checksum = $3::text and applied_checksum = $3::text
+			)`, pgx.QueryExecModeExec, planBindingInstallerVersion, planBindingInstallerName, planBindingInstallerSHA256).Scan(&installed); err != nil {
+				return fmt.Errorf("check the committed plan binding installer: %w", err)
+			}
+			if installed {
+				return nil
+			}
 		}
 		ran = true
 		if migration.Baseline != nil {

@@ -87,6 +87,9 @@ type Delivery struct {
 	ID                      string
 	TaskLaunch              *claim.TaskLaunch
 	TaskLaunchProof         claim.TaskLaunchProof
+	TaskPull                *TaskPullAnswer `json:"-"`
+	TaskPullClosed          bool            `json:"-"`
+	TaskPullRetryAt         time.Time       `json:"-"`
 	ObservedTaskModel       bool
 	Task                    string
 	Reason                  string
@@ -605,7 +608,10 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
 		return nil
 	}
-	if !asking && m.asked.delivery == p.ID {
+	if asked := m.standingAsk(); !asking && asked.delivery == p.ID {
+		if _, watching := m.timers[TimerTaskPull]; asked.pull != nil && !asked.carried && !watching {
+			m.armAt(TimerTaskPull, asked.expires, p.ID)
+		}
 		return nil
 	}
 	if m.gatePluginTask(*p) {
@@ -620,6 +626,18 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if p.TaskLaunch != nil {
+		if m.carriesPending() {
+			if err := m.persist(ctx); err != nil {
+				return err
+			}
+		}
+		if m.waitsForProviderError(p.ID) {
+			return nil
+		}
+		if m.deps.Clock.Now().Before(p.TaskPullRetryAt) {
+			m.armAt(TimerPromptRetry, p.TaskPullRetryAt, p.ID)
+			return nil
+		}
 		if _, awaiting := m.timers[TimerTurn]; awaiting {
 			return nil
 		}
@@ -736,7 +754,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 			m.claim.State = StateWorking
 			m.startTurn(p.ID)
 			m.log.Info("supervise: the agent is in a turn; confirming the delivery an earlier daemon sent", "delivery", p.ID)
-			news, _ := m.turnAnswers(ctx)
+			news, _ := m.turnAnswers(ctx, m.asked)
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
@@ -845,7 +863,8 @@ func unsentStart(d Delivery, role claim.Role) bool {
 func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.DeliveredAt.IsZero() }
 
 func (m *Machine) askFirstNeverTakes(d Delivery) bool {
-	return m.asksRoot(d) || unsentNews(d) || unsentStart(d, m.claim.Role) || unacknowledgedLook(d) || (d.Phase != "" && d.DeliveredAt.IsZero())
+	return d.TaskLaunch != nil || m.asksRoot(d) || unsentNews(d) || unsentStart(d, m.claim.Role) ||
+		unacknowledgedLook(d) || (d.Phase != "" && d.DeliveredAt.IsZero())
 }
 
 func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
@@ -978,17 +997,55 @@ func (m *Machine) dropPending(ctx context.Context) error {
 
 var ErrTaskSending = wait.New("the task is on its way to the agent")
 
-func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, askerGone func() bool) AskedTask {
+func (m *Machine) AskExactTask(ctx context.Context, asker Claim, id string, launch claim.TaskLaunch, askerGone func() bool, guard taskPullGuard) (AskedTask, error) {
 	m.mu.Lock()
 	defer m.unlock()
-	p := m.claim.Pending
-	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
-		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
-		(m.claim.State != StateReady && m.claim.State != StateIdle) {
-		return AskedTask{}
+	m.section = "AskExactTask"
+	if err := m.rereadWait(); err != nil {
+		return AskedTask{}, err
 	}
-	m.asked = askedTask{delivery: id}
-	return AskedTask{Task: p.Task, DeliveryID: id}
+	if _, held := m.pauseHolds(); held || m.claim.StopHolds() || m.claim.ProjectReleased() || m.claim.answeredOpenRound() {
+		return AskedTask{}, nil
+	}
+	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
+		return AskedTask{}, nil
+	}
+	p, loc := m.claim.Pending, m.claim.Locator
+	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
+		asker.Pending == nil || p.TaskLaunchProof != asker.Pending.TaskLaunchProof ||
+		loc == nil || asker.Locator == nil || loc.Incarnation != asker.Locator.Incarnation || m.claim.Session != asker.Session ||
+		!p.ConfirmedAt.IsZero() || m.taskPushIssued(p) || m.podReplacementHolds() || m.processGone || askerGone() ||
+		(m.claim.State != StateReady && m.claim.State != StateIdle) {
+		return AskedTask{}, nil
+	}
+	saved := m.standingAsk()
+	if saved.carried || p.TaskPullClosed || m.waitsForProviderError(p.ID) {
+		return AskedTask{}, nil
+	}
+	offer := saved.pull
+	ended := m.claim.EndedWork
+	fresh := offer == nil
+	if fresh {
+		if m.taskPull(p) != nil {
+			return AskedTask{}, nil
+		}
+		offer = &TaskPullAnswer{Generation: m.claim.Generation, Session: m.claim.Session, Incarnation: loc.Incarnation,
+			Expires: m.deps.Clock.Now().Add(taskTurnStartBound)}
+		if ended.Cause == endStalePlugin && ended.Tells() {
+			offer.EndAt, offer.EndGeneration = ended.At, ended.Generation
+		}
+	}
+	if allowed, err := m.guardTaskPull(ctx, offer, fresh, guard); err != nil || !allowed {
+		return AskedTask{}, err
+	}
+	if !m.deps.Clock.Now().Before(offer.Expires) {
+		return AskedTask{}, nil
+	}
+	answer := AskedTask{Task: p.Task, DeliveryID: id}
+	if offer.carriesEnd(ended) {
+		answer.Task = relaunchSentence(ended.inFrontOf(*p), true) + "\n\n" + answer.Task
+	}
+	return answer, nil
 }
 
 func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
@@ -1145,7 +1202,7 @@ func (m *Machine) retireEndedTask(ctx context.Context) (retired bool, err error)
 }
 
 func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
-	if err := m.queueRelaunch(ctx); err != nil {
+	if err := m.queueRelaunch(ctx, false); err != nil {
 		return err
 	}
 	return m.sendPending(ctx)
@@ -1205,6 +1262,7 @@ func (m *Machine) retirePending(ctx context.Context) error {
 func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, turnSettled bool) error {
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
+	m.disarm(TimerTaskPull)
 	retired := m.stored()
 	var completion PhaseCompletion
 	if completed && p.PhaseAssignment {
@@ -1335,9 +1393,21 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	token, generation := m.claim.Token, m.claim.Generation
 	prompted := runtime.NewSend(d.ID)
 	prompted.TaskLaunch = d.TaskLaunch
+	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
+	nativePrompt := recordsPrompt && d.TaskLaunch != nil
+	var workerEvent workerevent.Event
+	if recordsPrompt {
+		workerEvent = m.promptEvent(d, prompted)
+	}
 	live := m.issued
 	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
-	if err := m.putPending(ctx); err != nil {
+	var err error
+	if nativePrompt {
+		err = m.putNativePrompt(ctx, d, workerEvent)
+	} else {
+		err = m.putPending(ctx)
+	}
+	if err != nil {
 		m.issued = live
 		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
 		return nil
@@ -1346,11 +1416,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if d.TaskLaunch == nil && m.deps.ReportTaskText != nil {
 		prompt += m.deps.ReportTaskText(ctx, m.claim, d)
 	}
-	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
-	var workerEvent workerevent.Event
 	if recordsPrompt {
 		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
-		workerEvent = m.promptEvent(d, prompted)
 	}
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
@@ -1368,7 +1435,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		if m.answeredBeforePrompt(send) {
 			err = errSendAnswered
 		}
-		if err == nil && recordsPrompt {
+		if err == nil && recordsPrompt && !nativePrompt {
 			written := m.writePromptEvent(working, workerEvent, d, prompt)
 			switch {
 			case m.answeredBeforePrompt(send):
@@ -1404,6 +1471,22 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		m.finishGoroutine()
 	}()
 	return nil
+}
+
+func (m *Machine) putNativePrompt(ctx context.Context, d Delivery, event workerevent.Event) error {
+	if m.deps.WorkerEventsWith == nil || d.PhaseAssignment {
+		if err := m.writePromptEvent(ctx, event, d, m.composePrompt(d)); err != nil {
+			return err
+		}
+		return m.putPending(ctx)
+	}
+	token, pending := m.claim.Token, m.forStore(d)
+	err := m.writeDelivery(ctx, func(ctx context.Context) error {
+		return m.deps.WorkerEventsWith(ctx, []workerevent.Event{event}, func(ctx context.Context) error {
+			return m.deps.Store.PutDelivery(ctx, token, pending)
+		})
+	})
+	return m.saved(m.writeFailed("PutDelivery", err))
 }
 
 func (m *Machine) composePrompt(d Delivery) string {
@@ -1493,11 +1576,23 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
+	return m.confirmDelivery(ctx, news, nil)
+}
+
+func (m *Machine) confirmDelivery(ctx context.Context, news []byte, pull *TaskPullAnswer) error {
 	p := m.claim.Pending
 	p.ConfirmedAt = m.deps.Clock.Now()
+	if p.TaskPull != nil && pull == nil {
+		p.TaskPullClosed = true
+	}
+	if pull != nil {
+		m.carryPending = true
+	}
+	p.TaskPull = pull
 	p.credit(news)
 	m.claim.Handshake = m.claim.Handshake.confirmed(*p)
 	m.disarm(TimerTurn)
+	m.disarm(TimerTaskPull)
 	m.askFirst = false
 	m.clearRestoredDoubt()
 	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
@@ -1512,6 +1607,10 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 		m.log.Info("supervise: a turn took the prompt that told the agent what its relaunch ended",
 			"delivery", p.ID, "cause", e.Cause, "ended", e.Generation)
 	}
+	return m.writeConfirmation(ctx)
+}
+
+func (m *Machine) writeConfirmation(ctx context.Context) error {
 	method := m.pendingWriteMethod()
 	if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
 		return err
@@ -1534,11 +1633,11 @@ const (
 	turnByAsk
 )
 
-func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis) {
+func (m *Machine) turnAnswers(ctx context.Context, asked askedTask) (news []byte, basis turnBasis) {
 	p := m.claim.Pending
 	switch {
-	case p != nil && m.asked.delivery == p.ID:
-		return bytes.Clone(m.asked.news), turnByAsk
+	case p != nil && asked.delivery == p.ID:
+		return bytes.Clone(asked.news), turnByAsk
 	case m.awaitsResult():
 		return m.turnNews(), turnByPrompt
 	case m.sendUnanswered() && p != nil && m.send.id == p.ID:
@@ -2036,6 +2135,10 @@ func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved boo
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
 	p.ConfirmedAt = time.Time{}
+	if p.TaskPull != nil {
+		p.TaskPullClosed = true
+	}
+	p.TaskPull = nil
 	m.clearRestoredDoubt()
 	m.copyTurnNews(p)
 	if handshakeMoved {

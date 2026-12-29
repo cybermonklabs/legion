@@ -122,6 +122,7 @@ const (
 	TimerRelaunch       TimerKind = "relaunch"
 	TimerWake           TimerKind = "wake"
 	TimerPromptRetry    TimerKind = "prompt_retry"
+	TimerTaskPull       TimerKind = "task_pull"
 	TimerPause          TimerKind = "pause"
 	TimerPodStart       TimerKind = "pod_start"
 	TimerReread         TimerKind = "reread"
@@ -256,6 +257,7 @@ type RequestEnd struct {
 	ProjectRelease bool
 	PodUID         string
 	TurnStart      *time.Time
+	ProjectTarget  *ProjectReleaseTarget
 }
 
 type RequestFreshSession struct {
@@ -381,6 +383,8 @@ type RequestExit struct {
 type RequestTurnOutcome struct {
 	Claim      claim.Token
 	Generation uint64
+	Session    string
+	ByBoot     bool
 	Sequence   uint64
 	Refused    bool
 	Message    string
@@ -464,6 +468,7 @@ const (
 	onRelaunchTimer         eventKind = timerPrefix + eventKind(TimerRelaunch)
 	onWakeTimer             eventKind = timerPrefix + eventKind(TimerWake)
 	onPromptRetryTimer      eventKind = timerPrefix + eventKind(TimerPromptRetry)
+	onTaskPullTimer         eventKind = timerPrefix + eventKind(TimerTaskPull)
 	onPauseTimer            eventKind = timerPrefix + eventKind(TimerPause)
 	onPodStartTimer         eventKind = timerPrefix + eventKind(TimerPodStart)
 	onRereadTimer           eventKind = timerPrefix + eventKind(TimerReread)
@@ -781,6 +786,12 @@ func fillTable(t *builder) {
 		[]ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onPromptRetryTimer, noSend, unready...)
 	t.ignore(onPromptRetryTimer, noSend, gone...)
+
+	t.row(onTaskPullTimer, "an answered task pull started no turn before its bound; send the pending task", taskPullExpired,
+		[]ClaimState{StateWorking}, prompted...)
+	t.ignore(onTaskPullTimer, noSend, unready...)
+	t.ignore(onTaskPullTimer, noSend, gone...)
+	t.ignore(onTaskPullTimer, "a turn still runs", StateWorking)
 
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
@@ -1406,8 +1417,9 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	if m.claim.RecordedSessionBackend() != runtime.BackendCodex {
 		m.askRetired = nil
 	}
-	news, basis := m.turnAnswers(ctx)
-	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
+	asked := m.standingAsk()
+	news, basis := m.turnAnswers(ctx, asked)
+	if basis == turnByAsk && start.DeliveryID == "" && !m.askTakesUnnamedTurn(asked) {
 		basis = turnNone
 	} else {
 		m.asked = askedTask{}
@@ -1418,8 +1430,9 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 		confirm := m.confirmCarrying
 		switch {
 		case basis == turnByAsk:
-			m.forgetOutstanding()
-			m.askConfirmed = p.ID
+			confirm = func(ctx context.Context, news []byte) error {
+				return m.confirmAskedTask(ctx, asked, news)
+			}
 		case start.DeliveryID == "" && basis == turnByQuestion:
 			confirm = m.confirmByQuestion
 		case start.DeliveryID == "" && basis == turnByUnansweredPrompt:
@@ -1515,6 +1528,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 }
 
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
+	m.recordTaskPullTurnEnd()
 	m.clearTurnUndo()
 	m.endTurn()
 	m.asked = askedTask{}
@@ -1525,12 +1539,18 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
+		if m.carriesPending() {
+			return m.persist(ctx)
+		}
 		return nil
 	}
 	m.askFirst, m.busyTurn = false, false
 	m.lostCompaction = nil
 	m.claim.State = StateIdle
 	if err := m.persist(ctx); err != nil {
+		if p := m.claim.Pending; p != nil && p.TaskLaunch != nil && !m.resultPending() {
+			m.oweDurableState(StateIdle)
+		}
 		return err
 	}
 	if err := m.settle(ctx); err != nil {
@@ -1565,6 +1585,12 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	p := m.claim.Pending
+	owesIdle := p != nil && p.TaskLaunch != nil && m.rowState == StateWorking && m.claim.State == StateIdle
+	if m.recordTaskPullTurnEnd() || m.carriesPending() || owesIdle {
+		if err := m.persist(ctx); err != nil {
+			return err
+		}
+	}
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil
 	}
@@ -2073,7 +2099,7 @@ func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}
-	if err := m.queueRelaunch(ctx); err != nil {
+	if err := m.queueRelaunch(ctx, true); err != nil {
 		return err
 	}
 	return m.sendPending(ctx)

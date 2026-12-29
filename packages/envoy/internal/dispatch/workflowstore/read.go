@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -305,22 +307,17 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 // ProjectPlans answers the finished issues of project that filter keeps, an issue whose status is
 // done and whose closed_at is set, newest close first, its close within window ([Since, Until),
 // each nil for no bound, each rounded up to the microsecond). Each issue carries its plan (the node
-// of its newest generation, nil where it has none), the rating of each retro in the order the
-// retros ran, the earliest start and the latest end its runs hold (nil where none holds one), its
-// count of failed legacy steps, its count of distinct runs or task attempts that name a
-// fix_check, and the experiment and variant the legacy runs of its newest
-// generation name (nil where none of them names one). It also carries the counts of its runs that
-// name an agent against their set model (SetModelSteps). A finished issue Legion never ran is
-// listed with none of these. Beside the issues it counts every one the window and PlannedOrRated
-// keep, and every finished issue of the window.
+// of its newest generation, nil where it has none), every recorded selection, the rating of each
+// retro in the order the retros ran, the earliest start and the latest end its runs hold (nil where
+// none holds one), its counts of distinct attempts, authored failures (falling back to a legacy
+// failed step when no report gives a verdict), failed legacy steps, and runs that name a fix_check.
+// It also carries the experiment, variant and set-model counts from the legacy step records.
+// Beside the issues it counts every one the window and PlannedOrRated keep and every finished
+// issue of the window.
 //
-// It is one statement for the whole project, whatever the number of issues, and the statement
-// keeps and bounds the issues itself, so it answers the rows of the issues it lists and no others:
-// the project's finished issues, those of them with a plan node or a run whose rating is not 0 when
-// PlannedOrRated asks (stepFrom's reading of a rating), the newest Limit of those, each left-joined
-// through the `part_of` tuples into it (workflow_tuples_inbound, whose predicate the literal
-// to_kind implies) to the node rows of its runs and plans. Its one row of counts stands alone when
-// it lists no issue.
+// The statement chooses the page before it reads its plans, runs, launches and standing reports.
+// Only the eligibility probes for PlannedOrRated also visit finished issues outside the page.
+// Its one row of counts stands alone when it lists no issue.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
 	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
@@ -343,63 +340,125 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 				where `+partOf+` and t.to_id = f.key
 					and (t.from_kind = '`+KindPlan+`'
-						or (t.from_kind = '`+KindStep+`' and (n.attributes->>'`+AttributeRating+`')::int <> 0))
+						or (t.from_kind = '`+KindStep+`' and n.attributes->>'`+AttributeKind+`' = '`+StepKindRetro+`'
+							and (n.attributes->>'`+AttributeRating+`')::int <> 0))
+			) or exists (
+				select 1 from workflow_task_attempts a
+				join workflow_run_reports r on r.issue_key = a.issue_key and r.run_id = a.id
+				where a.issue_key = f.key and a.task->>'role' = 'retro'
+					and r.state in ('accepted', 'applied') and r.rating is not null
 			)
 		), listed as (
 			select k.key, k.title, k.closed_at
 			from kept k
 			order by k.closed_at desc, k.key
-			limit $5::int
-		), native_fixes as (
-			select a.issue_key, count(*) as fixes
+			limit $5::int offset $6::bigint
+		), standing as (
+			select r.issue_key, r.run_id, r.id::text as receipt, r.launch, r.rating, r.rating_reason,
+				nullif(r.verdict, '') = 'fail' as failed, h.created_at as handoff_at
+			from listed l join workflow_run_reports r on r.issue_key = l.key
+			left join handoffs h on h.id = r.handoff_id
+			where r.state in ('accepted', 'applied')
+		), report_times as (
+			select s.issue_key, s.receipt, min(e.created_at) as ended_at
+			from standing s join events e on e.issue_key = s.issue_key and e.type = $7
+				and e.payload->>'receipt' = s.receipt and e.payload->>'run' = s.run_id::text
+			where s.handoff_at is null
+			group by s.issue_key, s.receipt
+		), receipts as (
+			select s.issue_key, s.run_id, s.failed, s.launch, s.rating, s.rating_reason,
+				coalesce(s.handoff_at, t.ended_at) as ended_at
+			from standing s left join report_times t using (issue_key, receipt)
+		), records as (
+			select l.key, n.kind, n.id, n.attributes, n.made_by, n.made_at,
+				r.ended_at, r.failed, false as fix, null::int as rating, null::text as rating_reason,
+				null::timestamptz as rating_ended_at, 0::bigint as rating_generation,
+				case when n.kind = '`+KindPlan+`' then (
+					select json_agg(json_build_object('kind', v.kind, 'value', v.to_id) order by v.seq)
+					from workflow_tuples v
+					where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '`+KindValue+`' and v.asserted
+						and v.kind in ('`+AttributeSource+`', '`+AttributeArtifactID+`', '`+AttributeVersion+`',
+							'`+AttributePlanGroup+`', '`+AttributeProductionCheckRole+`', '`+attributePlanTextEditReceipt+`', '`+AttributeTasks+`')
+				) end as plan_history
+			from listed l
+			join workflow_tuples t on `+partOf+` and t.to_id = l.key
+				and t.from_kind in ('`+KindStep+`', '`+KindPlan+`')
+			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			left join receipts r on r.issue_key = l.key and r.run_id::text = n.id and n.kind = '`+KindStep+`'
+			union all
+			select a.issue_key, 'task_attempt', a.id::text, null, null, a.started_at,
+				greatest(ends.latest, coalesce(ends.report_launch, r.ended_at)),
+				r.failed, coalesce(a.fix_check <> '', false),
+				case when a.task->>'role' = 'retro' then r.rating end, r.rating_reason,
+				coalesce(ends.report_launch, r.ended_at), coalesce((p.attributes->>'`+AttributeGeneration+`')::bigint, 0), null
 			from listed l join workflow_task_attempts a on a.issue_key = l.key
-			where a.fix_check <> '' and not exists (
-				select 1
-				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-				where `+partOf+` and t.to_id = a.issue_key
-					and t.from_kind = '`+KindStep+`' and n.id = a.id::text
-					and n.attributes->>'`+AttributeFixCheck+`' <> ''
-			)
-			group by a.issue_key
+			left join receipts r on r.issue_key = a.issue_key and r.run_id = a.id
+			left join workflow_nodes p on p.kind = '`+KindPlan+`' and p.id = a.plan_id
+				and a.task->>'role' = 'retro' and r.rating is not null
+			cross join lateral (
+				select max(launch.ended_at) as latest,
+					max(launch.ended_at) filter (where launch.launch = r.launch) as report_launch
+				from workflow_run_launches launch
+				where launch.issue_key = a.issue_key and launch.run_id = a.id
+			) ends
 		)
 		select (select count(*) from kept), (select count(*) from finished),
-			l.key, l.title, l.closed_at, coalesce(f.fixes, 0), n.kind, n.id, n.attributes, n.made_by, n.made_at
+			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at,
+			n.ended_at, n.failed, n.fix, n.rating, n.rating_reason, n.rating_ended_at,
+			coalesce(n.rating_generation, 0), n.plan_history
 		from (values (1)) as answer (one)
-		left join (listed l
-			left join native_fixes f on f.issue_key = l.key
-			left join (workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)
-				on `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`'))
-			on true
+		left join (listed l left join records n on n.key = l.key) on true
 		order by l.closed_at desc, l.key
-	`, project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit)
+	`, project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit, filter.Offset, report.Event)
 	if err != nil {
 		return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 	}
 	defer rows.Close()
 
-	// gathering is one finished issue as its rows build it: its answer, its runs and its newest
-	// plan with the moment that plan's node was made, the two folded into the answer once every row
-	// is read.
+	type planHistory struct {
+		node       MadePlan
+		selections []Plan
+	}
+	type reportedStep struct {
+		Step
+		reportedAt   *time.Time
+		reportFailed *bool
+	}
+	type ratedRun struct {
+		run    Step
+		rating Rating
+	}
 	type gathering struct {
-		issue IssuePlan
-		runs  []Step
-		plan  *MadePlan
+		issue    IssuePlan
+		steps    []reportedStep
+		plans    []planHistory
+		attempts map[string]projectPlanRun
+		ratings  map[string]ratedRun
 	}
 	var issues []gathering
 	var read PlansRead
 	for rows.Next() {
 		var key, title, kind, id *string
-		var closed, made *time.Time
-		var attributes, madeBy []byte
-		var fixes int
-		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &fixes, &kind, &id, &attributes, &madeBy, &made); err != nil {
+		var closed, made, ended, ratingEnded *time.Time
+		var attributes, madeBy, selectionTuples []byte
+		var failed, fix *bool
+		var rating *int
+		var reason *string
+		var ratingGeneration int64
+		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id,
+			&attributes, &madeBy, &made, &ended, &failed, &fix, &rating, &reason, &ratingEnded,
+			&ratingGeneration, &selectionTuples); err != nil {
 			return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 		}
 		if key == nil {
 			continue
 		}
 		if len(issues) == 0 || issues[len(issues)-1].issue.Issue != *key {
-			issues = append(issues, gathering{issue: IssuePlan{Issue: *key, Title: *title, ClosedAt: closed.UTC(), Fixes: fixes}})
+			issues = append(issues, gathering{
+				issue:    IssuePlan{Issue: *key, Title: *title, ClosedAt: closed.UTC()},
+				attempts: make(map[string]projectPlanRun),
+				ratings:  make(map[string]ratedRun),
+			})
 		}
 		last := &issues[len(issues)-1]
 		switch {
@@ -409,14 +468,25 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			if err != nil {
 				return PlansRead{}, err
 			}
-			last.runs = append(last.runs, step)
+			last.steps = append(last.steps, reportedStep{Step: step, reportedAt: ended, reportFailed: failed})
 		case *kind == KindPlan:
 			plan, err := planFrom(*id, attributes)
 			if err != nil {
 				return PlansRead{}, err
 			}
-			if candidate := (MadePlan{Plan: plan, Made: *made}); candidate.newerThan(last.plan) {
-				last.plan = &candidate
+			current := MadePlan{Plan: plan, Made: *made}
+			selections, err := recordedPlanSelections(plan, selectionTuples)
+			if err != nil {
+				return PlansRead{}, err
+			}
+			last.plans = append(last.plans, planHistory{node: current, selections: selections})
+		case *kind == "task_attempt":
+			last.attempts[*id] = projectPlanRun{start: made, end: ended, failed: failed != nil && *failed, fix: *fix}
+			if rating != nil && reason != nil {
+				last.ratings[*id] = ratedRun{
+					run:    Step{ID: *id, Generation: ratingGeneration, StartedAt: made},
+					rating: Rating{Rating: *rating, Reason: *reason, StepID: *id, EndedAt: ratingEnded},
+				}
 			}
 		}
 	}
@@ -427,28 +497,37 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	read.Issues = make([]IssuePlan, 0, len(issues))
 	for _, gathered := range issues {
 		issue := gathered.issue
-		if gathered.plan != nil {
-			issue.Plan = &gathered.plan.Plan
+		slices.SortFunc(gathered.plans, func(a, b planHistory) int { return b.node.compare(a.node) })
+		if len(gathered.plans) != 0 {
+			issue.Plan = &gathered.plans[0].node.Plan
 		}
-		slices.SortFunc(gathered.runs, compareRuns)
+		for _, history := range gathered.plans {
+			issue.Plans = append(issue.Plans, history.selections...)
+		}
+		slices.SortFunc(gathered.steps, func(a, b reportedStep) int { return compareRuns(a.Step, b.Step) })
 		// The runs come in the order of their generation, so a run of a newer generation than the
 		// one read so far drops the variant an older generation named.
 		var newest int64
-		for _, step := range gathered.runs {
+		for _, step := range gathered.steps {
 			if step.Generation > newest {
 				newest, issue.Experiment = step.Generation, nil
 			}
 			if issue.Experiment == nil {
 				issue.Experiment = step.Experiment
 			}
-			if step.StartedAt != nil && (issue.StartedAt == nil || step.StartedAt.Before(*issue.StartedAt)) {
-				issue.StartedAt = step.StartedAt
-			}
-			if step.EndedAt != nil && (issue.EndedAt == nil || step.EndedAt.After(*issue.EndedAt)) {
-				issue.EndedAt = step.EndedAt
-			}
+			run := projectPlanRun{start: step.StartedAt, end: step.EndedAt, fix: step.FixCheck != ""}
 			if step.Kind == StepKindStep && step.Result == ResultFailed {
 				issue.FailedSteps++
+				run.failed = true
+			}
+			if step.reportFailed != nil {
+				run.failed = step.Kind == StepKindStep && *step.reportFailed
+			}
+			if attempt, overlaps := gathered.attempts[step.ID]; overlaps {
+				gathered.attempts[step.ID] = attempt.also(run)
+			} else {
+				run.end = cmp.Or(run.end, step.reportedAt)
+				issue.addRun(run)
 			}
 			// A run that names an agent falls in one count (SetModelSteps). A node that holds no
 			// answers does not know them, so its run is unknown, never on.
@@ -461,16 +540,60 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			default:
 				issue.SetModelSteps.On++
 			}
-			if step.FixCheck != "" {
-				issue.Fixes++
+			if _, authored := gathered.ratings[step.ID]; !authored && step.Kind == StepKindRetro && step.Rating != nil {
+				gathered.ratings[step.ID] = ratedRun{
+					run:    step.Step,
+					rating: Rating{Rating: step.Rating.Rating, Reason: step.Rating.Reason, StepID: step.ID, EndedAt: step.EndedAt},
+				}
 			}
-			if step.Rating != nil {
-				issue.Ratings = append(issue.Ratings, Rating{Rating: step.Rating.Rating, Reason: step.Rating.Reason, StepID: step.ID, EndedAt: step.EndedAt})
-			}
+		}
+		ratings := make([]ratedRun, 0, len(gathered.ratings))
+		for _, rating := range gathered.ratings {
+			ratings = append(ratings, rating)
+		}
+		slices.SortFunc(ratings, func(a, b ratedRun) int { return compareRuns(a.run, b.run) })
+		for _, rating := range ratings {
+			issue.Ratings = append(issue.Ratings, rating.rating)
+		}
+		for _, attempt := range gathered.attempts {
+			issue.addRun(attempt)
 		}
 		read.Issues = append(read.Issues, issue)
 	}
 	return read, nil
+}
+
+type projectPlanRun struct {
+	start, end  *time.Time
+	failed, fix bool
+}
+
+func (run projectPlanRun) also(other projectPlanRun) projectPlanRun {
+	if other.start != nil && (run.start == nil || other.start.Before(*run.start)) {
+		run.start = other.start
+	}
+	if other.end != nil && (run.end == nil || other.end.After(*run.end)) {
+		run.end = other.end
+	}
+	run.failed = run.failed || other.failed
+	run.fix = run.fix || other.fix
+	return run
+}
+
+func (issue *IssuePlan) addRun(run projectPlanRun) {
+	issue.Attempts++
+	if run.failed {
+		issue.Failures++
+	}
+	if run.fix {
+		issue.Fixes++
+	}
+	if run.start != nil && (issue.StartedAt == nil || run.start.Before(*issue.StartedAt)) {
+		issue.StartedAt = run.start
+	}
+	if run.end != nil && (issue.EndedAt == nil || run.end.After(*issue.EndedAt)) {
+		issue.EndedAt = run.end
+	}
 }
 
 // MadePlan is a plan with a moment: when its node was made in ProjectPlans, and when its version
@@ -491,6 +614,83 @@ func (candidate MadePlan) newerThan(held *MadePlan) bool {
 func (candidate MadePlan) compare(other MadePlan) int {
 	return cmp.Or(cmp.Compare(candidate.Plan.Generation, other.Plan.Generation), candidate.Made.Compare(other.Made),
 		cmp.Compare(candidate.Plan.ID, other.Plan.ID))
+}
+
+func recordedPlanSelections(current Plan, history []byte) ([]Plan, error) {
+	var tuples []struct {
+		Kind  string `json:"kind"`
+		Value string `json:"value"`
+	}
+	if history != nil {
+		if err := json.Unmarshal(history, &tuples); err != nil {
+			return nil, fmt.Errorf("decode the selection history of plan %s: %w", current.ID, err)
+		}
+	}
+	plan := Plan{ID: current.ID, Issue: current.Issue, Project: current.Project, Generation: current.Generation}
+	var selections []Plan
+	var artifact string
+	var version int
+	var textEdit planTextEditReceipt
+	for _, tuple := range tuples {
+		switch tuple.Kind {
+		case AttributeSource:
+			plan.Source = tuple.Value
+		case AttributePlanGroup:
+			plan.Group = tuple.Value
+		case AttributeProductionCheckRole:
+			plan.ProductionCheckRole = tuple.Value
+		case attributePlanTextEditReceipt:
+			if err := json.Unmarshal([]byte(tuple.Value), &textEdit); err != nil {
+				return nil, fmt.Errorf("decode the text edit receipt of plan %s: %w", plan.ID, err)
+			}
+		case AttributeArtifactID:
+			artifact = tuple.Value
+		case AttributeVersion:
+			if len(selections) > 0 {
+				last := &selections[len(selections)-1]
+				last.Group, last.ProductionCheckRole = plan.Group, plan.ProductionCheckRole
+			}
+			number, err := strconv.Atoi(tuple.Value)
+			if err != nil {
+				return nil, fmt.Errorf("decode the version of plan %s: %w", plan.ID, err)
+			}
+			version = number
+		case AttributeTasks:
+			var tasks []storedPlanTask
+			if err := json.Unmarshal([]byte(tuple.Value), &tasks); err != nil {
+				return nil, fmt.Errorf("decode the tasks of plan %s: %w", plan.ID, err)
+			}
+			plan.Tasks = restorePlanTasks(tasks)
+			plan.Document, plan.TextEditBaseVersion = nil, nil
+			if version > 0 && artifact != "" {
+				plan.Document = &PlanDocument{ArtifactID: artifact, Version: version}
+			}
+			if textEdit.Version == version && textEdit.BaseVersion > 0 {
+				plan.TextEditBaseVersion = new(textEdit.BaseVersion)
+			}
+			if last := len(selections) - 1; last >= 0 && samePlanSelection(selections[last], plan) {
+				selections[last] = plan
+			} else {
+				selections = append(selections, plan)
+			}
+		}
+	}
+	if len(selections) == 0 {
+		return []Plan{current}, nil
+	}
+	selections[len(selections)-1] = current
+	slices.Reverse(selections)
+	return selections, nil
+}
+
+func samePlanSelection(a, b Plan) bool {
+	if a.Source != b.Source {
+		return false
+	}
+	if a.Document == nil || b.Document == nil {
+		return a.Document == b.Document
+	}
+	return *a.Document == *b.Document
 }
 
 // IssuePlans is what IssuesPlans answers of one issue: each version of the plan of each of its

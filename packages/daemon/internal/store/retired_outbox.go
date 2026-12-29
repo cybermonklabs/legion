@@ -22,6 +22,7 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
 			and (payload->>'reason' like '%No path in the pod can read its workspace%'
 				or payload->>'reason' like '%The last read of its workspace%')`, project)
+		batch.Queue(holdPausedSandboxCheckCloses, project)
 		batch.Queue(queueSandboxCheckCloses, project)
 		batch.Queue(retireSandboxCheckBundles, project)
 		batch.Queue(`update pod_holds set ended = true
@@ -49,16 +50,24 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 	return nil
 }
 
-const retireSandboxCheckBundles = `delete from outbox where project = upper($1) and kind = 'issue_bundle'`
+const sandboxCheckClose = `(coalesce((b.payload->>'close')::boolean, false)
+	or coalesce(jsonb_array_length(b.payload->'closeRoles'), 0) > 0)`
+
+const holdPausedSandboxCheckCloses = `update outbox b set held_by_pause = p.id
+	from project_pauses p
+	where b.project = upper($1) and b.kind = 'issue_bundle' and b.held_by_pause is null
+		and p.project = b.project and p.ended_at is null and ` + sandboxCheckClose
+
+const retireSandboxCheckBundles = `delete from outbox b where b.project = upper($1) and b.kind = 'issue_bundle'
+	and (b.held_by_pause is null or not ` + sandboxCheckClose + `)`
 
 const queueSandboxCheckCloses = `with closes as (
 	select id, issue, lower(project) as project, payload,
 		nullif(payload->>'podUid', '') as pod_uid,
 		coalesce(payload->>'turnStart', '0001-01-01T00:00:00Z') as turn_start
 	from outbox b
-	where b.project = upper($1) and kind = 'issue_bundle'
-		and (coalesce((payload->>'close')::boolean, false)
-			or coalesce(jsonb_array_length(payload->'closeRoles'), 0) > 0)
+	where b.project = upper($1) and b.kind = 'issue_bundle' and b.held_by_pause is null
+		and ` + sandboxCheckClose + `
 		and not exists (
 			select 1 from outbox w where w.issue = b.issue and w.project = b.project
 				and w.kind in ('supervise', 'notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'update_ask',

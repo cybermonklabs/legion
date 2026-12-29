@@ -101,6 +101,9 @@ var subcommands = []subcommand{
 	{name: "keyword-versions-restore", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
+	{name: "rebuild-plan-binding-search", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return rebuildPlanBindingSearch(ctx, args, env.get("DATABASE_URL"), stdout)
+	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
@@ -723,6 +726,30 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 		return 1
 	}
 	return code
+}
+
+func rebuildPlanBindingSearch(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
+	const command = "rebuild-plan-binding-search"
+	if len(args) != 0 {
+		fmt.Fprintln(out, "usage: envoy-dispatch "+command)
+		return 2
+	}
+	if strings.TrimSpace(databaseURL) == "" {
+		fmt.Fprintln(out, command+": DATABASE_URL is required")
+		return 1
+	}
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		fmt.Fprintf(out, "%s: open database: %v\n", command, err)
+		return 1
+	}
+	defer database.Pool.Close()
+	if err := database.RebuildPlanBindingSearch(ctx); err != nil {
+		fmt.Fprintf(out, "%s: %v\n", command, err)
+		return 1
+	}
+	fmt.Fprintln(out, command+": done")
+	return 0
 }
 
 func loadServerURL(env settingValues) string {

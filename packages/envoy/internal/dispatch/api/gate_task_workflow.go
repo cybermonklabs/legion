@@ -103,9 +103,9 @@ func (g *GateReader) joinedMergeTree(ctx context.Context, repo string, number in
 	if err != nil {
 		return "", err
 	}
-	if candidate != head {
-		if joinedHead != head {
-			scopes = []workflowstore.JoinedContentScope{{Base: base, Commit: head}}
+	if candidate != joinedHead {
+		if candidate != head && joinedHead != head {
+			scopes = append(slices.Clone(scopes), workflowstore.JoinedContentScope{Base: base, Commit: head})
 		}
 		for _, scope := range scopes {
 			holds, err := g.s.deps.GitHub.JoinedComponentPreserved(ctx, token, owner, name, scope.Base, scope.Commit, candidate)
@@ -210,10 +210,11 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		number           int
 	}
 	rows, err := g.s.deps.Store.Pool.Query(ctx, `
-		select h.repo, h.head_sha, b.base_sha as base, h.number
+		select h.repo, h.head_sha, coalesce(b.base_sha, ''), h.number
 		from pull_request_heads h
-		join merge_window_repositories b on b.repo = lower(h.repo) and b.default_branch = h.base_ref
-		where h.issue_key = $1 and h.state in ('open', 'merged') and h.attribution_complete
+		left join merge_window_repositories b on b.repo = lower(h.repo) and b.default_branch = h.base_ref
+		where h.issue_key = $1 and h.attribution_complete
+		  and (h.state = 'merged' or h.state = 'open' and b.repo is not null)
 		  and exists (select from workflow_task_attempt_inputs i where i.issue_key = $1 and not i.attests)
 		order by h.repo, h.number`, issue)
 	if err != nil {
@@ -278,25 +279,33 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 	return nil
 }
 
-// settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
-// pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs). It reads each
-// input's passed commit against the protected merge commit, the tree that landed, from the review
-// base of that input's launch, with the joined read the gate uses (joinedHeadContains), so it needs
-// no forward-merge read. The pull request's head is not enough: the landed tree can drop a file the
-// head still holds. Only when the merge commit preserves every one of them does it record their
-// carry at that merge commit, under the locks of the decision's owners, and the delivery stands. An
-// input the merge commit lacks, or a merge commit that changed after the read, leaves the delivery
-// held and records nothing.
+// settleMergedJoinedInputs checks the protected merge's tree against the source's own accepted
+// commit and the inputs still owed to this delivery, each from its recorded review base. The
+// protected pull identifies the source even on a squash merge. Inputs need ancestry as well as
+// content to stand for work from other pulls. The writer records the complete proof under the
+// locks of the decision's owners.
 func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull) error {
 	source := prior.MergeProducer(pull.Repository, pull.Number)
 	proofs := prior.UnheldJoinedInputs(source, pull)
 	if len(proofs) == 0 {
 		return nil
 	}
+	owner, repo, ok := strings.Cut(pull.Repository, "/")
+	if !ok {
+		return fmt.Errorf("read the joined ancestry: %q is not a repository", pull.Repository)
+	}
+	token, err := g.contentsToken(ctx, owner, repo, pull.Repository)
+	if err != nil {
+		return err
+	}
 	landed := pull.Merge
 	receipts := make([]string, len(proofs))
 	for i, proof := range proofs {
-		holds, err := g.joinedHeadContains(ctx, pull.Repository, proof.Base, landed, proof.Commit)
+		compare := g.s.deps.GitHub.JoinedComponentPreserved
+		if proof.Receipt == source.Report.ID {
+			compare = g.s.deps.GitHub.JoinedComponentContentPreserved
+		}
+		holds, err := compare(ctx, token, owner, repo, proof.Base, proof.Commit, landed)
 		if err != nil || !holds {
 			return err
 		}
@@ -335,11 +344,13 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 			  and r.task_decision = 'pass' and not s.cancelled and p.attribution_complete and p.state = 'merged'
 			  and p.base_ref = $5 and p.head_sha = $6 and p.merge_commit_sha = $7
 		), recorded as (
-			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
-			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, e.merge_commit_sha, e.head_sha
+			insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha, landed_sha)
+			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, e.merge_commit_sha, e.head_sha, e.merge_commit_sha
 			from eligible e
 			where (select count(*) from eligible) = cardinality($2::text[])
-			on conflict (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha) do nothing
+			on conflict (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha)
+			do update set landed_sha = excluded.landed_sha
+			where workflow_task_carried_heads.landed_sha is distinct from excluded.landed_sha
 			returning receipt_id
 		)
 		select (select count(*) from eligible), (select count(*) from recorded)`,

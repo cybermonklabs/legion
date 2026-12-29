@@ -2228,11 +2228,13 @@ test("a live accepted run report refreshes its issue without a reload", () => {
 });
 
 test.each(["step.recorded", "plan.recorded"] as const)(
-  "a %s refreshes nothing and requests no reload",
+  "a %s refreshes Finished for the issue's project without a reload",
   (type) => {
     const incoming = eventsByType[type];
     expect(reloadsOnLive(incoming)).toEqual([]);
-    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    expect(eventRefreshTargets(incoming, "alice")).toEqual([
+      { queryKey: ["project-plans", "CORE"] },
+    ]);
   }
 );
 

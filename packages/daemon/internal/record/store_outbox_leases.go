@@ -136,6 +136,29 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
+// WriteCloseSend records the exact Dispatch request before POST and clears it only after a definitive stale refusal.
+func WriteCloseSend(ctx context.Context, tx pgx.Tx, row OutboxRow, previous, next *CloseSend) error {
+	var before, after any
+	if previous != nil {
+		before = previous
+	}
+	if next != nil {
+		after = next
+	}
+	tag, err := tx.Exec(ctx, `update outbox set payload = case when $5::jsonb is null then payload - 'closeSend'
+		else jsonb_set(payload, '{closeSend}', $5::jsonb) end
+		where id = $1 and `+heldUnder("$2")+` and lease_until > now() and kind = $3
+		and payload->'closeSend' is not distinct from $4::jsonb`,
+		row.ID, row.LeaseToken, OutboxKindDispatchStatus, before, after)
+	if err != nil {
+		return fmt.Errorf("record the exact close request of outbox row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("record the exact close request of outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
 func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error) {
 	var kept []byte
 	err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)

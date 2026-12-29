@@ -25,6 +25,7 @@ go_library(
         "plain_cause.go",
         "plugin.go",
         "podstart.go",
+        "project_release_admission.go",
         "providererror.go",
         "readprocess.go",
         "rebuild.go",

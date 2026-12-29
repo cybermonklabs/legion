@@ -88,6 +88,9 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	mustExec("a parent that waits on its open children", waitingParent("LEGION-207", "testing", ""))
 
 	refusedBy("the claim of checker before the migration", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"), "claims_role_check")
+	migrateThrough(t, store, idleReleaseRemovedVersion-1)
+	assertAutomaticReleaseRefusal(t, store, "20261225235258")
+	applyHistoricalReleaseSQL(t, store, idleReleaseRemovedVersion)
 	migrateThrough(t, store, unownedReleaseRemovedVersion-1)
 
 	mustExec("the claim of checker", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"))
@@ -155,6 +158,10 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	refusedBy("an issue at step after the way back", `update issues set phase = 'step' where key = 'LEGION-208'`, "issues_phase_check")
 	refusedBy("an issue held from step after the way back", `update issues set held_from = 'step' where key = 'LEGION-209'`, "issues_held_from_check")
 
+	migrateThrough(t, store, unownedReleaseRemovedVersion-1)
+	assertAutomaticReleaseRefusal(t, store, "20261225235356")
+	mustExec("remove the synthetic unowned release from the fixture",
+		`delete from issue_releases where project = 'legion' and issue = 'LEGION-210' and kind = 'unowned'`)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate again after the way back: %v", err)
 	}
