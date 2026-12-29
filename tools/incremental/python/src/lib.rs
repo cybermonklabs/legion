@@ -111,6 +111,8 @@ struct Inside {
     name: String,
     version: String,
     takes: usize,
+    /// Whether the host's `answer` takes the outputs that were put back ([`Plugin::look`]), which it says with `takes_put`.
+    takes_put: bool,
     /// The number of the engine's looks, and where it put outputs since the last question ([`Plugin::look`]).
     look: (Option<u64>, Option<Vec<PathBuf>>),
     loaded: (Instant, SystemTime, Vec<Question>),
@@ -220,15 +222,26 @@ impl Plugin for Inside {
     ) -> Result<Vec<Given>> {
         let count = questions.len();
         let span = Span::new(Class::Plugin);
+        let put = self.look.1.take();
+        // A host that does not take the outputs that were put back may not answer from what it read of them before. It gets
+        // no number of a look for such a question, which says that nothing it kept holds, so it reads them anew.
+        let number = if put.as_ref().is_some_and(|put| !put.is_empty()) && !self.takes_put {
+            None
+        } else {
+            self.look.0
+        };
+        let takes_put = self.takes_put;
         let answers: Vec<Given> = Python::attach(|py| {
             let asked = {
                 let _span = Span::new(Class::Text);
                 pythonize(py, &questions)?
             };
-            let answers = self
-                .host
-                .bind(py)
-                .call_method1("answer", (asked, self.look.0, self.look.1.take()))?;
+            let host = self.host.bind(py);
+            let answers = if takes_put {
+                host.call_method1("answer", (asked, number, put))?
+            } else {
+                host.call_method1("answer", (asked, number))?
+            };
             let _span = Span::new(Class::Text);
             PyResult::Ok(depythonize(&answers)?)
         })
@@ -374,11 +387,18 @@ fn whole(
             given: Some(asked.given),
         }))
     };
+    // Once, so that every question after it costs nothing: a host says with `takes_put` that its `answer` takes the outputs
+    // that were put back. One that does not say so is called with two arguments, as before.
+    let takes_put = Python::attach(|py| {
+        let said = host.bind(py).getattr("takes_put").ok();
+        said.and_then(|said| said.extract::<bool>().ok()).unwrap_or(false)
+    });
     let mut plugin = Inside {
         host,
         name: asked.name,
         version: asked.version,
         takes: asked.jobs,
+        takes_put,
         look: (None, None),
         loaded: asked.loaded,
         root: world.place(""),
