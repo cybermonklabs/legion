@@ -199,10 +199,11 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
 		})
 		if buildErr != nil {
+			var mayBeValid *pgmigrate.IndexMayBeValidError
+			if bm25 && heldRows && (outlived || errors.As(buildErr, &mayBeValid)) {
+				logBM25Repack(ranking.version, index.Name)
+			}
 			if outlived {
-				if bm25 && heldRows {
-					logBM25Repack(ranking.version, index.Name)
-				}
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
 			}
 			failedIndex = index.Name

@@ -219,13 +219,25 @@ const eachAsked = `unnest($1::text[], $2::text[]) with ordinality asked(repo, sh
 const headRows = `with asked as materialized (select * from ` + eachAsked + `),
 	named as materialized (
 		select repo, public.ci_evidence_repository_id(repo) as id from (select distinct repo from asked) repository)
-	select asked.place, run.* from asked join named on named.repo = asked.repo cross join lateral (
+	select asked.place, run.*, coalesce(job.run_attempt, run.listed_attempt)::integer
+	from asked join named on named.repo = asked.repo cross join lateral (
 		select ` + runSelect + ` from ci_check_runs where lower(repo) = lower(asked.repo) and head_sha = asked.sha
 		union all
 		select ` + runSelect + ` from ci_check_runs where head_sha = asked.sha and lower(repo) <> lower(asked.repo)
 			and repository_id = named.id
 		offset 0) run
+	left join lateral (
+		select run_attempt from ci_workflow_jobs where job_id = run.check_run_id offset 0) job on true
 	order by asked.place, run.check_run_id`
+
+type headRunRow struct {
+	runRow
+	placed *int32
+}
+
+func (r *headRunRow) scanTargets() []any {
+	return append(r.runRow.scanTargets(), &r.placed)
+}
 
 const headSuites = `with wanted as (
 		select asked.place, held.check_suite_id as id from ` + eachAsked + ` cross join lateral (
@@ -250,11 +262,6 @@ func (r *heldSuite) scanTargets() []any {
 
 const suiteAttempts = `select ` + attemptSelect + ` from ci_workflow_runs where check_suite_id = any($1) and not stub
 	order by check_suite_id, run_attempt, run_id`
-
-const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_attempt)::integer
-	from ci_check_runs r left join lateral (
-		select run_attempt from ci_workflow_jobs where job_id = r.check_run_id offset 0) j on true
-	where r.check_run_id = any($1) and coalesce(j.run_attempt, r.listed_attempt) is not null`
 
 // Read is the CI record of repo (owner/name) at the commit sha: its runs, suites and
 // placements, and Missing, every gap:
@@ -297,18 +304,18 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 
 type headRecord struct {
 	Head
-	lane          laneState
-	cutoff        time.Time
-	ruled         bool
-	held          []runRow
-	gone          []*runRow
-	runIDs, named []int64
-	stored        map[int64]bool
-	suiteCreated  map[int64]*time.Time
-	marks         []Gap
-	newest        position
-	laneHolds     []Gap
-	anyBefore     bool
+	lane         laneState
+	cutoff       time.Time
+	ruled        bool
+	held         []headRunRow
+	gone         []*runRow
+	named        []int64
+	stored       map[int64]bool
+	suiteCreated map[int64]*time.Time
+	marks        []Gap
+	newest       position
+	laneHolds    []Gap
+	anyBefore    bool
 }
 
 type beginner interface {
@@ -347,7 +354,7 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 		return nil, fmt.Errorf("cievents: read the lane's state at %s: %w", asked, err)
 	}
 	rows, err := q.Query(ctx, headRows, asked.repos, asked.shas)
-	held, err := byHead(rows, err, asked, (*runRow).scanTargets)
+	held, err := byHead(rows, err, asked, (*headRunRow).scanTargets)
 	if err != nil {
 		return nil, fmt.Errorf("cievents: read the record of %s: %w", asked, err)
 	}
@@ -378,9 +385,7 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	if err := readGaveUp(ctx, q, asked, records); err != nil {
 		return nil, fmt.Errorf("cievents: read the given-up repairs of %s: %w", asked, err)
 	}
-	if err := readReceiptGaps(ctx, q, asked, records); err != nil {
-		return nil, fmt.Errorf("cievents: read the receipt gaps of %s: %w", asked, err)
-	}
+	applyReceiptGaps(records)
 	heads := make([]Head, len(records))
 	for i := range records {
 		heads[i] = records[i].finish()
@@ -389,18 +394,21 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 }
 
 func (r *headRecord) addRuns() (goneStubs []int64) {
+	r.Placed = map[int64]int{}
 	for i := range r.held {
 		run := &r.held[i]
 		if run.Stub {
 			if run.Gone {
-				r.gone = append(r.gone, run)
+				r.gone = append(r.gone, &run.runRow)
 				goneStubs = append(goneStubs, run.ID)
 			}
 			continue
 		}
 		r.Known = true
 		r.newest.see(run.StreamEpoch, run.StreamSeq)
-		r.runIDs = append(r.runIDs, run.ID)
+		if run.placed != nil {
+			r.Placed[run.ID] = int(*run.placed)
+		}
 		isNamed := run.Status != ""
 		if isNamed {
 			r.Runs = append(r.Runs, run.checkRun())
@@ -419,7 +427,7 @@ func (r *headRecord) addRuns() (goneStubs []int64) {
 			r.Missing = append(r.Missing, gap)
 		}
 		if run.Gone {
-			r.gone = append(r.gone, run)
+			r.gone = append(r.gone, &run.runRow)
 		}
 	}
 	slices.Sort(r.named)
@@ -473,7 +481,7 @@ func readGaveUp(ctx context.Context, q store.Queryer, asked askedHeads, records 
 		for _, row := range owed[i] {
 			gap := Gap{SuiteID: row.suite, Name: row.name, Reason: GapRepairGaveUp, FromStatus: row.kind == contracts.GithubStatusKind}
 			if row.kind == contracts.GithubCheckRun {
-				if at := slices.IndexFunc(record.held, func(run runRow) bool { return run.ID == row.id && !run.Stub && run.Name != "" }); at >= 0 {
+				if at := slices.IndexFunc(record.held, func(run headRunRow) bool { return run.ID == row.id && !run.Stub && run.Name != "" }); at >= 0 {
 					gap.SuiteID, gap.Name = record.held[at].CheckSuiteID, record.held[at].Name
 				}
 			}
@@ -484,13 +492,12 @@ func readGaveUp(ctx context.Context, q store.Queryer, asked askedHeads, records 
 }
 
 func readSuites(ctx context.Context, q store.Queryer, asked askedHeads, records []headRecord) error {
-	var places, ids, runIDs []int64
+	var places, ids []int64
 	for i := range records {
 		for range records[i].named {
 			places = append(places, int64(i+1))
 		}
 		ids = append(ids, records[i].named...)
-		runIDs = append(runIDs, records[i].runIDs...)
 	}
 	rows, err := q.Query(ctx, headSuites, asked.repos, asked.shas, places, ids)
 	suites, err := byHead(rows, err, asked, (*heldSuite).scanTargets)
@@ -503,28 +510,22 @@ func readSuites(ctx context.Context, q store.Queryer, asked askedHeads, records 
 		}
 	}
 	slices.Sort(ids)
-	attempts, err := collect(ctx, q, suiteAttempts, (*attemptRow).scanTargets, slices.Compact(ids))
-	if err != nil {
-		return err
+	ids = slices.Compact(ids)
+	var attempts []attemptRow
+	if len(ids) > 0 {
+		attempts, err = collect(ctx, q, suiteAttempts, (*attemptRow).scanTargets, ids)
+		if err != nil {
+			return err
+		}
 	}
 	bySuite := map[int64][]attemptRow{}
 	for _, a := range attempts {
 		bySuite[a.CheckSuiteID] = append(bySuite[a.CheckSuiteID], a)
 	}
-	placed, err := placements(ctx, q, runIDs)
-	if err != nil {
-		return err
-	}
 	var cut []Suite
 	for i := range records {
 		record := &records[i]
 		record.addSuites(suites[i], bySuite)
-		record.Placed = make(map[int64]int, len(record.runIDs))
-		for _, id := range record.runIDs {
-			if attempt, ok := placed[id]; ok {
-				record.Placed[id] = attempt
-			}
-		}
 		for _, suite := range record.Suites {
 			if _, below := suite.attemptsGap(); below > 0 {
 				cut = append(cut, suite)
@@ -795,27 +796,6 @@ func (r *suiteRow) suite(attempts []attemptRow) Suite {
 	w.Path, w.Event, w.RunID = newest.Path, newest.Event, newest.RunID
 	s.NewestAttempt, s.Workflow = int(newest.Attempt), w
 	return s
-}
-
-func placements(ctx context.Context, q store.Queryer, runIDs []int64) (map[int64]int, error) {
-	placed := map[int64]int{}
-	if len(runIDs) == 0 {
-		return placed, nil
-	}
-	rows, err := q.Query(ctx, runPlacements, runIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var attempt int32
-		if err := rows.Scan(&id, &attempt); err != nil {
-			return nil, err
-		}
-		placed[id] = int(attempt)
-	}
-	return placed, rows.Err()
 }
 
 func collect[T any](ctx context.Context, q store.Queryer, query string, targets func(*T) []any, args ...any) ([]T, error) {

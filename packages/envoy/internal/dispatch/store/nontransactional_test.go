@@ -163,9 +163,6 @@ func TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild(t *
 	if retriedOID != oid || schemaVersion(t, store) != 2 {
 		t.Fatalf("retry rebuilt the index or failed to record version: oid %d -> %d, version %d", oid, retriedOID, schemaVersion(t, store))
 	}
-	// Every connection that took the key gives it back, the failed attempt's included: the two
-	// transactional sites unlock before they release, and the concurrent build's owned connection
-	// unlocks before it closes (freeKeyThenClose), so the key is free the moment migrate returns.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Fatalf("migration lock leaked: %d advisory locks on the key after migrate returned", held)
 	}
@@ -452,8 +449,16 @@ func TestMigrateRecordsNoVersionOverAnotherSessionsUnfinishedIndex(t *testing.T)
 	other := connectForTest(t, ctx, store)
 	otherPID := other.PgConn().PID()
 	built := make(chan error, 1)
+	builtDone := make(chan struct{})
+	running, cancel := context.WithCancel(ctx)
+	t.Cleanup(func() {
+		cancel()
+		_ = held.Rollback(ctx)
+		testwait.ReceiveInCleanup(t, "the other session's build to return", builtDone)
+	})
 	go func() {
-		_, err := other.Exec(ctx, "create unique index concurrently things_kind on things (kind)")
+		defer close(builtDone)
+		_, err := other.Exec(running, "create unique index concurrently things_kind on things (kind)")
 		built <- err
 	}()
 	testwait.Until(t, "the other session's build to queue for things", func() (bool, bool) {
@@ -465,7 +470,16 @@ func TestMigrateRecordsNoVersionOverAnotherSessionsUnfinishedIndex(t *testing.T)
 		return queued, queued
 	})
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.migrate(ctx, set) }()
+	migratedDone := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		_ = held.Rollback(ctx)
+		testwait.ReceiveInCleanup(t, "migrate to return", migratedDone)
+	})
+	go func() {
+		defer close(migratedDone)
+		migrated <- store.migrate(running, set)
+	}()
 	waitForQueuedLock(t, store, migrationLockKey, "things", "ShareUpdateExclusiveLock")
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatal(err)
