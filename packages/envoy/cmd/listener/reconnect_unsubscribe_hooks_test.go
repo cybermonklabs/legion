@@ -45,7 +45,12 @@ func TestARegistrationJudgesItsExpiredMailInsideItsTime(t *testing.T) {
 			records := make(chan *testnats.Withheld, 1)
 			rig.deps.afterRegistrationUnlock = func(string) {
 				fake.Advance(sendRequestBudget - time.Millisecond)
-				records <- holdRecordRead()
+				if path.unchanged {
+					records <- holdRecordRead()
+				}
+			}
+			if !path.unchanged {
+				rig.deps.consumers.beforeAnswer = func() { records <- holdRecordRead() }
 			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			body := rig.registration(t, expiryReturn{})
@@ -57,12 +62,20 @@ func TestARegistrationJudgesItsExpiredMailInsideItsTime(t *testing.T) {
 			t.Cleanup(judged.Release)
 			fake.Advance(knownRecordWriteTimeout - 100*time.Millisecond)
 			record.Release()
+			if !path.unchanged {
+				reconciled := judged
+				testwait.Receive(t, "the registration to reconcile its record's topics", reconciled.Held())
+				judged = holdRecordRead()
+				t.Cleanup(judged.Release)
+				reconciled.Release()
+			}
 			testwait.Receive(t, "the read of what the session is owed", judged.Held())
 			fake.AwaitArmedAt(t, "the end of the registration's time for its expired mail", start.Add(sendRequestBudget+knownRecordWriteTimeout))
 			fake.Set(start.Add(sendRequestBudget + knownRecordWriteTimeout))
 			requireStatus(t, testwait.Receive(t, "the registration to answer", answered), http.StatusOK, "the registration whose expired mail was not judged in time")
 			judged.Release()
 			rig.deps.afterRegistrationUnlock = nil
+			rig.deps.consumers.beforeAnswer = nil
 			rig.deps.clock = clocktest.WithNow(clocktest.New(time.Now()), time.Now)
 			rig.requireGaps(t, "at the next registration", expiryReturn{}, true, false)
 		})

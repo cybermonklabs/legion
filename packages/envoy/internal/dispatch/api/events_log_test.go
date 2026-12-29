@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -469,6 +470,7 @@ func TestEventLogAnswersEachReaderWhatItMaySeeOnEveryPage(t *testing.T) {
 		for _, index := range want.records {
 			wantIDs = append(wantIDs, recordIDs[index]...)
 		}
+		slices.Sort(wantIDs)
 		whole := read(rig.served.readEventsAfterID(reader.ctx, reader.who, 0, head, maxEventReplay))
 		if hidden := 2*(len(records)-len(want.records)) + 1 - want.direct; len(whole) != len(logged)-hidden {
 			t.Errorf("%s reads %d of the %d events in the log, want every event but the %d it may not see", reader.name, len(whole), len(logged), hidden)

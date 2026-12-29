@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -31,7 +32,14 @@ func sweepKind(pattern string) string {
 
 var sweepCounter atomic.Int64
 
-func (rig *privateProjectRig) sweepMake(t *testing.T, project, kind string) []string {
+type sweepSupport struct {
+	once       sync.Once
+	issue      string
+	projectDoc model.Artifact
+	holder     string
+}
+
+func (rig *privateProjectRig) sweepMake(t *testing.T, project, kind string, support *sweepSupport) []string {
 	t.Helper()
 	created := func(what string, response *httptest.ResponseRecorder) string {
 		t.Helper()
@@ -68,27 +76,39 @@ func (rig *privateProjectRig) sweepMake(t *testing.T, project, kind string) []st
 		issueDoc := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nOne.\n").Artifact
 		return []string{projectDocument().ID, issueDoc.ID}
 	case "asks":
-		issue, projectDoc := fileIssue(), projectDocument()
+		support.once.Do(func() {
+			support.issue, support.projectDoc = fileIssue(), projectDocument()
+		})
+		issue, projectDoc := support.issue, support.projectDoc
 		anchor := map[string]string{"artifact": projectDoc.Slug, "quote": "Design"}
 		return []string{
 			created("ask on the issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which?"})),
 			created("ask on the document", rig.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+projectDoc.ID+"/asks", map[string]any{"question": "Ready?", "anchor": anchor})),
 		}
 	case "comments":
-		issue, projectDoc := fileIssue(), projectDocument()
+		support.once.Do(func() {
+			support.issue, support.projectDoc = fileIssue(), projectDocument()
+		})
+		issue, projectDoc := support.issue, support.projectDoc
 		anchor := map[string]string{"artifact": projectDoc.Slug, "quote": "Design"}
 		return []string{
 			created("comment on the issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark."})),
 			created("comment on the document", rig.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+projectDoc.ID+"/comments", map[string]any{"body": "Use Plan.", "anchor": anchor})),
 		}
 	case "messages":
-		issue := fileIssue()
+		support.once.Do(func() {
+			support.issue = fileIssue()
+		})
+		issue := support.issue
 		return []string{created("message on the issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "A note."}))}
 	case "results":
 		issue := fileIssue()
 		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
-		holder := rig.issue(t, brokerTestProject, "A holder of a check", map[string]any{"spec": "# Spec"})
-		uploadDocument(t, rig.handler, "/api/v1/issues/"+holder, "verification.md", twoChecks)
+		support.once.Do(func() {
+			support.holder = rig.issue(t, brokerTestProject, "A holder of a check", map[string]any{"spec": "# Spec"})
+			uploadDocument(t, rig.handler, "/api/v1/issues/"+support.holder, "verification.md", twoChecks)
+		})
+		holder := support.holder
 		below := rig.issue(t, project, "An issue that records on the holder's check", map[string]any{"parent": holder})
 		return []string{record("result on the issue", issue), record("result against a check of another project", below)}
 	}
@@ -181,6 +201,10 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
+	supportByKind := make(map[string]*sweepSupport, len(sweepKinds))
+	for _, kind := range sweepKinds {
+		supportByKind[kind] = &sweepSupport{}
+	}
 	var reached, routes atomic.Int64
 	t.Run("each route", func(t *testing.T) {
 		for _, route := range projectWriteRoutes() {
@@ -198,7 +222,7 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 				if absent.code != apicode.ProjectScope.V1Name() {
 					t.Errorf("%s at an object that does not exist: %d %s, want 403 %s", route, absent.status, absent.code, apicode.ProjectScope.V1Name())
 				}
-				for _, path := range sweepHeld(pattern, rig.sweepMake(t, "PUB", kind)) {
+				for _, path := range sweepHeld(pattern, rig.sweepMake(t, "PUB", kind, supportByKind[kind])) {
 					if got := rig.sweepSend(t, scopedToken, method, path); got.code == apicode.ProjectScope.V1Name() {
 						t.Errorf("%s at %s: %d %s, want the handler's answer, as a credential that names no project gets", route, path, got.status, got.code)
 					}
@@ -241,7 +265,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 				var filed []objects
 				for _, route := range byKind[kind] {
 					method, pattern, _ := strings.Cut(route, " ")
-					held := sweepHeld(pattern, rig.sweepMake(t, privateTestProject, kind))
+					held := sweepHeld(pattern, rig.sweepMake(t, privateTestProject, kind, &sweepSupport{}))
 					filed = append(filed, objects{route, method, held, sweepMissing(pattern, kind)})
 				}
 				rig.makePrivate(t)
@@ -271,7 +295,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 				}
 				for _, route := range byKind[kind] {
 					method, pattern, _ := strings.Cut(route, " ")
-					for _, path := range sweepHeld(pattern, rig.sweepMake(t, privateTestProject, kind)) {
+					for _, path := range sweepHeld(pattern, rig.sweepMake(t, privateTestProject, kind, &sweepSupport{})) {
 						if got := rig.sweepSend(t, namingToken, method, path); got.code == apicode.ProjectScope.V1Name() {
 							t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", route, path, got.status, got.code)
 						}

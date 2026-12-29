@@ -105,7 +105,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			if b.strictBounds {
 				return err
 			}
-			if bounded, err = s.atBounds(key, stored, rev != 0, b); err != nil {
+			if bounded, err = s.atBounds(key, &st, stored, rev != 0, beforeHash, generation, b); err != nil {
 				return err
 			}
 			if bounded.buf == nil {
@@ -213,7 +213,7 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 	}
 }
 
-func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch) (boundWrite, error) {
+func (s *Store) atBounds(key string, candidate *State, stored func() (State, error), existing bool, hash string, generation uint64, b *batch) (boundWrite, error) {
 	var bounded boundWrite
 	fit := func(statuses, drop bool) ([]byte, error) {
 		bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
@@ -231,7 +231,8 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
 		return sealRecord(key, &st, existing, hash, generation)
 	}
-	buf, err := fit(true, false)
+	bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(candidate, s.verdictApp)
+	buf, err := sealRecord(key, candidate, existing, hash, generation)
 	if err == nil {
 		bounded.buf = buf
 		return bounded, nil

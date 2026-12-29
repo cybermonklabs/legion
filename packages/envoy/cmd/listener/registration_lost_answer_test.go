@@ -137,7 +137,10 @@ func stallsTheReconcilePastFinal(t *testing.T, r *lostAnswerRig, _ []byte) error
 }
 
 func failsItsLeaderReadBeforeTheReconcileReads(_ *testing.T, r *lostAnswerRig, _ []byte) error {
-	r.armLeaderRead(func(context.Context) { r.armLeaderRead(nil, nil) }, errLeaderReadFailed)
+	r.arms.Add(1)
+	r.knownReads.arm(registrationKeySession, nil, nil, func() {
+		r.armLeaderRead(func(context.Context) { r.armLeaderRead(nil, nil) }, errLeaderReadFailed)
+	})
 	return nil
 }
 
