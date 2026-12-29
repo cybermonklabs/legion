@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -480,18 +481,18 @@ func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want stri
 	}
 }
 
-const migrateUnknownSettingLine = `level=WARN msg="dispatch: migrate goes on past a setting this build does not know"`
+var migrateGoesOnPast = logLine("dispatch: migrate goes on past a setting this build does not know").at("WARNING")
 
 func migrateRefusal(t *testing.T, want, errOut string) (string, string) {
 	t.Helper()
 	var refused, rest strings.Builder
 	warned := map[string]bool{}
 	for line := range strings.Lines(errOut) {
-		if !strings.Contains(line, migrateUnknownSettingLine) {
+		if !migrateGoesOnPast.in(line) {
 			rest.WriteString(line)
 			continue
 		}
-		_, name, _ := strings.Cut(strings.TrimSpace(line), " setting=")
+		name, _ := dispatchlog.ServerLines(line)[0].Field("setting")
 		warned[name] = true
 	}
 	for line := range strings.Lines(want) {
