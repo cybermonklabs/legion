@@ -36,11 +36,72 @@ function declarations(
 }
 
 const ROOT = /^(:root|:root,:host)$/;
-const PALETTE_SCOPE = ["[data-palette=page]", "[data-palette=page]>:not([data-palette=page])"];
+const PAGE_PALETTE: Readonly<Record<string, string>> = {
+  accent: "page-ink",
+  bg: "page-paper",
+  border: "page-line",
+  "border-choice": "page-quiet",
+  "border-strong": "page-hair",
+  danger: "page-failed",
+  "empty-state": "page-quiet",
+  "on-primary": "page-paper",
+  primary: "page-ink",
+  surface: "page-paper",
+  "surface-hover": "page-mark",
+  "surface-recessed": "page-paper",
+  text: "page-ink",
+  "text-disabled": "page-quiet",
+  "text-muted": "page-muted",
+};
+const APP_ROLES = "the app's colours, kept for the parts inside the page";
+const PALETTE_RULES: Readonly<
+  Record<string, (role: string, colour: string) => readonly [property: string, value: string]>
+> = {
+  "[data-palette=page]": (role, colour) => [`--color-${role}`, `var(--color-${colour})`],
+  "[data-palette=page]>:not([data-palette=page])": (role) => [
+    `--color-${role}`,
+    `var(--app-${role})`,
+  ],
+  [APP_ROLES]: (role) => [`--app-${role}`, `var(--color-${role})`],
+};
 
-function setsThePalette(path: readonly string[]): boolean {
+function paletteRule(path: readonly string[]): string | undefined {
   const [rule = "", ...inner] = path.map((prelude) => prelude.replace(/[\s"]/g, ""));
-  return inner.length === 0 && PALETTE_SCOPE.includes(rule);
+  return inner.length === 0 && rule in PALETTE_RULES ? rule : undefined;
+}
+
+function paletteDifferences(css: string): string[] {
+  const declared = new Map<string, Map<string, string>>();
+  function note(rule: string, property: string, value: string) {
+    const values = declared.get(rule) ?? new Map<string, string>();
+    if (values.has(property)) values.set(property, `${values.get(property)}, then ${value}`);
+    else values.set(property, value);
+    declared.set(rule, values);
+  }
+  function read(body: string, path: readonly string[]) {
+    for (const block of topLevelBlocks(body)) {
+      const at = [...path, block.prelude];
+      const rule = paletteRule(at);
+      for (const { property, value } of ruleDeclarations(block.body)) {
+        if (property.startsWith("--app-")) note(APP_ROLES, property, value);
+        if (rule && property.startsWith("--color-")) note(rule, property, value);
+      }
+      if (topLevelBlocks(block.body).length > 0) read(block.body, at);
+    }
+  }
+  read(css, []);
+  return Object.entries(PALETTE_RULES).flatMap(([rule, expect]) => {
+    const values = declared.get(rule) ?? new Map<string, string>();
+    const expected = new Map(
+      Object.entries(PAGE_PALETTE).map(([role, colour]) => expect(role, colour))
+    );
+    return [...new Set([...expected.keys(), ...values.keys()])]
+      .filter((property) => values.get(property) !== expected.get(property))
+      .map(
+        (property) =>
+          `${rule} ${property}: expected ${expected.get(property) ?? "nothing"}, got ${values.get(property) ?? "nothing"}`
+      );
+  });
 }
 
 function readsAsTheme(path: readonly string[]): boolean {
@@ -61,7 +122,7 @@ function strayColours(css: string, path: readonly string[] = []): string[] {
       body
     );
     const own =
-      readsAsTheme(at) || setsThePalette(at)
+      readsAsTheme(at) || paletteRule(at)
         ? []
         : ruleDeclarations(direct)
             .filter(({ property }) => property.startsWith("--color-"))
@@ -107,7 +168,10 @@ const fallbackValues = declarations(css, false);
 const names = Object.keys(frozen);
 if (names.length !== 200)
   throw new Error(`Expected 200 preserved colour roles, got ${names.length}`);
-const differences = strayColours(withoutComments(css));
+const differences = [
+  ...strayColours(withoutComments(css)),
+  ...paletteDifferences(withoutComments(css)),
+];
 for (const [index, scheme] of (["light", "dark"] as const).entries()) {
   for (const [mode, values, expectedOverrides] of [
     ["modern", modernValues, {}],
@@ -137,7 +201,9 @@ for (const [index, scheme] of (["light", "dark"] as const).entries()) {
     }
   }
 }
-if (differences.length > 0) {
+if (differences.length === 0) {
+  console.log(`the new issue page: ${Object.keys(PAGE_PALETTE).length} of its own roles match`);
+} else {
   console.error(differences.join("\n"));
   process.exitCode = 1;
 }
