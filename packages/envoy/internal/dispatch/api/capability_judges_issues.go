@@ -330,6 +330,11 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
+	if authority.managingResume {
+		if err := requireRunnableChild(ctx, q, key); err != nil {
+			return nil, err
+		}
+	}
 	if input.Advances != nil {
 		if err := requireIssueForAdvances(ctx, q, key); err != nil {
 			return nil, err

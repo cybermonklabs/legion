@@ -208,3 +208,33 @@ func TestAFoldOfAChildIsJudgedAsItsCall(t *testing.T) {
 		}
 	}
 }
+
+// TestAResumeOfAParkedChildIsJudgedAsItsCall: the architect who parked a child resumes it, and the
+// check of that move answers as the call does, while an issue the child waits for is open and once it is done.
+func TestAResumeOfAParkedChildIsJudgedAsItsCall(t *testing.T) {
+	t.Parallel()
+	for _, project := range managementProjects {
+		t.Run(project.name, func(t *testing.T) {
+			t.Parallel()
+			rig := provenSessionsRigOn(t, project.serving)
+			architect := judgedManagementWriter{"the managing architect", rig.provenSession(t, childStatusArchitect), nil}
+			child := rig.managedTree(t, workingChild).child
+			blocker := rig.issue(t, nil, "", "in_progress")
+			requireTaken(t, "the architect parks its child", architect.as.send(t, http.MethodPatch, "/api/v2/issues/"+child,
+				map[string]any{"status": "backlog"}), http.StatusOK)
+			requireTaken(t, "a person makes the parked child wait", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
+				map[string]any{"blocked_by": []string{blocker}}), http.StatusOK)
+			for _, want := range []matrixWant{wantDenied("STATUS_WRITE_NOT_PERMITTED"), wantAllowed()} {
+				if want.verdict == "allowed" {
+					setChildStatusAsPerson(t, rig, blocker, "done")
+				}
+				resume := map[string]any{"status": "todo"}
+				step, call := judgedIssueUpdate(t, architect, child, resume, resume)
+				if step.Verdict != want.verdict || step.Code != want.code {
+					t.Fatalf("the step is %+v, want %s; its call answered %d %s", step, want, call.status, call.body)
+				}
+				requireStepAsCall(t, architect.name, step, call, want)
+			}
+		})
+	}
+}
