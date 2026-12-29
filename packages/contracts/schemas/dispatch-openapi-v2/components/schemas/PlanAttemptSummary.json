@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "running",
+        "waiting"
+      ],
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "task_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "task_key",
+    "attempt",
+    "state"
+  ],
+  "type": "object"
+}

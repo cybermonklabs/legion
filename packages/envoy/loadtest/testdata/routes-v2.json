@@ -1,0 +1,56 @@
+{
+ "docs": "skills/dispatch/SKILL.md",
+ "items": [
+  {
+   "method": "GET",
+   "path": "/api/v2/asks",
+   "auth": "any",
+   "scopes": [],
+   "description": "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or <email> keeps the asks waiting on that person, resolved as each ask is read: the person the question was handed to, then the issue's assignee, then the project's default assignee (an email nobody has signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. author_session=<session> keeps one session's own asks. from and to (RFC3339) window created_at, from inclusive and to exclusive. source=<kind>:<id> (kind artifact, ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text names, of every state where no state is given; the document's id is beside the page as document, a source on no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 INVALID_QUERY). The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the caller's mark on it. sort=priority (the default: the issue's priority, unset last, then whose turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest first), each reversed after a -. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; {items, total, limit, offset, count, waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent count the rows among them whose state is open by whose turn it is (under state=open, the open asks on open issues and project documents; under another state, every ask of state open it keeps, one on a closed issue among them), and as_of the database time the read was made at.",
+   "resource": "asks",
+   "kind": "collection",
+   "key": "{id}",
+   "time_fields": [
+    "created_at"
+   ],
+   "position": null,
+   "list": {
+    "default_limit": 50,
+    "max_limit": 200,
+    "min_limit": 1
+   },
+   "cross_project": true
+  },
+  {
+   "method": "GET",
+   "path": "/api/v2/asks/{id}",
+   "auth": "any",
+   "scopes": [],
+   "description": "Read one ask, as the lists of asks answer it, with the block position of its anchor. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the caller's mark on it. Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's answer and replies also reach, and route_holder the session that route reaches now, live or one that has missed its heartbeats (route_status holder_unresponsive): the session itself or the role's holder; each is null when absent, route_holder also when nobody holds the route or the Envoy listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
+   "resource": "asks",
+   "kind": "item",
+   "key": "{id}",
+   "time_fields": [],
+   "position": null,
+   "list": null,
+   "cross_project": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/v2/comments/{id}",
+   "auth": "any",
+   "scopes": [],
+   "description": "Read one comment: its own fields at top level, and replies, every comment replying to it, oldest first (a reply or an ask thread's comment has none of its own; an ask's thread is read on GET /api/v2/asks/{id}?include=thread). include=blocks adds blocks, the comment's current blocks in body order, from and to UTF-16 code units into its stored body; a comment owed a block index answers indexed false and no blocks, and the read writes nothing. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
+   "resource": "comments",
+   "kind": "item",
+   "key": "{id}",
+   "time_fields": [],
+   "position": null,
+   "list": null,
+   "cross_project": false
+  }
+ ],
+ "limit": 3,
+ "offset": 0,
+ "total": 3
+}

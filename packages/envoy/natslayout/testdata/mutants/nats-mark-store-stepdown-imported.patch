@@ -1,6 +1,6 @@
 # nats-mark-store-stepdown-imported: at the containment cut CLIENTS imports the leader step-down of the session marks' stream from STORE, a call no client of CLIENTS makes.
 # package: ./natslayout/
-# must fail: TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_marks
+# must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -251,6 +251,7 @@

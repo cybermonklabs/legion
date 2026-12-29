@@ -89,6 +89,10 @@
     "run": {
       "type": "string"
     },
+    "run_branch": {
+      "description": "The branch recorded with the measurement, independent of the branch used to compare its commit.",
+      "type": "string"
+    },
     "screenshots": {
       "items": {
         "type": "string"
@@ -103,6 +107,9 @@
     },
     "skipped": {
       "type": "integer"
+    },
+    "supersession": {
+      "$ref": "#/components/schemas/CheckResultSupersession"
     },
     "surface": {
       "type": "string"
