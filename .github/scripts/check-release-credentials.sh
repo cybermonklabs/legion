@@ -608,7 +608,7 @@ def check_job(
         with_ = step.get("with")
         if isinstance(with_, Mapping) and "persist-credentials" in with_:
             value = with_["persist-credentials"]
-            if value is False:
+            if value is False or value == "false":
                 continue
             line = with_.lines.get("persist-credentials", line_of(step, job_line))
             found = f"found {json.dumps(value)}"
