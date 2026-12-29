@@ -255,6 +255,16 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 	})
 }
 
+func (r *outbox) endedUnread(ctx context.Context, row record.OutboxRow, notice record.Notice) (bool, error) {
+	if notice.CatchUp.Kept == nil {
+		return false, nil
+	}
+	_, key := notice.Published(row.ID)
+	return store.ReadOnly(ctx, r.pool, "read whether a catch-up ended unread", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return r.records.Processed(ctx, tx, record.KeptUnreadSource, key)
+	})
+}
+
 func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason string) error {
 	source, _, _, ok := record.ParseOutboxKey(reported.key)
 	if !ok {
@@ -262,21 +272,33 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 	}
 	key := record.OutboxKey(source)
 	return r.writeSettlement(ctx, reported.issue, source, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key); err != nil {
-			return err
-		}
-		named := *reported.notice.CatchUp.Kept
-		withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
+		first, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key)
 		if err != nil {
 			return err
 		}
-		if withheld {
-			named.KeptApproval = record.KeptApproval{}
+		if err := r.records.ReleaseNoticeClaims(ctx, tx, reported.issue, source, *reported.notice.CatchUp.Kept); err != nil {
+			return err
 		}
-		engine, err := r.workflowEngine()
+		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil {
 			return err
 		}
-		return engine.ReturnUnreadKept(ctx, tx, reported.issue, reported.notice.CatchUp.Generation, named, reason != listenerwire.ReasonRecipientRefused, r.now().UTC())
+		return r.returnUnread(ctx, tx, reported.issue, key, reported.notice, first && told, reason != listenerwire.ReasonRecipientRefused)
 	})
+}
+
+func (r *outbox) returnUnread(ctx context.Context, tx pgx.Tx, issue, key string, notice record.Notice, owe, catchUp bool) error {
+	named := *notice.CatchUp.Kept
+	withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
+	if err != nil {
+		return err
+	}
+	if withheld {
+		named.KeptApproval = record.KeptApproval{}
+	}
+	engine, err := r.workflowEngine()
+	if err != nil {
+		return err
+	}
+	return engine.ReturnUnreadKept(ctx, tx, issue, notice.CatchUp.Generation, named, owe, catchUp, r.now().UTC())
 }

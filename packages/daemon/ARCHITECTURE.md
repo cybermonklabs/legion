@@ -452,15 +452,23 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A decision stays away while the approval that replaced it stands in its gate.
   The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
 
-- Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
-  The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
+- One side serves the roles of a stack for the daemon: the Envoy role service where `role_service` is set, else the Envoy listener.
+  Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes to that side through `notify.Roles`.
+  One place chooses the side, for the outbox and for the clear of a session alike (`roles` in `internal/daemon/daemon_credentials.go`).
+  The daemon never tries the other side after a call that failed.
+  The first side can have the message although no answer came, the two sides share no record of a key, and a role's holder on one side is not its holder on the other, so a second try could deliver twice or clear a session that still holds its role.
   A sender asks it one thing about that side, `WaitsForAnswer`: whether a send without an answer can still reach its role.
-  The controller's check (`internal/controller/liveness.go`) asks the listener with a request of its own.
-  `internal/notify/role_answer.go` reads the answers of Envoy's role service, the other side that can serve roles, and nothing builds the daemon on that side.
-  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener.
+  The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
+  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
 
 - A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
+  The daemon can hear of one end twice, from the answer to a send and from the stored notice about the same message, in either order.
+  The first one leaves a mark (`record.KeptUnreadSource`), and the second gives nothing back: a later catch-up can have told the decisions since.
+  The first one owes the decisions of a catch-up again only where that catch-up had told them (`record.KeptToldSource`), as only then the daemon forgot them for it.
+  A catch-up whose answer was lost has told nothing: what it named is still owed, or another message told it.
+  At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
+  An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
 - An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
@@ -471,23 +479,26 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - An answer about an earlier holder of a role changes nothing.
   The daemon keeps the highest epoch that it has seen for each role in `role_epochs`.
-  It raises that number at each answer that names one, before the caller sees the answer (`epochKeeper` in `internal/daemon/role_epoch.go`), so no path from an answer to an effect has to carry it.
+  It raises that number at each answer that names one, before the caller sees the answer (`epochKeeper` in `internal/daemon/role_epoch.go`), so no sender carries the epoch of an earlier question or of a refusal.
+  An effect carries the epoch of its own answer alone.
   Each effect that says who holds a role still compares and raises in its own transaction, since a newer holder can be seen between the answer and the effect: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).
   Where the raise at the answer fails, the caller still gets the answer, since a send that was taken must not go out again for it.
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
   The daemon takes no epoch from the listener's own answers, so while the listener serves the roles the table stays empty and this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
 
-- Each attempt of a role send has one key: a send takes a new key after a refusal of the Envoy listener, and once after a take by another session; every other retry keeps the key.
-  The role service the listener hands the daemon's sends to answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
-  A refusal is a 400, 403, 404, 409 or 413 of the listener's publish route whose body the daemon read, whatever that body says: a proxy in front of the listener can answer the same.
+- Each attempt of a role send has one key: a send takes a new key after a refusal of the side that serves the roles, and once after a take by another session; every other retry keeps the key.
+  The role service answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
+  At the role service a refusal is the answer `refused`, or its error 400, 403 or 409.
+  At the listener it is a 400, 403, 404, 409 or 413 of the publish route whose body the daemon read, whatever that body says: a proxy in front of the listener can answer the same.
   Diagnostic text is bounded, but the publisher reads the complete response under its existing request timeout before it marks a refusal; a read error beyond the diagnostic prefix keeps the outcome unknown.
   A 5xx or a 504 can follow a message the listener stored, and a 401 or a 421 is no answer of the role service, so each keeps the key.
   A held role message applies terminal and registration decisions to its final claim snapshot before publication.
   A failed launch follows the existing undelivered disposition; a launch that still can register waits until it records a target session.
   A queued claim that retains a known session can still receive the message.
-  Once the target is known, the message goes out only while the listener's holder read names no other session, so a take needs a holder change between that read and the publish.
-  The outbox's one publish path makes each outbox attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no outbox executor makes a key of its own.
+  Once the target is known, the message goes out only while the holder read of that side names no other session, so a take needs a holder change between that read and the publish.
+  The outbox's one publish path makes each outbox attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no outbox executor makes another key.
+  The executor of the notice about a closed child's failed check makes that same key itself, when it keeps the notice's first message with the architect it goes to.
   The answer loop derives its forward key from its question's durable refusal count and raises that count on a recorded refusal, without an outbox lease.
   Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a re-held copy is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
@@ -503,7 +514,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Both older enqueue paths qualify: a listener exception report and a saved id-only publication answered `504 receipt_timeout`.
   The daemon does not recover its copied key from a surviving source record; an id-only original and its inherited timed copy can deliver the same notice twice.
   This population is unmeasured, and source recovery is not proved impossible.
-  This first-copy limitation changes neither the literal identity of a newly marked copy nor full saved-publication replay, incomplete-record preservation, later retry rules or the rollback floor before the role service first serves.
+  This first-copy limitation changes neither the literal identity of a newly marked copy nor full saved-publication replay, incomplete-record preservation, later retry rules or the limit of a rollback, that the listener serves the Legion roles.
   A catch-up's decision to withhold the approval it keeps is written in the transaction that keeps those bytes, under the same lease, so the settlement after a delivery reads the decision of the text delivered, not of an earlier composition.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
