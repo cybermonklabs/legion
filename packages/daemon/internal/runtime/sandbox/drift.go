@@ -275,12 +275,15 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	var drifted runtime.DriftReasons
 	shape := r.storedShapeKey(u, pod)
 	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
+	s, err := decodeSandbox(u)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+	}
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
-		s, err := decodeSandbox(u)
-		if err != nil {
-			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
-		}
 		drifted = r.shapeDrift(s, shape)
+	}
+	if len(s.Spec.VolumeClaimTemplates) > 0 && !ownsKeptVolume(s) {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftSupersededDisk, Text: "the issue Sandbox still has the disk template of its previous release"})
 	}
 	built := builtRoles(pod.Spec)
 	lacking := lackedRoles(built, roles)
@@ -536,6 +539,14 @@ func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim
 	}
 	now := append(slices.Clone(r.issueRoles), slots...)
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}, nil
+}
+
+func (r *Runtime) TaskPodPlacement(_ context.Context, issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack, error) {
+	pod, err := r.livePodOf(issue)
+	if err != nil || pod == nil {
+		return "", runtime.PodLack{}, err
+	}
+	return string(pod.UID), podLack(pod, slot, role), nil
 }
 
 func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {

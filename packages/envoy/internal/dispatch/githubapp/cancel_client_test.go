@@ -44,6 +44,26 @@ const (
 // headers and the body the tests judge.
 type cancelRequest struct {
 	line, accept, ifNoneMatch, contentType, body string
+	status                                       int
+}
+
+type cancelStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *cancelStatusWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *cancelStatusWriter) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(body)
 }
 
 // cancelGitHub is a GitHub of one repository, acme/web, for the merge-group cancel's tests. Each
@@ -116,6 +136,7 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		line += "?" + r.URL.RawQuery
 	}
 	f.mu.Lock()
+	request := len(f.requests)
 	f.requests = append(f.requests, cancelRequest{
 		line: line + " " + signer, accept: r.Header.Get("Accept"), ifNoneMatch: r.Header.Get("If-None-Match"),
 		contentType: r.Header.Get("Content-Type"), body: string(body),
@@ -123,6 +144,15 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	limited, override := f.limited[issuer+" "+route], f.answer[route]
 	installation, grant, appRate, list := f.installations[issuer], f.grants[issuer], f.appRate, f.listAnswer
 	f.mu.Unlock()
+	cw := &cancelStatusWriter{ResponseWriter: w}
+	w = cw
+	defer func() {
+		status := cw.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		f.change(func(f *cancelGitHub) { f.requests[request].status = status })
+	}()
 	app := "/app/installations/" + strconv.FormatInt(installation, 10)
 	switch {
 	case limited:
@@ -225,6 +255,12 @@ func (f *cancelGitHub) sent() []string {
 // since is the lines sent after the first n.
 func (f *cancelGitHub) since(n int) []string {
 	return f.sent()[n:]
+}
+
+func (f *cancelGitHub) requestsSince(n int) []cancelRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.requests[n:])
 }
 
 // mintBodies is the body of every token mint, in order.
@@ -845,6 +881,26 @@ func TestTheCancelClientsInstallationIsSeenWithItsCalls(t *testing.T) {
 	}
 	if total != 2 {
 		t.Fatalf("installation %d's message counts %+v, want the cancel's read and force-cancel under merge_group_cancel", cancelTestInstallation, callers)
+	}
+}
+
+// A refusal of a call made with a token the client minted is observed under that token's
+// installation and the App that minted it (githubrate.Counter.RegisterInstallation), so a reader
+// of the refusal series and lines can join each refusal to its App.
+func TestARefusalOfAMintedTokensCallNamesItsInstallationAndApp(t *testing.T) {
+	t.Parallel()
+	fake := startCancelGitHub(t)
+	fake.change(func(f *cancelGitHub) { f.limited[" GET /repos/acme/web/actions/runs/5"] = true })
+	counter := githubrate.NewCounter()
+	quota := counter.EnableQuotaObservation()
+	cancel := fake.cancelClient(t, WithRateCounter(counter))
+	_, status, _, _ := cancel.Read(githubrate.WithCaller(t.Context(), "merge_group_cancel"), "acme", "web", "/repos/acme/web/actions/runs/5", "")
+	if status != http.StatusForbidden {
+		t.Fatalf("read run 5 answered %d, want GitHub's 403", status)
+	}
+	refusals := quota.Snapshot().Refusals
+	if len(refusals) != 1 || refusals[0].Installation != strconv.Itoa(cancelTestInstallation) || refusals[0].App != strconv.Itoa(cancelTestAppID) || refusals[0].Class != "primary" {
+		t.Fatalf("the observer holds the refusals %+v; want one primary under installation %d and App %d", refusals, cancelTestInstallation, cancelTestAppID)
 	}
 }
 

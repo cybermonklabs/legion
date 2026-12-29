@@ -1,0 +1,12 @@
+Fan-out answers a new mark without waiting for the log's last message.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -405,7 +405,7 @@
+     if (op.at == 1 and x.isMute) (if (op.answer.st != "none") drop(x, f)
+       else go(x, f, { ...op, mark: { ...NO_MARK, st: "stands", id: op.answer.id } }))
+     else if (op.at == 1) go(x, f, { ...op, mark: x.marks.get(op.s) })
+-    else if (op.at == 2) go(x, f, { ...op, serial: if (isNew) x.seqs.get("log") else 0 })
++    else if (op.at == 2) go(x, f, { ...op, serial: 0 })
+     else if (op.at == 3) {
+       if (x.passed < op.serial or x.newest.get(op.s) < 0) x
+       else go(x, f, { ...op, verdict: judgeMail(x, op), newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen })
