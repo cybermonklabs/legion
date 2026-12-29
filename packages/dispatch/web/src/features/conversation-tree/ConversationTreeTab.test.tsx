@@ -3,12 +3,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
+import { MemoryRouter } from "react-router-dom";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import type { IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { appKeymap } from "../shell/keymap";
+import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type {
@@ -707,5 +709,47 @@ test("Tab puts a check under the check above it and Shift+Tab takes a requiremen
     await user.keyboard("{Tab}");
     expect(given.sent.length).toBe(before);
     expect(post.textContent).toContain(TREE_WORDS.reports.writeMoveHeld);
+  });
+});
+
+test("the key help lists the tree's keys: zoom, the next proposal and question, and the two that move a row", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R1));
+    const keys = appKeymap.describe().filter((entry) => entry.scope === "tree");
+    const shown = new Map(keys.map((entry) => [entry.id, entry]));
+    for (const id of [
+      "tree-zoom-in",
+      "tree-zoom-out",
+      "tree-next-waiting",
+      "tree-next-question",
+      "tree-indent",
+      "tree-outdent",
+    ]) {
+      const entry = shown.get(id);
+      if (entry === undefined) throw new Error(`the key help holds no ${id}`);
+      expect(entry.keys.length).toBeGreaterThan(0);
+      expect(entry.label.length).toBeGreaterThan(0);
+    }
+    expect(shown.get("tree-zoom-in")?.keys).toEqual(["."]);
+    expect(shown.get("tree-outdent")?.keys).toEqual(["Shift+Tab"]);
+    const help = render(
+      <MemoryRouter>
+        <ShortcutHelp onClose={() => {}} snapshot={appKeymap.describe()} />
+      </MemoryRouter>
+    );
+    try {
+      const list = await screen.findByRole("dialog");
+      expect(within(list).getByText("Tree")).toBeTruthy();
+      for (const label of [
+        "Next open question",
+        "Next proposal that waits for you",
+        "Put the row under the one above it",
+      ]) {
+        expect(within(list).getByText(label)).toBeTruthy();
+      }
+    } finally {
+      help.unmount();
+    }
   });
 });
