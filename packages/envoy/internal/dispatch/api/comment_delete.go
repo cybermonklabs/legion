@@ -35,18 +35,13 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "delete")
+	if !ok {
 		return
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "delete")
-	if !ok {
-		return
-	}
 	documentCtx = docs.WithCommentMarks(documentCtx)
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
 	if err != nil {

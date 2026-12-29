@@ -31,7 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 		WritesContent: true,
 		IDs:           v2AskIDs(),
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
+			undeclaredKeyRefusal, ownerBusyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
 			issueClosedRefusal, documentDeletedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,
 			earlierPageRefusedRefusal, deletedSinceReadRefusal,
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
