@@ -15,23 +15,15 @@ const GUIDES = [
   "AGENTS.md",
   "CONTRIBUTING.md",
   "scripts/e2e/README.md",
-  "docs/kubernetes.md",
   "docs/testing.md",
 ];
 const TESTING = "docs/testing";
-const KUBERNETES = "docs/kubernetes";
 const DISPATCH_GUIDES = "docs/site/src/content/docs/dispatch/server";
 const E2E_DOCS = "scripts/e2e/docs";
 
 function testingGuideFiles() {
   const files = markdownFiles(REPO_ROOT, TESTING);
   if (files.length === 0) throw new Error(`${TESTING} has no Markdown rules`);
-  return files;
-}
-
-function kubernetesGuideFiles() {
-  const files = markdownFiles(REPO_ROOT, KUBERNETES);
-  if (files.length === 0) throw new Error(`${KUBERNETES} has no Markdown guides`);
   return files;
 }
 
@@ -51,7 +43,6 @@ function guideFiles() {
   return [
     ...GUIDES,
     ...testingGuideFiles(),
-    ...kubernetesGuideFiles(),
     ...e2eDocFiles(),
     ...dispatchGuideFiles(),
   ];
@@ -130,12 +121,8 @@ test("the architecture files keep the layout", () => {
   expect(exitCode).toBe(0);
 });
 
-test("runbook links to Kubernetes and rollback procedures resolve", () => {
-  const sources = [
-    "docs/kubernetes.md",
-    ...kubernetesGuideFiles(),
-    ...markdownFiles(REPO_ROOT, ROLLBACKS),
-  ];
+test("runbook links to rollback procedures resolve", () => {
+  const sources = markdownFiles(REPO_ROOT, ROLLBACKS);
   const cache = new Map<string, MarkdownNode[]>();
   function read(file: string): MarkdownNode[] {
     const cached = cache.get(file);
@@ -152,13 +139,7 @@ test("runbook links to Kubernetes and rollback procedures resolve", () => {
       const [path, anchor] = url.split("#", 2);
       if (!path?.endsWith(".md")) continue;
       const file = join(dirname(source), path);
-      if (
-        file !== `${KUBERNETES}.md` &&
-        !file.startsWith(`${KUBERNETES}/`) &&
-        !file.startsWith(`${ROLLBACKS}/`)
-      ) {
-        continue;
-      }
+      if (!file.startsWith(`${ROLLBACKS}/`)) continue;
       checked++;
       const location = `${source}:${position?.start.line} → ${url}`;
       if (!existsSync(resolve(REPO_ROOT, file))) {

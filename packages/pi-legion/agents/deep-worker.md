@@ -5,7 +5,7 @@ description: |
   exact check commands and any skills to follow. It delivers the whole change, runs the checks
   and reports what changed with their output. It does not commit, push or write to GitHub.
 # @deep is the deployment's `deep` model role. The Go daemon's boot gate refuses to start unless the operator's settings
-# give this agent a model, through modelRoles.deep or a task.agentModelOverrides entry for it (docs/kubernetes/operator-configuration.md, Operator configuration).
+# give this agent a model, through modelRoles.deep or a task.agentModelOverrides entry for it.
 model: ["@deep"]
 tools: read, glob, grep, bash, edit, write
 ---

@@ -236,7 +236,7 @@ func TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide(t *testing.T) {
 			rig.sweepsSettled(2)
 			rig.noRoundOver("while the no-reader decline stands", claim.RoleImplementer)
 			told := rig.wantPodWaitToldOnce("two sweeps while the no-reader decline stands", checkerRole)
-			if hasGuide := strings.Contains(told, noReaderRules); hasGuide == tc.knownWork {
+			if hasGuide := strings.Contains(told, "Follow the steps of that notice."); hasGuide == tc.knownWork {
 				t.Errorf("the notice %q includes the no-reader recovery guide = %t, want %t", told, hasGuide, !tc.knownWork)
 			}
 		})

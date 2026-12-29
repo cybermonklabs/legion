@@ -715,8 +715,7 @@ Dispatch read them, delete the files, then install every App from
   available replica. The refusal names every missing piece.
 - **gVisor or a microVM.** Every pod runs with `runtimeClassName: gvisor`, except an issue pod or
   the controller's pod that `runtime.kubernetes.sandbox` puts in a microVM, which runs under the
-  RuntimeClass `runtime.kubernetes.sandbox.microvm.runtime_class` names, `microvm` by default
-  (`docs/kubernetes/pods-in-microvms.md` in the repository, "Pods in microVMs").
+  RuntimeClass `runtime.kubernetes.sandbox.microvm.runtime_class` names, `microvm` by default.
 - **Placement on the cluster's nodes.** Legion's pods share the cluster's general nodes: a pod
   selects the node labels and tolerates the taints you set under `runtime.kubernetes.scheduling`,
   with its priority class, and a microVM pod also its ComputeClass's label and toleration. The
@@ -762,9 +761,7 @@ Dispatch read them, delete the files, then install every App from
   Autopilot, raise its request rather than its limit alone. GKE Autopilot also caps ephemeral
   storage at 10Gi for a pod's main containers and 10Gi for each init container, and clamps a
   container's limit to its request, so a GKE deployment sets
-  `issue: {ephemeral_storage: 10Gi, ephemeral_storage_request: 10Gi}`. See
-  [Issue sizing](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod)
-  for the sources. The image probe pod, which every
+  `issue: {ephemeral_storage: 10Gi, ephemeral_storage_request: 10Gi}`. The image probe pod, which every
   boot runs before anything is served, carries a fixed reservation of its own:
   500m and 1Gi over 5Gi of disk and a 1Gi request, since `legion probe-image` starts one Oh My Pi
   at a time and runs no lane, and a larger probe could keep the daemon from booting on a full
@@ -812,10 +809,9 @@ Dispatch read them, delete the files, then install every App from
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
   goes when the issue leaves the workflow or when the daemon resets it after a failed init
-  container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
+  container.
   An issue admitted under `codex_issues` keeps its volume the same way, whatever `keep_volume` says,
-  but no launch deletes it; the same page says what a changed storage class or size does instead,
-  and a person's reset deletes it as it deletes any kept volume.
+  but no launch deletes it, and a person's reset deletes it as it deletes any kept volume.
 - **Pod Security.** Pods run under the `restricted` profile: user 1000, no privilege escalation, all
   capabilities dropped, the `RuntimeDefault` seccomp profile, and no automounted API token.
 - **A ServiceAccount for the agents' pods**, named in `runtime.kubernetes.pod.service_account`
@@ -862,9 +858,7 @@ earlier proof runs; they hold attestations, not worker images, so inspecting one
 worker-image digest. A tag does not say
 which build published it, and a branch's dispatched build publishes a `sha-` tag too. Every build
 that pushes, except a release build on `main` that links a plugin version which did not reach npm,
-carries a GitHub artifact attestation, and
-`docs/kubernetes/pin-by-digest-never-by-tag.md` in the repository ("Pin by digest, never by tag") gives the `gh attestation
-verify` command that accepts an image only when `main` built it from the commit its tag names.
+carries a GitHub artifact attestation.
 
 If your repositories need more than the image carries, build your own image `FROM` it by digest,
 put the extra commands in `/usr/local/bin` or `/usr/bin`, and pin `runtime.kubernetes.image` to your
@@ -1083,7 +1077,7 @@ What each part is for:
   Under `runtime: kubernetes` each overlay must be a file one of the operator's pod mounts
   carries. A mount added for it opens no update round and replaces no issue pod: a role's
   overlays are drift that drains.
-  Until each issue pod is next made, a role started in a kept pod is told only the arm's files that pod holds, and a unit whose pod lacks some of them runs outside the arm, which the launch's one warning names in `notCarried`; the issue's next pod mounts the files ([Operator configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/operator-configuration.md#operator-configuration)).
+  Until each issue pod is next made, a role started in a kept pod is told only the arm's files that pod holds, and a unit whose pod lacks some of them runs outside the arm, which the launch's one warning names in `notCarried`; the issue's next pod mounts the files.
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
 - **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
@@ -1338,10 +1332,8 @@ What each part is for:
   `impersonate_service_account` names a Google service account that each pod's proxy impersonates
   with the pod's own credentials and signs in as. `user` must then be that account's IAM login:
   its email without `.gserviceaccount.com`. A pod under Workload Identity Federation for GKE
-  needs this member, because its identity has no email address and so no Cloud SQL login. The
-  paragraph "What a pod signs in as, and what a deployment grants for it" in
-  [Selecting the store](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/selecting-the-store.md#selecting-the-store)
-  says when to set the member and lists what it needs. Its optional member `writer_audience`,
+  needs this member, because its identity has no email address and so no Cloud SQL login.
+  Its optional member `writer_audience`,
   which needs `impersonate_service_account`, is a workload identity provider's full resource
   name. With it, each pod's proxy impersonates the account with a token that only the pod's
   launcher reads, in place of the pod's own credentials, and the proxy's socket admits only the
@@ -1386,9 +1378,7 @@ What each part is for:
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
-  of the token
-  ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/configuration.md#configuration)
-  in docs/kubernetes/configuration.md).
+  of the token.
   The broker's auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`,
   nonempty space- or comma-separated lists of the hub's project keys and configured listener machine ids.
   Use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
@@ -1572,7 +1562,7 @@ What each part is for:
   or does not verify fails that launch, and the pod needs to reach the npm registry. Give that
   role its model route yourself, as you do Oh My Pi's: `ANTHROPIC_API_KEY` through `provider_keys`,
   and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`. The repository's
-  `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes/configuration.md` cover the rest.
+  `docs/deployment.md` ("Phase workers on Claude Code") covers the rest.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 
@@ -1604,8 +1594,7 @@ What each part is for:
   names: at the restart a running controller is reported stale at the boot's re-adoption and
   relaunched at once, uncharged, so its running turn is lost and it resumes its session in a new
   pod, and a controller pod with no role running is replaced at the first launch into it. So add a
-  file for the controller when it is not mid-turn; no issue role loses a turn to it. The
-  repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
+  file for the controller when it is not mid-turn; no issue role loses a turn to it.
 - **`worker_stall_backstop_hours`** (optional) is the daemon's own backstop under a worker whose
   turn has stopped: how long after a role's last recorded step the daemon ends the turn that step
   belongs to, so the task that turn was serving goes back to waiting and the session comes back
@@ -1816,13 +1805,11 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   pane trades for a token of its own session, with a key the daemon makes for it and registers at
   the secrets broker before the pane opens, so list the box's machine identity in the broker's
   `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
-  Claude Code pane presents the file's bearer
-  ([The daemon's own Dispatch credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+  Claude Code pane presents the file's bearer.
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
   its own, each role trades its pod's identity for one of its own session, and no launch carries an
-  Envoy token
-  ([The daemon's own Envoy credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
+  Envoy token.
 - **The providers Secret**, `legion-<project>-providers` in the namespace (`<project>` lowercased
   with everything but letters and digits removed, `legion-widgets-providers` here), holds, under
   `session_store: postgres`, the key `session_dsn_secret` names, with the session database's
@@ -1888,7 +1875,7 @@ Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's 
 on another model family than the implementer, say), name under that role in `role_config_files` an
 overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the
 operator's overlays, so its `default` outranks theirs for that role alone.
-Under Kubernetes the file must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod is next made, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (the `role_config_files` item above, and `docs/kubernetes/operator-configuration.md`, "Rolling it out").
+Under Kubernetes the file must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod is next made, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (the `role_config_files` item above).
 A role that names no model runs on the `default` line.
 A role whose plan block or repository file names a `model` uses that model instead of the `default` line.
 
@@ -2014,8 +2001,6 @@ rolling back the image. If you must roll back, do it in this order:
    answer is anything else, do not start the earlier release.
 4. Start the earlier release.
 
-`docs/kubernetes/daemon-launched-controller.md` in the repository ("Daemon-launched controller") explains why.
-
 ### On your machine
 
 The controller runs in your terminal as an interactive Oh My Pi session. It reads a small file of
@@ -2085,9 +2070,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    `runtime.kubernetes` block must name a `session_store` that keeps sessions in a database, with
    that store's key — `session_store: postgres` with `session_dsn_secret` and the providers Secret
    holding that key, or `session_store: cloudsql-iam` with `session_database` — before the daemon
-   boots: the loader refuses the file otherwise ([legion.yaml](#legionyaml)). Before rolling that
-   change, follow
-   [Copying file sessions before turning it on](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/copying-file-sessions-before-turning-it-on.md#copying-file-sessions-before-turning-it-on).
+   boots: the loader refuses the file otherwise ([legion.yaml](#legionyaml)).
    A later reaping of an older Sandbox-owned volume reads the retiring Sandbox's pod template.
    The providers volume's `OMP_SESSION_SQL_DSN` item under `postgres`, or the launcher's three
    Cloud SQL session flags under `cloudsql-iam`, proves that the Sandbox used the session database
@@ -2099,9 +2082,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    claim in a new one, while the imported row remains in the database. An issue whose
    Sandbox still owns the volume of the earlier shape keeps it until its next launch, which deletes
    that Sandbox and the volume with it and starts the issue on a pod-owned disk, so stop each issue
-   with its work pushed and start it again rather than letting a relaunch choose the moment. The
-   repository's `docs/kubernetes/cutting-over-to-the-pod-owned-disk.md` ("Cutting over to the pod-owned disk") has the procedure, the
-   audit that finds any claim left behind, and what rolling the image back needs.
+   with its work pushed and start it again rather than letting a relaunch choose the moment.
 
 3. **Restart the daemon** with the new binary. If the running daemon predates the control socket,
    stop it through its supervisor once, then start it again. Otherwise, stop it through the
@@ -2119,8 +2100,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round (for a waiting role, a corrected repository or `replace_pod`), runs the new image, and each agent comes back on it in its own session.
    A release whose daemon can no longer serve an older pod raises the floor. The daemon keeps each
    pod below it, so have the roles of those issues push, move the issues to `backlog` before you take
-   the release and to `todo` once it runs and their old pods are gone (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
-   "Pinning a release that drops what a running pod still uses"). At a release that moves the
+   the release and to `todo` once it runs and their old pods are gone. At a release that moves the
    daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
    knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
    and that relaunch replaces the controller's pod when the pod runs another image. `legion config
@@ -2735,10 +2715,7 @@ A root in `icebox` stops its tree: its agents stop and the slots its issues held
 
 These two commands read the records of an issue pod whose workspace no reader can read, and
 record a person's confirmation that its workspace may go.
-[A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
-says when the daemon keeps such a pod, what its notice and its records hold, what ends the hold,
-when to confirm, what each refusal means, and what ends a confirmation. Read it before you
-confirm. [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
+[A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
 says how to find such a pod.
 
 ```sh

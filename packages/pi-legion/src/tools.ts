@@ -1022,7 +1022,6 @@ export function createLegionTool(deps: {
         "- `confirm_pod_release (issue, pod_uid, reason, confirmed_by, source)`: Record a person's Done on a Dispatch ask for the exact pod UID. " +
         "Use all five fields after Legion keeps the current pod because no reader can read it. " +
         "If an earlier read found work, have a role push it and wait for a later read that finds it gone. " +
-        "To preserve work, use `docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md`. " +
         "Confirm once no role of the issue is in a turn. On `POD_UNREAD`, check again later. " +
         "The result lists the failed reads and confirmations, not whether the pod was deleted. Read the issue's pod UID to check.\n" +
         "  - This records permission to delete a disk no reader can read. It does not stop a role or delete the disk itself.\n" +

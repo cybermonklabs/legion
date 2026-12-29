@@ -377,10 +377,6 @@ func noReaderCaseOf(noReader *runtime.NoWorkspaceReaderError, kept store.Decline
 	return noReaderUnasked
 }
 
-const noReaderRules = "The full rules are in “A pod no reader can read” in docs/kubernetes/a-pod-no-reader-can-read.md."
-
-const noReaderCarryWork = "The steps that carry that work out of the pod by hand are in “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md."
-
 func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	var steps []string
 	switch shows {
@@ -392,7 +388,6 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 			"Ask it with the `legion` tool's `escalate`.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"Ask a person only after a later read finds that work gone.",
-			noReaderCarryWork,
 		}
 	case noReaderUnasked:
 		steps = []string{
@@ -413,7 +408,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 			fmt.Sprintf("Name issue %s, pod %s and the reference of the ask on its next lines.", issue, pod),
 			"On `Can't`, tell nobody.")
 	}
-	return strings.Join(append(steps, "Do not confirm the release yourself.", "Do not delete the pod or its Sandbox.", noReaderRules), " ")
+	return strings.Join(append(steps, "Do not confirm the release yourself.", "Do not delete the pod or its Sandbox."), " ")
 }
 
 func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
@@ -426,7 +421,6 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 			"The operation confirm_pod_release refuses this pod while the decline keeps that work.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
 			"If no such role runs, start one first with its fresh_session.",
-			noReaderCarryWork,
 		}
 	case noReaderUnasked:
 		steps = append([]string{
@@ -455,7 +449,7 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 		steps = append(steps, fmt.Sprintf("If its architectNotice.outcome then starts with `not delivered`, and you have opened no ask about pod %s, ask the person yourself as above.", pod))
 		steps = append(steps, noReaderConfirm(issue, pod)...)
 	}
-	return strings.Join(append(steps, "Do not delete the pod or its Sandbox.", noReaderRules), " ")
+	return strings.Join(append(steps, "Do not delete the pod or its Sandbox."), " ")
 }
 
 func noReaderAsk(issue, pod, quote string) []string {
@@ -464,7 +458,6 @@ func noReaderAsk(issue, pod, quote string) []string {
 		fmt.Sprintf("Name pod %s in the question.", pod),
 		fmt.Sprintf("Quote %s in the question.", quote),
 		"Say that a deletion of the disk can lose work that nobody can trace.",
-		"Say that “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md keeps that work first.",
 		"Give it the option `Done: the workspace of the pod may go, with the work that roles write in it until the daemon releases it`.",
 		"Give it the option `Can't: the pod stays`.",
 	}

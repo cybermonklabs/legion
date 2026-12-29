@@ -17,8 +17,8 @@ func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold work
 		return fmt.Sprintf("%s "+
 			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
 			"The daemon keeps the pod and opens no update round of it while that read stands. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
-			lead, noReaderRules)
+			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice.",
+			lead)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)

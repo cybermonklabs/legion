@@ -4537,8 +4537,8 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
 			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
 			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
-			role, issue, pod, issue, made, noReaderRules)
+			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice.",
+			role, issue, pod, issue, made)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := "Have a role push that work first."
