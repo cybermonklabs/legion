@@ -21,6 +21,15 @@ export function readSelectedIssues(): readonly string[] {
   return selectedIssues;
 }
 
+export interface BarScopeName {
+  readonly lead: string;
+  readonly name: string;
+}
+
+export function scopeWords(scope: BarScopeName): string {
+  return `${scope.lead}${scope.name}`;
+}
+
 function joinKeys(keys: readonly string[]): string {
   const named = keys.slice(0, NAMED_SELECTION_MAX);
   const rest = keys.length - named.length;
@@ -38,7 +47,7 @@ function blockText(text: string): string {
   return `${(lastSpace === -1 ? cut : cut.slice(0, lastSpace)).trimEnd()}…`;
 }
 
-export function scopeAtCursor(): { label: string; id: string } | undefined {
+export function scopeAtCursor(): { name: BarScopeName; id: string } | undefined {
   const focused = document.activeElement;
   if (!(focused instanceof HTMLElement) || !focused.isContentEditable) {
     return undefined;
@@ -50,13 +59,16 @@ export function scopeAtCursor(): { label: string; id: string } | undefined {
   const text = block === null ? "" : blockText(block.textContent ?? "");
   return text === ""
     ? undefined
-    : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };
+    : {
+        id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "",
+        name: { lead: "the block ", name: `“${text}”` },
+      };
 }
 
-export function scopeOfProject(pathname: string, newPage = false): string | undefined {
+export function scopeOfProject(pathname: string, newPage = false): BarScopeName | undefined {
   if (unknownToShell(pathname, newPage)) return undefined;
   const project = routeProjectOf(pathname);
-  return project === undefined ? undefined : `the project ${project}`;
+  return project === undefined ? undefined : { lead: "the project ", name: project };
 }
 
 export function scopeOfPage(
@@ -65,20 +77,20 @@ export function scopeOfPage(
   documentName: string | undefined,
   selected: readonly string[],
   newPage = false
-): string | undefined {
+): BarScopeName | undefined {
   if (unknownToShell(pathname, newPage)) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
-    return issue.key;
+    return { lead: "", name: issue.key };
   }
   const project = parseProjectPath(pathname, search);
   if (project === undefined) {
     return undefined;
   }
   if (project.kind === "document") {
-    return documentName ?? project.slug;
+    return { lead: "", name: documentName ?? project.slug };
   }
-  return selected.length === 0 ? scopeOfProject(pathname) : joinKeys(selected);
+  return selected.length === 0 ? scopeOfProject(pathname) : { lead: "", name: joinKeys(selected) };
 }
 
 export function issueOfPage(pathname: string, search: string, newPage = false): string | undefined {

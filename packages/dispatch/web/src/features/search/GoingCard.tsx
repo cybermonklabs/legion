@@ -12,7 +12,7 @@ export default function GoingCard({
   stopRef,
   words,
 }: Omit<CardTrial, "stopped"> & {
-  readonly inputRef: RefObject<HTMLInputElement | null>;
+  readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly stopRef: RefObject<(() => boolean) | undefined>;
 }) {
   const [trial] = useState<CardTrial>(() => ({ input, login, project, started, words }));

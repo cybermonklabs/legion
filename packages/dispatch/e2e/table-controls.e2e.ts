@@ -2065,7 +2065,7 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   await box.fill("zebrafish");
   await expect(
     bar.getByRole("group", { name: "New issue" }).getByRole("option", {
-      name: /Make a new issue from .zebrafish./,
+      name: /^File as a new issue in [A-Z]+: zebrafish/,
     }),
     "the New issue group"
   ).toHaveCount(1);

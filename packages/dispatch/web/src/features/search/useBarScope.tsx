@@ -1,17 +1,12 @@
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { type KeyboardEvent, useState } from "react";
 
 import { usePageAddress } from "../../lib/page-address";
-import {
-  borderDefault,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { documentRouteOf, routeProjectOf, unknownToShell } from "../refs/page-routes";
-import { KeyHints } from "../shell/ShortcutHelp";
 import {
   type BarScopeLevel,
+  type BarScopeName,
   type BarTargets,
   barTargets,
   issueOfPage,
@@ -19,23 +14,31 @@ import {
   scopeAtCursor,
   scopeOfPage,
   scopeOfProject,
+  scopeWords,
 } from "./bar-scope";
 
-export interface BarScope {
-  readonly handleKey: (event: KeyboardEvent<HTMLInputElement>) => boolean;
-  readonly header: ReactNode;
-  readonly targets: BarTargets;
-  readonly context: { path: string; project: string; issue: string; block: string };
+export interface BarScopeChip {
+  readonly scope: BarScopeName;
+  readonly widen: (() => void) | undefined;
 }
 
-export function useBarScope(query: string): BarScope {
+export interface BarScope {
+  readonly chip: BarScopeChip | undefined;
+  readonly context: { path: string; project: string; issue: string; block: string };
+  readonly handleKey: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
+  readonly narrows: boolean;
+  readonly targets: BarTargets;
+  readonly widens: boolean;
+}
+
+export function useBarScope(): BarScope {
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
   const [pageProject] = useState(() =>
     unknownToShell(address.pathname, newPage) ? undefined : routeProjectOf(address.pathname)
   );
   const [cursor] = useState(scopeAtCursor);
-  const blockScope = cursor?.label;
+  const blockScope = cursor?.name;
   const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [selectedIssues] = useState(readSelectedIssues);
@@ -51,14 +54,21 @@ export function useBarScope(query: string): BarScope {
   );
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;
-  const canNarrow = blockScope !== undefined && scopeLevel !== "block";
-  const canWiden = projectScope !== undefined && scopeLevel !== "project" && scope !== projectScope;
+  const narrows = blockScope !== undefined && scopeLevel !== "block";
+  const widens =
+    projectScope !== undefined &&
+    scopeLevel !== "project" &&
+    (scope === undefined || scopeWords(scope) !== scopeWords(projectScope));
   const targets = barTargets(scopeLevel, {
-    block: blockScope,
+    block: blockScope === undefined ? undefined : scopeWords(blockScope),
     issue: pageIssue,
     project: pageProject,
   });
   return {
+    chip:
+      scope === undefined
+        ? undefined
+        : { scope, widen: widens ? () => setScopeLevel("project") : undefined },
     context: {
       block: targets.block === undefined ? "" : (cursor?.id ?? ""),
       issue: targets.issue ?? "",
@@ -66,40 +76,24 @@ export function useBarScope(query: string): BarScope {
       project: targets.project ?? "",
     },
     handleKey: (event) => {
-      if (event.key === "Tab" && !event.shiftKey && canNarrow) {
+      if (event.key === "Tab" && !event.shiftKey && narrows) {
         setScopeLevel("block");
         return true;
       }
-      if (event.key === "Backspace" && query === "" && canWiden) {
+      const box = event.currentTarget;
+      if (
+        event.key === "Backspace" &&
+        widens &&
+        box.selectionStart === 0 &&
+        box.selectionEnd === 0
+      ) {
         setScopeLevel("project");
         return true;
       }
       return false;
     },
-    header:
-      scope === undefined ? null : (
-        <div
-          className={`flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2 text-xs ${borderDefault} ${textSecondaryOnSurface}`}
-          data-testid="search-scope"
-          role="status"
-        >
-          <span className="min-w-0">
-            Acting on <span className="font-medium">{scope}</span>
-          </span>
-          {canNarrow ? (
-            <span className={`inline-flex items-center gap-1 ${textMutedOnSurface}`}>
-              <KeyHints keys={["Tab"]} />
-              for the block you are writing in
-            </span>
-          ) : null}
-          {canWiden ? (
-            <span className={`inline-flex items-center gap-1 ${textMutedOnSurface}`}>
-              <KeyHints keys={["Backspace"]} />
-              for the whole project
-            </span>
-          ) : null}
-        </div>
-      ),
+    narrows,
     targets,
+    widens,
   };
 }

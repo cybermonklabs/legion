@@ -10,10 +10,10 @@ import {
 
 import { ApiError } from "../../../api/client";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { nextStep } from "../../search/next-step";
 import type { OfferRow } from "../../search/offer";
 import { useWrites } from "../../writes/write-store";
 import { type EndAction, type EndWords, endWords, failureWords, reasonCode } from "../run-states";
-import { readsAsChange } from "./change-words";
 import {
   PLAN_TICK_ATTRIBUTE,
   type RunBusy,
@@ -41,15 +41,24 @@ import {
 import { forgetRun, keepRun, keptRun } from "./run-store";
 
 export const DO_OPTION_ID = "search-option-do";
+export const ASK_OPTION_ID = "search-option-ask";
+
+export type RunLine = "ask" | "do";
+
+export interface StepRow extends OfferRow {
+  readonly line: RunLine;
+  readonly words: string;
+}
 
 const SAY_WHAT_TO_CHANGE = "Say what to change…";
 
 const UNSEEN_PLAN_MS = 600;
 
 export interface PlanBarInput {
+  readonly asks: boolean;
   readonly canChange: boolean;
   readonly context: RunContext;
-  readonly inputRef: RefObject<HTMLInputElement | null>;
+  readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly keyOrTitle: boolean;
   readonly login: string | undefined;
   readonly onReturn: (typed: string) => void;
@@ -65,15 +74,17 @@ export interface PlanBar {
         readonly value: string;
       }
     | undefined;
-  readonly leads: boolean;
-  readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => boolean;
-  readonly row: OfferRow | undefined;
+  readonly foot: StepRow | undefined;
+  readonly lead: StepRow | undefined;
+  readonly marked: boolean;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly view: ReactNode;
 }
 
 interface Ticket {
   cancelled: boolean;
   readonly continues: string | undefined;
+  readonly line: RunLine;
   readonly typed: string;
   readonly words: string;
 }
@@ -214,6 +225,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           ticket: {
             cancelled: false,
             continues: undefined,
+            line: "do",
             typed: kept.typed,
             words: "",
           },
@@ -289,11 +301,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["going-run", id] });
   };
 
-  const start = (words: string, continues: string | undefined, typed: string) => {
-    const ticket: Ticket = { cancelled: false, continues, typed, words };
+  const start = (words: string, continues: string | undefined, typed: string, line: RunLine) => {
+    const ticket: Ticket = { cancelled: false, continues, line, typed, words };
     setShown({ error: undefined, id: undefined, ticket });
     setDraft("");
-    startChangeRun({ context: input.context, continues, words }, input.login).then(
+    startChangeRun({ context: input.context, continues, line, words }, input.login).then(
       (made) => {
         if (ticket.cancelled) {
           void stopChangeRun(made.id, input.login).catch(() => undefined);
@@ -373,7 +385,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     if (shown === undefined || local.busy !== undefined || phase === "landing") return;
     const { typed } = shown.ticket;
     if (id === undefined) {
-      if (shown.error !== undefined) start(words, shown.ticket.continues, typed);
+      if (shown.error !== undefined) start(words, shown.ticket.continues, typed, "do");
       return;
     }
     const ending =
@@ -390,7 +402,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     ending.then(
       () => {
         forgetRun(id);
-        start(words, readFailed ? undefined : id, typed);
+        start(words, readFailed ? undefined : id, typed, "do");
       },
       failedWith(id, "Dispatch could not end the change before the next one.")
     );
@@ -408,17 +420,23 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   };
 
   const words = input.words;
-  const row: OfferRow | undefined =
+  const step = (line: RunLine): StepRow | undefined =>
     input.canChange && shown === undefined && words.length >= 2
       ? {
-          id: DO_OPTION_ID,
+          id: line === "ask" ? ASK_OPTION_ID : DO_OPTION_ID,
           kind: "offer",
-          label: `Do: ${words}`,
-          select: () => start(words, undefined, input.typed),
+          label: `${line === "ask" ? "Ask" : "Do"}: ${words}`,
+          line,
+          select: () => start(words, undefined, input.typed, line),
+          words,
         }
       : undefined;
+  const row = step("do");
+  const chosen = nextStep(words, input.keyOrTitle);
+  const doLeads = row !== undefined && chosen === "do";
+  const ask = doLeads || !input.asks || input.keyOrTitle ? undefined : step("ask");
 
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): boolean => {
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (inputMethodKey(event)) return shown !== undefined;
     if (shown === undefined) {
       if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || row === undefined)
@@ -427,6 +445,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       if (!event.repeat) row.select();
       return true;
     }
+    if (event.key === "Enter" && event.shiftKey) return true;
     if (event.key === "Enter") {
       event.preventDefault();
       if (event.repeat) return true;
@@ -455,9 +474,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   if (shown === undefined) {
     return {
       box: undefined,
-      leads: row !== undefined && readsAsChange(words) && !input.keyOrTitle,
+      foot: doLeads ? undefined : row,
+      lead: doLeads ? row : ask,
+      marked: doLeads || (ask !== undefined && chosen === "ask"),
       onKeyDown,
-      row,
       view: undefined,
     };
   }
@@ -468,7 +488,13 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ? {
           action: {
             label: ACTION_LABELS.retry,
-            run: () => start(shown.ticket.words, shown.ticket.continues, shown.ticket.typed),
+            run: () =>
+              start(
+                shown.ticket.words,
+                shown.ticket.continues,
+                shown.ticket.typed,
+                shown.ticket.line
+              ),
           },
           text: startFailed,
         }
@@ -486,7 +512,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                         start(
                           run?.words ?? shown.ticket.words,
                           failure.action === "new" ? undefined : id,
-                          shown.ticket.typed
+                          shown.ticket.typed,
+                          shown.ticket.line
                         ),
                     },
               text: failure.text,
@@ -522,9 +549,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   };
   return {
     box: { onChange: setDraft, placeholder: SAY_WHAT_TO_CHANGE, value: draft },
-    leads: false,
+    foot: undefined,
+    lead: undefined,
+    marked: false,
     onKeyDown,
-    row: undefined,
     view: <RunView model={model} viewRef={viewRef} />,
   };
 }
