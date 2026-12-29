@@ -9,7 +9,7 @@ import { ApiError, api } from "../../api/client";
 import type { IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import ConversationTreeTab, { SAVE_PAUSE_MS } from "./ConversationTreeTab";
+import ConversationTreeTab from "./ConversationTreeTab";
 import type {
   ConversationPage,
   NodeOperation,
@@ -254,26 +254,27 @@ test("a question closed with no answer draws closed: Declined by who and when in
   });
 });
 
-test("Edit saves the words after a pause and on leaving, and Ctrl+Z puts the old words back", async () => {
+const EDIT_PAUSE_MS = 1100;
+
+test("Edit saves the words when the writer leaves the row, never after a pause, and Ctrl+Z puts the old words back", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
     const before = samplePage().nodes.find((node) => node.id === IDS.r1)?.text ?? "";
     await user.click(button(row(R1), TREE_WORDS.acts.edit));
     const field = within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel });
     await user.type(field, " Always.");
-    await act(() => Bun.sleep(SAVE_PAUSE_MS + 100));
-    await waitFor(() => expect(given.sent).toHaveLength(1));
-    expect(given.sent[0]).toEqual([
-      { node: R1_ADDRESS, op: "text", revision: "41", text: `${before} Always.` },
-    ]);
+    await act(() => Bun.sleep(EDIT_PAUSE_MS));
+    expect(given.sent, "a pause mid-sentence stored half a requirement").toHaveLength(0);
     await user.type(field, " Twice.");
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(given.sent).toHaveLength(2));
-    expect(given.sent[1]?.[0]).toMatchObject({ op: "text", text: `${before} Always. Twice.` });
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]).toEqual([
+      { node: R1_ADDRESS, op: "text", revision: "41", text: `${before} Always. Twice.` },
+    ]);
     expect(within(row(R1)).queryByRole("textbox")).toBeNull();
     await user.keyboard("{Control>}z{/Control}");
-    await waitFor(() => expect(given.sent).toHaveLength(3));
-    expect(given.sent[2]?.[0]).toMatchObject({ node: R1_ADDRESS, op: "text", text: before });
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]?.[0]).toMatchObject({ node: R1_ADDRESS, op: "text", text: before });
   });
 });
 
@@ -289,10 +290,12 @@ test("an edit refused as NODE_CHANGED keeps the field and its words open, with t
     await user.click(button(row(R1), TREE_WORDS.acts.edit));
     const field = within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel });
     await user.type(field, " Mine.");
-    await act(() => Bun.sleep(SAVE_PAUSE_MS + 100));
+    await user.keyboard("{Escape}");
     await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged));
-    expect((field as HTMLTextAreaElement).value.endsWith(" Mine.")).toBe(true);
-    expect(within(row(R1)).getByRole("textbox")).toBe(field);
+    const kept = within(row(R1)).getByRole("textbox", {
+      name: TREE_WORDS.editLabel,
+    }) as HTMLTextAreaElement;
+    expect(kept.value.endsWith(" Mine."), "the refused edit lost the writer's words").toBe(true);
   });
 });
 

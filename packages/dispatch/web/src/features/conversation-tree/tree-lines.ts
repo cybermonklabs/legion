@@ -73,25 +73,35 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
   }
 }
 
-const KIND_TAG = /^#(question|requirement|check)(?:\s+|$)/u;
+/** The tag the writer typed: at the start of the row, or after any space, where the writer has just
+ *  typed it (the prototype's kindToken, which reads the words before the caret). A tag deeper in
+ *  words the writer has gone on past is plain text. */
+const KIND_TAGS = [
+  /^#(question|requirement|check)(?:[ \t]+|$)/u,
+  /\s#(question|requirement|check)[ \t]?$/u,
+];
 
-const KIND_TYPING = /^#([a-z]*)$/u;
+const KIND_TYPING = /(^|\s)#([a-z]*)$/u;
 
 export function readKindTag(
   text: string,
   allowed: readonly LineKind[]
 ): { readonly kind: LineKind; readonly rest: string } | undefined {
-  const found = KIND_TAG.exec(text);
-  if (found === null) return undefined;
-  const kind = found[1] as LineKind;
-  if (!allowed.includes(kind)) return undefined;
-  return { kind, rest: text.slice(found[0].length) };
+  for (const pattern of KIND_TAGS) {
+    const found = pattern.exec(text);
+    if (found === null) continue;
+    const kind = found[1] as LineKind;
+    if (!allowed.includes(kind)) continue;
+    const at = found.index + found[0].indexOf("#");
+    return { kind, rest: text.slice(0, at) + text.slice(found.index + found[0].length) };
+  }
+  return undefined;
 }
 
 export function kindsTyped(text: string, allowed: readonly LineKind[]): readonly LineKind[] {
   const typing = KIND_TYPING.exec(text);
   if (typing === null) return [];
-  const start = typing[1] ?? "";
+  const start = typing[2] ?? "";
   return allowed.filter((kind) => kind !== "post" && kind.startsWith(start));
 }
 

@@ -42,6 +42,7 @@ interface Store {
   readonly sent: Sent[];
   held: Promise<void> | undefined;
   deleted?: string[];
+  asked?: string[];
   refuseDelete?: ApiError;
 }
 
@@ -114,6 +115,11 @@ async function withTree(
           : node
       );
       return null;
+    }
+    if (request.path.endsWith("/asks")) {
+      const asked = request.body as { readonly question: string; readonly under: string };
+      store.asked = [...(store.asked ?? []), asked.question];
+      return { id: `a-new-${(store.asked ?? []).length - 1}` };
     }
     if (!request.path.endsWith("/comments")) throw new ApiError(404, { code: "NOT_FOUND" });
     const sent = { body: request.body as Sent["body"] };
@@ -282,5 +288,23 @@ test("Ctrl+Z on a post the server will not delete leaves the post and says why o
       )
     );
     expect(row("comment/c-new-0").getAttribute("data-tree-state")).toBe("live");
+  });
+});
+
+test("Enter after a row the writer tagged opens a plain row, not another of that kind", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const line = await openUnderAnswer(row, user);
+    await user.keyboard("Which writer leaves the row first? #question");
+    await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("question"));
+    await user.keyboard("{Enter}");
+    const next = await waitFor(() => {
+      const lines = [...document.querySelectorAll<HTMLElement>("[data-tree-line]")];
+      const found = lines.find((each) => each !== line);
+      if (found === undefined) throw new Error("Enter opened no row");
+      return found;
+    });
+    expect(next.getAttribute("data-tree-kind"), "the next row repeated the kind").toBe("post");
+    await waitFor(() => expect(store.asked).toEqual(["Which writer leaves the row first?"]));
   });
 });

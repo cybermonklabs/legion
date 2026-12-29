@@ -125,10 +125,13 @@ export function useNodeActs({
   issueKey,
   treeNow,
   forget,
+  onTextRefused,
 }: {
   readonly issueKey: string;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
+  /** A refused edit keeps the writer's words: the row opens its field again on them. */
+  readonly onTextRefused?: (session: EditSession, text: string) => void;
 }): NodeActs {
   const client = useQueryClient();
   const [notes, setNotes] = useState<ReadonlyMap<string, string>>(() => new Map());
@@ -189,6 +192,10 @@ export function useNodeActs({
       hold(press.rows, false);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
+      const refusedText = press.ops.find((op) => op.op === "text")?.text;
+      if (press.act === "text" && press.session !== undefined && refusedText !== undefined) {
+        onTextRefused?.(press.session, refusedText);
+      }
       if (code === NODE_CHANGED) {
         const current = error instanceof ApiError ? error.body.current_revision : undefined;
         if (press.session !== undefined) {

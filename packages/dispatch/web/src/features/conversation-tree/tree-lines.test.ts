@@ -149,6 +149,21 @@ test("a kind tag sets the kind and leaves the words, and a kind the parent refus
   expect(kindsTyped("#c", here)).toEqual([]);
 });
 
+test("a kind tag typed after the words sets the kind and leaves the words, as it does at the start", () => {
+  const here = ["post", "question", "requirement"] as const;
+  expect(readKindTag("Reads keep the order. #requirement", here)).toEqual({
+    kind: "requirement",
+    rest: "Reads keep the order. ",
+  });
+  expect(readKindTag("Reads keep the order. #requirement ", here)).toEqual({
+    kind: "requirement",
+    rest: "Reads keep the order. ",
+  });
+  expect(readKindTag("Reads keep the order. #check", here)).toBe(undefined);
+  expect(kindsTyped("Reads keep the order. #re", here)).toEqual(["requirement"]);
+  expect(kindsTyped("Reads keep the order.#re", here)).toEqual([]);
+});
+
 test("a row's line is drawn where it was opened: first under its parent, after a sibling, or as its stored row", () => {
   const tree = smallTree();
   const first = line({ key: "line:first", parent: POST });

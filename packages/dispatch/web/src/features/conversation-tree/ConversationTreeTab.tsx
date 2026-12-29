@@ -57,8 +57,6 @@ import { type EditSession, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
-export const SAVE_PAUSE_MS = 1000;
-
 const NODE_LINK = /^dispatch:\/\/(requirement|check)\/([^/?#\s]+)$/;
 
 const TAP_TWICE = "(max-width: 79.99rem)";
@@ -108,7 +106,12 @@ export default function ConversationTreeTab({
   const lines = useTreeLines({ issueKey, onCreated, readAgain, treeNow });
   const { drop } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
-  const acts = useNodeActs({ forget, issueKey, treeNow });
+  const acts = useNodeActs({
+    forget,
+    issueKey,
+    onTextRefused: (session, text) => setEditing({ draft: text, row: session.row }),
+    treeNow,
+  });
   created.current = (key, stored) =>
     acts.remember({
       addresses: [storedAddress(issueKey, stored)],
@@ -135,7 +138,6 @@ export default function ConversationTreeTab({
   const [editing, setEditing] = useState<Editing | null>(null);
   const [answering, setAnswering] = useState<string | null>(null);
   const sessions = useRef(new Map<string, EditSession>());
-  const pause = useRef<number | undefined>(undefined);
   const editingNow = useRef(editing);
   editingNow.current = editing;
   const [list, setList] = useState<HTMLDivElement | null>(null);
@@ -462,13 +464,12 @@ export default function ConversationTreeTab({
         if (act === "accept") acts.accept(row);
         else acts.reject(row);
       },
+      /* The words of an edit go to the server when the writer leaves the row, never after a pause:
+         half a requirement must not be stored or wake an agent (the plan, "Saving"). */
       draft: (id: string, text: string) => {
         setEditing({ draft: text, row: id });
-        window.clearTimeout(pause.current);
-        pause.current = window.setTimeout(() => save(id, text), SAVE_PAUSE_MS);
       },
       leave: (id: string) => {
-        window.clearTimeout(pause.current);
         const now = editingNow.current;
         if (now?.row !== id) return;
         save(id, now.draft);
@@ -482,8 +483,6 @@ export default function ConversationTreeTab({
     }),
     [acts, focusRow, save, select, startEdit]
   );
-
-  useEffect(() => () => window.clearTimeout(pause.current), []);
 
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown });
   linesNow.current = { itemOf, kindsAt, lineOf, lines, shown };
@@ -520,7 +519,10 @@ export default function ConversationTreeTab({
           event.preventDefault();
           if (line.text.trim() === "") return;
           held.leave(key);
-          const nextKind = kinds(item.parent).includes(line.kind) ? line.kind : "post";
+          /* Enter opens a plain row, whatever this row's kind: the next thought is not another
+             requirement unless the writer tags it (the prototype's newSiblingAfter). */
+          const after = kinds(item.parent);
+          const nextKind: LineKind = after.includes("post") ? "post" : (after[0] ?? "post");
           const next = held.open({ after: key, parent: item.parent }, nextKind);
           setSelected(next);
           return;
