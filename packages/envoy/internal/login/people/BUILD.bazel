@@ -2,25 +2,42 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "people",
-    srcs = ["source.go"],
+    srcs = [
+        "apply.go",
+        "source.go",
+        "store.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/login/people",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/accesswire",
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/login/people/rights",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
 go_test(
     name = "people_test",
     size = "small",  # keep
-    srcs = ["source_test.go"],
+    srcs = [
+        "apply_test.go",
+        "contact_test.go",
+        "source_test.go",
+    ],
     data = ["//packages/envoy/accesswire:testdata/signed-example.json"] + glob(["testdata/**"]),  # keep
+    services = ["postgres"],
     deps = [
         ":people",
         "//packages/envoy/accesswire",
+        "//packages/envoy/internal/cipher/ends",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/login/people/rights",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testpool",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
