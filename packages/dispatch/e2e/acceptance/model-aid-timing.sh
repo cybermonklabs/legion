@@ -100,22 +100,22 @@ rum_read() {
 
 record_read() {
   if [[ -n "${FIXTURE:-}" ]]; then
-    cp "$FIXTURE/log-$1.txt" "$work/log" 2>/dev/null || unknown "the run records of $1: no saved lines $FIXTURE/log-$1.txt"
+    cp "$FIXTURE/log-$1.json" "$work/log" 2>/dev/null || unknown "the run records of $1: no saved entries $FIXTURE/log-$1.json"
   else
-    (container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: model aid run\""' \
-      "textPayload:\"aid=$1 \"" "timestamp>=\"$(stamp "$(($(date -u +%s) - days * 86400))")\"") ||
+    (container_log --format=json \
+      '(textPayload:"msg=\"dispatch: model aid run\"" OR jsonPayload.message="dispatch: model aid run")' \
+      "(textPayload:\"aid=$1 \" OR jsonPayload.aid=\"$1\")" \
+      "timestamp>=\"$(stamp "$(($(date -u +%s) - days * 86400))")\"") ||
       unknown "the run records of $1: gcloud logging read failed"
   fi
-  jq -Rc --arg aid "$1" --arg shown "$2" '
-    select(test("msg=\"dispatch: model aid run\""))
-    | [scan("([a-z_]+)=(\"[^\"]*\"|[^ ]*)") | {(.[0]): .[1]}] | add
-    | select(.aid == $aid)
+  jq -c --arg aid "$1" --arg shown "$2" "$entry_fields"'
+    .[] | fields | select(.message == "dispatch: model aid run" and .aid == $aid)
     | {build, at: (.started | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601), outcome,
        first_text_ms: (if .outcome == $shown then (.first_text_ms | tonumber) else null end),
        whole_ms: (if .outcome == $shown then (.whole_ms | tonumber) else null end),
        refined_ms: (if .outcome == $shown and (.refined_ms | tonumber) > 0 then (.refined_ms | tonumber) else null end),
        queued_ms: (if .queued_ms == null then null else (.queued_ms | tonumber) end)}
-  ' "$work/log" >"$work/records" || unknown "the run records of $1: a line is not one the server writes"
+  ' "$work/log" >"$work/records" || unknown "the run records of $1: an entry is not one the server writes"
 }
 
 window() {

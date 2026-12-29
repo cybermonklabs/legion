@@ -12,7 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsOrReceipts(t *testing.T) {
@@ -36,8 +37,8 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	stop, err := StartDedicatedCIIntake(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{server.URL()}, bus.WithName(name), bus.WithEnvironment(testnats.SeedOnly(seed)))
+	stop, err := StartDedicatedCIIntake(ctx, func(name string) (*envoybustest.Client, error) {
+		return envoybustest.Connect([]string{server.URL()}, envoybustest.WithName(name), envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
 	}, r.pool, storetest.RawLeases(t, r.pool), r.metrics, CIWindow{})
 	if err != nil {
 		cancel()
@@ -56,12 +57,12 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 					position.epoch == streamInfo.Created.UnixMicro() && position.lastAppliedSeq == seq && info.AckFloor.Stream >= seq
 		})
 	}
-	await(bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable, 0)
+	await(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, cievidence.NotificationsDurable, 0)
 	// The repair durable must not consume a GitHub notification copy reference.
 	r.standIn()
 	outside := r.publish(ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`))
 	repair := r.publish(ciEnvelope(contracts.GithubCIRepair, "repair-lane", `{}`))
-	await(bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable, repair)
+	await(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, cievidence.NotificationsDurable, repair)
 	var outsideParked bool
 	if err := r.pool.QueryRow(ctx, `select exists (select from ci_event_parked where stream_seq=$1 and subject=$2)`, int64(outside), ciCopySubject(contracts.GithubCheckRun)).Scan(&outsideParked); err != nil || outsideParked {
 		t.Fatalf("notification copy parked=%t, err=%v, want false", outsideParked, err)
@@ -77,14 +78,14 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	if err := r.pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where stream_epoch=123456 and raw_seq=42`).Scan(&debtCount); err != nil || debtCount != 1 {
 		t.Fatalf("receipt debts for copy epoch 123456 sequence 42 = %d, err=%v, want 1", debtCount, err)
 	}
-	if _, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if _, err := r.js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("an unprovisioned copy consumer changed: got %v, want consumer not found", err)
 	}
 
-	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
 	copy := ciEnvelope(contracts.GithubCheckRun, "dedicated-copy", checkRunBodyAt(9123, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "success"))
 	copy.Topic = contracts.GitHubCICopyReferenceStreamSubject(copy.Topic)
-	await(cievidence.CopiesStream, bus.DispatchCIDurable, bus.DispatchCICopiesPosition, r.publish(copy))
+	await(cievidence.CopiesStream, envoybustest.DispatchCIDurable, envoybustest.DispatchCICopiesPosition, r.publish(copy))
 	var recorded bool
 	if err := r.pool.QueryRow(ctx, `select exists (select from ci_check_runs where check_run_id=9123 and delivery='dedicated-copy')`).Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("dedicated copy recorded=%t, err=%v, want true", recorded, err)
@@ -96,14 +97,14 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
 	ctx := t.Context()
 	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
-	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
 	epoch := r.streamEpoch()
-	if _, _, err := watchCIPosition(ctx, r.pool, bus.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
+	if _, _, err := watchCIPosition(ctx, r.pool, envoybustest.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
 		return ciStreamReading{epoch: epoch, consumerCreated: epoch, lastSeq: 35, delivered: 35}, nil
 	}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := readCIPosition(ctx, r.pool, bus.DispatchCIDurable, false)
+	legacy, err := readCIPosition(ctx, r.pool, envoybustest.DispatchCIDurable, false)
 	if err != nil || !legacy.stored || legacy.lastAppliedSeq != 35 {
 		t.Fatalf("legacy control position=%+v, err=%v; want sequence 35", legacy, err)
 	}
@@ -119,7 +120,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatal(err)
 	}
-	client, err := bus.Connect([]string{r.url}, bus.WithName(ciIntakeConnectionName))
+	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +148,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 		exists (select from duty_holds where name='delivery-intake-dispatch-ci-copies' and expires_at > now())`).Scan(&legacyHold, &copyHold); err != nil || !legacyHold || !copyHold {
 		t.Fatalf("legacy hold=%t, dedicated copy hold=%t, err=%v; want both holds", legacyHold, copyHold, err)
 	}
-	unchanged, err := readCIPosition(ctx, r.pool, bus.DispatchCIDurable, false)
+	unchanged, err := readCIPosition(ctx, r.pool, envoybustest.DispatchCIDurable, false)
 	if err != nil || unchanged != legacy {
 		t.Fatalf("legacy position changed from %+v to %+v, err=%v", legacy, unchanged, err)
 	}
@@ -169,7 +170,7 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, now: now}
 	watch := func() {
 		t.Helper()
-		if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
 			return reading, nil
 		}, reading.now); err != nil {
 			t.Fatal(err)
@@ -219,7 +220,7 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 			counted := 0
 			watch := func() {
 				t.Helper()
-				_, fresh, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+				_, fresh, err := watchCIPosition(ctx, pool, envoybustest.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
 					return reading, nil
 				}, reading.now)
 				if err != nil {
@@ -277,9 +278,9 @@ func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 		durable string
 		want    int
 	}{
-		{bus.DispatchCICopiesPosition, 1},
+		{envoybustest.DispatchCICopiesPosition, 1},
 		{cievidence.ReceiptsDurable, 0},
-		{bus.DispatchCINotificationsDurable, 0},
+		{cievidence.NotificationsDurable, 0},
 	} {
 		t.Run(lane.durable, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
