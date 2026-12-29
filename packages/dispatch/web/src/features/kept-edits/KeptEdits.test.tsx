@@ -598,6 +598,7 @@ test("Apply is held while its write is out, keeps the focus, and takes no second
     const apply = await within(panel).findByRole("button", { name: "Apply to this document" });
 
     await pressHeld(user, apply, { name: "Apply to this document", sent: () => writes });
+    expect(apply).toHaveAttribute("aria-busy", "true");
 
     await act(async () => {
       writing.resolve();
@@ -791,6 +792,45 @@ test("Discard takes its row away and hands the focus on while the network is awa
     stopFixup();
     getArtifactText.mockRestore();
     getArtifact.mockRestore();
+  }
+});
+
+test("Discard is held while its write is out, keeps the focus, and takes no second press", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  await save(artifactId, alice, [" typed"]);
+  const writing = Promise.withResolvers<void>();
+  const discardRows = pendingStore.discardPendingEdits;
+  let writes = 0;
+  const discardPending = spyOn(pendingStore, "discardPendingEdits").mockImplementation(
+    async (keys) => {
+      writes += 1;
+      await writing.promise;
+      await discardRows(keys);
+    }
+  );
+
+  try {
+    renderSignedIn(
+      "alice",
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    );
+    const panel = await screen.findByTestId("kept-edits");
+    const discard = within(panel).getByRole("button", { name: "Discard" });
+
+    await pressHeld(user, discard, { name: "Discard", sent: () => writes });
+    expect(discard).toHaveAttribute("aria-busy", "true");
+    expect(discard).toHaveAccessibleName("Discarding…");
+
+    await act(async () => {
+      writing.resolve();
+      await writing.promise;
+    });
+    await waitFor(() => expect(screen.queryByTestId("kept-edits")).toBeNull());
+    expect(writes).toBe(1);
+  } finally {
+    writing.resolve();
+    discardPending.mockRestore();
   }
 });
 
