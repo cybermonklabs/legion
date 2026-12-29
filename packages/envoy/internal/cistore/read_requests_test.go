@@ -705,6 +705,64 @@ func TestACommitThatLacksASuitesFactIsMendedByOneRead(t *testing.T) {
 	}
 }
 
+// A webhook and GitHub's REST answer write one instant in more than one form. A listing that names
+// the completion the record holds, in any form, never replaces its count, a count of zero included;
+// a delivery of the suite itself and a later completion do.
+func TestAListingKeepsTheCountOfTheCompletionItRepeats(t *testing.T) {
+	t.Parallel()
+	const plain, millis, offset = "2026-11-19T15:36:00Z", "2026-11-19T15:36:00.000Z", "2026-11-19T17:36:00+02:00"
+	for i, tc := range []struct {
+		name, held, listed string
+		count, want        int
+	}{
+		{"the same form", plain, plain, 2, 2},
+		{"a webhook's milliseconds", millis, plain, 2, 2},
+		{"another offset", plain, offset, 2, 2},
+		{"a count of zero", millis, plain, countedNoRuns, countedNoRuns},
+		{"a later completion", plain, "2026-11-19T15:36:00.001Z", 2, 1},
+		{"two forms that name no instant", "15:36", "15:36:00", 2, 1},
+	} {
+		for route, list := range map[string]func(*missedRig, contracts.CIHead, HeadListing) error{
+			"a head's listing": func(r *missedRig, at contracts.CIHead, listing HeadListing) error {
+				_, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), at, listing)
+				return err
+			},
+			"a commit's listing": func(r *missedRig, _ contracts.CIHead, listing HeadListing) error {
+				_, err := r.store.RecordListedSuiteHeld(t.Context(), listing.Suites[0])
+				return err
+			},
+		} {
+			t.Run(route+", "+tc.name, func(t *testing.T) {
+				r, h := newMissedRig(t), missedHead(650+i)
+				run := actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
+				held := completedSuite(h, "501", tc.count, tc.held)
+				if tc.count == countedNoRuns {
+					held.SuiteLatestRuns, held.SuiteNoRuns = 0, true
+				}
+				r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+				r.record(run, held)
+				suite := func() Suite { return getState(t, r.store, h.owner, h.repo, h.number, h.sha).Suites["501"] }
+				awaitRowAtStored(t, r.store, h)
+				if err := list(r, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+					HeadListing{Runs: []contracts.CIObservation{run}, Suites: []contracts.CIObservation{completedSuite(h, "501", 1, tc.listed)}}); err != nil {
+					t.Fatal(err)
+				}
+				at := tc.held
+				if tc.want == 1 {
+					at = tc.listed
+				}
+				if got := suite(); got.LatestRuns != tc.want || got.ObservedAt != at {
+					t.Fatalf("after a listing that counts 1 run at %s, the suite of %s counts %d at %s, want %d at %s", tc.listed, tc.held, got.LatestRuns, got.ObservedAt, tc.want, at)
+				}
+				r.record(completedSuite(h, "501", 3, tc.listed))
+				if got := suite(); got.LatestRuns != 3 {
+					t.Fatalf("after a delivery of the suite that counts 3 runs it counts %d", got.LatestRuns)
+				}
+			})
+		}
+	}
+}
+
 func TestASuitesEndWithoutACountMakesItsRunCountUnknown(t *testing.T) {
 	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}

@@ -22,6 +22,7 @@ import (
 const (
 	maxRecordBytes     = 384 << 10
 	maxSettlementBytes = 1<<20 - 64<<10
+	maxOverflowedBytes = maxRecordBytes + len(`,"overflowed":true`)
 )
 
 func (s *Store) write(ctx context.Context, identity State, b *batch) error {
@@ -70,6 +71,8 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		case errors.Is(err, nats.ErrKeyNotFound):
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
+		case errors.Is(err, bus.ErrTooLarge):
+			return storageRefusal{op: "read", err: err}
 		case kvErrorLasts(err):
 			return err
 		default:
@@ -91,8 +94,13 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		before := s.evidenceOf(st)
 		generation := st.Generation
+		overflowed := st.Overflowed
 		if !b.apply(&st, true, rev != 0) {
 			return nil
+		}
+		if overflowed {
+			b.wasOverflowed = true
+			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
 		}
 		s.rearmChangedReport(&st, before)
 		checks = len(st.Checks)
@@ -131,6 +139,8 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return err
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
+		case errors.Is(err, bus.ErrTooLarge):
+			return storageRefusal{op: "write", err: err}
 		case kvErrorLasts(err):
 			return err
 		case bus.IsCASConflict(err):
@@ -315,15 +325,29 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		}
 		refused = err
 	}
-	bounded.refused = refused
-	if st.Overflowed {
-		return bounded, nil
-	}
-	st.Overflowed = true
-	if bounded.buf, err = encodeRecord(&st); err != nil {
+	bounded.refused = fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, refused)
+	if bounded.buf, err = encodeOverflowed(&st); err != nil {
 		return boundWrite{}, err
 	}
 	return bounded, nil
+}
+
+func encodeOverflowed(st *State) ([]byte, error) {
+	st.Overflowed, st.RunsWhole = true, false
+	buf, err := encodeRecord(st)
+	if err != nil || len(buf) <= maxRecordBytes {
+		return buf, err
+	}
+	st.Runs, st.JobAttempts, st.DroppedRuns = nil, nil, nil
+	if buf, err = encodeRecord(st); err != nil || len(buf) <= maxOverflowedBytes {
+		return buf, err
+	}
+	*st = State{
+		Owner: st.Owner, Repo: st.Repo, Number: st.Number, SHA: st.SHA, Checks: map[string]Check{}, Suites: map[string]Suite{},
+		LastEventAt: st.LastEventAt, Generation: st.Generation, EmittedCount: st.EmittedCount, SettledEmitted: st.SettledEmitted,
+		Webhook: st.Webhook, WebhookAt: st.WebhookAt, Overflowed: true,
+	}
+	return encodeRecord(st)
 }
 
 func boundsRefusal(key string, record, settlement int) error {
@@ -424,6 +448,39 @@ func kvErrorLasts(err error) bool {
 		}
 	}
 	return false
+}
+
+type storageRefusal struct {
+	op  string
+	err error
+}
+
+func (e storageRefusal) Error() string {
+	return fmt.Sprintf("cistore: key-value %s refused: %v", e.op, e.err)
+}
+
+func (e storageRefusal) Unwrap() []error {
+	return withoutRefusal(e.err)
+}
+
+func withoutRefusal(err error) []error {
+	if !errors.Is(err, bus.ErrRefused) {
+		return []error{err}
+	}
+	var causes []error
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes = wrapped.Unwrap()
+	case interface{ Unwrap() error }:
+		causes = []error{wrapped.Unwrap()}
+	}
+	var kept []error
+	for _, cause := range causes {
+		if cause != nil {
+			kept = append(kept, withoutRefusal(cause)...)
+		}
+	}
+	return kept
 }
 
 var lastingKVErrors = []error{

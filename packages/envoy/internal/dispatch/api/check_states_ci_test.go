@@ -1776,6 +1776,14 @@ func (r *listenerCIRig) open(conn *natsgo.Conn) *cistore.Reader {
 
 func (r *listenerCIRig) webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.t.Helper()
+	r.runWebhook(owner, repo, number, sha, name, id, status, conclusion, observedAt)
+	if status == "completed" {
+		r.suiteEnds(owner, repo, number, sha, id, conclusion, observedAt)
+	}
+}
+
+func (r *listenerCIRig) runWebhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
+	r.t.Helper()
 	completedAt := ""
 	if status == "completed" {
 		completedAt = observedAt
@@ -1785,10 +1793,12 @@ func (r *listenerCIRig) webhook(owner, repo string, number int, sha, name string
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt, CompletedAt: completedAt,
 		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)})
 	r.workflowRun(owner, repo, number, sha, id, ciWorkflowPath, "pull_request", id, 1, ciAttemptStartedAt)
-	if status == "completed" {
-		if _, err := r.store.RecordSuite(testnats.Context(r.t), ciSuiteCompleted(owner, repo, number, sha, id, conclusion, observedAt)); err != nil {
-			r.t.Fatalf("fold %s/%s#%d's check suite %d: %v", owner, repo, number, id, err)
-		}
+}
+
+func (r *listenerCIRig) suiteEnds(owner, repo string, number int, sha string, suite uint64, conclusion, observedAt string) {
+	r.t.Helper()
+	if _, err := r.store.RecordSuite(testnats.Context(r.t), ciSuiteCompleted(owner, repo, number, sha, suite, conclusion, observedAt)); err != nil {
+		r.t.Fatalf("fold %s/%s#%d's check suite %d: %v", owner, repo, number, suite, err)
 	}
 }
 
@@ -2434,6 +2444,13 @@ func (r *ciSettlementRig) record(number int, sha, name string, id uint64, status
 	r.listener.webhook(ciSettlementOwner, ciSettlementName, number, sha, name, id, status, conclusion, observed)
 }
 
+func (r *ciSettlementRig) recordSuccess(number int, sha, name string, id uint64, taken func()) {
+	r.t().Helper()
+	r.listener.runWebhook(ciSettlementOwner, ciSettlementName, number, sha, name, id, "completed", "success", ciRunCompletedAt)
+	taken()
+	r.listener.suiteEnds(ciSettlementOwner, ciSettlementName, number, sha, id, "success", ciRunCompletedAt)
+}
+
 func (r *ciSettlementRig) t() *testing.T { return r.listener.t }
 
 func (r *ciSettlementRig) startIntake(t *testing.T, holder string) {
@@ -3065,7 +3082,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			stateWant{"k3", settledH5, "no", "no_result"})
 		rig.startIntake(t, rig.issue)
 		standIn.concluded(settledH5, 951, "success")
-		rig.reconcilePass(t, client)
+		rig.reconciler(t, client, rig.markedWrites(t)).Pass(t.Context())
 		if reads := standIn.runsRead(settledH5); reads == 0 {
 			t.Fatal("the reconcile pass read nothing of H5 from GitHub")
 		}
@@ -3703,10 +3720,10 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	rig.ageHead(t, 70)
 	rig.startIntake(t, rig.issue)
 	rig.record(70, settledH6, checkStatesJob, 961, "in_progress", "")
-	rig.awaitDueMarks(t, rig.issue, 2)
+	rig.awaitRecordProcessed(t, 70, settledH6)
 	wantEvents(t, "k3 at H6 while its run goes on", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6),
 		stateWant{"k3", settledH6, "no", "no_result"})
-	reconciler := rig.reconciler(t, client, nil)
+	reconciler := rig.reconciler(t, client, rig.markedWrites(t))
 	reconciler.Pass(t.Context())
 	if stamped := rig.stampedAt(t, 70); stamped != settledH6 {
 		t.Fatalf("the first pass stamped #70 at %q, want H6, which the webhook's record carries", stamped)
@@ -4047,6 +4064,7 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, settledH6)
+		rig.awaitRecordProcessed(t, 70, settledH6)
 		wantCISuccess(t, "the webhook's success at H6", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 	}
 	gaveUp := func() {
@@ -4080,7 +4098,6 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 			}
 		})
 		settle()
-		rig.awaitRecordProcessed(t, 70, settledH6)
 		if marks := rig.countRows(t, `select count(*) from check_states_owed where issue_key = $1`, rig.issue); marks != 0 {
 			t.Fatalf("the settle before the refusal left %d marks of %s, want none: the head was not given up then", marks, rig.issue)
 		}
@@ -4100,7 +4117,6 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 		}
 	}
 	wantFutureMark(t, rig.checkStatesRig, rig.listener.expiresAt(ciSettlementOwner, ciSettlementName, 70, settledH6).Add(time.Second))
-	rig.awaitRecordProcessed(t, 70, settledH6)
 	rig.expireKey(t, ciSettlementOwner, ciSettlementName, 70, settledH6)
 	rig.exec(t, `update pull_request_heads set ci_record_expires_at = now() - interval '1 minute' where repo = $1 and number = 70`, ciJobRepository)
 	wantEvents(t, "k3 at the given-up H6 once its record expired", eventsOfCheck(settleWhenDue(t, rig.checkStatesRig), "k3", settledH6),
@@ -4404,6 +4420,43 @@ func (r *ciSettlementRig) headOf(t *testing.T, number int) string {
 	return head
 }
 
+func (r *ciSettlementRig) markedWrites(t *testing.T) func(cireconcile.Writer) cireconcile.Writer {
+	return func(writer cireconcile.Writer) cireconcile.Writer { return &markedWriter{Writer: writer, t: t, rig: r} }
+}
+
+type markedWriter struct {
+	cireconcile.Writer
+	t   *testing.T
+	rig *ciSettlementRig
+}
+
+func (w *markedWriter) marked(head contracts.CIHead, write func() (bool, error)) (bool, error) {
+	w.t.Helper()
+	before := dueMarksHeld(w.t, w.rig.database, w.rig.issue)
+	changed, err := write()
+	if changed && !cistore.SettlementReady(w.written(head)) {
+		w.rig.awaitDueMarks(w.t, w.rig.issue, before+1)
+	}
+	return changed, err
+}
+
+func (w *markedWriter) written(head contracts.CIHead) cistore.State {
+	w.t.Helper()
+	number, err := strconv.Atoi(head.Number)
+	if err != nil {
+		w.t.Fatalf("read the number of the head %+v: %v", head, err)
+	}
+	return w.rig.listener.state(head.Owner, head.Repo, number, head.SHA)
+}
+
+func (w *markedWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, runs []contracts.SuiteEventObservation, suites []string) (bool, error) {
+	return w.marked(head, func() (bool, error) { return w.Writer.RecordWorkflowRuns(ctx, head, runs, suites) })
+}
+
+func (w *markedWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cistore.HeadListing) (bool, error) {
+	return w.marked(head, func() (bool, error) { return w.Writer.RecordHeadRuns(ctx, head, listing) })
+}
+
 type gatedWriter struct {
 	entered, release chan struct{}
 	once             sync.Once
@@ -4587,11 +4640,15 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKeyInLegacyMode(t *testing.T) {
 	writeHead(t, rig.database, parent, 70, settledH6, "open", rig.issue)
 	rig.exec(t, `update pull_request_heads set read_via = $2, ci_gave_up_sha = $3, event_at = now() - interval '1 hour'
 		where repo = $1 and number = 70`, parent, ciJobRepository, settledH6)
+	writeHead(t, rig.database, ciJobRepository, 99, settledH7, "open", "")
 
 	t.Run("a the expiry of a given-up parent head", func(t *testing.T) {
 		rig.startIntake(t, rig.issue)
 		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
+		rig.awaitSettled(t, 70, settledH6)
+		rig.record(99, settledH7, checkStatesJob, 991, "in_progress", "")
+		rig.awaitRecordProcessed(t, 99, settledH7)
 
 		settleOwed(t, rig.checkStatesRig)
 

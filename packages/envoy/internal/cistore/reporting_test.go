@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"reflect"
 	"slices"
@@ -666,21 +667,45 @@ func TestDistinctRunOverflowRefusesRatherThanTruncates(t *testing.T) {
 	t.Parallel()
 	r, h := newMissedRig(t), missedHead(95)
 	name := strings.Repeat(`"`, 2048)
-	var refused error
-	recorded := 0
-	for i := range 120 {
+	runAt := func(i int) contracts.CIObservation {
 		run := actionsRun(h, name, uint64(100+i), "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")
 		if i == 0 {
 			run.Conclusion = "failure"
 		}
-		if err := record(r.store, run); err != nil {
-			refused = err
-			break
-		}
-		recorded++
+		return run
 	}
-	if !errors.Is(refused, bus.ErrTooLarge) {
-		t.Fatalf("after %d same-name runs, refusal=%v, want explicit overflow", recorded, refused)
+	var first []contracts.CIObservation
+	for i := range 100 {
+		first = append(first, runAt(i))
+	}
+	recordAtOnce(t, r.store, h, first)
+	recorded, stored, event := len(first), 0, 0
+	for ; event <= maxSettlementBytes && recorded < 400; recorded++ {
+		if err := record(r.store, runAt(recorded)); err != nil {
+			t.Fatalf("record run %d of an event of %d bytes: %v", recorded, event, err)
+		}
+		next := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+		r.store.applyCheckRun(&next, runAt(recorded+1))
+		raw, err := encodeRecord(&next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored = len(raw); stored > maxRecordBytes {
+			t.Fatalf("with run %d the record is %d bytes, past its own bound before its event is", recorded+1, stored)
+		}
+		if event, err = settlementSize(next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantStoredPacked(t, r.store, h, true)
+	t.Logf("run %d takes the event to %d bytes, past its %d-byte bound, and the packed record to %d of %d", recorded, event, maxSettlementBytes, stored, maxRecordBytes)
+
+	past := checkRunBody(t, h, name, uint64(100+recorded), 15368, 501, fmt.Sprintf("https://github.com/%s/%s/runs/%d", h.owner, h.repo, 100+recorded), "2026-11-19T15:35:00Z")
+	if code := postCheckRun(t, r.store, past); code != http.StatusOK {
+		t.Fatalf("the delivery whose event is past its bound was answered %d, want 200", code)
+	}
+	if err := record(r.store, runAt(recorded)); !errors.Is(err, contracts.ErrCIRecordBound) {
+		t.Fatalf("after %d same-name runs the refusal is %v, want the record's bound named", recorded, err)
 	}
 	st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 	if !st.Overflowed || len(st.Runs[name])+1 != recorded {
@@ -2546,12 +2571,17 @@ func TestAnEventPastItsBoundIsRefusedWhereNoWriteMeasuredIt(t *testing.T) {
 	r.put(h, func(st *State) {
 		for i := range 90 {
 			check := st.Checks["seed"]
-			check.Name, check.CheckRunID = fmt.Sprintf("%s%03d", strings.Repeat(`"`, 1200), i), checkRunID(1000+i)
+			check.Name, check.CheckRunID = fmt.Sprintf("%s%03d", strings.Repeat(`"`, 900), i), checkRunID(1000+i)
 			st.Checks[check.Name] = check
 		}
 	})
-	if size, err := settlementSize(getState(t, r.store, h.owner, h.repo, h.number, h.sha)); err != nil || size <= maxSettlementBytes {
-		t.Fatalf("the event has %d bytes (%v), want more than %d, or this case tests nothing", size, err, maxSettlementBytes)
+	claimed := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if size, err := settlementSize(claimed); err != nil || size <= maxSettlementBytes || size >= 1<<20 {
+		t.Fatalf("the event has %d bytes (%v), want more than its bound of %d and less than NATS takes, or this case tests nothing", size, err, maxSettlementBytes)
+	}
+	claimed.Claim = &SettlementClaim{Hash: strings.Repeat("0", 64), Generation: claimed.Generation, ClaimedAt: r.fake.Now().UnixMilli()}
+	if raw, err := encodeRecord(&claimed); err != nil || len(raw) > maxRecordBytes {
+		t.Fatalf("the claimed record has %d bytes (%v), want at most %d, or the claim is refused before the event", len(raw), err, maxRecordBytes)
 	}
 	got := r.settle(h)
 	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); got != 0 || !st.Overflowed || !strings.Contains(r.logs.String(), "checks settlement refused") {
