@@ -3374,12 +3374,18 @@ function sendRead(
   };
 }
 
-async function steerBeforeLater(id: string, body: string, fields: AttemptFields = {}) {
+async function steerBeforeLater(
+  id: string,
+  body: string,
+  fields: AttemptFields = {},
+  agents?: Agent[] | Error
+) {
   const { createAgentMessage, held } = holdSends();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const history = userFrame(1, at, "Last turn before sending");
   const view = renderLiveView({
     agentState: {},
+    agents,
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
     replay: [history],
@@ -3625,11 +3631,13 @@ test("a Send its session accepted and then refused shows the session's answer, n
 
 test("an accepted Send claims nothing about the agent's read while the live list cannot be read", async () => {
   const body = "Start an agent on the cache costs";
-  const { row, view } = await steerBeforeLater("list-down", body, ACCEPTED_FIELDS);
-  await within(row).findByText(ACCEPTED_SEND);
-
-  await nextRegistryRead(view, new Error("The live list did not answer"));
-  expect(within(row).getByText(ACCEPTED_SEND)).toBeInTheDocument();
+  const { row } = await steerBeforeLater(
+    "list-down",
+    body,
+    ACCEPTED_FIELDS,
+    new Error("The live list did not answer")
+  );
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
   expect(within(row).queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
 });
 
