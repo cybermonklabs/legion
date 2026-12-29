@@ -20,13 +20,14 @@ Pass the node you respond to as `--under`: `dispatch://KEY` for the top of the t
 | Reword your own open question | `dispatch edit-ask --ask <id> --question Q [--option "<label>: <description>"]...`; the options you give replace all the old ones, and an answered or closed question refuses it |
 
 Name with `--informed-by` each other answer or post that also informed a requirement.
-Give `--revision` as your last read or write printed it: Dispatch refuses a stale one with 409 `NODE_CHANGED`; then read the tree again.
+Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, read the tree again.
 
 ## Each time the person writes
 
-1. **Read where they wrote.** Read the post or answer and the nodes above it.
+1. **Read where they wrote.** Read their words and the nodes above them.
 
 2. **Answer it in its place.** Put each reply, question or proposal under the node it responds to.
+   Outside a check's fields, write no file path, function name or test name.
 
 3. **Ask a few questions at a time.** Keep at most three of your questions open, and ask first the ones whose answers decide the most.
    With three open, hold the next question until the person answers one, however long that takes.
@@ -34,7 +35,7 @@ Give `--revision` as your last read or write printed it: Dispatch refuses a stal
    Ask each question by itself, under the answer or post that raised it.
    A question in the tree goes to a person, so `skill://asking-well`, `skill://plain-words` and `skill://dispatch-decision-support` bind it. Do their fresh reader's work yourself, because the person waits: check that it asks one thing, also in each option, in the person's words, defines each other term, and holds nothing the person does not need to answer it.
    When the person's own words answer an open question of yours, close it with `dispatch resolve-ask` and the reason "Answered in <the address of their words>", and propose the requirement under those words. Ask there only what stays open; never ask the person to answer the question too.
-   Meanwhile, do work that needs no answer, such as reading code.
+   Meanwhile, do work that needs no answer.
 
 4. **Propose a requirement when an answer, or a post that plainly states an outcome, settles it.** Propose it at once, under those words.
    When an open question of yours decides a part of it, wait for that answer, then propose it under the answer and name the earlier words with `--informed-by`.
