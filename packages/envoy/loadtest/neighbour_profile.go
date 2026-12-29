@@ -137,6 +137,25 @@ func (d neighbourDistributions) Set(v string) error {
 	return nil
 }
 
+const neighbourEveryOther = "*"
+
+type neighbourCPUPerWork map[string]float64
+
+func (c neighbourCPUPerWork) String() string { return "" }
+
+func (c neighbourCPUPerWork) Set(v string) error {
+	db, text, ok := strings.Cut(v, "=")
+	of, err := strconv.ParseFloat(text, 64)
+	if !ok || db == "" || err != nil || !(of > 0) || math.IsInf(of, 0) {
+		return fmt.Errorf("%q is not DATABASE=SECONDS with SECONDS a finite number above 0", v)
+	}
+	if _, twice := c[db]; twice {
+		return fmt.Errorf("%s is given twice", db)
+	}
+	c[db] = of
+	return nil
+}
+
 func (d neighbourDistributions) of(database string) neighbourDistribution {
 	if v, ok := d[database]; ok {
 		return v
@@ -170,10 +189,10 @@ targets or of any source's share, and its own transactions, statements and block
 in each minute at one times beside it (idle_series). Each database records whether its
 transaction_count or statements_executed_count series exist in the hour at all (replayed_series).
 For each group (broker, the broker's database; daemons, every other) of the databases not idle:
-  - its CPU target in each minute: its databases' share of the instance's work (Query Insights'
-    aggregate series) times the instance's CPU seconds a second (cpu/usage_time), times
-    -multiple, the target a calibration is judged by; and beside it its own work target, its
-    databases' own work a second times -multiple;
+  - its CPU target in each minute: with -cpu-per-work, each database's work times its coefficient,
+    summed and multiplied by -multiple. Without coefficients, its databases' share of the
+    instance's work times the instance's CPU seconds a second (cpu/usage_time), times -multiple.
+    Its own work target is its databases' work a second times -multiple;
   - its block target in each minute: its databases' blocks read from disk and from the buffer
     cache (blocks_read_count, by database and source), times -multiple;
   - the clock hour of the stored window in which its CPU was highest, times -multiple.
@@ -203,8 +222,8 @@ each snapshot's start (started_at) and SHA-256 (sizes.older, sizes.newer), besid
 Without -trials, each read runs at the multiple of production's calls: a trial of such a profile shows
 what those calls cost on synthetic data, and is judged against no target.
 With -trials FILE,..., each the `+neighbourCPUFileName+` of a trial of the whole load of this hour, the reads are set
-for each minute, so that each database costs `+fmt.Sprint(neighbourSetAim)+` times the multiple of its own share of production's
-CPU in that minute, its writes included (setting). The load of a minute is the time that the server's
+for each minute, so that each database costs `+fmt.Sprint(neighbourSetAim)+` times its CPU target,
+its writes included (setting). The load of a minute is the time that the server's
 statements take in it: each call at the mean time of its statement in the newest trial that ran it, and
 where an older trial alone ran it, longer by as much as the calls of the statements that both ran took
 longer in the newest. What a second of load costs the server is the line through the minutes of the
@@ -270,6 +289,8 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	hourFlag := fs.String("hour", "", "the replayed hour's start, RFC 3339, such as 2026-11-30T22:00:00Z (required)")
 	multiple := fs.Float64("multiple", 10, "the multiple of each database's measured load the run carries")
 	dispatchDB := fs.String("dispatch-database", "dispatch", "the database the replay carries, which the load does not")
+	cpuPerWork := neighbourCPUPerWork{}
+	fs.Var(cpuPerWork, "cpu-per-work", "CPU seconds for one second of database work, DATABASE=SECONDS, repeated; *=SECONDS supplies every database not named; -check uses the recorded coefficients when omitted")
 	snapshotsDir := fs.String("catalog-snapshots", "", "the directory of catalog snapshots, one .json file a CronJob run, from which the pair is chosen (required to write, but in a dry run of -seed-sizes alone)")
 	seedSizesPath := fs.String("seed-sizes", "", "a dry run's sizes, CSV database,relation,kind,bytes: alone, every database's; beside a pair, a held database's: one the pair names as not readable, except one that is idle and not readable for want of CONNECT (no_connect)")
 	sourcesPath := fs.String("sources", "", "CSV database,source naming a database's source where the stand-in rule's does not stand")
@@ -316,11 +337,14 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	case *check == "" && *tierPath != "":
 		return errors.New("-tier goes with -check")
 	}
+	if len(cpuPerWork) > 0 && cpuPerWork[neighbourEveryOther] == 0 {
+		return fmt.Errorf("-cpu-per-work requires %s=SECONDS for every database not named", neighbourEveryOther)
+	}
 	sources, err := readNeighbourSources(*sourcesPath)
 	if err != nil {
 		return err
 	}
-	in := neighbourProfileInputs{dir: *dir, hour: hour.UTC(), multiple: *multiple, dispatchDB: *dispatchDB, sources: sources, distributions: dists}
+	in := neighbourProfileInputs{dir: *dir, hour: hour.UTC(), multiple: *multiple, dispatchDB: *dispatchDB, cpuPerWork: cpuPerWork, sources: sources, distributions: dists}
 	if *textsPath != "" {
 		b, err := os.ReadFile(*textsPath)
 		if err == nil {
@@ -358,6 +382,9 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		}
 		if err := checkNeighbourPair(*check, stored.Sizes, in.pair); err != nil {
 			return err
+		}
+		if len(cpuPerWork) == 0 {
+			in.cpuPerWork = stored.Instance.CPUPerWork
 		}
 		recomputed, err := computeNeighbourProfile(in)
 		if err != nil {
@@ -506,6 +533,7 @@ type neighbourProfileInputs struct {
 	hour          time.Time
 	multiple      float64
 	dispatchDB    string
+	cpuPerWork    neighbourCPUPerWork
 	pair          *catalogSnapshotPair
 	seedSizes     map[string][]neighbourRelation
 	sources       map[string]string
@@ -665,18 +693,13 @@ func (f neighbourHourFigures) instanceStatementS() neighbourMinutes {
 	return out
 }
 
-func (f neighbourHourFigures) groupCPU(dbs []string) neighbourMinutes {
-	inst := f.instanceStatementS()
+func (p neighbourProfile) groupCPU(f neighbourHourFigures, dbs []string) neighbourMinutes {
+	inst := neighbourInstance{CPUSecondsPerSecond: f.cpu, StatementSPerS: f.instanceStatementS(), CPUPerWork: p.Instance.CPUPerWork}
 	var out neighbourMinutes
 	for _, db := range dbs {
-		s := f.statementS(db)
-		for m := range out {
-			if inst[m] > 0 {
-				out[m] += s[m] / inst[m] * f.cpu[m]
-			}
-		}
+		out = out.plus(inst.cpuTarget(db, f.statementS(db)))
 	}
-	return out
+	return out.scaled(p.Multiple)
 }
 
 func roundMinutes(m neighbourMinutes) neighbourMinutes {
@@ -713,7 +736,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 
 	p := neighbourProfile{Hour: in.hour, Multiple: in.multiple,
 		Series:     neighbourSeriesSource{Dir: in.dir, WindowStart: stored.fetch.Start, WindowEnd: stored.fetch.End},
-		Instance:   neighbourInstance{CPUSecondsPerSecond: f.cpu, StatementSPerS: f.instanceStatementS(), DispatchDatabase: in.dispatchDB},
+		Instance:   neighbourInstance{CPUSecondsPerSecond: f.cpu, StatementSPerS: f.instanceStatementS(), CPUPerWork: in.cpuPerWork, DispatchDatabase: in.dispatchDB},
 		WritesRule: neighbourWritesRule}
 	switch {
 	case in.pair != nil:
@@ -879,6 +902,11 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 		p.Sources = append(p.Sources, neighbourSourceShare{Source: kind, WorkShare: ratio(workBySource[kind], workAll), Databases: dbsBySource[kind]})
 	}
 
+	for db := range in.cpuPerWork {
+		if db != neighbourEveryOther && !slices.ContainsFunc(p.Databases, func(d neighbourDatabase) bool { return d.Name == db }) {
+			return neighbourProfile{}, fmt.Errorf("-cpu-per-work names %s, which the profile does not hold", db)
+		}
+	}
 	for _, name := range neighbourGroups {
 		g := neighbourGroup{Name: name}
 		for _, d := range p.Databases {
@@ -886,7 +914,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 				g.Databases = append(g.Databases, d.Name)
 			}
 		}
-		g.CPUTarget = f.groupCPU(g.Databases).scaled(in.multiple)
+		g.CPUTarget = p.groupCPU(f, g.Databases)
 		for _, db := range g.Databases {
 			s := f.statementS(db)
 			for m := range g.OwnWorkTarget {
@@ -903,7 +931,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 			if h.Before(stored.fetch.Start) {
 				continue
 			}
-			cpu := stored.figuresAt(h).groupCPU(g.Databases).sum() / 60 * in.multiple
+			cpu := p.groupCPU(stored.figuresAt(h), g.Databases).sum() / 60
 			if g.Busiest.Hour.IsZero() || cpu > g.Busiest.TargetCPUSPerS {
 				g.Busiest = neighbourBusiestHour{Hour: h, TargetCPUSPerS: cpu}
 			}
@@ -1032,6 +1060,9 @@ func checkNeighbourProfile(stored, recomputed neighbourProfile) []string {
 	}
 	if stored.Multiple != recomputed.Multiple {
 		diffs = append(diffs, fmt.Sprintf("the profile is at multiple %g, not %g", stored.Multiple, recomputed.Multiple))
+	}
+	if !maps.Equal(stored.Instance.CPUPerWork, recomputed.Instance.CPUPerWork) {
+		diffs = append(diffs, fmt.Sprintf("the CPU-per-work coefficients are %v, recomputed with %v", stored.Instance.CPUPerWork, recomputed.Instance.CPUPerWork))
 	}
 	minutes := func(what string, got, want neighbourMinutes) {
 		var off []int
