@@ -152,7 +152,7 @@ func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"-run-life", "3h", "-job-deadline", "36h"}, "-run-life 3h0m0s"},
+		{[]string{"-run-life", "3h", "-job-deadline", "36h"}, "the run life 3h0m0s"},
 		{[]string{"-copy-life", "36h"}, "-copy-life 36h0m0s"},
 		{[]string{"-run-life", "20h", "-copy-life", "11h", "-job-deadline", "19h"}, "-job-deadline 19h0m0s"},
 	} {
@@ -160,6 +160,55 @@ func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
 		if err := tc.run(append(tc.start, bad.args...)...); err == nil || !strings.Contains(err.Error(), bad.want) || len(tc.cluster.creates) != 0 {
 			t.Errorf("a campaign with %q ended with %v and made %v, want it refused naming %q before any create", bad.args, err, tc.cluster.creates, bad.want)
 		}
+	}
+}
+
+// Seen failing first: the table took no rate and no life of a shape's own, so one dry run could not hold
+// Dispatch alone at one rate beside the shared instance at another.
+func TestADryRunsShapeTakesItsOwnRateAndLifeFromTheTable(t *testing.T) {
+	table := func(tc *testCampaign) map[string]any {
+		b, err := os.ReadFile(tc.start[slices.Index(tc.start, "-table")+1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		testTableShapeAt(m, 0)["rate_multiple"], testTableShapeAt(m, 0)["run_life"] = 11.7, "20h"
+		return m
+	}
+	tc := newTestCampaign(t, nil)
+	tc.start = testDryRunStart(tc.start)
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table(tc))
+	if err := tc.run(tc.start...); err != nil && len(tc.cluster.jobs) == 0 {
+		t.Fatalf("the dry run made nothing: %v; it printed:\n%s", err, &tc.out)
+	}
+	own, _ := testTableShapeAt(table(tc), 0)["name"].(string)
+	seen := map[bool]bool{}
+	for _, j := range tc.stateNow().Jobs {
+		made, ok := tc.cluster.jobs[j.Name]
+		if !ok || j.Role != campaignRoleShape {
+			continue
+		}
+		after, err := time.Parse(time.RFC3339, argAfter(made.args, "--delete-after"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rate, life := argAfter(made.args, "--rate-multiple"), after.Sub(made.createdAt).Round(time.Minute)
+		if mine := j.Shape == own; mine != (rate == "11.7") || mine != (life == 20*time.Hour) {
+			t.Errorf("%s's run took the rate %s and the life %s; %s alone has 11.7 and 20h", j.Shape, rate, life, own)
+		} else {
+			seen[mine] = true
+		}
+	}
+	if !seen[true] || !seen[false] {
+		t.Errorf("the dry run made runs of %s %t and of other shapes %t, want both", own, seen[true], seen[false])
+	}
+	counted := newTestCampaign(t, nil)
+	counted.start[slices.Index(counted.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table(counted))
+	if err := counted.run(counted.start...); err == nil || !strings.Contains(err.Error(), "rate_multiple of its own") || len(counted.cluster.creates) != 0 {
+		t.Errorf("a counted campaign with a shape at a rate of its own ended with %v and made %v, want it refused before any create", err, counted.cluster.creates)
 	}
 }
 

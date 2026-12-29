@@ -36,6 +36,8 @@ type tableShape struct {
 	DispatchEnv     map[string]string `json:"dispatch_env"`
 	Restarts        []string          `json:"restarts"`
 	Derive          *tableDerive      `json:"derive,omitempty"`
+	RateMultiple    float64           `json:"rate_multiple,omitempty"`
+	RunLife         campaignDuration  `json:"run_life,omitempty"`
 	tableDiskLimits
 }
 
@@ -316,6 +318,10 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 		return s, err
 	}
 	switch {
+	case s.RateMultiple < 0:
+		return s, fmt.Errorf("%s's rate_multiple %g is below 0", who, s.RateMultiple)
+	case s.RunLife < 0:
+		return s, fmt.Errorf("%s's run_life %s is below 0", who, time.Duration(s.RunLife))
 	case s.DataCacheGB < 0:
 		return s, fmt.Errorf("%s's data_cache_gb %d is below 0", who, s.DataCacheGB)
 	case s.DataCacheGB > 0 && s.Edition != tableEditionEnterprisePlus:
@@ -464,6 +470,20 @@ func (t shapeTable) checkCopies() error {
 		disks[key] = s
 	}
 	return nil
+}
+
+// replayArgs is the campaign's replay arguments at the shape's own rate, where the table gives one.
+func (s tableShape) replayArgs(args []string) []string {
+	if s.RateMultiple == 0 {
+		return args
+	}
+	rate := strconv.FormatFloat(s.RateMultiple, 'f', -1, 64)
+	args = slices.Clone(args)
+	if i := slices.Index(args, "--rate-multiple"); i >= 0 && i+1 < len(args) {
+		args[i+1] = rate
+		return args
+	}
+	return append(args, "--rate-multiple", rate)
 }
 
 func (t shapeTable) shape(name string) (tableShape, bool) {

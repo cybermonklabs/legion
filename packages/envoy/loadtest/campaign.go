@@ -2344,7 +2344,7 @@ func (c *campaign) storePlan(r campaignPlannedRun) (campaignRunStore, error) {
 	}
 	s := campaignRunStore{BeforeStep4S: before}
 	if p := c.prewarmPlan(shape, r); len(p.items) > 0 {
-		life := (c.st.Config.runLife() - campaignLifeMargin).Seconds() - wall
+		life := (c.st.Config.runLife(shape) - campaignLifeMargin).Seconds() - wall
 		s.LeastS = time.Hour.Seconds()
 		s.FullS = s.LeastS * float64(len(p.items))
 		if p.step4 != nil {
@@ -2730,13 +2730,14 @@ func (c *campaign) scratchToolArgs() []string {
 	return args
 }
 
-// copyLife and runLife are how long after its create the instance of a copy and of a run is deleted.
+// copyLife and runLife are how long after its create the instance of a copy and of a shape's run is
+// deleted.
 func (cfg campaignConfig) copyLife() time.Duration {
 	return cmp.Or(time.Duration(cfg.CopyLife), campaignDeleteAfter)
 }
 
-func (cfg campaignConfig) runLife() time.Duration {
-	return cmp.Or(time.Duration(cfg.RunLife), campaignDeleteAfter)
+func (cfg campaignConfig) runLife(shape tableShape) time.Duration {
+	return cmp.Or(time.Duration(shape.RunLife), time.Duration(cfg.RunLife), campaignDeleteAfter)
 }
 
 func (c *campaign) deleteAfter(life time.Duration) string {
@@ -3163,7 +3164,7 @@ func (c *campaign) refuseUnfitTime(flag string, t campaignDuration) error {
 	for _, s := range c.table.Shapes {
 		if life := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); life < need {
 			return fmt.Errorf("the recall check's given time %s %s does not fit: an attempt and its rerun, each the given time, %s, the %s wait for the copy to be ready, the %s to stop the check and confirm its sessions ended and the %s private collection, and %s to start them, take %s, more than the %s %s's first run's instance leaves its check (its %s life less %s, its clone, warm-up, window and later steps)",
-				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), c.recallCollection(), campaignRecallStart, need, life, s.Name, c.st.Config.runLife(), campaignLifeMargin)
+				flag, time.Duration(t), campaignRecallMargin, c.readyMax(), c.recallStop(), c.recallCollection(), campaignRecallStart, need, life, s.Name, c.st.Config.runLife(s), campaignLifeMargin)
 		}
 	}
 	return nil
@@ -3482,12 +3483,12 @@ func (c *campaign) laterSteps(shape tableShape, r campaignPlannedRun) time.Durat
 	return d
 }
 
-// refuseShortLife refuses a -run-life that ends before a shape's first run has taken its planned steps.
+// refuseShortLife refuses a run's life that ends before a shape's first run has taken its planned steps.
 func (c *campaign) refuseShortLife() error {
-	life := c.st.Config.runLife()
 	for _, s := range c.table.Shapes {
+		life := c.st.Config.runLife(s)
 		if left := c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}); left <= 0 {
-			return fmt.Errorf("-run-life %s is too short for %s's first run: its clone, warm-up, window and later steps take %s as planned, and %s stays free at an instance's end",
+			return fmt.Errorf("the run life %s (-run-life, or the table's run_life) is too short for %s's first run: its clone, warm-up, window and later steps take %s as planned, and %s stays free at an instance's end",
 				life, s.Name, life-campaignLifeMargin-left, campaignLifeMargin)
 		}
 	}
@@ -3496,7 +3497,7 @@ func (c *campaign) refuseShortLife() error {
 
 func (c *campaign) checkLife(shape tableShape, r campaignPlannedRun) time.Duration {
 	cfg := c.st.Config
-	life := cfg.runLife() - campaignLifeMargin - time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) - c.laterSteps(shape, r)
+	life := cfg.runLife(shape) - campaignLifeMargin - time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) - c.laterSteps(shape, r)
 	if shape.DataCacheGB > 0 {
 		life -= max(0, 2*time.Hour-time.Duration(cfg.Warmup))
 	}
@@ -6488,7 +6489,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		return nil, nil, nil, fmt.Errorf("dump %d's copy %s is not ready for %s's run", d.Index, serving.Key, shape.Name)
 	}
 	args := []string{campaignRoleShape, "--namespace", cfg.Namespace, "--prepared", serving.Instance, "--instance-part", r.Job,
-		"--delete-after", c.deleteAfter(cfg.runLife()), "--tier", shape.Tier, "--edition", shape.Edition, "--storage-gb", strconv.FormatInt(shape.StorageGB, 10)}
+		"--delete-after", c.deleteAfter(cfg.runLife(shape)), "--tier", shape.Tier, "--edition", shape.Edition, "--storage-gb", strconv.FormatInt(shape.StorageGB, 10)}
 	args = append(args, diskArgs(shape.DiskType, shape.IOPS, shape.ThroughputMiBps)...)
 	if shape.Edition == tableEditionEnterprisePlus {
 		args = append(args, map[bool]string{true: "--data-cache", false: "--no-data-cache"}[shape.DataCacheGB > 0])
@@ -6576,7 +6577,7 @@ func (c *campaign) sizeArgs(shape tableShape, r campaignPlannedRun, store *campa
 	if r.Kind == shapeKindControlDelay {
 		args = append(args, "--fault-delay", campaignDelayFault)
 	}
-	args = append(args, cfg.ReplayArgs...)
+	args = append(args, shape.replayArgs(cfg.ReplayArgs)...)
 	if p.pastSixty != "" {
 		args = append(args, "--prewarm-past-60", p.pastSixty, "--prewarm-scope-bytes", strconv.FormatFloat(cfg.ScopeBytes.of(shape.Name), 'f', 0, 64))
 	}
@@ -6584,7 +6585,7 @@ func (c *campaign) sizeArgs(shape tableShape, r campaignPlannedRun, store *campa
 	case store != nil:
 		args = append(args, "--hub-claim-bytes", strconv.FormatInt(store.ClaimBytes, 10))
 	case p.step4 != nil:
-		full := min(max(time.Hour.Seconds(), 2*p.step4.PlannedEndS), (cfg.runLife() - campaignLifeMargin).Seconds())
+		full := min(max(time.Hour.Seconds(), 2*p.step4.PlannedEndS), (cfg.runLife(shape) - campaignLifeMargin).Seconds())
 		size := max(time.Duration(full)*time.Second, time.Duration(cfg.PrewarmDuration))
 		args = append(args, "--prewarm-past-60-size", clusterSeconds(campaignDuration(size)))
 	}
@@ -8329,15 +8330,19 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if cfg.Window <= 0 || cfg.JobDeadline <= 0 {
 		return fmt.Errorf("-window %s and -job-deadline %s must be above 0", time.Duration(cfg.Window), time.Duration(cfg.JobDeadline))
 	}
-	for _, d := range []struct {
-		flag string
-		life time.Duration
-	}{{"copy-life", cfg.copyLife()}, {"run-life", cfg.runLife()}} {
-		if d.life <= campaignLifeMargin || d.life > campaignDeleteAfter {
-			return fmt.Errorf("-%s %s is not over %s, which the campaign leaves free at an instance's end, and at most %s, which the scratch-instance tool takes", d.flag, d.life, campaignLifeMargin, campaignDeleteAfter)
+	lives := map[string]time.Duration{"-copy-life": cfg.copyLife(), "-run-life": cfg.runLife(tableShape{})}
+	for _, s := range table.Shapes {
+		lives[s.Name+"'s run_life"] = cfg.runLife(s)
+		if s.RateMultiple != 0 && !cfg.DryRun {
+			return fmt.Errorf("the table gives %s a rate_multiple of its own, which only a dry run takes: the shapes of a counted campaign are compared at one rate", s.Name)
 		}
 	}
-	if life := max(cfg.copyLife(), cfg.runLife()); cfg.JobDeadline <= campaignDuration(life) {
+	for _, name := range slices.Sorted(maps.Keys(lives)) {
+		if life := lives[name]; life <= campaignLifeMargin || life > campaignDeleteAfter {
+			return fmt.Errorf("%s %s is not over %s, which the campaign leaves free at an instance's end, and at most %s, which the scratch-instance tool takes", name, life, campaignLifeMargin, campaignDeleteAfter)
+		}
+	}
+	if life := slices.Max(slices.Collect(maps.Values(lives))); cfg.JobDeadline <= campaignDuration(life) {
 		return fmt.Errorf("-job-deadline %s does not outlast an instance's life of %s: every pod of a copy's or a run's Job, its runner among them, takes the Job's deadline and must outlive the instance it makes", time.Duration(cfg.JobDeadline), life)
 	}
 	if cfg.Warmup < campaignMinWarmup {

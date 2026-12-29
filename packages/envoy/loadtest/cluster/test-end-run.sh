@@ -151,6 +151,15 @@ end_run "$end_run_store" --at "$at"
 { ((RC != 0)) && grep -qF 'carry no run label, so nothing deleted them: service/own7-stray' "$tmp/out"; } || fail "end-run passed over a part of the run without its label: exit $RC: $(cat "$tmp/out")"
 pass "end-run fails, naming it, where a part named as the run's carries no run label"
 
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+bad='now() { printf 1800000000; }; scratch_clone() { printf "clone ends %s\n" "$3"; exit 0; }
+main() { declare -gA OPT=([delete-after]=$1); prepare_m1_clone copy1 p1; }'
+for want in "2027-01-15T14:00:00Z 2027-01-15T14:00:00Z" "2027-01-16T19:00:00Z 2027-01-15T20:00:00Z"; do
+  run_cluster_override "$bad" "${want% *}"
+  grep -qxF "clone ends ${want#* }" "$tmp/out" || fail "the 1x clone of a copy that ends at ${want% *} does not end at ${want#* }: $(cat "$tmp/out")"
+done
+pass "prepare's 1x clone ends after 12 hours or with its copy, whichever comes first"
+
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 at=$(date -u -d "+5 hours" +%Y-%m-%dT%H:%M:%SZ)
 run_cluster run-job --name own7-end --namespace "$ns" --image "$image" --active-deadline-seconds 21600 --retries 5 -- end-run --namespace "$ns" --job own7 --at "$at"
