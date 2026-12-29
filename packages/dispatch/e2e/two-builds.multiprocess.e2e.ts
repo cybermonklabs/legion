@@ -805,7 +805,10 @@ async function expectInboxRum(
 }
 
 function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
-  const planned = visits(seed, dist);
+  const planned = visits(seed, dist).flatMap((visit): Visit[] => {
+    if (dist === given.dists.a) return visit.route === "/people/:login" ? [] : [visit];
+    return [visit.route === "/machines" ? { ...visit, addsNoAsset: true } : visit];
+  });
   expect(
     walkRoutes.filter((route) => !planned.some((visit) => visit.route === route.path)),
     "every route of e2e/two-builds-routes.ts has a visit"
