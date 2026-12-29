@@ -65,7 +65,6 @@ go_test(
         "source_metadata_test.go",
         "varying_test.go",
     ],
-    # The pinned-history proofs run only in the proof part below.
     args = [
         "-test.skip",
         anchored([

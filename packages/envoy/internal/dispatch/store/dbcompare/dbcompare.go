@@ -137,11 +137,6 @@ func dumpLines(dump string) []string {
 	return difflib.SplitLines(strings.TrimSuffix(dump, "\n"))
 }
 
-// comparedTables lists every table a comparison reads: each table (relkind r) and each partitioned
-// table (p) of every schema UserSchema admits. A partition counts as a table of its own, since the
-// catalog lists it as one and its digest then names the partition that differs. Its rows are read
-// through its parent as well, as a select from the parent reads them, so a difference in them is
-// named twice and never missed.
 func comparedTables() string {
 	return `select c.oid::regclass::text
 	from pg_class c join pg_namespace n on n.oid = c.relnamespace

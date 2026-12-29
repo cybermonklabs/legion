@@ -91,11 +91,6 @@ func writeNewFile(path, text string) error {
 	return nil
 }
 
-// cutBaseline replays the files of in.from through in.cut twice, each on a database copied from
-// template0, which holds no object a file did not make, and dumps the first, whose varying cells
-// it freezes and whose keyed tables it rewrites in key order. The replay is one deterministic run,
-// the literals stand in for every value that varies, and the rewrite fixes each keyed table's row
-// order, so identical inputs give identical bytes on the same pg_dump and server major versions.
 func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, error) {
 	from, err := commitOfMain(ctx, in.repo, "--from", in.from)
 	if err != nil {
@@ -409,12 +404,6 @@ func readPublicSchema(ctx context.Context, databaseURL string) (publicSchema, er
 	return public, nil
 }
 
-// madeObjects is the condition, over the object of the catalog class, an oid expression, and the
-// oid object, in the schema schema names, that picks an object the replay made and pg_dump writes:
-// an oid of at least 16384 (FirstNormalObjectId: the built-in objects, schema public among them,
-// carry their own comments and privileges), in a schema dbcompare.UserSchema admits, which leaves
-// out those only Postgres makes (the temporary schemas among them), and no extension's member,
-// whose comments and privileges its extension's script writes.
 func madeObjects(class, object, schema string) string {
 	return object + " >= 16384 and " + dbcompare.UserSchema(schema) + " and " + noExtensionMember(class, object)
 }

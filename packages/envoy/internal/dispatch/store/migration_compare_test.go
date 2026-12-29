@@ -228,9 +228,6 @@ func applyStatements(ctx context.Context, conn *pgx.Conn, statements []string) e
 	return nil
 }
 
-// pgdumpFixture is one dump of testdata/pgdump: PostgreSQL 18's pg_dump of a database holding one
-// shape (column, default, index or function) before or after one change, taken with
-// dbcompare.RestrictKey.
 func pgdumpFixture(t *testing.T, name string) string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join("testdata", "pgdump", name))

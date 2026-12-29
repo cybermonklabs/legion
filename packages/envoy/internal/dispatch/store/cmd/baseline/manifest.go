@@ -29,10 +29,6 @@ func expectedCovers(source []pgmigrate.Migration, through int) []pgmigrate.Cover
 	return covers
 }
 
-// checkCoverage holds baseline's manifest to the pinned input prefix: expectedCovers of source, the
-// set of the commit it was cut from with the applied texts its pinned driver reports, through the
-// manifest's highest version. The manifest names each of those once, as expectedCovers pins it,
-// and nothing else; and the baseline's version is above every version of source.
 func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) []finding {
 	covers := baseline.Baseline.Covers
 	if len(covers) == 0 {

@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// catalogFacts are what a schema dump does not show: the extensions' versions, the indexes that are
-// not valid or not ready, each sequence's state, and each table's indexes in the order of their
-// OIDs, the order the planner reads them in and breaks a tie of two plans' costs by.
 type catalogFacts struct {
 	extensions map[string]string
 	invalid    []string
@@ -23,12 +20,6 @@ type catalogFacts struct {
 	indexes    map[string][]string
 }
 
-// indexOrder is how compareCatalogs compares each table's indexes. Two databases a runner built
-// from empty build them in one order, so the history half compares that order (inOIDOrder). A
-// database a release migrated and this runner then moved forward builds a late lower-version
-// file's index after the indexes of higher files, and holds the right schema all the same, so the
-// upgrade half compares only which indexes each table has (asASet); the schema check compares
-// their definitions in both halves.
 type indexOrder bool
 
 const (
@@ -152,13 +143,6 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order ind
 	return findings, nil
 }
 
-// compareIndexUse finds each index of built, a database the baseline built, that has
-// pg_index.indcheckxmin while the same index of other, which the files migrated, has not: the
-// planner leaves such an index out of every plan while a transaction that holds a transaction ID
-// older than its pg_index row runs in any database of the server, so built would plan otherwise
-// than other on a busy server. An index gets it where its build meets a row a HOT update left
-// dead, in the build's own transaction or while a running transaction may still see it, as indexes
-// of a baseline whose UPDATE statements run before its indexes can.
 func compareIndexUse(ctx context.Context, builtLabel, built, otherLabel, other string) ([]finding, error) {
 	builtHeld, err := indexesHoldingXmin(ctx, built)
 	if err != nil {
@@ -177,8 +161,6 @@ func compareIndexUse(ctx context.Context, builtLabel, built, otherLabel, other s
 	return findings, nil
 }
 
-// indexesHoldingXmin is the name of each index of the database databaseURL names that has
-// pg_index.indcheckxmin, in name order.
 func indexesHoldingXmin(ctx context.Context, databaseURL string) ([]string, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
