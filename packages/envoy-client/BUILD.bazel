@@ -39,6 +39,7 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
+        "src/__tests__/errors.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
         "test/ci-report-step.ts",
         "test/ci-results-stack.ts",
