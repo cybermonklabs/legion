@@ -189,7 +189,7 @@ type recordEvidence struct {
 
 func (s *Store) evidenceOf(st State) recordEvidence {
 	view := projectRuns(st)
-	snapshot := st.snapshotOf(view.runs)
+	snapshot := st.snapshotOf(view)
 	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, observedRuns(st, view.runs), s.verdictApp)) == 0, held: map[checkRunID]bool{}, window: s.mergeWindowResult(view.runs)}
 	for run := range st.eachRun() {
 		evidence.held[run.CheckRunID] = true
@@ -205,7 +205,7 @@ func (s *Store) evidenceOf(st State) recordEvidence {
 func (s *Store) digestOf(runs []projectedRun) string {
 	h := sha256.New()
 	for _, run := range runs {
-		if !s.mergeRun(run.Check) {
+		if !s.mergeRun(*run.Check) {
 			fmt.Fprintf(h, "run %q %d %q %q\n", run.Name, run.CheckRunID, run.Status, run.Conclusion)
 		}
 	}

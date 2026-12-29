@@ -76,7 +76,7 @@ func membershipGaps(st State, current []projectedRun, verdictApp string) []suite
 	return gaps
 }
 
-func joblessWorkflows(st State, runs map[string][]Check, verdictApp string) []string {
+func joblessWorkflows(st State, runs map[string][]*Check, verdictApp string) []string {
 	if verdictApp == contracts.GithubActionsAppID {
 		return nil
 	}
@@ -91,7 +91,7 @@ func joblessWorkflows(st State, runs map[string][]Check, verdictApp string) []st
 	return suites
 }
 
-func lacksAttempt(st State, suite Suite, runs []Check) bool {
+func lacksAttempt(st State, suite Suite, runs []*Check) bool {
 	n, jobs := newestAttemptOf(st, suite.ID, runs), 0
 	ended, told := readTime(attemptOf(st.SuiteFacts[suite.ID], n).EndedAt)
 	for _, run := range runs {
@@ -115,7 +115,7 @@ func knownFailure(st State, runs []projectedRun) bool {
 		}
 	}
 	return slices.ContainsFunc(runs, func(run projectedRun) bool {
-		return failedCheck(run.Check) && !hiddenMergeRun(st, run.Check)
+		return failedCheck(*run.Check) && !hiddenMergeRun(st, run.Check)
 	})
 }
 
@@ -132,7 +132,7 @@ const (
 	completionLater
 )
 
-func countedEmpty(st State, suite Suite, runs []Check) bool {
+func countedEmpty(st State, suite Suite, runs []*Check) bool {
 	if suite.AppID != contracts.GithubActionsAppID || suite.LatestRuns != countedNoRuns {
 		return false
 	}
@@ -140,7 +140,7 @@ func countedEmpty(st State, suite Suite, runs []Check) bool {
 	return heldInAttempt(st, suite.ID, newestAttemptOf(st, suite.ID, jobs), jobs) > 0
 }
 
-func completionOf(st State, suite Suite, runs []Check) completion {
+func completionOf(st State, suite Suite, runs []*Check) completion {
 	n, empty := newestAttemptOf(st, suite.ID, runs), countedEmpty(st, suite, runs)
 	if n == 1 && !empty {
 		return completionOwn
@@ -165,7 +165,7 @@ func completionOf(st State, suite Suite, runs []Check) completion {
 	return completionOwn
 }
 
-func gapsOf(st State, runs map[string][]Check) []suiteGap {
+func gapsOf(st State, runs map[string][]*Check) []suiteGap {
 	var gaps []suiteGap
 	for id := range runs {
 		if _, held := st.Suites[id]; !held {
@@ -201,21 +201,27 @@ func shortReruns(gaps []suiteGap) []string {
 	return suites
 }
 
-func suiteRuns(st State, verdictApp string) map[string][]Check {
-	runs := map[string][]Check{}
-	seen := map[checkRunID]bool{}
+func suiteRuns(st State, verdictApp string) map[string][]*Check {
+	runs := map[string][]*Check{}
+	var seen map[checkRunID]bool
+	var held []Check
 	for run := range st.eachRun() {
 		if run.SuiteID == "" || run.CheckRunID == 0 || !contracts.GithubSuiteCanHold(run.AppID) ||
 			(verdictApp != "" && run.AppID == verdictApp) || seen[run.CheckRunID] {
 			continue
 		}
+		if held == nil {
+			count := st.runCount()
+			seen, held = make(map[checkRunID]bool, count), make([]Check, 0, count)
+		}
 		seen[run.CheckRunID] = true
-		runs[run.SuiteID] = append(runs[run.SuiteID], run)
+		held = append(held, run)
+		runs[run.SuiteID] = append(runs[run.SuiteID], &held[len(held)-1])
 	}
 	return runs
 }
 
-func placedAttempt(st State, run Check) int {
+func placedAttempt(st State, run *Check) int {
 	if postedRun(run) {
 		return 0
 	}
@@ -261,10 +267,10 @@ func newestAttempt(st State, suiteID string) int {
 			runs = append(runs, run)
 		}
 	}
-	return newestAttemptOf(st, suiteID, runs)
+	return newestAttemptOf(st, suiteID, pointersTo(runs))
 }
 
-func newestAttemptOf(st State, suiteID string, runs []Check) int {
+func newestAttemptOf(st State, suiteID string, runs []*Check) int {
 	n := 1
 	for _, attempt := range st.SuiteFacts[suiteID].Attempts {
 		n = max(n, attempt.Number)
@@ -278,12 +284,12 @@ func newestAttemptOf(st State, suiteID string, runs []Check) int {
 	return n
 }
 
-func postedRun(run Check) bool {
+func postedRun(run *Check) bool {
 	return run.AppID == contracts.GithubActionsAppID && contracts.GithubPostedRunURL(run.URL)
 }
 
-func heldInAttempt(st State, suiteID string, n int, runs []Check) int {
-	counted := map[checkRunID]bool{}
+func heldInAttempt(st State, suiteID string, n int, runs []*Check) int {
+	counted := make(map[checkRunID]bool, len(runs))
 	for _, run := range runs {
 		if n == 1 || placedAttempt(st, run) == n {
 			counted[run.CheckRunID] = true
@@ -297,7 +303,7 @@ func heldInAttempt(st State, suiteID string, n int, runs []Check) int {
 	return len(counted)
 }
 
-func completionCurrent(st State, suite Suite, n int, runs []Check) bool {
+func completionCurrent(st State, suite Suite, n int, runs []*Check) bool {
 	completed, completedRead := readTime(suite.ObservedAt)
 	start, startRead := readTime(attemptOf(st.SuiteFacts[suite.ID], n).StartedAt)
 	if completedRead && startRead {

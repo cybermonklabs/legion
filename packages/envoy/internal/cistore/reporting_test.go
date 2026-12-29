@@ -477,7 +477,7 @@ func TestASettlementTheEarlierBuildVerifiedStandsUntilItsRecordChanges(t *testin
 
 func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.T) {
 	t.Parallel()
-	t.Run("run 700 rerun fails after run 701 passed and holds while queued", func(t *testing.T) {
+	t.Run("run 700 rerun fails after run 701 passed and holds while queued or running", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(90)
 		recordWorkflowDelivery(t, r, h, "501", "ci", 700, 1, "2026-11-19T15:29:00Z")
 		r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 1, "2026-11-19T15:36:00Z"))
@@ -494,10 +494,18 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 		if got := r.settle(h); got != 1 {
 			t.Fatalf("queued rerun 700 published %d settlements, want still 1", got)
 		}
+		r.record(actionsRun(h, "test", 103, "501", "2026-11-19T16:01:00Z", ""))
+		if got := r.settle(h); got != 1 {
+			t.Fatalf("running rerun 700 published %d settlements, want still 1", got)
+		}
+		r.record(completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
+		r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
+		if got := r.settle(h); got != 1 {
+			t.Fatalf("rerun 700, still running after its attempt's end arrived, published %d settlements, want still 1", got)
+		}
 		failed := actionsRun(h, "test", 103, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")
 		failed.Conclusion = "failure"
-		r.record(failed, completedSuite(h, "501", 1, "2026-11-19T16:06:00Z"))
-		r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
+		r.record(failed)
 		if got := r.settle(h); got != 2 {
 			t.Fatalf("failed rerun 700 published %d settlements, want 2", got)
 		}

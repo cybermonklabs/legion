@@ -706,7 +706,7 @@ func (s *Summary) groupUnfinishedNames(runs []projectedRun) {
 	for _, name := range names {
 		of := catSkipped
 		for _, run := range runs {
-			next := classify(run.Check)
+			next := classify(*run.Check)
 			if run.Name != name || next == catRunning || next == catQueued || next == catPassed && run.unresolved {
 				continue
 			}
