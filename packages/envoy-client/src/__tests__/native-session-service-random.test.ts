@@ -3,6 +3,7 @@ import { A, B, C, HOUR } from "../../test/native/session-mail/bench";
 import {
   opening,
   type ServiceOrderEvent,
+  type Store,
 } from "../../test/native/session-mail/service-order-events";
 import {
   replayServiceOrder,
@@ -23,8 +24,8 @@ const add = (topic: string, program = 0): ServiceOrderEvent => ({
 });
 const restore = (
   checkpoint: number,
-  stores: ("log" | "records" | "fanout")[],
-  fresh: ("log" | "records" | "fanout")[] = [],
+  stores: Store[],
+  fresh: Store[] = [],
   id = 100
 ): ServiceOrderEvent => ({ kind: "restore", checkpoint, stores, fresh, id });
 
@@ -167,6 +168,75 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
       restore(2, ["log", "records"]),
       message(21),
       { kind: "mail", program: 1 },
+    ],
+  },
+  {
+    name: "a lost list is told before a message that is read once the list has ended by age",
+    events: [
+      ...opening,
+      restore(0, ["log", "records"]),
+      add(C),
+      { kind: "fanout-held" },
+      grow(8),
+      list(),
+      message(10),
+      time(72),
+      { kind: "fanout-reads" },
+    ],
+  },
+  {
+    name: "a log that comes back empty and then whole copies nothing from before the list",
+    events: [
+      message(10),
+      list(),
+      list(),
+      checkpoint(11),
+      restore(0, ["log"], ["log"], 12),
+      restore(11, ["log"], ["log"], 13),
+    ],
+  },
+  {
+    name: "a log that comes back without the list copies nothing from before it",
+    events: [
+      checkpoint(10),
+      message(11),
+      checkpoint(12),
+      list(),
+      list(),
+      restore(10, ["log", "records"], ["log", "records"], 13),
+      restore(12, ["log", "mailboxes"], ["log", "mailboxes"], 14),
+    ],
+  },
+  {
+    name: "a list that went back in under a new number lives as long as its last renewal says",
+    events: [
+      list(),
+      list(),
+      checkpoint(1),
+      restore(0, ["log", "mailboxes"], ["log", "mailboxes"], 10),
+      message(11),
+      list(),
+      restore(1, ["log", "records", "mailboxes"], ["mailboxes"], 12),
+      time(6),
+      mail(),
+      grow(2),
+      time(66),
+      message(13),
+      beat(),
+    ],
+  },
+  {
+    name: "a list that rests on the confirmed one is no loss of it",
+    events: [
+      ...opening,
+      add(B),
+      checkpoint(10),
+      restore(1, ["log", "records"], ["log"], 11),
+      add(C),
+      beat(),
+      restore(10, ["log", "fanout"], [], 12),
+      message(13),
+      mail(),
     ],
   },
   {

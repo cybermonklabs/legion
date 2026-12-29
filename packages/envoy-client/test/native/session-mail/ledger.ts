@@ -158,6 +158,7 @@ export class Ledger {
       },
       ...this.#newEntry(current),
       ...this.#writtenNow(),
+      since: this.state.writeSerial,
       ended,
     };
     this.#append(session, entry);
