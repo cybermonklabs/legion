@@ -122,7 +122,8 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	if reads == 0 {
 		t.Fatal("#40's commit message read was not attempted")
 	}
-	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: the Dispatch issue of #40"; got != want {
+	// #41 is judged while #40's issue is unread, so #41's check names #40 as a possible holder.
+	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: whether #40 holds it; the Dispatch issue of #40"; got != want {
 		t.Fatalf("#41 while #40's commit messages are unread: %q, want %q", got, want)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#40"]; got != 1 {

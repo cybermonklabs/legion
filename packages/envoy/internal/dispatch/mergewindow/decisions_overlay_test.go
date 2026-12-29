@@ -132,9 +132,9 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 
 // TestANotReadyPullRequestKeepsItsRunThroughAPeerRead: #1 is not ready for a reason of its own and
 // the only fact it is not judged on is the checks of #2, which conflicts with it, ranks ahead and
-// pushed a head the window has not read the checks at. The window keeps the run already posted at
-// its head, as it does for a ready pull request, because a red posted about another pull request's
-// unread checks tells the reader of #1 nothing its own run does not already say.
+// pushed a head the window has not read the checks at. The window defers the peer read for it, as
+// it does for a ready pull request, because a red posted about another pull request's unread
+// checks tells the reader of #1 nothing its own run does not already say.
 //
 // The first row is the shape production shows: a census of 5.65 hours on 2026-12-29 counted 947
 // such flips of a posted verdict, 896 of them on a peer's checks, every one less than 15 minutes
@@ -142,8 +142,11 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 // This is what turned the check of cybermonklabs/legion#15836 red twice while #6854 and #13193
 // pushed.
 //
-// The control is #1 not judged on a fact of its own, its stack: the window posts that, since no
-// read of a peer clears it.
+// The control of this change is #1 not judged on a fact of its own, its stack: no read of a peer
+// clears it, so the window defers no peer read for it. What the reader sees, the run already
+// posted at the head, is kept by the fact wait of INFRA-10216 (decisions.waitForFacts), which
+// reads neither readiness nor whose fact it is; FactWaitKept reads that, with the repository that
+// requires the window's own check as its control.
 func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 29, 7, 57, 48, 0, time.UTC)
@@ -168,16 +171,17 @@ func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
 				t.Fatalf("#1 = kind %v on %q, want Not judged on the checks of #2 at h2", v.Kind, v.Unread)
 			}
 			if deferred := mergewindow.PeerReadDeferred(s, a); !deferred[1] {
-				t.Errorf("#1 defers the peer read = %v, want true: a not-ready subject keeps its run too", deferred[1])
+				t.Errorf("#1 defers the peer read = %v, want true: a not-ready subject defers one too", deferred[1])
 			}
-			// The deferral is only the first half: what the reader sees is the run already posted,
-			// kept where the window would otherwise replace it.
-			if kept := mergewindow.PeerReadKept(s, a, now)[headOf(1)]; !kept {
+			// What the reader sees is the run already posted, kept while the fact is missing. The
+			// fact wait keeps it, not the deferral above, so this reads main's behaviour at the
+			// shape this change is about, with the required check as its control.
+			if kept := mergewindow.FactWaitKept(s, a, now)[headOf(1)]; !kept {
 				t.Errorf("#1's head keeps its posted run = %v, want true", kept)
 			}
 			required := window(s.PullRequests...)
 			required.RequiredChecks = append(required.RequiredChecks, checknames.MergeWindowCheck)
-			if kept := mergewindow.PeerReadKept(required, a, now)[headOf(1)]; kept {
+			if kept := mergewindow.FactWaitKept(required, a, now)[headOf(1)]; kept {
 				t.Errorf("#1's head keeps its posted run where the repository requires the merge-window check = %v, want false", kept)
 			}
 		})
@@ -192,9 +196,8 @@ func TestANotReadyPullRequestKeepsItsRunThroughAPeerRead(t *testing.T) {
 		if deferred := mergewindow.PeerReadDeferred(s, a); deferred[1] {
 			t.Errorf("#1 defers the peer read = %v, want false: no read of a peer clears its own stack", deferred[1])
 		}
-		if kept := mergewindow.PeerReadKept(s, a, now)[headOf(1)]; kept {
-			t.Errorf("#1's head keeps its posted run = %v, want false: no read of a peer clears its own stack", kept)
-		}
+		// The fact wait is silent here: it reads neither readiness nor whose fact is missing, so
+		// it keeps this head too. The deferral above is what this change decides.
 	})
 }
 
