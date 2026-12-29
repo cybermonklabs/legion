@@ -977,6 +977,36 @@ func TestFullWayRound(t *testing.T) {
 	}
 }
 
+// TestFullWayHandsOver has a session whose place lies among the old copies. The reader goes for all that it lacks, so
+// that nothing is left to become old meanwhile.
+func TestFullWayHandsOver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newFullShelf(t)
+		s.ways.near = 50
+		numbers := s.mail(100)
+		for _, row := range []struct {
+			name  string
+			comes int
+			lags  bool
+		}{
+			{name: "its first request"},
+			{name: "a copy has come since", comes: 1},
+			{name: "fan-out does not know the newest copy yet", comes: 1, lags: true},
+		} {
+			kept := s.newest[fullShelfSession]
+			numbers = append(numbers, s.mail(row.comes)...)
+			newest := numbers[len(numbers)-1]
+			if row.lags {
+				s.newest[fullShelfSession] = kept
+			}
+			page, err := s.ask(fullShelfSession, 0, newest)
+			if err != nil || page.old != newest || len(page.texts) != 0 {
+				t.Errorf("%s: the reader is to begin at %d, want the newest copy %d: %+v, %v", row.name, page.old, newest, page, err)
+			}
+		}
+	})
+}
+
 // TestFullWayRestored has a mailbox restored to a state from before the number at which a way stands, under its old
 // identity. The way waits for that number as for a leader that lags, and once a step's time is over the session
 // has the copies that are left.

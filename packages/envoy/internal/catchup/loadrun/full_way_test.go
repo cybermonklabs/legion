@@ -338,7 +338,9 @@ func (s *fullWays) hand(ctx, until context.Context, request fullReadRequest, ses
 	switch {
 	case w.arrived(from):
 	case edges.old(w.next):
-		page.old = w.next
+		if page.old = newest; len(w.numbers) != 0 {
+			page.old = max(newest, w.numbers[0])
+		}
 		w.mu.Unlock()
 		return nil
 	default:
