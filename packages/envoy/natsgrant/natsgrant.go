@@ -103,7 +103,9 @@ func ConsumerRepairs() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
+// creates, then the repair claims' calls (ConsumerRepairs), and last the two leader reads of the
+// records of moves (TransferReads), which are here and not in listenerGrant, since Host is built on
+// that and a host's sessions share Host's user. ListenerHost, WebhookListener and
 // WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
 // holds no repair-bucket create and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
@@ -122,6 +124,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+	grant.Publish = append(grant.Publish, TransferReads()...)
 	return built(grant)
 }
 
@@ -238,7 +241,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
 // fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
 // but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
-// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
+// claims in a bucket a full listener made, and the two leader reads of the records of moves
+// (TransferReads). Its writes to the selection bucket are narrowed
 // (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
 // alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
 // durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
@@ -497,6 +501,12 @@ func DispatchControlReads() []string {
 	return []string{jsAPI + "STREAM.INFO." + topology.ControlStream, jsAPI + "STREAM.MSG.GET." + topology.ControlStream}
 }
 
+// TransferReads are the two reads of the records of session moves (native.TransfersBucket), each
+// answered by the stream's leader: its info, whose subjects are the keys, and its stored-message get.
+// A direct get is no part of them: a replica answers one, and its answer to a missing key can be
+// older than a record that the leader holds.
+func TransferReads() []string { return KVRead(native.TransfersBucket) }
+
 func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchCINotificationsDurable, bus.DispatchMergeBotRunnerDurable)
 }
@@ -521,10 +531,10 @@ func DispatchReservedDurables() []string {
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
-// refusal), and last the control store's two leader reads (DispatchControlReads), allows with no
-// deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
-// session's agent stream frames, the document-room subjects, and every subject under Dispatch's
-// reply prefix (DispatchReplyPrefix).
+// refusal), and last the control store's two leader reads (DispatchControlReads) and the two of the
+// records of moves (TransferReads), allows with no deny beside them, so a hub takes them by a reload
+// and no deny digest changes. Subscribe: every session's agent stream frames, the document-room
+// subjects, and every subject under Dispatch's reply prefix (DispatchReplyPrefix).
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -620,6 +630,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	publish = append(publish, DispatchControlReads()...)
+	publish = append(publish, TransferReads()...)
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>"),
@@ -848,6 +859,28 @@ func ConsumerDrill() Permissions {
 		},
 		Subscribe: []string{ConsumerDrillInbox + ".>"},
 	})
+}
+
+const SessionMoveInbox = ReplyRoot + "._session_move"
+
+// SessionMove is the grant of the tool that moves one session from the old message path to the new
+// one. It writes the records of moves (native.TransfersBucket) and no other store. It reads those
+// records and their keys (TransferReads), the notification stream's info and stored messages, any
+// consumer's info there, a session's selection record (consumernames.SessionBucket), its interests
+// and its known-session record. Each read is the leader's, since a move is decided on what the
+// stream holds now. It holds no consumer create, delete, pull or ack, no mailbox, no direct get and
+// no publish on a notification topic.
+func SessionMove() Permissions {
+	publish := append([]string{kvSubjects + native.TransfersBucket + ".>"}, TransferReads()...)
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+bus.Stream,
+		jsAPI+"STREAM.MSG.GET."+bus.Stream,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
+	)
+	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
+		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{SessionMoveInbox + ".>"}})
 }
 
 const CaptureReadInbox = ReplyRoot + "._capture_read"
