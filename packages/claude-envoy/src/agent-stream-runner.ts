@@ -23,6 +23,8 @@ import {
 import { WorkHold } from "./agent-work"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
+import { ChildFollowers } from "./child-followers"
+import { claudeChildTranscript, followClaudeChild } from "./claude-child-transcripts"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
@@ -82,6 +84,7 @@ export interface AgentStreamOptions {
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
   readonly transcriptSources: (session: string, runtimeSession?: string) => TranscriptSources
+  readonly followChild?: typeof followClaudeChild
 }
 
 export interface AgentStreamRunner {
@@ -296,6 +299,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let reannounce = false
   let primed = false
 
+  let children: ChildFollowers | undefined
+
   const stopTranscript = (replacing = false): void => {
     const owner = transcript
     const read = journalRead
@@ -309,6 +314,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         hold.release()
       }
     } finally {
+      children?.follow([])
+      children = undefined
       placement.reset()
       owner?.stop()
     }
@@ -320,6 +327,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       return
     }
     const current = (): boolean => !control.stopped && transcript === owner
+    let firstRead: (() => void) | undefined
     const owner = followClaudeTranscriptEvents({
       backfill: (rows, through) => {
         if (current()) placement.backfill(rows, through)
@@ -327,7 +335,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       caughtUp: () => {
         if (!current()) return
         work.historyRead()
-        hold.release()
+        firstRead?.()
       },
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
@@ -342,14 +350,30 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       record: (row) => {
         if (current()) placement.record(row)
       },
+      found: (path) => {
+        if (!current()) return
+        const follow = options.followChild ?? followClaudeChild
+        children = new ChildFollowers((agentId) =>
+          follow({
+            hold: () => (transcript === owner ? hold.hold() : () => undefined),
+            path: claudeChildTranscript(path, agentId),
+            row: (row) => {
+              if (current()) work.child(agentId, row)
+            },
+            warn,
+          }),
+        )
+      },
       row: (row) => {
-        if (current()) work.row(row)
+        if (!current()) return
+        work.row(row)
+        children?.follow(work.followed())
       },
       sessionId: runtimeSession,
       warn,
     })
     transcript = owner
-    if (owner !== undefined) hold.hold()
+    if (owner !== undefined) firstRead = hold.hold()
   }
 
   function stateChangedSources(subject: string): void {
