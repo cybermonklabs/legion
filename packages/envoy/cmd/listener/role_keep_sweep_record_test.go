@@ -887,23 +887,25 @@ func TestAGoneCarriedEndDropsNoNameARecordGives(t *testing.T) {
 	}
 }
 
-// TestAnIndexOfAFormerLeadersReadsKeepsItsNamesWhereNoRecordHoldsThem gives the listener an index
-// that names two copies of a role, with copies on other lanes around them, as a pass whose index a
-// leader that no longer leads published, and which ended before it recorded its state, would
-// leave: no record names the copies. The first copy is then deleted from inside the stream, so the
-// pass under the leader that leads reads nothing at its sequence, as a leader on whose disk it is
-// damaged reads nothing there. The pass must publish an index that still names the first copy,
-// and a drain must wait at it with no forward and no notice. In the control row the index rests on
-// the reads of the leader that leads, whose own read is the word on a copy that left: the pass's
-// index names the second copy alone.
-func TestAnIndexOfAFormerLeadersReadsKeepsItsNamesWhereNoRecordHoldsThem(t *testing.T) {
+// TestAnIndexAPassPublishedKeepsItsNamesWhereNoRecordHoldsThem gives the listener an index that
+// names two copies of a role, with copies on other lanes around them, as a pass that published its
+// index and ended before it recorded its state would leave: no record names the copies. The first
+// copy is then deleted from inside the stream, so the next pass reads nothing at its sequence, as a
+// leader on whose disk it is damaged reads nothing there. Whether the index rests on a former
+// leader's reads or on those of the leader that leads, which can fail to read back a copy its own
+// reads named, the pass must publish an index that still names the first copy, and a drain must
+// wait at it with no forward and no notice. In the control row another store time stands at the
+// index's end, which shows that the stream went back past it: the pass carries none of its names,
+// and its index names the second copy alone.
+func TestAnIndexAPassPublishedKeepsItsNamesWhereNoRecordHoldsThem(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		former bool
+		name         string
+		former, gone bool
 	}{
 		{name: "the index rests on a former leader's reads", former: true},
-		{name: "control: the index rests on the reads of the leader that leads"},
+		{name: "the index rests on the reads of the leader that leads"},
+		{name: "control: the index's end is gone", gone: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -911,13 +913,19 @@ func TestAnIndexOfAFormerLeadersReadsKeepsItsNamesWhereNoRecordHoldsThem(t *test
 			ctx := testwait.Context(t)
 			client := rig.harness.client
 			rig.keep(t, rig.role+"-earlier", "a copy before the role's")
-			_, firstSeq := rig.keep(t, rig.role, "the copy the next leader cannot read")
+			_, firstSeq := rig.keep(t, rig.role, "the copy the next pass cannot read")
 			_, secondSeq := rig.keep(t, rig.role, "the copy after it")
 			rig.keep(t, rig.role+"-later", "a copy past the role's")
 			lane := keptLane{role: rig.role}
 			publishIndexNaming(t, rig.cfg, lane, firstSeq, secondSeq)
 			if row.former {
 				formerLeader(rig.cfg.keptIndex)
+			}
+			if row.gone {
+				x := rig.cfg.keptIndex
+				x.mu.Lock()
+				x.throughAt = x.throughAt.Add(time.Second)
+				x.mu.Unlock()
 			}
 			if _, found, err := client.ReadKeptSweepStart(ctx); err != nil || found {
 				t.Fatalf("UNKNOWN: the stream holds a sweep record (found %v, %v), want none, so that only the index names the copies", found, err)
@@ -933,13 +941,13 @@ func TestAnIndexOfAFormerLeadersReadsKeepsItsNamesWhereNoRecordHoldsThem(t *test
 				named = append(named, walked.seq)
 			}
 			want := []uint64{firstSeq, secondSeq}
-			if !row.former {
+			if row.gone {
 				want = want[1:]
 			}
 			if !slices.Equal(named, want) {
 				t.Fatalf("the pass's index names role %s's copies at %v, want %v (log:\n%s)", rig.role, named, want, rig.harness.logs.String())
 			}
-			if !row.former {
+			if row.gone {
 				return
 			}
 			result := rig.claimAndWalk(t)
@@ -1003,7 +1011,7 @@ func TestAFormerLeadersSearchProgressDoesNotCloseAStretchOfTheNextLeadersRecord(
 			if row.pastAnother {
 				progress = secondAt
 			}
-			rig.cfg.keptIndex.noteFound(lane, firstSeq, progress)
+			rig.cfg.keptIndex.noteFound(lane, firstSeq, progress, rig.cfg.keptIndex.view(lane).gen)
 			if noted, ok := rig.cfg.keptIndex.foundIn(stream, lane); !ok || len(noted.copies) != 1 || noted.copies[0].seq != progress.Sequence {
 				t.Fatalf("UNKNOWN: the index noted the progress %+v (%v), want the copy at %d", noted, ok, progress.Sequence)
 			}
@@ -1063,7 +1071,7 @@ func TestARetiredIndexTakesNoSearchProgress(t *testing.T) {
 			if row.retired {
 				x.forgetFound()
 			}
-			x.noteFound(lane, 5, found)
+			x.noteFound(lane, 5, found, x.view(lane).gen)
 			if noted, ok := x.foundIn("stream", lane); ok == row.retired {
 				t.Fatalf("the index holds the progress %+v (%v), want it held only where the index is not retired (retired %v)", noted, ok, row.retired)
 			}
@@ -1071,9 +1079,52 @@ func TestARetiredIndexTakesNoSearchProgress(t *testing.T) {
 				return
 			}
 			publish(x)
-			x.noteFound(lane, 5, found)
+			x.noteFound(lane, 5, found, x.view(lane).gen)
 			if _, ok := x.foundIn("stream", lane); !ok {
 				t.Fatal("once the index was published again it took no progress, want the progress noted")
+			}
+		})
+	}
+}
+
+// TestASearchNoteOfAnEarlierIndexIsNotTaken opens a stretch of a role's lane in an index, lets a
+// drain read the index, then publishes the index again with the same stretch open, as the next
+// leader's pass can, and has the first drain note progress in the stretch, as a drain in flight
+// across the publish would. The index must not take the note. In the control row the note carries
+// the generation of the index that stands, so the index takes it.
+func TestASearchNoteOfAnEarlierIndexIsNotTaken(t *testing.T) {
+	t.Parallel()
+	lane := keptLane{role: "earlier-index"}
+	now := time.Now()
+	found := bus.StoredMessage{Sequence: 7, Time: now, Subject: lane.subject()}
+	publish := func(x *keptLaneIndex, leader string) {
+		var open keptCopyWalk
+		open.openLane(lane, keptOpenRange{from: 5, through: 9})
+		x.publish(open, 1, 10, now, "stream", bus.StreamLeader{Name: leader})
+	}
+	for _, row := range []struct {
+		name  string
+		stale bool
+	}{
+		{name: "the note was read on the earlier index", stale: true},
+		{name: "control: the note was read on the index that stands"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newKeptLaneIndex()
+			publish(x, "a-former-leader")
+			read := x.view(lane).gen
+			publish(x, "the-next-leader")
+			gen := x.view(lane).gen
+			if gen == read {
+				t.Fatalf("UNKNOWN: both publishes read at generation %d, want the second to move it", gen)
+			}
+			if row.stale {
+				gen = read
+			}
+			x.noteFound(lane, 5, found, gen)
+			if noted, ok := x.foundIn("stream", lane); ok == row.stale {
+				t.Fatalf("the index holds the progress %+v (%v), want it held only where the note carries the generation that stands (earlier: %v)", noted, ok, row.stale)
 			}
 		})
 	}

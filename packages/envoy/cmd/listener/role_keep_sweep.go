@@ -98,8 +98,8 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	sweep.leader = leader
 	if sweep.through == 0 {
 		// The old carry is checked against its own end before other names join it. A pass can
-		// publish its index and end before it records its state, so the copies an index of another
-		// leader's reads names are carried too, where their own end stands. While the sweep carries
+		// publish its index and end before it records its state, so the copies the published index
+		// names are carried too, under any leader, where their own end stands. While the sweep carries
 		// names, that index stays for the drains, which read it as another leader's, by its named
 		// copies alone, until this pass publishes its own: a pass that cannot read the record ends
 		// before it publishes. The search progress drains noted under it goes: it rests on the
@@ -108,7 +108,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			handOverTakenRoles(ctx, cfg, sweep)
 			return
 		}
-		if named, end, ok := cfg.keptIndex.namedOfAnotherLeader(sweep.stream, leader); ok && len(named.lanes) != 0 {
+		if named, end, ok := cfg.keptIndex.publishedNamed(sweep.stream); ok && len(named.lanes) != 0 {
 			gone, read := carriedEndGone(ctx, cfg, end)
 			if !read {
 				handOverTakenRoles(ctx, cfg, sweep)

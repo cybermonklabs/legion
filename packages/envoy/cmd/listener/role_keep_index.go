@@ -28,6 +28,9 @@ type keptLaneIndex struct {
 	// retired is set where a pass keeps the index for the drains while it carries names: the index
 	// takes no search progress until it is published again.
 	retired bool
+	// gen counts the index's publishes. A view carries the generation it was read at, and a note of
+	// search progress counts only with the generation of the index that stands.
+	gen uint64
 }
 
 type keptFound struct {
@@ -47,6 +50,7 @@ type keptIndexView struct {
 	inMemory  bool
 	unread    error
 	leader    bus.StreamLeader
+	gen       uint64
 }
 
 // underAnotherLeader is what the view still says when the stream's leader is not the one whose
@@ -117,6 +121,7 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, base, through uint64, through
 		x.found = nil
 	}
 	applyFound(&copied, x.found)
+	x.gen++
 	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.leader, x.retired = true, stream, base, through, throughAt, copied, leader, false
 }
 
@@ -144,14 +149,17 @@ func applyFoundLane(walk *keptCopyWalk, lane keptLane, noted keptFound) {
 	}
 }
 
-func (x *keptLaneIndex) noteFound(lane keptLane, start uint64, stored bus.StoredMessage) {
+// noteFound notes search progress a drain made on the index it read at generation gen. A note of
+// another generation does not count: a drain that read under a former leader can note its progress
+// after the next leader's pass published.
+func (x *keptLaneIndex) noteFound(lane keptLane, start uint64, stored bus.StoredMessage, gen uint64) {
 	if x == nil {
 		return
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	open, ok := x.walk.open[lane]
-	if !x.published || x.retired || !ok || open.unseen || start > open.from || stored.Sequence < open.from || stored.Sequence > open.through {
+	if !x.published || x.retired || gen != x.gen || !ok || open.unseen || start > open.from || stored.Sequence < open.from || stored.Sequence > open.through {
 		return
 	}
 	found := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
@@ -211,17 +219,17 @@ func (x *keptLaneIndex) forgetFound() {
 	x.found, x.retired = nil, true
 }
 
-// namedOfAnotherLeader is the copies the index names, with the message its reads rested on, where
-// it was published for stream on the reads of a leader other than leader. A pass can publish its
-// index and end before it records its state, so the index can name copies the sweep's own state
-// does not.
-func (x *keptLaneIndex) namedOfAnotherLeader(stream string, leader bus.StreamLeader) (keptCopyWalk, walkedKeptCopy, bool) {
+// publishedNamed is the copies the index names, with the message its reads rested on, where it was
+// published for stream. A pass can publish its index and end before it records its state, so the
+// index can name copies the sweep's own state does not, under any leader: a leader can fail to read
+// back a copy its own reads named.
+func (x *keptLaneIndex) publishedNamed(stream string) (keptCopyWalk, walkedKeptCopy, bool) {
 	if x == nil {
 		return keptCopyWalk{}, walkedKeptCopy{}, false
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if !x.published || x.stream != stream || x.leader.Is(leader) {
+	if !x.published || x.stream != stream {
 		return keptCopyWalk{}, walkedKeptCopy{}, false
 	}
 	var named keptCopyWalk
@@ -235,6 +243,7 @@ func (x *keptLaneIndex) clear() {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	x.gen++
 	x.published, x.stream, x.base, x.through, x.throughAt, x.walk, x.found, x.leader, x.retired = false, "", 0, 0, time.Time{}, keptCopyWalk{}, nil, bus.StreamLeader{}, false
 }
 
@@ -248,7 +257,7 @@ func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
 		return keptIndexView{}
 	}
 	view := x.walk.view(lane, x.stream, x.base, x.through, x.throughAt)
-	view.inMemory, view.leader = true, x.leader
+	view.inMemory, view.leader, view.gen = true, x.leader, x.gen
 	return view
 }
 
@@ -507,7 +516,7 @@ func nextKeptCopyIn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane
 		if start := max(after+1, index.open.from); len(named) == 0 || start < named[0].seq {
 			next, searched, err := drainLaneRead(ctx, cfg, stream, lane, swept, start, named, searched)
 			if err == nil && index.inMemory {
-				cfg.keptIndex.noteFound(lane, start, next.stored)
+				cfg.keptIndex.noteFound(lane, start, next.stored, index.gen)
 			}
 			return next, searched, err
 		}

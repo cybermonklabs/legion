@@ -304,7 +304,7 @@ func TestADrainsFindingSurvivesAWalkThatMovedPastThePublishedState(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.keptIndex.noteFound(lane, open.from, stored)
+	cfg.keptIndex.noteFound(lane, open.from, stored, cfg.keptIndex.view(lane).gen)
 
 	other := keepUnended(t, harness.client, role+"-other")
 	keepUnended(t, harness.client, role+"-other")
@@ -407,7 +407,7 @@ func TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane(t *testing.T)
 			}()
 			testwait.Receive(t, "the second pass's read of role "+roleA+"'s lane", readA.Held())
 			if row.drain {
-				cfg.keptIndex.noteFound(laneB, copiesB[0]+1, found)
+				cfg.keptIndex.noteFound(laneB, copiesB[0]+1, found, cfg.keptIndex.view(laneB).gen)
 			}
 			readA.Release()
 			testwait.Receive(t, "the second pass to end", ended)
