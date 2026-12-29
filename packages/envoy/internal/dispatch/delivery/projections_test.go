@@ -49,6 +49,8 @@ func projectionSeries(t *testing.T, registry *metrics.Registry) (counts, sums ma
 					sample.event = unquoted
 				case "projection":
 					sample.projection = unquoted
+				default:
+					t.Fatalf("the sample %q carries the label %q, want event and projection alone", line, name)
 				}
 			}
 			parsed, err := strconv.ParseFloat(value, 64)
@@ -234,15 +236,18 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 	envelope := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: 803, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-803")
 	seq := r.publish(envelope)
+	stored := time.Now()
 	testwait.Until(t, "the CI transaction waiting at its commit", func() (int64, bool) {
 		return reached(), reached() > 0
 	})
 	if counts, _ := projectionSeries(t, registry); len(counts) != 0 {
 		t.Fatalf("the uncommitted CI transaction added samples %v, want none", counts)
 	}
+	held := time.Since(stored)
 	release()
 	r.awaitAckFloor(seq)
-	want := map[projectionSample]float64{{ciProjectionEvent, projectionCheckStatesOwed}: 1}
+	timed := projectionSample{ciProjectionEvent, projectionCheckStatesOwed}
+	want := map[projectionSample]float64{timed: 1}
 	requireSamples := func(after string) {
 		t.Helper()
 		if counts, _ := projectionSeries(t, registry); !maps.Equal(counts, want) {
@@ -250,6 +255,9 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 		}
 	}
 	requireSamples("the CI webhook's commit")
+	if _, sums := projectionSeries(t, registry); sums[timed] < held.Seconds() {
+		t.Errorf("the CI webhook is timed at %v s, want at least the %v s that its transaction waited", sums[timed], held.Seconds())
+	}
 
 	duplicate := ciMessage(t, envelope)
 	duplicate.Header.Set("Nats-Msg-Id", "redelivery-803")

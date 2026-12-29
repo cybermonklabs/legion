@@ -170,9 +170,11 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them ([attestation rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222161400_attestation_block_identity.md)).
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
-  A Rewrite must refuse undeclared instructions rather than apply the person's request without them; extending either Rewrite request therefore needs a new route.
+  A Rewrite must refuse undeclared instructions rather than apply the person's request without them;
+  extending either Rewrite request therefore needs a new route.
   Deploy Dispatch before enabling clients that send plan `cancellations` or `fixes_defect`.
-  A previous build can accept the write after discarding those fields. Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
+  A previous build can accept the write after discarding those fields.
+  Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
 - **Routes.**
