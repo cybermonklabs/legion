@@ -101,6 +101,10 @@ REPO.bazel     quality-class=config
 
 tests/models/**/faults/*.patch                     quality-class=test-data
 tools/moves/registry/**/diffs/*.diff                quality-class=test-data
+tools/moves/cmd/legion-carry/native_clock_compatibility.diff quality-class=test-data
+tools/moves/registry/20261228093441-dispatch-model-split/table quality-class=config
+tools/moves/registry/20261228121809-dispatch-codes-split/table quality-class=config
+tools/moves/registry/20261228184419-dispatch-conditions-split/table quality-class=config
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
 .github/actions/setup-bazel/sandbox.bazelrc         quality-class=config

@@ -355,7 +355,7 @@ func (r *runStartsScheduleRun) pass(number int, plan runStartsPlan) bool {
 	firstRead := first >= 0 && first < runStartsSecondSelection(record.steps)
 	wrapped := wrap >= 0 && (first < 0 || wrap < first)
 	if firstRead && len(alone) <= 1 && byDeadline {
-		if read := record.steps[first]; !(read.finished() && read.waiting[0]) && !slices.ContainsFunc(record.steps[first+1:], func(step *runStartsStep) bool {
+		if read := record.steps[first]; (!read.finished() || !read.waiting[0]) && !slices.ContainsFunc(record.steps[first+1:], func(step *runStartsStep) bool {
 			return step.statement == runStartsBeginStatement || step.statement == runStartsCommitStatement && step.ended && !step.failed
 		}) {
 			record.passedOver = &read.positions[0]
