@@ -7,20 +7,16 @@ It uses a retained receipt to name each missed GitHub object, and publishes GitH
 
 ## What proves a loss
 
-Before advancing its committed checkpoint, the intake compares the next sequence with the notification stream's first retained sequence.
+Before advancing its committed checkpoint, the intake compares the next sequence with the first retained sequence of `ENVOY_CI_COPIES`.
 A lower checkpoint proves a lost prefix only in the same stream incarnation.
-The stream also holds non-CI messages, so a lost sequence does not on its own name a CI object.
+A lost sequence does not on its own name a CI object.
 
 For a lost prefix, the intake stores a durable cursor before it advances its checkpoint.
 Recovery waits for the receipt intake to catch up to the retained boundary.
-An unrelated-only prefix makes no GitHub call.
 
-An unapplied receipt in the current stream can also prove loss inside the retained range:
-the stream leader must report the receipt's exact raw sequence missing.
-A retained copy, an unanswered lookup, or a gap in numbering alone does not authorize a read.
+A retained copy or a gap in numbering alone does not authorize a read.
 A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
 
-Elapsed time alone does not record a known loss or authorize a GitHub request.
 
 ## How it reads
 
@@ -32,7 +28,9 @@ The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
 Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
-Only a matching answer applied by the CI intake covers it.
+The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
+
+The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/), which is not supported.
 
 ## Logs and metrics
 
@@ -45,6 +43,8 @@ Only a matching answer applied by the CI intake covers it.
   An empty scan is not proof that every sequence held a recoverable receipt.
 
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
+  After a request for a lost object may have reached GitHub, the repair does not ask again for that loss, whatever GitHub answered.
+  So after `dispatch ci loss recovery: receipt remains unread`, expect a new read only where the request was never sent.
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.
   Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.

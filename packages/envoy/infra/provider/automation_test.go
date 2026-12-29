@@ -7,12 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
@@ -33,10 +30,10 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(pulumitest.Main(m)) }
 
-func censusAutomationStack(t *testing.T, pluginEnv string, env []string, program pulumi.RunFunc) auto.Stack {
+func censusAutomationStack(t *testing.T, env []string, program pulumi.RunFunc) auto.Stack {
 	t.Helper()
-	path := os.Getenv(pluginEnv)
-	require.NotEmpty(t, path, "declare the prebuilt %s fixture; this test never builds or downloads it", pluginEnv)
+	path := os.Getenv("ENVOY_CENSUS_PLUGIN")
+	require.NotEmpty(t, path, "ENVOY_CENSUS_PLUGIN names the prebuilt plugin; this test never builds or downloads it")
 	plugin := pulumitest.PluginAt(t, path)
 	project := "census-automation"
 	values := map[string]string{
@@ -64,117 +61,6 @@ func censusAutomationStack(t *testing.T, pluginEnv string, env []string, program
 		require.NoError(t, stack.Workspace().RemoveStack(ctx, stack.Name()))
 	})
 	return stack
-}
-
-func TestLayoutStepReadsItsOwnPriorStackOutputThroughASecretKubeconfig(t *testing.T) {
-	var mutex sync.Mutex
-	var reads []string
-	var configMap map[string]string
-	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		mutex.Lock()
-		reads = append(reads, request.Method+" "+request.URL.Path)
-		data := configMap
-		mutex.Unlock()
-		writer.Header().Set("Content-Type", "application/json")
-		if data != nil && request.URL.Path == "/api/v1/namespaces/hub/configmaps/envoy-layout-step" {
-			_ = json.NewEncoder(writer).Encode(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "envoy-layout-step", "resourceVersion": "1"}, "data": data})
-			return
-		}
-		writer.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(writer, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
-	}))
-	defer api.Close()
-	takeReads := func() []string {
-		mutex.Lock()
-		defer mutex.Unlock()
-		taken := reads
-		reads = nil
-		return taken
-	}
-	read := []string{"GET /api/v1/namespaces/hub/configmaps/envoy-layout-step", "GET /apis/apps/v1/namespaces/hub/statefulsets/hub"}
-	const canary = "layout-kubeconfig-canary"
-	kubeconfig := "apiVersion: v1\nkind: Config\nclusters:\n- name: fixture\n  cluster:\n    server: " + api.URL + "\ncontexts:\n- name: fixture\n  context:\n    cluster: fixture\n    user: fixture\ncurrent-context: fixture\nusers:\n- name: fixture\n  user:\n    token: " + canary + "\n"
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_UNTAGGED_PLUGIN", nil, func(ctx *pulumi.Context) error {
-		ctx.Export("step", pulumi.String("containment"))
-		ctx.Export("referenceName", pulumi.String(ctx.Organization()+"/"+ctx.Project()+"/"+ctx.Stack()))
-		return nil
-	})
-	first, err := stack.Up(t.Context(), optup.Parallel(1))
-	require.NoError(t, err)
-	referenceName, ok := first.Outputs["referenceName"].Value.(string)
-	require.True(t, ok)
-	require.NotEmpty(t, referenceName)
-	require.Empty(t, takeReads())
-	stack.Workspace().SetProgram(func(ctx *pulumi.Context) error {
-		prior, err := pulumi.NewStackReference(ctx, referenceName, nil)
-		if err != nil {
-			return err
-		}
-		answer := ctx.InvokeOutput("envoy-infra:index:readLayoutStep", pulumi.Map{
-			"kubeconfig": pulumi.ToSecret(pulumi.String(kubeconfig)), "namespace": pulumi.String("hub"), "statefulSetName": pulumi.String("hub"),
-			"lastAppliedStep": prior.GetStringOutput(pulumi.String("step")),
-		}, pulumi.StringMapOutput{}, pulumi.InvokeOutputOptions{InvokeOptions: []pulumi.InvokeOption{pulumi.Version("0.0.1")}}).(pulumi.StringMapOutput)
-		step := answer.MapIndex(pulumi.String("step"))
-		ctx.Export("step", pulumi.Unsecret(step))
-		ctx.Export("stepAnswer", step)
-		ctx.Export("referenceName", pulumi.String(referenceName))
-		return nil
-	})
-	previewStep := func() any {
-		previewEvents := make(chan events.EngineEvent)
-		previewedStep := make(chan any, 1)
-		go func() {
-			var step any
-			for event := range previewEvents {
-				if outputs := event.ResOutputsEvent; outputs != nil && outputs.Metadata.Type == "pulumi:pulumi:Stack" && outputs.Metadata.New != nil {
-					step = outputs.Metadata.New.Outputs["step"]
-				}
-			}
-			previewedStep <- step
-		}()
-		_, err := stack.Preview(t.Context(), optpreview.EventStreams(previewEvents), optpreview.Parallel(1))
-		require.NoError(t, err)
-		require.Equal(t, read, takeReads(), "the preview reads the ConfigMap and the StatefulSet live")
-		return <-previewedStep
-	}
-	require.Equal(t, "containment", previewStep())
-	second, err := stack.Up(t.Context(), optup.Parallel(1))
-	require.NoError(t, err)
-	require.Equal(t, read, takeReads(), "the update reads the ConfigMap and the StatefulSet live")
-	require.Equal(t, "containment", second.Outputs["step"].Value)
-	require.Equal(t, auto.OutputValue{Value: "containment", Secret: true}, second.Outputs["stepAnswer"], "the kubeconfig reaches the invoke as a secret Output, so its answer is secret")
-	require.Equal(t, referenceName, second.Outputs["referenceName"].Value)
-	requireStoredNowhere(t, &stack, kubeconfig, canary)
-	deployment, err := stack.Export(t.Context())
-	require.NoError(t, err)
-	var state struct {
-		Resources []struct {
-			URN     string         `json:"urn"`
-			Type    string         `json:"type"`
-			Outputs map[string]any `json:"outputs"`
-		} `json:"resources"`
-	}
-	require.NoError(t, json.Unmarshal(deployment.Deployment, &state))
-	var referenced []map[string]any
-	for _, recorded := range state.Resources {
-		if recorded.Type == "pulumi:pulumi:StackReference" {
-			require.True(t, strings.HasSuffix(recorded.URN, "::"+referenceName), recorded.URN)
-			outputs, _ := recorded.Outputs["outputs"].(map[string]any)
-			referenced = append(referenced, outputs)
-		}
-	}
-	require.Len(t, referenced, 1, "the second update reads its own stack through one stack reference")
-	require.Equal(t, "containment", referenced[0]["step"])
-	t.Logf("DIY backend self-reference name: %s", referenceName)
-
-	mutex.Lock()
-	configMap = map[string]string{"step": "first-hold", "hold": "backup", "held": "true"}
-	mutex.Unlock()
-	require.Equal(t, "first-hold", previewStep(), "a preview reads the step while a hold is set")
-	held, err := stack.Up(t.Context(), optup.Parallel(1))
-	require.NoError(t, err)
-	require.Equal(t, read, takeReads(), "the update reads the ConfigMap and the StatefulSet live")
-	require.Equal(t, "first-hold", held.Outputs["step"].Value, "an update reads the step while a hold is set")
 }
 
 func censusAutomationProperties(fixture *censusfixturetest.Fixture, source, output string) pulumi.Map {
@@ -335,7 +221,7 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	defer fixture.Close()
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", fixture.Env(), censusAutomationProgram(censusAutomationProperties(fixture, "output", "")))
+	stack := censusAutomationStack(t, fixture.Env(), censusAutomationProgram(censusAutomationProperties(fixture, "output", "")))
 	for _, source := range []string{"output", "live"} {
 		stack.Workspace().SetProgram(censusAutomationProgram(censusAutomationProperties(fixture, source, "")))
 		path := filepath.Join(t.TempDir(), "preview.json")
@@ -354,6 +240,7 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 			_, err := stack.Up(t.Context(), optup.Plan(path), optup.ContinueOnError(), optup.Parallel(1))
 			require.ErrorContains(t, err, "censusOutput")
 			require.Equal(t, censusfixturetest.Effects{}, fixture.Effects())
+			require.NotContains(t, string(censusCheckpoint(t, &stack)), "::dependent-drop", "a refused gate's dependent is in the checkpoint")
 			t.Logf("saved-plan update without reading refused: %v", err)
 		}
 	}
@@ -363,6 +250,7 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 		require.Equal(t, (iteration + 1), fixture.Effects().Jobs)
 		require.Equal(t, 2*(iteration+1), fixture.Effects().Mints)
 		assertCensusCheckpoint(t, &stack, "live")
+		require.Contains(t, string(censusCheckpoint(t, &stack)), "::dependent-drop", "a passed gate's dependent is absent from the checkpoint")
 		requireStoredNowhere(t, &stack, fixture.MintedTokens()...)
 	}
 	before := fixture.Effects()
@@ -384,11 +272,60 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 	require.Equal(t, before, fixture.Effects())
 }
 
+func TestCensusGateEngineKeepsAnExistingDependentUntilItsGatePasses(t *testing.T) {
+	good := censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit)
+	program := func(output, user string) pulumi.RunFunc {
+		return func(ctx *pulumi.Context) error {
+			var gate, dependent pulumi.CustomResourceState
+			if err := ctx.RegisterResource(censusGateToken, "drop-members", censusAutomationProperties(nil, "output", output), &gate, pulumi.Version("0.0.1")); err != nil {
+				return err
+			}
+			inputs := censusAutomationProperties(nil, "output", good)
+			inputs["dropUsers"] = pulumi.StringArray{pulumi.String(user)}
+			return ctx.RegisterResource(censusGateToken, "existing-dependent", inputs, &dependent, pulumi.Version("0.0.1"), pulumi.DependsOn([]pulumi.Resource{&gate}))
+		}
+	}
+	stack := censusAutomationStack(t, nil, program(good, "before-user"))
+	dependentUsers := func() string {
+		var checkpoint struct {
+			Checkpoint struct {
+				Latest struct {
+					Resources []struct {
+						ID     string
+						Inputs map[string]json.RawMessage
+					}
+				}
+			}
+		}
+		require.NoError(t, json.Unmarshal(censusCheckpoint(t, &stack), &checkpoint))
+		for _, item := range checkpoint.Checkpoint.Latest.Resources {
+			if item.ID == "existing-dependent" {
+				return string(item.Inputs["dropUsers"])
+			}
+		}
+		return "absent"
+	}
+	for _, update := range []struct{ output, user, refusal, want string }{
+		{good, "before-user", "", `["before-user"]`},
+		{"", "after-user", "censusOutput is required for source=output", `["before-user"]`},
+		{good, "after-user", "", `["after-user"]`},
+	} {
+		stack.Workspace().SetProgram(program(update.output, update.user))
+		_, err := stack.Up(t.Context(), optup.ContinueOnError(), optup.Parallel(1))
+		if update.refusal == "" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, update.refusal)
+		}
+		require.Equal(t, update.want, dependentUsers(), "the dependent's input after an update whose gate was refused with %q", update.refusal)
+	}
+}
+
 func TestCensusGateEngineTokenScanFindsSecretResourceProperties(t *testing.T) {
 	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	defer fixture.Close()
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", fixture.Env(),
+	stack := censusAutomationStack(t, fixture.Env(),
 		censusAutomationProgram(censusAutomationProperties(fixture, "live", "")))
 	_, err = stack.Up(t.Context(), optup.Parallel(1))
 	require.NoError(t, err)
@@ -440,7 +377,7 @@ func TestCensusGateEngineTokenScanFindsSecretResourceProperties(t *testing.T) {
 
 func TestCensusGateEngineRefusesOutputThatIsNotJSONOnlyAtTheUpdate(t *testing.T) {
 	good := censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit)
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", []string{"ENVOY_TEST_HUB_RULE=" + censusTestRule},
+	stack := censusAutomationStack(t, nil,
 		censusAutomationProgram(censusAutomationProperties(nil, "output", good)))
 	_, err := stack.Up(t.Context(), optup.Parallel(1))
 	require.NoError(t, err)
@@ -481,7 +418,7 @@ func TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate(t *testing.T
 		{"live gate with an output field", "runId", "belongs only to source=output", with(live(), func(m pulumi.Map) { m["runId"] = pulumi.String("9007199254740993") })},
 		{"live gate with a blank field", "live.brokerUrl", "is required", with(live(), func(m pulumi.Map) { m["live"].(pulumi.Map)["brokerUrl"] = pulumi.String(" ") })},
 	}
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", []string{"ENVOY_TEST_HUB_RULE=" + censusTestRule}, censusAutomationProgram(given()))
+	stack := censusAutomationStack(t, nil, censusAutomationProgram(given()))
 	preview := func(t *testing.T, inputs pulumi.Map, field, refusal string) {
 		t.Helper()
 		stack.Workspace().SetProgram(censusAutomationProgram(inputs))
@@ -506,12 +443,4 @@ func TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate(t *testing.T
 			preview(t, row.inputs(), row.field, row.refusal)
 		})
 	}
-}
-
-func TestUntaggedCensusPluginIgnoresFixtureBuildRule(t *testing.T) {
-	output := censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit)
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_UNTAGGED_PLUGIN", []string{"ENVOY_TEST_HUB_RULE=" + censusTestRule},
-		censusAutomationProgram(censusAutomationProperties(nil, "output", output)))
-	_, err := stack.Up(t.Context(), optup.Parallel(1))
-	require.ErrorContains(t, err, "server_build")
 }

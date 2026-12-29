@@ -168,6 +168,7 @@ export function AnchoredPanel({
   const [inner] = useState(() => new Set<HTMLElement>());
   const classMax = useRef(Number.POSITIVE_INFINITY);
   const scrolled = useRef(false);
+  const placeNow = useRef(() => {});
   const enclosing = useContext(EnclosingPanel);
   const hold = useCallback<HoldPanel>(
     (panel) => {
@@ -220,18 +221,19 @@ export function AnchoredPanel({
         ? Math.min(panel.scrollHeight + panel.offsetHeight - panel.clientHeight, classMax.current)
         : 200;
       const placed = (at: DOMRect, floor: number): { short: number; spot: Placement } => {
-        const below = window.innerHeight - 8 - (at.bottom + 4);
-        const above = at.top - 4 - 8;
-        if (height <= below) return { short: 0, spot: { left, top: Math.max(8, at.bottom + 4) } };
+        const start = Math.max(8, at.bottom + 4);
+        const end = Math.min(at.top - 4, window.innerHeight - 8);
+        const below = window.innerHeight - 8 - start;
+        const above = end - 8;
+        if (height <= below) return { short: 0, spot: { left, top: start } };
         if (below >= above) {
           const room = Math.max(below, 0);
           const maxHeight = Math.max(room, floor);
-          const top = Math.max(8, at.bottom + 4);
-          return { short: maxHeight - room, spot: { left, maxHeight, top } };
+          return { short: maxHeight - room, spot: { left, maxHeight, top: start } };
         }
-        if (height <= above) return { short: 0, spot: { left, top: at.top - 4 - height } };
+        if (height <= above) return { short: 0, spot: { left, top: end - height } };
         const maxHeight = Math.max(above, floor);
-        return { short: above - maxHeight, spot: { left, maxHeight, top: at.top - 4 - maxHeight } };
+        return { short: above - maxHeight, spot: { left, maxHeight, top: end - maxHeight } };
       };
       let next = placed(box, Number.NEGATIVE_INFINITY).spot;
       if (panel && next.maxHeight !== undefined && !scrolled.current) {
@@ -262,6 +264,7 @@ export function AnchoredPanel({
       scrolled.current = true;
       place();
     };
+    placeNow.current = place;
     place();
     window.addEventListener("resize", place);
     window.addEventListener("scroll", placeOnScroll, true);
@@ -270,6 +273,14 @@ export function AnchoredPanel({
       window.removeEventListener("scroll", placeOnScroll, true);
     };
   });
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (panel === null) return;
+    const contents = new ResizeObserver(() => placeNow.current());
+    contents.observe(panel);
+    return () => contents.disconnect();
+  }, []);
 
   useEffect(() => {
     const panel = panelRef.current;

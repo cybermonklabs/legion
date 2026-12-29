@@ -79,6 +79,12 @@ func (r *issueResults) unreadable(issue string) {
 	r.unread[issue] = true
 }
 
+func (r *issueResults) readable(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.unread, issue)
+}
+
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
@@ -362,12 +368,12 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 		t.Fatalf("want #2 present but not selected for its head branch; snapshot = %+v", snapshot.PullRequests)
 	}
 	pr := snapshot.PullRequests[index]
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !take || unread != "" {
-		t.Fatalf("with its gate open, would take #2 = %t, unread = %q; want true and fully read", take, unread)
+	if got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !got.Take || got.Unread != "" {
+		t.Fatalf("with its gate open, would take #2 = %+v; want true and fully read", got)
 	}
 	r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); take || unread != "" {
-		t.Fatalf("with its gate closed, would take #2 = %t, unread = %q; want false and fully read", take, unread)
+	if got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); got.Take || got.Unread != "" {
+		t.Fatalf("with its gate closed, would take #2 = %+v; want false and fully read", got)
 	}
 }
 
@@ -683,11 +689,6 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	})
 }
 
-// TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges: each case starts from a
-// completed pass, changes one fact the verdict reads that GitHub's facts do not carry, and passes
-// again with GitHub's facts as they were; the affected verdict must change. Each fails where the
-// fact's revision is left out of the completed input (fingerprintOf), since the second pass then
-// finds the input unchanged and judges nothing.
 func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing.T) {
 	t.Parallel()
 	holderAndHeld := func(t *testing.T) (*verdictRig, string) {
