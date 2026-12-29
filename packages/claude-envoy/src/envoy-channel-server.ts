@@ -2370,8 +2370,10 @@ function installChannelSetup<Host extends object, Mod>(
     if (notice.kind === "retention_gap") {
       const epoch = ++gapEpoch
       const relay = vars.relay
-      const eventId =
-        notice.floor !== undefined ? `retention-gap:${notice.floor}` : "retention-gap"
+      const parts = ["retention-gap"]
+      if (notice.stream !== undefined) parts.push(notice.stream)
+      if (notice.floor !== undefined) parts.push(String(notice.floor))
+      const eventId = parts.join(":")
       return showStatus(gapNoticeText(notice), eventId, true).then(() => {
         if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
           gapAckPending = { epoch, relay }

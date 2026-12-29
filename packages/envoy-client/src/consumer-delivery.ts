@@ -87,6 +87,7 @@ export interface ConsumerGapNotice {
   readonly message: string;
   readonly key?: EnvoyGapKey;
   readonly floor?: number;
+  readonly stream?: string;
 }
 
 const GAP_MESSAGES: Record<ConsumerGapNotice["kind"], string> = {
@@ -291,7 +292,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     onAccepted?: () => void,
     onRejected?: () => void,
     key?: EnvoyGapKey,
-    floor?: number
+    floor?: number,
+    stream?: string
   ): GapAcceptance => {
     if (kind === "stream_recreated") replacedTold = true;
     try {
@@ -300,6 +302,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         message: GAP_MESSAGES[kind],
         ...(key === undefined ? {} : { key }),
         ...(floor === undefined ? {} : { floor }),
+        ...(stream === undefined ? {} : { stream }),
       });
       if (result instanceof Promise) {
         result.then(
@@ -599,7 +602,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
     if (frame.gap) {
       if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
-      else if (!gapTold) tellGap("retention_gap", undefined, undefined, undefined, gapFloor);
+      else if (!gapTold) tellGap("retention_gap", undefined, undefined, undefined, gapFloor, streamID);
     }
     gapTold = false;
     if (frame.streamID !== streamID) {
@@ -805,7 +808,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
               }
             },
             undefined,
-            canSetFloor ? floor : gapFloor
+            canSetFloor ? floor : gapFloor,
+            streamID
           );
           if (acceptance === "accepted") {
             if (canSetFloor) {
@@ -837,7 +841,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
               }
             },
             undefined,
-            gapFloor
+            gapFloor,
+            streamID
           );
           if (retell === "accepted") {
             gapPending = false;
@@ -858,7 +863,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
               gapRestored = true;
             },
             undefined,
-            gapFloor
+            gapFloor,
+            streamID
           );
           if (retell === "accepted") {
             gapPending = false;

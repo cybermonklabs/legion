@@ -2091,7 +2091,7 @@ test("retention gap: rising floor writes two status calls with floor-scoped even
     await waitFor(async () => held.written.length >= 1, "first gap status written")
     expect(held.written[0]?.content).toContain("72 hours")
     expect(held.written[0]?.status).toBe(true)
-    expect(held.written[0]?.eventId).toBe("retention-gap:150")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     const afterTell = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterTell.consumer?.gap_pending).toBe(true)
@@ -2102,7 +2102,7 @@ test("retention gap: rising floor writes two status calls with floor-scoped even
     gapFloor = 201
     session.capabilitiesChanged()
     await waitFor(async () => held.written.length >= 2, "second gap status written")
-    expect(held.written[1]?.eventId).toBe("retention-gap:200")
+    expect(held.written[1]?.eventId).toBe("retention-gap:stream-1:200")
 
     held.pending[0]?.resolve()
     held.pending[1]?.resolve()
@@ -2152,7 +2152,7 @@ test("retention gap: gap told at tell time, turn-start acks, restart retells wit
     await waitFor(async () => held.written.length >= 1, "gap status written")
     expect(held.written[0]?.content).toContain("72 hours")
     expect(held.written[0]?.status).toBe(true)
-    expect(held.written[0]?.eventId).toBe("retention-gap:150")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     held.pending[0]?.resolve()
     await waitFor(async () => {
@@ -2232,7 +2232,7 @@ test("retention gap: idle restart retells with floor-scoped eventId, host verifi
   try {
     await waitFor(async () => held.written.length >= 1, "gap status written")
     expect(held.written[0]?.content).toContain("72 hours")
-    expect(held.written[0]?.eventId).toBe("retention-gap:150")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     held.pending[0]?.resolve()
     await waitFor(async () => {
@@ -2268,7 +2268,7 @@ test("retention gap: idle restart retells with floor-scoped eventId, host verifi
   try {
     // Retell writes with same floor-scoped eventId.
     await waitFor(async () => held2.written.length >= 1, "retold notification")
-    expect(held2.written[0]?.eventId).toBe("retention-gap:150")
+    expect(held2.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     held2.pending[0]?.resolve()
 
@@ -2342,7 +2342,7 @@ test("retention gap: typed prompt path — tell-time write visible before turn, 
     await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
     expect(held.written[0]?.content).toContain("72 hours")
     expect(held.written[0]?.status).toBe(true)
-    expect(held.written[0]?.eventId).toBe("retention-gap:150")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     held.pending[0]?.resolve()
     await waitFor(async () => {
@@ -2399,7 +2399,7 @@ test("retention gap: rejected tell-time write defers to enqueue, deferredGapStat
   try {
     // Tell-time write fires.
     await waitFor(async () => held.written.length >= 1, "gap notification written")
-    expect(held.written[0]?.eventId).toBe("retention-gap:150")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     // Reject the notification — simulates host failure.
     held.pending[0]?.reject(new Error("host refused the write"))
@@ -2446,7 +2446,7 @@ test("retention gap: same floor retell uses same eventId across heartbeats", asy
   )
   try {
     await waitFor(async () => held.written.length >= 1, "first gap status written")
-    expect(held.written[0]?.eventId).toBe("retention-gap:150")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     // Resolve the first write and trigger a heartbeat re-registration.
     // The same gap (floor 150) should produce the same eventId.
@@ -2460,7 +2460,7 @@ test("retention gap: same floor retell uses same eventId across heartbeats", asy
     session.capabilitiesChanged()
     await waitFor(async () => held.written.length >= 2, "retold gap status on heartbeat")
     // Same floor -> same eventId -> writeOnce deduplicates in the real host.
-    expect(held.written[1]?.eventId).toBe("retention-gap:150")
+    expect(held.written[1]?.eventId).toBe("retention-gap:stream-1:150")
 
     held.pending[1]?.resolve()
     session.observe({ kind: "turn-start", turnId: "turn-after-heartbeat" })
@@ -2519,7 +2519,7 @@ test("retention gap: restart before durable — hypothesis observation", async (
   )
   try {
     await waitFor(async () => held.written.length >= 1, "gap status written")
-    expect(held.written[0]?.eventId).toBe("retention-gap:150")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
     // Resolve — the row is "appended" but NOT flushed (no turn).
     held.pending[0]?.resolve()
     await waitFor(async () => {
@@ -2553,7 +2553,7 @@ test("retention gap: restart before durable — hypothesis observation", async (
     // In the real host, writeOnce should check rowStands. If the previous
     // row vanished (hypothesis), writeOnce writes a fresh row.
     await waitFor(async () => held2.written.length >= 1, "retold notification after restart")
-    expect(held2.written[0]?.eventId).toBe("retention-gap:150")
+    expect(held2.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     held2.pending[0]?.resolve()
 
@@ -2566,5 +2566,66 @@ test("retention gap: restart before durable — hypothesis observation", async (
   } finally {
     for (const write of held2.pending) write.resolve()
     await session2.shutdown()
+  }
+})
+
+test("retention gap: stream recreation at same floor produces different eventId", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+
+  // Start on stream-1 with gap at floor 150, then switch to stream-2 with gap at floor 150.
+  let currentStream = STREAM
+  let gapFloor = 151
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client } = listener(() => ({
+    ...noInterest(),
+    delivery: {
+      ...consumerDelivery(SESSION, { streamID: currentStream }),
+      gap: true,
+      consumer_start: gapFloor,
+    },
+  }))
+
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    // Gap told on stream-1 at floor 150.
+    await waitFor(async () => held.written.length >= 1, "first gap status written")
+    expect(held.written[0]?.content).toContain("72 hours")
+    expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
+
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor settled to 150")
+
+    // Stream recreated: same floor, different stream.
+    // The eventId must differ so writeOnce writes a fresh row.
+    currentStream = "stream-2"
+    session.capabilitiesChanged()
+
+    await waitFor(async () => held.written.length >= 2, "second gap status written")
+    // stream-2 with same floor 150: eventId includes the new stream name.
+    // canSetFloor is false (sameStream check fails: asked.stream_id="stream-1" !== streamID="stream-2"),
+    // so floor is not passed → eventId is "retention-gap:stream-2" (no floor).
+    expect(held.written[1]?.eventId).toBe("retention-gap:stream-2")
+    expect(held.written[1]?.eventId).not.toBe(held.written[0]?.eventId)
+
+    held.pending[1]?.resolve()
+    session.observe({ kind: "turn-start", turnId: "turn-after-recreation" })
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
   }
 })
