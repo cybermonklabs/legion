@@ -11,9 +11,17 @@ import (
 )
 
 type listing struct {
-	Version   string        `json:"version"`
-	FileStore int64         `json:"fileStore"`
-	Stores    []listedStore `json:"stores"`
+	Version   string          `json:"version"`
+	FileStore int64           `json:"fileStore"`
+	Stores    []listedStore   `json:"stores"`
+	Retired   []listedRetired `json:"retired"`
+}
+
+type listedRetired struct {
+	Name      string   `json:"name"`
+	MaxBytes  int64    `json:"maxBytes"`
+	Replicas  int      `json:"replicas"`
+	Consumers []string `json:"consumers"`
 }
 
 type listedStore struct {
@@ -65,10 +73,15 @@ func list(args []string, stdout, stderr io.Writer) int {
 }
 
 func listingJSON(rows []topology.Store) ([]byte, error) {
+	retired := topology.Retired()
 	out := listing{
 		Version:   topology.Version,
-		FileStore: reconcile.FileStore(rows),
+		FileStore: reconcile.FileStore(rows, retired),
 		Stores:    make([]listedStore, 0, len(rows)),
+		Retired:   make([]listedRetired, 0, len(retired)),
+	}
+	for _, stream := range retired {
+		out.Retired = append(out.Retired, listedRetired{Name: stream.Name, MaxBytes: stream.MaxBytes, Replicas: stream.Replicas, Consumers: stream.Consumers})
 	}
 	for _, row := range rows {
 		config := row.Config()

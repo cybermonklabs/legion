@@ -1557,23 +1557,24 @@ func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	t.Parallel()
 	const stored = 3
+	listed := topology.Retired()[0]
 	retired := nats.StreamConfig{
-		Name:       "ENVOY_CI_REVISIONS",
+		Name:       listed.Name,
 		Subjects:   []string{"envoy.ci.revisions.>"},
 		Retention:  nats.InterestPolicy,
 		Storage:    nats.FileStorage,
-		Replicas:   3,
+		Replicas:   listed.Replicas,
 		Discard:    nats.DiscardNew,
 		MaxAge:     0,
 		Duplicates: 2 * time.Minute,
-		MaxBytes:   48_424 << 20,
+		MaxBytes:   listed.MaxBytes,
 		Metadata: map[string]string{
 			"envoy.topology.version": "1",
 			"envoy.topology.inputs":  "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
 		},
 	}
 	reader := nats.ConsumerConfig{
-		Durable:       "dispatch-ci-revisions",
+		Durable:       listed.Consumers[0],
 		AckPolicy:     nats.AckExplicitPolicy,
 		FilterSubject: "envoy.ci.revisions.>",
 		AckWait:       2 * time.Minute,
