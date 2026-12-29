@@ -191,7 +191,7 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
 	putReleasedEntry(t, harness.client, agents, legionAgentEntry(released, "INFRA-211", "architect"))
-	stateAnswering(t, agents, true)
+	stateAnswering(t, agents, "infra", true)
 
 	cfg := harness.config
 	cfg.handoff = &legionHandoff{

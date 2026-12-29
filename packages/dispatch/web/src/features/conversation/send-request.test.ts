@@ -3,6 +3,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { ApiError, api, commentBodyRequest, isPreconditionFailed } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import { keptRefusal, refusalFrom } from "../writes/write-storage";
 import {
   readsAs,
   requestFor,
@@ -93,12 +94,24 @@ test("an earlier Compose send says what sending it again does in its kind's word
   const comment: SentRequest = { ...refused, owner: { issueKey: "CORE-1", kind: "issue" } };
   const stopped = new SendStoppedError();
   const expired = new SendExpiredError();
+  const anew = refusalFrom(
+    keptRefusal(new SendInterruptedError()),
+    refused.sendKey,
+    null,
+    Date.now(),
+    "elsewhere"
+  );
   expect({
+    anewMessage: sameAddressSendNote(refused, anew),
     comment: sameAddressSendNote(comment, stopped),
     expiredComment: sameAddressSendNote(comment, expired),
     expiredMessage: sameAddressSendNote(refused, expired),
     message: sameAddressSendNote(refused, stopped),
   }).toEqual({
+    anewMessage:
+      "Sending this text again makes a new message. If the first message arrived, the same text " +
+      "can be delivered twice. If you close this dialog without discarding, find this send in " +
+      "the recipient's session.",
     comment:
       "Send this exact text here within 24 hours of the first attempt to reuse the original key. " +
       "After that, sending it again makes a new comment. If the first comment was posted, the same " +

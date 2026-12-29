@@ -390,6 +390,70 @@ test("unknown outcome: a broadcast a reload took up after its request went out o
   });
 });
 
+test("a broadcast whose Retry under a new key a reload stopped says that another Retry can deliver it twice, and gives it no age", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const answers = [
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }),
+      new ApiError(403, { code: "FORBIDDEN", error: "sign in" }, undefined, undefined, true),
+    ];
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+      const answer = answers.shift();
+      if (answer === undefined) return Promise.withResolvers<never>().promise;
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      return Promise.reject(answer);
+    });
+    const client = signedIn();
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      enqueueBroadcast(before, press("Ship it.", keyMinted(Date.now())));
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      const [refused] = before.rows();
+      expect(refused?.status).toBe("refused");
+      before.retry(refused?.id ?? 0);
+      await settle();
+      const key = before.rows()[0]?.key ?? "";
+      expect(tab.kept(key)).toMatchObject({ carried: null, sent: false, unseen: "elsewhere" });
+      pressedLongAgo(tab, key);
+
+      const after = new Writes(client, tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      const view = render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(BroadcastSends, {
+              onDiscard: () => {},
+              onRestore: () => {},
+              onRetry: () => {},
+              onStop: () => {},
+              restoreRefusal: null,
+              rows: broadcastRows(after.rows()),
+            })
+          )
+        )
+      );
+      try {
+        expect(screen.getByRole("status").textContent).toBe(
+          "Stopped sending to 1 agent: Dispatch has not confirmed your message: it may have been " +
+            "delivered. With a Retry, it can be delivered twice."
+        );
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      createBroadcast.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 // If this test fails because it is brittle, delete it.
 test("a made broadcast's row draws its answer's tree, and a refused one draws its draft", async () => {
   await warmMarkdownRenderer();

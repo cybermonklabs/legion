@@ -28,7 +28,11 @@ import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
 import { tradeFailureReason } from "./trade-failure";
 
-export { isTaskSubagentAddress, taskSubagentAddress } from "./task-subagent-address";
+export {
+  isTaskSubagentAddress,
+  taskSubagentAddress,
+  taskSubagentParts,
+} from "./task-subagent-address";
 
 const ENVOY_URL_SETTING = "the configured Envoy URL";
 

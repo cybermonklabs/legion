@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var routePutAsksIdFollowersSessionId = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerFollower}, Versions: onlyV2,
 		Sight: sightPath,

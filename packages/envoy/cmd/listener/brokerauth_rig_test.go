@@ -326,7 +326,7 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 	}
 	agents := rig.deps.legionAgents.store()
 	for _, session := range []string{bound, other} {
-		if _, err := agents.Get(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
+		if _, err := agents.Entry(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
 			t.Fatalf("after the refusals the registry read of %s answered %v, want no entry", session, err)
 		}
 	}
@@ -384,14 +384,14 @@ func TestADaemonsBrokerTokenWritesTheRegistryOfItsOwnProjectAlone(t *testing.T) 
 		}
 	}
 	agents := rig.deps.legionAgents.store()
-	if _, err := agents.Get(testwait.Context(t), own); err != nil {
+	if _, err := agents.Entry(testwait.Context(t), own); err != nil {
 		t.Errorf("the daemon's own project's entry reads %v, want it stored", err)
 	}
 	if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found {
 		t.Errorf("the daemon's own project's record is found %t (%v), want it stored", found, err)
 	}
 	for _, session := range []string{other, foreignIssue, agent} {
-		if _, err := agents.Get(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
+		if _, err := agents.Entry(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
 			t.Errorf("the refused entry of %s reads %v, want no entry", session, err)
 		}
 	}

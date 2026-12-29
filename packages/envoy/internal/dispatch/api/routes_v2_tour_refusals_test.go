@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -58,6 +59,29 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a session_id that is not a UUID", Change: refusalPath("session_id", "no session"), Code: apicode.SessionIDInput},
 		{Name: "an empty cursor", Change: refusalQueryReplaced("before", ""), Code: apicode.InvalidQuery},
 		{Name: "a cursor the session did not answer", Change: refusalQueryReplaced("before", "unanswered"), Code: apicode.AgentHistoryNoAnswer},
+	},
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
+		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
+		{Name: "a person's cookie", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+			request.As = tourPerson("alice")
+			return request
+		}, Code: apicode.SessionScope},
+		{Name: "a credential proving a session, naming another in session=", Change: refusalQuery("session", "ses_other"), Code: apicode.ActorSessionMismatch},
+	},
+	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": {
+		{Name: "a malformed event_id", Change: refusalPath("event_id", "dispatch-007"), Code: apicode.UnsubscribeRequestNotFound},
+		{Name: "a person's cookie", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+			request.As = tourPerson("alice")
+			return request
+		}, Code: apicode.SessionScope},
+	},
+	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
+		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, earlierPageBuild), Code: apicode.EarlierPageRefused},
+		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
+	},
+	"DELETE /api/v2/issues/{key}/subscribers/{session_id}": {
+		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, earlierPageBuild), Code: apicode.EarlierPageRefused},
+		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
 	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
@@ -103,11 +127,23 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/reference-targets": {
 		{Name: "a ref that is no reference", Change: refusalQuery("ref", "not a ref"), Code: apicode.InvalidReference},
 	},
+	outsideTaskGrantsReadRow: {
+		{Name: "another project's proven daemon", Change: func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+			request.As = outageByItsDaemon(t, tour, tour.project(t), nil).As
+			return request
+		}, Code: apicode.RunReportForbidden},
+		{Name: "a key of no project, whose daemon the caller cannot prove: the caller rule refuses before the project is read",
+			Change: refusalPath("key", "NOPE"), Code: apicode.RunReportForbidden},
+	},
 	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
 	},
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
+	},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
+		{Name: "a key of no issue, whose project's daemon the caller cannot prove: the caller rule refuses before the issue is read",
+			Change: refusalPath("key", "NOPE-404"), Code: apicode.RunReportForbidden},
 	},
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
@@ -264,7 +300,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []apiRout
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := missing.naming(route, setup)
+					request := missing.naming(t, tour, route, setup)
 					contract.holdRefusal(t, route, tour, request, missing.Code)
 				})
 			}
@@ -376,6 +412,12 @@ func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourR
 
 func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.As = tourPerson("bob")
+	return request
+}
+
+func refusalUnprovenSession(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourBearer("agent-token")
+	request.Body = map[string]any{"actor": map[string]any{"kind": "session", "id": request.Path["session_id"]}}
 	return request
 }
 
@@ -495,9 +537,3 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 		return request
 	}
 }
-
-const (
-	tourCICheckBroken   = ":::check{#c1 ci_check=\"go-test\"}\nThe server builds at the head.\n:::\n"
-	tourAskBlockBroken  = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n\nAfter.\n"
-	tourMarkdownRefused = "<details>x</details>"
-)

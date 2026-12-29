@@ -111,15 +111,16 @@ const (
 	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
 	// narrower than KVWrite (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
-	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
-	// present exactly while Dispatch's database holds the project private and deleted once it is
-	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
-	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
-	// alone, to hold each session to the projects its token names. The topology provisioner creates
-	// the bucket and Dispatch alone writes its keys. It is not a copied bucket (CopiedBuckets) and
-	// no static listener grant reaches it (ListenerBuckets). The auth service grants its calls to
-	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
-	// unsynced bucket is absent; thereafter either is a failed read.
+	// PrivateProjectsBucket holds one key for each Dispatch project that is private or turns
+	// private, the project's key, beside the writer's completion marker (PrivateProjectsSyncedKey).
+	// Each project key's value is the revision and the state of the switch it stands for in
+	// Dispatch's database, which only Dispatch reads: a listener reads the keys alone, to hold each
+	// session to the projects its token names. A key leaves only when a person makes its project
+	// public or cancels its switch, never because the database does not call the project private.
+	// The topology provisioner creates the bucket and Dispatch alone writes its keys. It is not a
+	// copied bucket (CopiedBuckets) and no static listener grant reaches it (ListenerBuckets). The
+	// auth service grants its calls to Dispatch and the listeners. Before a listener first sees a
+	// synced listing, a missing or unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
 	// RoleSuccessionBucket its succession records. No program of this module opens either; the
@@ -371,18 +372,17 @@ func PrivateLegionWakeSubjects() string {
 	return "private.*." + contracts.LegionWakeSubject("*")
 }
 
-// LegionReportSubject is where the listener stores its reports to a Legion daemon of project about
-// the daemon's own role messages, notifications.legion.<project>.reports: the receipt that a
-// holder's session took one, and the dead letter of a kept copy of one no session took. Only a
-// message whose keep asks for receipts is reported there (Keep.Receipts, which the publish route
-// sets for a daemon's publish under its own session, legion-daemon:<project>); every other
-// sender's dead letter stays on its agent subject. It is a leaf under notifications.legion.>,
-// which the stream already carries. A shared listener's grant publishes every project's report
-// subject, an edge listener's only the report subjects of the projects it serves (natsgrant.Edge),
-// and no session's grant any (natsgrant.Session), so a report there was stored by a listener user:
-// a shared listener's, an edge's of a project it serves, or a host user its sessions share, which
-// reaches every wake subject today too. The listener's publish route refuses it to every caller
-// (IsLegionReportSubject).
+// LegionReportSubject is where the listener stores a Legion project's role message reports,
+// notifications.legion.<project>.reports. For a role message sent under the daemon's own session
+// with Keep.Receipts, the listener stores take receipts and dead letters there. For a kept anonymous
+// message with a reserved outbox key and a proved daemon of the role's project, the first live
+// forward owes one take receipt there. An onward anonymous takeover owes none. Other dead letters
+// addressed to a sender stay on its agent subject. The report subject is a leaf under
+// notifications.legion.>, which the stream already carries. A shared listener's grant publishes
+// every project's report subject. An edge listener's grant publishes the report subjects of the
+// projects it serves (natsgrant.Edge). No session's grant publishes any (natsgrant.Session).
+// A host user its sessions share can also publish reports, as it can publish wakes. The listener's
+// publish route refuses report subjects to every caller (IsLegionReportSubject).
 func LegionReportSubject(project string) string {
 	return contracts.LegionNoticeTopicPrefix + project + ".reports"
 }
@@ -643,17 +643,20 @@ func SessionReplies(sessionID string) string {
 const ConnectionProbeHeader = "Envoy-Probe"
 
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
-// deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
-// publishes under it and reads it, no session may register a topic under it
-// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// deliver them and the drain cursors over them (cmd/listener/role_keep.go), the expiry notices
+// Dispatch's outbox reads (KeptExpiredSubjectPrefix), and the stored notices to each project's
+// daemon (KeptDaemonPrefix). No session may register a topic under it
+// (ReachesPrivateStreamSubject), and no consumer of the notification stream that this package's
+// filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no
+// consumer filter does (StreamSubjects). A reader of one of its notice families reads that family
+// from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
 // services alone read. A list is no message, so no session may register a topic under it, its own list
 // included (ReachesPrivateStreamSubject), and no consumer filter of the listener's covers it
-// (StreamSubjects).
+// (StreamSubjects). A session consumer can still hold a list that an older filter took in, so each
+// session relay refuses every list by its subject.
 const ListTopicPrefix = NotificationTopicPrefix + "envoy.list."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
@@ -711,13 +714,28 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
-// KeptSessionPrefix and KeptDaemonPrefix begin the role service's kept lanes of a session and of a
-// daemon, under KeptTopicPrefix: the role service's storage identity alone writes them, never a
-// listener.
-const (
-	KeptSessionPrefix = KeptTopicPrefix + "session."
-	KeptDaemonPrefix  = KeptTopicPrefix + "daemon."
-)
+// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject), which
+// the role service's storage identity alone writes, never a listener. It lies under
+// KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
+// (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
+// register an interest reaching it, the publish route refuses a topic under it, and the kept-role
+// sweep, which reads the whole kept prefix, passes over it: ParseKeptRoleSubject names no role copy
+// in it. The daemon of project <P> reads its own notices through a durable consumer it creates on
+// the stream itself, filtered to KeptDaemonPrefix + <P> + ".>", which no other project's notice
+// matches.
+const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
+
+// KeptDaemonSubject is the subject of a stored notice to project's daemon about a message for
+// role: notifications.envoy.kept.daemon.<project>.<role>. project is the project's key, the token
+// a reader takes the project from (contracts.SubjectProject), never read from role; role keeps
+// its spelling, as KeptRoleSubject writes it.
+func KeptDaemonSubject(project, role string) string {
+	return KeptDaemonPrefix + project + "." + role
+}
+
+// KeptSessionPrefix begins the role service's kept lane of a session, under KeptTopicPrefix: the
+// role service's storage identity alone writes it, never a listener.
+const KeptSessionPrefix = KeptTopicPrefix + "session."
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
 // reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return

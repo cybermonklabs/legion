@@ -43,3 +43,29 @@ func TestACutLeavesTheTextForTheNextReader(t *testing.T) {
 		t.Errorf("a Dispatch message of no known project is shown as %s, %v, want an error", shown, err)
 	}
 }
+
+func TestAPlanCutKeepsMemberOrderOfVisibleNeeds(t *testing.T) {
+	t.Parallel()
+	const visibleNeed = `{"issue":"ACME-2","reference":"dispatch://ACME-2"}`
+	const hiddenNeed = `{"reference":"dispatch://PRIV-3","issue":"PRIV-3"}`
+	const visibleInput = `{"revision":"visible","issue":"ACME-2"}`
+	const hiddenInput = `{"issue":"PRIV-3","revision":"hidden"}`
+	const visibleRef = `"dispatch:\/\/ACME-2"`
+	const lists = `"needs":[` + visibleRef + `],"qualified_needs":[` + visibleNeed + `],"dependency_inputs":[` + visibleInput + `]`
+	const untouched = `{"id":"untouched","child_issue":"ACME-2",` + lists + `}`
+	const mixed = `{"id":"mixed","needs":["dispatch://PRIV-3",` + visibleRef + `],"qualified_needs":[` + hiddenNeed + `,` + visibleNeed +
+		`],"dependency_inputs":[` + hiddenInput + `,` + visibleInput + `]}`
+	event := issueEvent("plan.recorded", `"project":"ACME","issue_key":"ACME-1",`, `{"tasks":[`+mixed+`,`+untouched+`]}`)
+	data := stored(t, lane, "dispatch", event)
+	shown, err := Read(data).Cut(only("ACME"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"tasks":[{"id":"mixed",` + lists + `},` + untouched + `]}`
+	if got := Read(shown).Event["payload"]; string(got) != want {
+		t.Fatalf("the frame payload is %s, want %s", got, want)
+	}
+	if all, err := Read(data).Cut(func(string) bool { return true }, nil); err != nil || !bytes.Equal(all, data) {
+		t.Fatalf("a reader of every project gets %s, %v, want the original frame", all, err)
+	}
+}
