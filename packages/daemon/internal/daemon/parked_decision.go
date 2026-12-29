@@ -262,7 +262,8 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 	}
 	key := record.OutboxKey(source)
 	return r.writeSettlement(ctx, reported.issue, source, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key); err != nil {
+		first, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key)
+		if err != nil {
 			return err
 		}
 		named := *reported.notice.CatchUp.Kept
@@ -277,6 +278,6 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 		if err != nil {
 			return err
 		}
-		return engine.ReturnUnreadKept(ctx, tx, reported.issue, reported.notice.CatchUp.Generation, named, reason != listenerwire.ReasonRecipientRefused, r.now().UTC())
+		return engine.ReturnUnreadKept(ctx, tx, reported.issue, reported.notice.CatchUp.Generation, named, first, reason != listenerwire.ReasonRecipientRefused, r.now().UTC())
 	})
 }

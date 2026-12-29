@@ -321,7 +321,7 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 		return reading.Err()
 	}
 	answers := map[string]func(context.Context) error{}
-	for _, filter := range consumerFilters(consumerInfo(t, consumers.stream, dispatchConsumerName(spec.Project))) {
+	for _, filter := range consumerFilters(consumerInfo(t, consumers.stream, dispatchConsumerName(spec.Project)).Config) {
 		answers[filter] = unanswered
 	}
 	consumers.stream = filterAnswers{Stream: consumers.stream, answers: answers}
