@@ -196,8 +196,15 @@ impl Names {
 
     pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
         let parts = ran.parts.into_iter();
-        let parts = parts
-            .map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)?, start: part.start, by: part.by }));
+        let parts = parts.map(|part| {
+            Ok(Part {
+                files: part.files,
+                asked: self.asked(part.asked)?,
+                start: part.start,
+                by: part.by,
+                unless: part.unless,
+            })
+        });
         Ok(Ran {
             unit: ran.unit,
             ended: ran.ended,
@@ -633,6 +640,13 @@ pub fn watched(
     events: &mut VecDeque<Event>,
     mut ran: Ran,
 ) -> Event {
+    // Where the unit looked at what says that its memory can have given the result of work that nobody saw, all of it counts.
+    for part in ran.parts.iter_mut().filter(|part| !part.unless.is_empty()) {
+        let files: Vec<PathBuf> = part.unless.iter().map(|path| root.join(path).components().collect()).collect();
+        if process.looked_at(&ran.unit, &files) {
+            part.files.clear();
+        }
+    }
     // Of a part of the start only those files go out that its program used for nothing else.
     for part in ran.parts.iter_mut().filter(|part| part.start) {
         let files: Vec<PathBuf> = part.files.iter().map(|path| root.join(path)).collect();
@@ -677,6 +691,17 @@ pub fn watched(
         events.push_back(Event::Shared(name, asked(used).collect()));
     }
     let mut own: Vec<Asked> = asked(seen.own).collect();
+    ran.complete = match (ran.complete, seen.missing) {
+        // The plug-in knows of something that nobody can see.
+        (Complete::No(why), _) => Complete::No(why),
+        (_, Some(why)) => Complete::No(why),
+        (_, None) => Complete::Yes,
+    };
+    // What was not seen can be another program that used the same files.
+    if matches!(ran.complete, Complete::No(_)) {
+        ran.parts.iter_mut().filter(|part| !part.by.is_empty()).for_each(|part| part.files.clear());
+        answers_for.clear();
+    }
     ran.shared.extend(seen.names);
     // The recorder names a file by its path from the root.
     for file in ran.parts.iter_mut().flat_map(|part| &mut part.files) {
@@ -693,12 +718,6 @@ pub fn watched(
         let what = Question::Accepted(format!("{PLUG_IN}: it answers for {what}"));
         own.push(Asked::Got(what, Answer::Found(ACCEPTED.to_owned())));
     }
-    ran.complete = match (ran.complete, seen.missing) {
-        // The plug-in knows of something that nobody can see.
-        (Complete::No(why), _) => Complete::No(why),
-        (_, Some(why)) => Complete::No(why),
-        (_, None) => Complete::Yes,
-    };
     if ran.observed_by == Some(Observer::Engine) { Event::Ran(ran) } else { Event::Watched(ran, own, seen.moved) }
 }
 

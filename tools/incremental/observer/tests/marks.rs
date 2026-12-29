@@ -1035,3 +1035,68 @@ fn nothing_is_of_a_program_where_the_client_does_not_answer_for_what_one_hands_t
     assert_eq!(worker.watched.used_by("one", &[scratch.at.join("tool")], &[CAT.into()]), Vec::<String>::new());
     worker.end();
 }
+
+/// Does these orders. Gives whether the unit `one` looked at this path, and the same once its record is made.
+fn looked_at(number: usize, orders: &[&str], file: &str, accepts: bool) -> (bool, bool) {
+    let (scratch, mut settings) = ready(&format!("looked-at-{number}"));
+    settings.accepted.extend(accepts.then(|| observer::PLUG_IN.to_owned()));
+    let at = |path: &str| scratch.at.join(path);
+    ["tool/x", "tool/y", "shut/x"].iter().for_each(|name| scratch.write(name, "x\n"));
+    std::os::unix::fs::symlink("tool", at("other")).unwrap();
+    let set_mode = |mode| std::fs::set_permissions(at("shut"), std::os::unix::fs::PermissionsExt::from_mode(mode));
+    set_mode(0).unwrap();
+    let mut worker = start(&settings, &scratch.at);
+    orders.iter().for_each(|order| assert_eq!(worker.ask(order), "ok", "{order}"));
+    let files = [at("tool/never"), at(file)];
+    let looked = worker.watched.looked_at("one", &files);
+    worker.watched.seen("one", &[], &[]);
+    let after = worker.watched.looked_at("one", &files);
+    worker.end();
+    set_mode(0o755).unwrap();
+    (looked, after)
+}
+
+/// A client asks this to know whether a program can have taken the result of other work from its memory. A look that it is not
+/// told of is a result that is kept wrongly.
+#[test]
+fn a_unit_looked_at_a_path_whoever_did_it_for_it_and_whatever_was_there() {
+    let cases: [(&str, &[&str], &str, bool); 16] = [
+        ("at another file", &["begin one", "runs /bin/cat tool/x", "end one"], "tool/y", false),
+        ("a program that it started", &["begin one", "runs /bin/cat tool/x", "end one"], "tool/x", true),
+        ("its own program", &["begin one", "read tool/x", "end one"], "tool/x", true),
+        ("nothing is there", &["begin one", "read tool/none", "end one"], "tool/none", true),
+        ("nor its directory", &["begin one", "read none/none", "end one"], "none/none", true),
+        ("it may not look", &["begin one", "runs /bin/cat shut/x", "end one"], "shut/x", true),
+        ("by a link to the directory", &["begin one", "read other/x", "end one"], "tool/x", true),
+        ("the client names it by the link", &["begin one", "read tool/x", "end one"], "other/x", true),
+        // What it made itself, and all below that, is no question.
+        (
+            "in its own directory",
+            &["begin one", "dir tool/dir", "read tool/dir/none", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        (
+            "in one from before it",
+            &["dir tool/dir", "begin one", "read tool/dir/none", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        ("not in one from before it", &["dir tool/dir", "begin one", "end one"], "tool/dir/none", false),
+        ("before it began", &["read tool/x", "begin one", "end one"], "tool/x", true),
+        ("another unit", &["begin two", "read tool/x", "end two", "begin one", "end one"], "tool/x", false),
+        ("two at once", &["begin one", "begin two", "read tool/x", "end two", "end one"], "tool/x", true),
+        (
+            "two at once, in a directory from before them",
+            &["dir tool/dir", "begin one", "begin two", "read tool/dir/none", "end two", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        ("nobody marked it", &["begin two", "end two"], "tool/x", true),
+    ];
+    for (number, (name, orders, file, wants)) in cases.into_iter().enumerate() {
+        assert_eq!(looked_at(number, orders, file, true), (wants, true), "{name}");
+    }
+    let nothing = ["begin one", "end one"];
+    assert!(looked_at(99, &nothing, "tool/x", false).0, "what it made itself is not noted, so nobody can tell");
+}
