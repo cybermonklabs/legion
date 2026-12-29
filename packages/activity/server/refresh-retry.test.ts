@@ -14,8 +14,13 @@ import * as timeline from "./surfaces/timeline";
 
 const temp = temporaryDirectories("activity-store-retry");
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
-// The children get this file's store. A shell's TRANSCRIPT_STORE_URL would win over it (store.ts).
-const { TRANSCRIPT_STORE_URL: _shellStore, ...inherited } = process.env;
+// The children get this file's store. A shell's TRANSCRIPT_STORE_URL would win over it (store.ts),
+// and a shell's token file would send that store's credential to this file's server.
+const {
+  TRANSCRIPT_STORE_URL: _shellStore,
+  TRANSCRIPT_STORE_TOKEN_FILE: _shellToken,
+  ...inherited
+} = process.env;
 
 // A store whose door refuses the refresh's first query, as during a replica restart, then answers
 // every query with no rows.
