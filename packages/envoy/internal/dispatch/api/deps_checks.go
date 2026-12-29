@@ -9,8 +9,8 @@ type checksDeps struct {
 	CIStamps CIStamps
 	// CIEvidence reads Dispatch's CI record, which only the CI-lane intake writes, for the check
 	// states settler (checkStatesCIAt), the results routes and the merge bot gate (readCIRecordAt).
-	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
-	// sets it to see or fail the reads.
+	// Production checks receipt coverage before reading the record. Nil reads the database alone
+	// for tests that use the stored record without a broker.
 	CIEvidence cievents.Reader
 	StagedCI   bool
 	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states

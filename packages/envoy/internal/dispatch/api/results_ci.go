@@ -433,6 +433,9 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 		return nil, err
 	}
 	evidence := s.deps.ciEvidence()
+	if stored, ok := evidence.(cievents.StoreReader); ok {
+		evidence, _, _ = stored.AtReceiptBoundary(ctx)
+	}
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {

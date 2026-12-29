@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,6 +69,31 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 	raw.Stream = bus.Stream
 	if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != RefusedSubject {
 		t.Errorf("dedicated receipt on notification transport: %+v, want subject refusal", r)
+	}
+}
+
+func TestAResultsRequestUsesOneReceiptBoundary(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	calls := 0
+	unavailable := errors.New("broker unavailable")
+	reader := StoreReader{receiptCoverage: func(context.Context, store.Queryer) (bool, error) {
+		calls++
+		return false, unavailable
+	}}
+	for request := 1; request <= 2; request++ {
+		scoped, _, err := reader.AtReceiptBoundary(ctx)
+		if !errors.Is(err, unavailable) {
+			t.Fatalf("request %d: receipt coverage error=%v, want %v", request, err, unavailable)
+		}
+		for _, head := range []string{readerSHA, headSHA(91)} {
+			if _, err := scoped.Read(ctx, testRepo, head); !errors.Is(err, unavailable) {
+				t.Errorf("request %d: read %s: error=%v, want %v", request, head, err, unavailable)
+			}
+		}
+		if calls != request {
+			t.Fatalf("after %d requests: read broker coverage %d times, want %d", request, calls, request)
+		}
 	}
 }
 

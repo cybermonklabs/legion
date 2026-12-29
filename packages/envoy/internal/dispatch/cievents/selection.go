@@ -26,6 +26,16 @@ type StoreReader struct {
 	receiptCoverage func(context.Context, store.Queryer) (bool, error)
 }
 
+// AtReceiptBoundary samples broker receipt coverage once and uses it for this request's head reads.
+func (r StoreReader) AtReceiptBoundary(ctx context.Context) (StoreReader, bool, error) {
+	if r.receiptCoverage == nil {
+		return r, true, nil
+	}
+	covered, err := r.receiptCoverage(ctx, r.Queryer)
+	r.receiptCoverage = func(context.Context, store.Queryer) (bool, error) { return covered, err }
+	return r, covered, err
+}
+
 // Read is the record of repo at sha in r's database (Read).
 func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 	covered := true

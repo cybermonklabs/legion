@@ -3,8 +3,10 @@ package githubfacts_test
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -232,19 +235,30 @@ func TestUnavailableBrokerReceiptCoverageDoesNotReachGitHub(t *testing.T) {
 	response := httptest.NewRecorder()
 	githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+checksPath, nil), control, nil)
 	controlCalls := controlGitHub.outbound()
-	if response.Code != http.StatusOK || len(controlCalls) == 0 {
-		t.Fatalf("GitHub request control: status=%d, requests=%v", response.Code, controlCalls)
+	wantCalls := []string{
+		"GET /repos/acme/web/installation",
+		"POST /app/installations/11/access_tokens",
+		"GET /" + checksPath,
 	}
-	t.Logf("GitHub request control: observed %d requests", len(controlCalls))
+	if response.Code != http.StatusOK || !slices.Equal(controlCalls, wantCalls) {
+		t.Fatalf("GitHub request control: status=%d, requests=%v, want 200 and %v", response.Code, controlCalls, wantCalls)
+	}
+	t.Logf("GitHub request control: observed %d requests %q", len(controlCalls), controlCalls)
 
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	client, github := newGitHub(t)
 	facts := githubfacts.Store{DB: database.Pool, CI: cievents.NewServingReader(database.Pool, broker)}
 	for _, path := range []string{checksPath, runsPath} {
 		response := httptest.NewRecorder()
 		githubapi.ProxyREST(response, httptest.NewRequest(http.MethodGet, githubapi.Prefix+path, nil), client, facts)
-		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"GITHUB_STORAGE_UNAVAILABLE"`) {
+		const publicError = "{\"code\":\"GITHUB_STORAGE_UNAVAILABLE\",\"error\":\"stored CI evidence is unavailable\"}\n"
+		if response.Code != http.StatusServiceUnavailable || response.Body.String() != publicError {
 			t.Errorf("GET %s: status=%d, body=%s; want 503 GITHUB_STORAGE_UNAVAILABLE", path, response.Code, response.Body.String())
 		}
+	}
+	if warning := logged.Lines("could not verify CI receipt coverage"); !strings.Contains(warning, "ENVOY_CI_RECEIPTS") || !strings.Contains(warning, "stream not found") {
+		t.Errorf("expected internal log to name the missing receipt stream, got %q", warning)
 	}
 	if calls := github.outbound(); len(calls) != 0 {
 		t.Fatalf("missing CI receipt stream sent GitHub requests: %v", calls)

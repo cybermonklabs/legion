@@ -546,6 +546,8 @@ func NewServingReader(q store.Queryer, broker *bus.Client) StoreReader {
 		if broker == nil {
 			return false, nil
 		}
+		ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+		defer cancel()
 		coverage, err := readReceiptCoverage(ctx, q, broker)
 		return coverage.caughtUp && coverage.fromLeader, err
 	}}

@@ -234,13 +234,15 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		appNotInstalled(w, name, suspended)
 		return
 	}
-	var storedBody []byte
-	var storedOK bool
-	var storedErr error
-	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub {
-		storedBody, storedOK, storedErr = read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
-		if errors.Is(storedErr, ErrStoredCIUnavailable) {
-			api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": storedErr.Error(), "code": codeStorageUnavailable})
+	useStored := facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub
+	fixedHead := read.group == runsGroup || read.group == checksGroup && (len(group) == 40 || len(group) == 64)
+	if prepare, ok := facts.(interface {
+		PrepareHead(context.Context) (Facts, error)
+	}); useStored && fixedHead && ok {
+		var err error
+		facts, err = prepare.PrepareHead(r.Context())
+		if err != nil {
+			storedCIUnavailable(w, target, err)
 			return
 		}
 	}
@@ -266,17 +268,21 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub installation token: " + err.Error(), "code": codeUpstream})
 		return
 	}
-	if !slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
+	if useStored && !slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
+		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
 		switch {
-		case storedErr != nil:
-			if !accesslog.ClosedByClient(w, storedErr) {
-				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub", "path", target, "error", storedErr)
+		case errors.Is(err, ErrStoredCIUnavailable):
+			storedCIUnavailable(w, target, err)
+			return
+		case err != nil:
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub", "path", target, "error", err)
 			}
-		case storedOK:
+		case ok:
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set(SourceHeader, SourceStored)
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(storedBody)
+			_, _ = w.Write(body)
 			return
 		}
 	}
@@ -354,6 +360,16 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	w.Header().Set(SourceHeader, SourceGitHub)
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(answer.body)
+}
+
+func storedCIUnavailable(w http.ResponseWriter, path string, err error) {
+	if err != ErrStoredCIUnavailable && !accesslog.ClosedByClient(w, err) {
+		slog.Warn("dispatch: GitHub proxy could not verify CI receipt coverage", "path", path, "error", err)
+	}
+	api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"error": ErrStoredCIUnavailable.Error(),
+		"code":  codeStorageUnavailable,
+	})
 }
 
 func refusePath(w http.ResponseWriter) {
