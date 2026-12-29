@@ -21,7 +21,7 @@ import (
 
 func TestCensusRequiresProductionSnapshotAcknowledgmentBeforeAndAfterTheJob(t *testing.T) {
 	t.Parallel()
-	binary := integrationCLI(t, "-tags", "hubruletest")
+	binary := integrationCLI(t)
 	r := newRig(t)
 	for _, noRow := range []bool{false, true} {
 		for _, safetyRead := range []int{1, 2} {
@@ -79,7 +79,7 @@ func TestCensusRequiresProductionSnapshotAcknowledgmentBeforeAndAfterTheJob(t *t
 
 func TestProductionNoRowMetadataStaysStrict(t *testing.T) {
 	t.Parallel()
-	binary := integrationCLI(t, "-tags", "hubruletest")
+	binary := integrationCLI(t)
 	r := newRig(t)
 	for _, metadata := range []struct {
 		name     string
