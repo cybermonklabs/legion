@@ -191,6 +191,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("NATS_SERVICE_GOOGLE_AUDIENCE: err = %v, want the empty audience refused", err)
 		}
 	},
+	"DISPATCH_SESSION_COPY_FORM": TestTheSessionCopyFormIsOffUnlessOn,
 	"DISPATCH_NATS_DISABLED": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "1"})
 		if !boot.NATSDisabled {

@@ -282,6 +282,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_GOING_FROZEN_SEARCH":          {"invalid-secret", nil},
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
+	"DISPATCH_SESSION_COPY_FORM":                 {"invalid-secret", nil},
 
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": {"invalid-secret", nil},
 

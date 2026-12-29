@@ -464,6 +464,7 @@ type pendingMessageDelivery struct {
 	urgency       *string
 	connectedOnly bool
 	frame         []byte
+	project       string
 	message       model.Message
 }
 
@@ -606,6 +607,11 @@ func finishPendingMessageDelivery(
 	})
 	if err != nil {
 		return fmt.Errorf("encode target delivery frame: %w", err)
+	}
+	if message.IssueKey != nil {
+		if pending.project, _, err = issueProject(ctx, tx, *message.IssueKey); err != nil {
+			return fmt.Errorf("read the project of the message's issue %s: %w", *message.IssueKey, err)
+		}
 	}
 	pending.frame, pending.message = frame, message
 	return tx.Commit(ctx)

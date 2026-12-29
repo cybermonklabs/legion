@@ -56,7 +56,7 @@ type listenerDeliveryHandlerConfig struct {
 	sourceRefused              *metrics.FixedCounter
 	originCopiesTooLarge       *metrics.FixedCounter
 	originsDropped             *metrics.FixedCounter
-	formMail                   *formMail
+	mailList                   *mailList
 	edge                       *edgeGrant
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart

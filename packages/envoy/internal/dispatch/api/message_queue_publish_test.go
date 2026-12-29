@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -815,6 +817,55 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAQueuedMessageRefusedForItsSizeIsQueuedWithoutItsPayload(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		refusals int
+		want     string
+	}{
+		{name: "the small copy is taken", refusals: 1, want: model.DeliveryStateQueued},
+		{name: "the small copy is refused too", refusals: 2, want: model.DeliveryStateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := stoppedAndLive(t)
+			copies := make(chan contracts.Envelope, 3)
+			handler, database, _ := newTakeOverWindowServer(t, testServerOptions{
+				envoyURL: listener.url,
+				agentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+					copies <- envelope
+					if len(copies) <= tc.refusals {
+						return false, fmt.Errorf("a queued copy: %w", bus.ErrTooLarge)
+					}
+					return false, nil
+				}),
+			})
+			message := requireCreatedMessage(t, postAgentMessage(t, handler, "ghost", map[string]any{
+				"body": strings.Repeat("a", 2*model.StandInFieldBytes), "delivery": "steer",
+			}, "alice"))
+			attempt := queuedAttempt(t, database, message.ID)
+			if attempt.State != tc.want {
+				t.Fatalf("the attempt settled %#v, want %s", attempt, tc.want)
+			}
+			if len(copies) != 2 {
+				t.Fatalf("Dispatch published %d copies, want the whole one and the small one", len(copies))
+			}
+			whole, small := <-copies, <-copies
+			assertQueuedEnvelope(t, whole, "ghost", message, 1, "steer")
+			assertQueuedEnvelope(t, small, "ghost", message, 1, "steer")
+			want := whole
+			want.Payload = model.StandInFrame(whole.Payload)
+			if !reflect.DeepEqual(small, want) || small.Payload == whole.Payload {
+				t.Fatalf("the second copy is %#v, want the first with its payload left out", small)
+			}
+			if tc.want == model.DeliveryStateQueued && (attempt.EnvelopeID == nil || *attempt.EnvelopeID != whole.EventID) {
+				t.Errorf("the attempt names envelope %v, want %s", attempt.EnvelopeID, whole.EventID)
+			}
+		})
+	}
 }
 
 // A targeted message's relay reads its clock again after its fallback renews the attempt's claim,

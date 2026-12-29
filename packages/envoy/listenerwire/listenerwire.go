@@ -131,6 +131,11 @@ type MessageBody struct {
 	Handoff        *bool           `json:"handoff,omitempty"`
 }
 
+// SendRequest asks for one message to a session. Project is the key of the project that a message of
+// Dispatch's belongs to, or _ where it belongs to none. Only Dispatch's principal may send it: the
+// listener refuses it with 400 from any other caller. With it the listener stores the copy on
+// Dispatch's form for that project and session (native.DispatchAgentSubject), and without it on the
+// session's agent subject.
 type SendRequest struct {
 	MessageBody
 	TargetSession string      `json:"target_session,omitempty"`
@@ -138,6 +143,7 @@ type SendRequest struct {
 	DirectSend    *DirectSend `json:"direct_send,omitempty"`
 	Role          string      `json:"role,omitempty"`
 	KeepFor       string      `json:"keep_for,omitempty"`
+	Project       string      `json:"project,omitempty"`
 }
 
 // DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.
