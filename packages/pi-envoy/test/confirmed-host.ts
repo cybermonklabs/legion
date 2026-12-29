@@ -643,6 +643,14 @@ export async function bootRecordedHost(
       await emit("agent_start");
       await settle();
     },
+    endTurn: async (): Promise<void> => {
+      for (const input of queued.splice(0)) await input.write();
+      busy = false;
+      await emit("agent_end", {
+        messages: [{ role: "assistant", stopReason: "stop", content: [] }],
+      });
+      await settle();
+    },
     abortTurn: async (): Promise<void> => {
       busy = false;
       await emit("agent_end", {
