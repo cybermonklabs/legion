@@ -244,3 +244,67 @@ func TestAnOrdinaryLinkedPassKeepsItsStandingAtTheFormerHeadOfTheLinkedParentsPu
 		})
 	}
 }
+
+// linkedPassStandsAt is whether any state the settler publishes of check at head is yes, whatever
+// repository it publishes it at: the parent on main, which names a former head of the parent's pull
+// request by the parent, and the fork on this branch. The reads is how many states it publishes.
+func linkedPassStandsAt(t *testing.T, r *linkedPassRig, check, head string) (stands bool, reads int) {
+	t.Helper()
+	rows, err := r.database.Pool.Query(t.Context(), `select state from check_states
+		where issue_key = $1 and head_sha = $2 and check_block_id = $3`, r.issue, head, check)
+	if err != nil {
+		t.Fatalf("read the published states of %s at %.7s: %v", check, head, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var state string
+		if err := rows.Scan(&state); err != nil {
+			t.Fatalf("read the published states of %s at %.7s: %v", check, head, err)
+		}
+		reads++
+		stands = stands || state == "yes"
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the published states of %s at %.7s: %v", check, head, err)
+	}
+	return stands, reads
+}
+
+// TestAForksOwnPullRequestAtTheSameCommitKeepsTheLinkedParentsFormerPassPublished: the parent's #70,
+// which the issue links, moves from eachHeadH1 to eachHeadH2, and the fork opens its own #90 at
+// eachHeadH1, attributed to the issue. The tester's pass of lp (ci_repo the parent) and of ln (no
+// ci_repo), recorded at eachHeadH1 under the link, still stands in a published state at eachHeadH1,
+// as on main, which keeps a former subject of the parent's pull request beside the fork's current
+// one (review of 0b0561a4, blocker 3). The fork's own row at the same commit is no reason to drop
+// it.
+//
+// Controls: lf's pass naming the fork under a ci_repo of the parent, and lo's naming another
+// repository, stand in no published state at eachHeadH1; every check publishes at least one state
+// there.
+//
+// Mutant: the former subject of a parent's pull request is dropped where a current row holds its
+// commit (M-FormerSubjectMaskedByCurrent).
+func TestAForksOwnPullRequestAtTheSameCommitKeepsTheLinkedParentsFormerPassPublished(t *testing.T) {
+	t.Parallel()
+	for _, issueRepo := range []string{linkedPassFork, linkedPassThird} {
+		t.Run("the issue resolves to "+issueRepo, func(t *testing.T) {
+			t.Parallel()
+			r := newLinkedPassRig(t, issueRepo)
+			writeHead(t, r.database, linkedPassParent, 70, eachHeadH2, "open", "")
+			r.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`,
+				linkedPassParent, eachHeadH1)
+			writeHead(t, r.database, linkedPassFork, 90, eachHeadH1, "open", r.issue)
+			r.owe(t, r.issue)
+			settleOwed(t, r.checkStatesRig)
+			for check, want := range map[string]bool{"lp": true, "ln": true, "lf": false, "lo": false} {
+				stands, reads := linkedPassStandsAt(t, r, check, eachHeadH1)
+				switch {
+				case reads == 0:
+					t.Errorf("%s: the settler publishes no state at %.7s, want one at the fork's #90 or the parent's former head", check, eachHeadH1)
+				case stands != want:
+					t.Errorf("%s: the pass stands %v in the %d states the settler publishes at %.7s, want %v", check, stands, reads, eachHeadH1, want)
+				}
+			}
+		})
+	}
+}
