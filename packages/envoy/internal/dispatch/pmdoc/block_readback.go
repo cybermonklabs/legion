@@ -1,6 +1,9 @@
 package pmdoc
 
-import "slices"
+import (
+	"errors"
+	"slices"
+)
 
 func (l *Layout) touchedBlocks(runs []BlockRun) ([]int, bool) {
 	if l == nil {
@@ -123,7 +126,7 @@ func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (read
 		return false, false
 	}
 	if kept.refused != 0 {
-		return false, true
+		return false, false
 	}
 	padding := kept.written
 	for _, index := range touched {
@@ -132,7 +135,7 @@ func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (read
 		}
 		read := readBackBlock(after.Children[index], index, maxSpanCells, l.footnoteKeys())
 		if read.read != nil {
-			return false, true
+			return false, !errors.Is(read.read, ErrTooManyElements) && l.Schema() == ServedSchema()
 		}
 		padding += int64(read.padding)
 	}
@@ -157,6 +160,9 @@ func (l *Layout) blocksDecide(before, after *Node, runs []BlockRun) bool {
 
 func (l *Layout) blocksDecideWithLayout(next *Layout, before, after *Node, runs []BlockRun) bool {
 	if before == nil || after == nil || !l.BlocksMeasured() || !l.blocksReadAlone() || len(l.ends) != len(before.Children) {
+		return false
+	}
+	if !l.records.rootEmpty || len(writtenAttrs(after)) != 0 {
 		return false
 	}
 	if len(runs) == 0 {

@@ -474,9 +474,9 @@ func (d ValidSparseDocument) BlockRange(blockID string) (Range, error) {
 	return d.valid.BlockRange(blockID)
 }
 
-// RetypeBlock is RetypeBlock over d.
+// RetypeBlock is ValidDocument.RetypeBlock.
 func (d ValidSparseDocument) RetypeBlock(blockID, typeName string, attributes map[string]any) (*SparseDocument, error) {
-	out, err := RetypeBlock(d.valid.doc, blockID, typeName, attributes)
+	out, err := d.valid.RetypeBlock(blockID, typeName, attributes)
 	return d.doc.derived(out), err
 }
 

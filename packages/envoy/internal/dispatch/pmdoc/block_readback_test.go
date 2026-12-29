@@ -38,6 +38,9 @@ func compareBlockReadback(t *testing.T, before, after *Node, runs []BlockRun) {
 		t.Fatal(err)
 	}
 	check := func(layout *Layout) {
+		if from.WriteReadsBackWithLayout(layout, WholeDocument(before), WholeDocument(after), runs) && wantWrite != nil {
+			t.Fatalf("candidate layout accepted a write the whole check refuses: %v", wantWrite)
+		}
 		got, cause := layout.StoredVerdictFromBlocks(from, WholeDocument(before), WholeDocument(after))
 		if cause == "" && (want.Refusal != nil || got.Refusal != nil || got.Block != want.Block || !slices.Equal(got.Excused, want.Excused)) {
 			t.Fatalf("block stored verdict %+v, whole %+v", got, want)
@@ -67,7 +70,7 @@ func TestTouchedReadbackMatchesWholeOnCorpus(t *testing.T) {
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("corpus: %d paths, %v", len(paths), err)
 	}
-	checked, refused := 0, 0
+	checked := 0
 	for _, path := range paths {
 		source, err := os.ReadFile(path)
 		if err != nil {
@@ -75,12 +78,11 @@ func TestTouchedReadbackMatchesWholeOnCorpus(t *testing.T) {
 		}
 		doc, err := Parse(string(source))
 		if err != nil {
-			refused++
-			continue
+			t.Fatalf("parse %s: %v", path, err)
 		}
 		t.Run(filepath.Base(path), func(t *testing.T) {
-			before := &Node{Type: "doc", Children: append(slices.Clone(doc.Children), paragraph("untouched sibling"))}
-			after := &Node{Type: "doc", Children: append(slices.Clone(before.Children), paragraph("inserted paragraph"))}
+			before := &Node{Type: "doc", Attrs: doc.Attrs, Children: append(slices.Clone(doc.Children), paragraph("untouched sibling"))}
+			after := &Node{Type: "doc", Attrs: before.Attrs, Children: append(slices.Clone(before.Children), paragraph("inserted paragraph"))}
 			compareBlockReadback(t, before, after, []BlockRun{{Edit: BlockKept, Blocks: len(before.Children)}, {Edit: BlockInserted, Blocks: 1}})
 			for index := range before.Children {
 				after := replaceBlocks(before, map[int]*Node{index: paragraph("replacement paragraph")})
@@ -89,7 +91,7 @@ func TestTouchedReadbackMatchesWholeOnCorpus(t *testing.T) {
 		})
 		checked++
 	}
-	t.Logf("corpus shapes=%d parsed=%d parser refusals=%d", len(paths), checked, refused)
+	t.Logf("corpus shapes=%d", checked)
 }
 
 func TestTouchedReadbackMatchesWholeOnEditorFixtures(t *testing.T) {
@@ -105,7 +107,7 @@ func TestTouchedReadbackMatchesWholeOnEditorFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := Render(before); err != nil {
-				return
+				t.Fatalf("render %s: %v", fixture.Name, err)
 			}
 			after := &Node{Type: "doc", Children: append(slices.Clone(before.Children), paragraph("inserted"))}
 			compareBlockReadback(t, before, after, []BlockRun{{Edit: BlockKept, Blocks: len(before.Children)}, {Edit: BlockInserted, Blocks: 1}})
