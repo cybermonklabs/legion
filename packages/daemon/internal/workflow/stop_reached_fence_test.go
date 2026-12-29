@@ -57,7 +57,8 @@ func (d *deliveryFence) deliver(id string, bySeq int64) {
 	d.t.Helper()
 	d.deliveries++
 	engine := readsAfter(3*time.Minute + time.Duration(d.deliveries)*time.Minute)
-	applyFacts(d.t, d.pool, engine)(id, intake.StopReached{Issue: fenceChild, By: fenceSource, Cause: record.StopCancelled, BySeq: bySeq})
+	d.seq++
+	applyFacts(d.t, d.pool, engine)(id, intake.StopReached{Issue: fenceChild, By: fenceSource, Cause: record.StopCancelled, BySeq: bySeq, Seq: d.seq})
 }
 
 // held answers the fence's row for the child and its source.
