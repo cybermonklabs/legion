@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -33,9 +34,8 @@ var graphExcerptMissCauses = []string{graphExcerptMissNoProof, graphExcerptMissG
 const graphExcerptTextsTimeout = time.Second
 
 type graphEdgeList struct {
-	edges              []refs.Edge
-	texts              graphExcerptTexts
-	statusCommentTexts map[string]string
+	edges []refs.Edge
+	texts graphExcerptTexts
 }
 
 type graphExcerptTexts struct {
@@ -74,7 +74,7 @@ func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edg
 }
 
 func commentEndsTheCut(cut string) bool {
-	cut = pmdoc.LineFeeds(cut)
+	cut = lineending.ToLF(cut)
 	for at := strings.Index(cut, pmdoc.TaskFormComment); at >= 0; {
 		rest := cut[at+len(pmdoc.TaskFormComment):]
 		end := strings.IndexByte(rest, '\n')

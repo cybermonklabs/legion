@@ -119,7 +119,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 			met := metrics.New()
 			m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader, laneRefused: newLaneRefusedCounter(met)}, logger: logging.New("test")}
 			ctx := testwait.Context(t)
-			verdict, taken := m.judgeFrame(ctx, session, frame, m.laneVerdict(ctx, session, frame), nil)
+			verdict, taken := m.judgeFrame(ctx, session, "", frame, m.laneVerdict(ctx, session, frame), nil)
 			if taken.handled || verdict.action != frameGiveBack {
 				t.Fatalf("the relay's verdict on a frame whose re-read failed = {action %d, reason %q}, handled %t; want it given back (frameGivesBack)", verdict.action, verdict.reason, taken.handled)
 			}
@@ -157,7 +157,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		reader := &laneReReadStandIn{answer: writers}
 		m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader}, logger: logging.New("test")}
 		ctx := testwait.Context(t)
-		if verdict, taken := m.judgeFrame(ctx, session, frame, m.laneVerdict(ctx, session, frame), nil); taken.handled || verdict.action != framePass {
+		if verdict, taken := m.judgeFrame(ctx, session, "", frame, m.laneVerdict(ctx, session, frame), nil); taken.handled || verdict.action != framePass {
 			t.Fatalf("the relay's verdict on the writer's message = {action %d, reason %q}, handled %t; want it passed", verdict.action, verdict.reason, taken.handled)
 		}
 	})
@@ -280,7 +280,7 @@ func (s *laneStorer) request(t *testing.T, conn *natsgo.Conn, subject, reply str
 	if err := conn.PublishRequest(subject, reply, body); err != nil {
 		t.Fatalf("send %s with its reply on %s: %v", subject, reply, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s: %v", subject, err)
 	}
 }
@@ -454,7 +454,7 @@ func laneDurable(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, se
 		t.Fatalf("subscribe the delivery handler on %s: %v", inbox, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the delivery subscription: %v", err)
 	}
 	consumer := "listener-lanes-" + strings.ReplaceAll(session, "_", "-")
@@ -749,8 +749,8 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				header := bus.RelayFrameHeader(agent, answer.stored.Sequence, streamID, 1, answer.stored.Time, gap, bus.RelayGapRetention)
 				bus.MarkRelayScope(header, answer.lane)
 				headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: answer.stored.Sequence, Subject: agent, Data: answer.stored.Data}, streamID,
-					int64(len(answer.stored.Data))+headerBytes, laneEdgeLimit, laneEdgeLimit-headerBytes, relayNoticeTestIssuedAt)
+				notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: answer.stored.Sequence, Subject: agent, Data: answer.stored.Data}, streamID,
+					int64(len(answer.stored.Data))+headerBytes, laneEdgeLimit, relayNoticeTestIssuedAt).fitting(laneEdgeLimit - headerBytes)
 				if err != nil {
 					t.Fatalf("build the notice of %s: %v", answer.what, err)
 				}
@@ -761,7 +761,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				if err != nil {
 					t.Fatalf("watch the notice's receipt: %v", err)
 				}
-				if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+				if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 					t.Fatalf("flush the receipt's watch: %v", err)
 				}
 				if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: notice}); err != nil {

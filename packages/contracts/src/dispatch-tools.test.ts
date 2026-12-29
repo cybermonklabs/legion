@@ -195,9 +195,14 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 }
 
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. Dispatch posts it as a message before closing.";
+  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event.";
 const reasonOnlyWithDone = (status: string): string =>
   `reason goes only with status done: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
+
+const COMMENT_OWNER_RULE =
+  "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+const READ_COMMENT_RULE =
+  "Use comment without issue, project, artifact, ref or message to read a conversation.";
 
 describe("zodSchemaApi", () => {
   test("rejects fractional values when integers are required", () => {
@@ -709,6 +714,48 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
+  test("dispatch_comment takes a bare reply_to as its owner", () => {
+    const schema = schemaFor("dispatch_comment");
+    const reply = { reply_to: "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c", body: "On it." };
+
+    expect(schema.safeParse(reply).success).toBe(true);
+    expect(schema.safeParse({ ...reply, issue: "DSP-1" }).success).toBe(true);
+    for (const call of [
+      { ...reply, artifact: "spec" },
+      { ...reply, quote: "the dashboard" },
+      { ...reply, project: "CORE" },
+      { reply_to_ask: "ask-1", body: "On it." },
+    ]) {
+      const refused = schema.safeParse(call);
+      expect(refused.success, JSON.stringify(call)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(call)
+      ).toEqual([COMMENT_OWNER_RULE]);
+    }
+  });
+
+  test("dispatch_read reads a comment's conversation by comment id alone", () => {
+    const schema = schemaFor("dispatch_read");
+    const comment = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+
+    expect(schema.safeParse({ comment }).success).toBe(true);
+    for (const beside of [
+      { issue: "DSP-1" },
+      { project: "CORE", artifact: "runbook" },
+      { ref: "dispatch://DSP-1" },
+    ]) {
+      const refused = schema.safeParse({ comment, ...beside });
+      expect(refused.success, JSON.stringify(beside)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(beside)
+      ).toEqual([READ_COMMENT_RULE]);
+    }
+    expect(schema.safeParse({ comment, history: true }).success).toBe(false);
+    expect(schema.safeParse({ comment, message: comment }).success).toBe(false);
+  });
+
   test("dispatch_read reads a direct-message conversation by message id alone", () => {
     const schema = schemaFor("dispatch_read");
     const message = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
@@ -947,7 +994,7 @@ describe("dispatchToolSpecs", () => {
     }
 
     expect(refusal("dispatch_read", { issue: "DSP-1", message: "m" })).toBe(
-      "Use message without issue, project, artifact or ref to read a conversation."
+      "Use message without issue, project, artifact, ref or comment to read a conversation."
     );
     expect(refusal("dispatch_read", {})).toBe(
       "Use issue, project or ref. A project alone lists its documents. To select one, add artifact."

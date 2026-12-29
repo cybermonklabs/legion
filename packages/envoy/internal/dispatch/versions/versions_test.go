@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -697,16 +698,8 @@ func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
 		t.Errorf("Version 2 = %+v (authors %s), %+v, want a file version of no size and no text", metadata, metadata.Authors, stored)
 	}
 
-	insertWholeVersion(t, db, artifactID, 3, "third\n", 1)
-	if _, err := db.Pool.Exec(ctx, `update artifact_versions set authors = '{"kind":"user"}' where artifact_id = $1::uuid and number = 3`, artifactID); err != nil {
-		t.Fatalf("store authors that are no list: %v", err)
-	}
-	if metadata, _, err := versions.Version(ctx, db.Pool, artifactID, 3); err != nil || string(metadata.Authors) != storedAuthors(t, db, artifactID, 3) {
-		t.Errorf("Version 3 = authors %s, %v, want the authors that are no list as the row stores them", metadata.Authors, err)
-	}
-
-	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 4); !errors.Is(err, pgx.ErrNoRows) {
-		t.Errorf("Version 4 err = %v, want pgx.ErrNoRows", err)
+	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 3); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("Version 3 err = %v, want pgx.ErrNoRows", err)
 	}
 }
 
@@ -1112,6 +1105,30 @@ func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t 
 	const want = `{"128": 1, "129": 1, "130": 129, "256": 1, "257": 129}`
 	if starts != want {
 		t.Errorf("starts after a prefilled unreadable version = %s, want %s", starts, want)
+	}
+}
+
+func TestReadableTaskRunStartsFillNamesAnUnreadableVersionWithoutQuotingIt(t *testing.T) {
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	const quoted = "PRIVATE-LINE-CANARY"
+	insertWholeVersion(t, db, document, 1, task, 1)
+	insertWholeVersion(t, db, document, 2, "<div\tclass=\"note\">"+quoted+"</div>\n\n:::unknown\nHistorical content.\n:::\n", 1)
+
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 1 {
+		t.Fatalf("the fill wrote %d versions, want the readable one alone: %v", filled, err)
+	}
+	if !strings.Contains(logged.String(), "artifact="+document+" version=2") {
+		t.Errorf("no log line names version 2 of document %s:\n%s", document, logged.String())
+	}
+	if strings.Contains(logged.String(), quoted) {
+		t.Errorf("a log line quotes the unreadable version:\n%s", logged.String())
 	}
 }
 

@@ -66,10 +66,24 @@ export {
   Textarea,
   type TextareaProps,
 } from "./Field";
+export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
+export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
 export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
+export { KindGlyph, type KindGlyphName } from "./KindGlyph";
+export {
+  Listbox,
+  ListboxAction,
+  type ListboxActionProps,
+  type ListboxMark,
+  ListboxOption,
+  type ListboxOptionProps,
+  type ListboxProps,
+  ListboxSearch,
+  type ListboxSearchProps,
+} from "./Listbox";
 export {
   Menu,
   MenuCheckboxItem,
@@ -96,6 +110,7 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
+export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
 export {
   Popover,
   type PopoverChangeEventDetails,

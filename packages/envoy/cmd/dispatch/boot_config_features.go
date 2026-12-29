@@ -260,6 +260,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
+	boot.RequireOutsideTaskSession, err = strictOnOffSetting(env, "DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION")
+	problems.invalid("DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION", err)
 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
 	boot.DeployRecorderRows, err = api.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
@@ -321,22 +323,26 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 }
 
 var podViewSettings = map[string]string{
-	"Project":    podViewProjectSetting,
-	"Locations":  podViewLocationsSetting,
-	"Evictions":  podViewEvictionsSetting,
-	"OOMKills":   podViewOOMKillsSetting,
-	"DiskVolume": podViewDiskVolumeSetting,
-	"SpendTable": podViewSpendTableSetting,
-	"CallsTable": podViewCallsTableSetting,
+	"Project":        podViewProjectSetting,
+	"Locations":      podViewLocationsSetting,
+	"Evictions":      podViewEvictionsSetting,
+	"OOMKills":       podViewOOMKillsSetting,
+	"DiskVolume":     podViewDiskVolumeSetting,
+	"GuestDiskUsed":  podViewGuestDiskUsedSetting,
+	"GuestDiskTotal": podViewGuestDiskTotalSetting,
+	"SpendTable":     podViewSpendTableSetting,
+	"CallsTable":     podViewCallsTableSetting,
 }
 
 func podViewConfig(env settingValues, problems *settingProblems) podview.Config {
 	config := podview.Config{
-		Project:    strings.TrimSpace(env.get(podViewProjectSetting)),
-		OOMKills:   strings.TrimSpace(env.get(podViewOOMKillsSetting)),
-		DiskVolume: strings.TrimSpace(env.get(podViewDiskVolumeSetting)),
-		SpendTable: strings.TrimSpace(env.get(podViewSpendTableSetting)),
-		CallsTable: strings.TrimSpace(env.get(podViewCallsTableSetting)),
+		Project:        strings.TrimSpace(env.get(podViewProjectSetting)),
+		OOMKills:       strings.TrimSpace(env.get(podViewOOMKillsSetting)),
+		DiskVolume:     strings.TrimSpace(env.get(podViewDiskVolumeSetting)),
+		GuestDiskUsed:  strings.TrimSpace(env.get(podViewGuestDiskUsedSetting)),
+		GuestDiskTotal: strings.TrimSpace(env.get(podViewGuestDiskTotalSetting)),
+		SpendTable:     strings.TrimSpace(env.get(podViewSpendTableSetting)),
+		CallsTable:     strings.TrimSpace(env.get(podViewCallsTableSetting)),
 	}
 	for name := range strings.SplitSeq(env.get(podViewEvictionsSetting), ",") {
 		if name = strings.TrimSpace(name); name != "" {

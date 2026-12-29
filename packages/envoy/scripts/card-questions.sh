@@ -75,7 +75,8 @@ start_server() {
   rm -f "${workdir}/port"
   local settings=("HOME=${workdir}/home" "DATABASE_URL=${DATABASE_URL}" DISPATCH_AGENT_TOKEN=card-questions-not-a-credential
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
-    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_EMBEDDER_OFF=1 "$@")
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_EMBEDDER_OFF=1
+    DISPATCH_TEST_HOOKS=1 "$@")
   local passed=(--pass PATH) setting
   [[ -z "${TMPDIR:-}" ]] || settings+=("TMPDIR=${TMPDIR}")
   for setting in "${settings[@]}"; do
@@ -152,9 +153,19 @@ case "$command" in
     start_server "${corpus}/load-verify.log"
     python3 "$measure" verify --corpus "$corpus" --base "$server"
     stop_server
-    pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c "select coalesce(json_agg(json_build_object('a', t.artifact_id, 'b', t.block_id, 't', t.text)), '[]')
-      from (select distinct on (artifact_id, block_id) artifact_id, block_id, text from document_block_texts
-            order by artifact_id, block_id, version desc) t" >"${workdir}/blocks.json" 2>"${workdir}/blocks.err" ||
+    pg_url_run "$DATABASE_URL" psql -X -q -At -v ON_ERROR_STOP=1 \
+      -v view="${root}/packages/envoy/internal/dispatch/store/migrations/20261228084004_document_block_history.up.sql" \
+      -f - >"${workdir}/blocks.json" 2>"${workdir}/blocks.err" <<'SQL' ||
+begin;
+select to_regclass('public.document_block_history') is null as no_view \gset
+\if :no_view
+  \i :view
+\endif
+select coalesce(json_agg(json_build_object('a', t.artifact_id, 'b', t.block_id, 't', t.text)), '[]')
+from (select distinct on (artifact_id, block_id) artifact_id, block_id, text from document_block_history
+      order by artifact_id, block_id, version desc) t;
+rollback;
+SQL
       { cat "${workdir}/blocks.err" >&2; unknown "the stored blocks could not be read"; }
     python3 "$measure" verify --corpus "$corpus" --blocks "${workdir}/blocks.json"
     ;;
@@ -190,7 +201,8 @@ case "$command" in
         esac
       done < <(compgen -e)
       server_log="${out}/server.log"
-      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
+      frozen_path="$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")"
+      start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=${frozen_path}" "DISPATCH_TEST_GOING_FROZEN_SEARCH=${frozen_path}" "${models[@]}"
     fi
     bar_read=1
     python3 "$measure" ask --base "$server" --server-log "$server_log" --out "$out" ${build:+--build "$build"} "${passed[@]}"

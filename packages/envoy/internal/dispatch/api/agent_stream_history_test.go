@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -19,15 +21,6 @@ const (
 	agentHistoryPath      = "/agents/" + plannerSessionID + "/stream/history"
 	agentHistoryEmptyPage = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[]}`
 )
-
-type historyTestSource struct {
-	*agentstream.Memory
-	history func(context.Context, string, string) (agentstream.Frame, error)
-}
-
-func (s *historyTestSource) History(ctx context.Context, sessionID, before string) (agentstream.Frame, error) {
-	return s.history(ctx, sessionID, before)
-}
 
 func requireHistoryRefusal(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code) {
 	t.Helper()
@@ -58,6 +51,24 @@ func historyRequest(t *testing.T, handler http.Handler, target string, probeHead
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+func TestAgentStreamHistoryProbeRequiresARelay(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := historyRequest(t, handler, version+agentHistoryPath+"?before=probe", "true")
+		requireHistoryRefusal(t, response, apicode.StreamUnavailable)
+	}
+}
+
+type historyTestSource struct {
+	*agentstream.Memory
+	history func(context.Context, string, string) (agentstream.Frame, error)
+}
+
+func (s *historyTestSource) History(ctx context.Context, sessionID, before string) (agentstream.Frame, error) {
+	return s.history(ctx, sessionID, before)
 }
 
 // The probe header changes only a probe's answer: a read of any other cursor that carries it
@@ -174,15 +185,6 @@ func TestAgentStreamHistoryProbeAnswersUnsupportedUnderTheProbeHeader(t *testing
 	}
 	if source.Watches(plannerSessionID) != 0 || source.Viewers(plannerSessionID) != 0 {
 		t.Fatal("a history probe must not attach a viewer")
-	}
-}
-
-func TestAgentStreamHistoryProbeRequiresARelay(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		response := historyRequest(t, handler, version+agentHistoryPath+"?before=probe", "true")
-		requireHistoryRefusal(t, response, apicode.StreamUnavailable)
 	}
 }
 

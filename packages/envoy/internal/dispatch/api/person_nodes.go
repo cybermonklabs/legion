@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -74,22 +75,7 @@ var personNodeTies = `
 
 const personNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.StateGone + `'`
 
-var personNodesHeld = personNodeTies + `, related as (
-		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
-		from (select * from authored union all select * from received) ties
-		group by from_kind, from_id
-	), held as (
-		select r.from_kind, r.from_id, r.relations, ` + relatedStoredColumns + `
-		from related r
-		` + relatedStoredJoin + `
-		where ` + refs.VisibleNode("r.from_kind", "r.from_id", "$2") + `
-		  and ` + personNodeNotGone + `
-	)`
-
-var (
-	relatedStoredJoin, relatedStoredColumns = refs.StoredNodeJoin("r.from_kind", "r.from_id")
-	tieStoredJoin, _                        = refs.StoredNodeJoin("tie.from_kind", "tie.from_id")
-)
+var tieStoredJoin, _ = refs.StoredNodeJoin("tie.from_kind", "tie.from_id")
 
 var personPageShownQuery = personNodeTies + `
 	select exists (
@@ -103,53 +89,83 @@ var personPageShownQuery = personNodeTies + `
 		  and ` + personNodeNotGone + `
 	)`
 
-var personNodesQuery = personNodesHeld + `, items as (
-		select h.from_kind as kind, c.id::text as id, h.relations, c.body as text, c.created_at, h.stored_state, h.stored_visibility,
-		       case
-		         when i.key is not null then '/issues/' || i.key || '/comments/' || c.id::text
-		         else '/projects/' || a.project_key || '/documents/' || a.slug || '?comment=' || c.id::text
-		       end as href,
-		       h.from_kind as stored_kind, c.edited_at, c.deleted_at, c.deleted_by,
-		       coalesce(i.project_key, a.project_key) as project
-		from held h
-		join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
-		left join issues i on i.key = c.issue_key
-		left join artifacts a on a.id = c.artifact_id
-		where (i.key is not null or a.id is not null)
+var personNodeKinds = append([]string{graphstore.KindComment, graphstore.KindInteraction}, refs.StandingKinds()...)
+
+var commentsStored, commentStoredColumns, commentSeen = refs.StoredComments("h.from_id",
+	`array(select from_id from related where from_kind = '`+graphstore.KindComment+`')`, "$2")
+
+var (
+	personNodesQuery       = personNodesShowing("c.body")
+	personNodesHidingQuery = personNodesShowing(refs.StatusCommentBodySQL("c.body", "c.author", "$6"))
+)
+
+func personNodesShowing(body string) string {
+	return personNodeTies + `, related as (
+		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
+		from (select * from authored union all select * from received) ties
+		where ` + graphstore.AddressKindSQL("from_kind", "from_id") + ` in (` + store.QuoteLiterals(personNodeKinds) + `)
+		group by from_kind, from_id
+	), ` + commentsStored + `, items as (
+		select * from (
+			select h.from_kind, h.from_id, h.relations, c.created_at, h.from_kind, ` + commentStoredColumns + `, null::text,
+			       coalesce(i.project_key, a.project_key)
+			from related h
+			join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
+			left join issues i on i.key = c.issue_key
+			left join artifacts a on a.id = c.artifact_id
+			where (i.key is not null or a.id is not null)
+			  and ` + commentSeen + `
+		) comment (kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key, project)
+		where comment.stored_state is distinct from '` + graphstore.StateGone + `'
 		union all
-		select standing.kind, standing.id, standing.relations, null::text, standing.made_at, standing.stored_state,
-		       standing.stored_visibility, '/issues/' || standing.issue_key, standing.stored_kind,
-		       null::timestamptz, null::timestamptz, null::jsonb, standing.project
-		from (
-			select ` + graphstore.AddressKindSQL("h.from_kind", "h.from_id") + ` as kind, h.from_id as id, h.relations,
-			       n.made_at, h.stored_state, h.stored_visibility, ` + refs.StandingIssueSQL("n.kind", "n.id", "$6") + ` as issue_key,
-			       h.from_kind as stored_kind, n.project_key as project
-			from held h
+		select * from (
+			select ` + graphstore.AddressKindSQL("n.kind", "n.id") + ` as kind, n.id, h.relations, n.made_at, n.kind as stored_kind,
+			       ` + refs.StoredRowOf("n") + `,
+			       case when n.kind <> '` + graphstore.KindInteraction + `' then ` + refs.StandingIssueSQL("n.kind", "n.id", "$6") + ` end as issue_key,
+			       n.project_key
+			from related h
 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
-			where ` + graphstore.AddressKindSQL("h.from_kind", "h.from_id") + ` in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
+			where h.from_kind <> '` + graphstore.KindComment + `' and n.state <> '` + graphstore.StateGone + `'
+			  and ` + refs.VisibleRow("n", "$2") + `
 			offset 0
-		) standing
-		where standing.issue_key is not null
-		union all
-		select h.from_kind, h.from_id, h.relations, coalesce(n.attributes->>'` + graphstore.AttributeWords + `', ''), n.made_at,
-		       h.stored_state, h.stored_visibility, '', h.from_kind, null::timestamptz, null::timestamptz, null::jsonb, n.project_key
-		from held h
-		join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
-		where h.from_kind = '` + graphstore.KindInteraction + `'
+		) stored
+		where stored.kind = '` + graphstore.KindInteraction + `' or stored.issue_key is not null
 	)
-	select page.total, page.kind, page.id, page.relations, coalesce(page.text, ` + refs.StandingTextSQL("n", "$2") + `, ''),
-	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by,
+	select page.total, page.kind, page.id, page.relations,
+	       coalesce(case page.kind
+	         when '` + graphstore.KindComment + `' then comment.body
+	         when '` + graphstore.KindInteraction + `' then stored.attributes->>'` + graphstore.AttributeWords + `'
+	         else ` + refs.StandingTextSQL("stored", "$2") + `
+	       end, ''),
+	       page.created_at,
+	       case
+	         when page.kind <> '` + graphstore.KindComment + `' then coalesce('/issues/' || page.issue_key, '')
+	         when comment.issue_key is not null then '/issues/' || comment.issue_key || '/comments/' || page.id
+	         else '/projects/' || comment.project_key || '/documents/' || comment.slug || '?comment=' || page.id
+	       end,
+	       page.stored_state, page.stored_visibility, comment.edited_at, comment.deleted_at, comment.deleted_by,
 	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
 	from (
-		select count(*) over () as total, kind, id, relations, text, created_at, href, stored_state, stored_visibility, stored_kind,
-		       edited_at, deleted_at, deleted_by
+		select count(*) over () as total, items.*
 		from items
 		where cardinality($5::text[]) = 0 or project = any($5::text[])
 		order by created_at desc, kind, id desc
 		limit $3 offset $4
 	) page
-	left join graph_nodes n on page.text is null and n.kind = page.stored_kind and n.id = page.id
+	left join lateral (
+		select ` + body + ` as body, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
+		from comments c
+		left join artifacts owner on owner.id = c.artifact_id
+		where page.kind = '` + graphstore.KindComment + `' and c.id::text = page.id
+		limit 1
+	) comment on true
+	left join lateral (
+		select n.kind, n.id, n.attributes from graph_nodes n
+		where page.kind <> '` + graphstore.KindComment + `' and n.kind = page.stored_kind and n.id = page.id
+		limit 1
+	) stored on true
 	order by page.created_at desc, page.kind, page.id desc`
+}
 
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 	credential, _, ok := s.admittedCaller(w, r)
@@ -208,7 +224,11 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	if s.betweenPersonPageReads != nil {
 		s.betweenPersonPageReads()
 	}
-	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects, viewer)
+	query := personNodesQuery
+	if !access.SeesEveryRow(*reader.Viewer) {
+		query = personNodesHidingQuery
+	}
+	rows, err := tx.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
 		return personNodes{}, false, err
 	}

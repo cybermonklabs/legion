@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -25,6 +26,24 @@ func (c Config) fixedRoot() string {
 		return c.roleFixedRoot
 	}
 	return FixedRoot
+}
+
+func (c Config) tempDir() string {
+	if c.roleTempDir != "" {
+		return c.roleTempDir
+	}
+	return RoleTempDir
+}
+
+// homeLayers is the directory on the pod's volume that holds the home layer of each role of this
+// pod: <volume>/.role-homes/<pod UID>. A volume that outlives its pod gives the next pod's roles no
+// home layer of the last one's, which would shadow what a newer image ships under the home.
+func (c Config) homeLayers() string {
+	root := c.roleHomeLayers
+	if root == "" {
+		root = RoleHomeLayersDir
+	}
+	return filepath.Join(root, c.PodUID)
 }
 
 func (c RoleCover) systemPath(path string) string {
@@ -39,10 +58,12 @@ func (c RoleCover) systemPath(path string) string {
 // the cache trimmer's deleter are each built over: the roles directory, which holds every role's
 // launcher token and its own gh, private, state and agent-secrets directories; the home mounts
 // directory, where the container mounts the pod's shared config home and an operator's mount
-// (layout.go); the home, whose files are the lower layer each role's own home overlays; and the
+// (layout.go); the home, whose files are the lower layer each role's own home overlays; the
 // fixed root, under which the role's own directories are bound back at the paths every role is
-// told; and, in a virtual-mode pod, vwsd's admin directory, which every namespace built from it
-// covers.
+// told; the roles' temporary directory on the pod's volume, which holds each role's own /tmp and
+// /var/tmp; the pod's home layers directory on the pod's volume, which holds each role's home
+// overlay outside a microVM; and, in a virtual-mode pod, vwsd's admin directory, which every
+// namespace built from it covers.
 //
 // It is one value rather than a field of each caller's own: the launcher builds it once
 // (Config.cover), role-init carries it (RoleInitConfig), every sweep's deleter is given it
@@ -60,6 +81,8 @@ type RoleCover struct {
 	Home       string `json:"home"`
 	HomeMounts string `json:"homeMounts"`
 	FixedRoot  string `json:"fixedRoot"`
+	TempDir    string `json:"tempDir"`
+	HomeLayers string `json:"homeLayers"`
 	AdminDir   string `json:"adminDir"`
 	systemRoot string
 }
@@ -93,6 +116,18 @@ var roleCoverFlags = []struct {
 		usage: "the root the role's own directories are bound back under",
 		def:   FixedRoot,
 		at:    func(c *RoleCover) *string { return &c.FixedRoot },
+	},
+	{
+		flag: "temp-dir", what: "roles' temporary directory",
+		usage: "the directory on the pod's volume that holds each role's own /tmp and /var/tmp, as <dir>/<role>/tmp and <dir>/<role>/var-tmp, which every namespace built from the cover is given an empty filesystem over",
+		def:   RoleTempDir,
+		at:    func(c *RoleCover) *string { return &c.TempDir },
+	},
+	{
+		flag: "home-layers", what: "pod's home layers directory",
+		usage: "the directory on the pod's volume, <volume>/.role-homes/<pod UID>, that holds the home layer of each role of this pod outside a microVM, the upper and work directories of the overlay over its home, as <dir>/<role>/upper and <dir>/<role>/work/<generation>; every namespace built from the cover is given an empty filesystem over its parent, which holds every pod's",
+		def:   "",
+		at:    func(c *RoleCover) *string { return &c.HomeLayers },
 	},
 	{
 		flag: "admin-dir", what: "vwsd admin directory",
@@ -132,6 +167,14 @@ func (c RoleCover) validate(command string) error {
 	if overlaps(c.HomeMounts, c.Home) {
 		return fmt.Errorf("%s: home mounts %q is not a directory apart from the home %q", command, c.HomeMounts, c.Home)
 	}
+	if !isOneName(filepath.Base(c.HomeLayers)) || c.homeLayersRoot() == string(filepath.Separator) {
+		return fmt.Errorf("%s: pod's home layers directory %q is not one pod's directory in a directory of its own below the root", command, c.HomeLayers)
+	}
+	for _, other := range []string{c.RolesDir, c.Home, c.HomeMounts, c.FixedRoot, c.TempDir, c.AdminDir} {
+		if other != "" && overlaps(c.homeLayersRoot(), other) {
+			return fmt.Errorf("%s: the directory %q that holds every pod's home layers, which the cover hides whole, holds or lies in %q", command, c.homeLayersRoot(), other)
+		}
+	}
 	return nil
 }
 
@@ -156,12 +199,12 @@ const (
 )
 
 type roleReplacement struct {
-	path     string
-	kind     roleReplacementKind
-	from     func(role, homes string) string
-	inHomes  bool
-	carried  bool
-	optional bool
+	path      string
+	kind      roleReplacementKind
+	from      func(role, homes string) string
+	temporary bool
+	carried   bool
+	optional  bool
 	// readOnly is a roleBound the role reads and never writes, which role-init binds read-only
 	// (bindReadOnly) whatever the volume under it allows: the role's gh directory, which a warm
 	// pod's container mounts writable for its launcher's writes at adoption.
@@ -181,8 +224,8 @@ func (c RoleCover) replaced() []roleReplacement {
 	}
 	temporary := func(path, own string) roleReplacement {
 		return roleReplacement{
-			path: c.systemPath(path), kind: roleBound, carried: true, inHomes: true,
-			from: func(_, homes string) string { return filepath.Join(homes, own) },
+			path: c.systemPath(path), kind: roleBound, carried: true, temporary: true,
+			from: func(role, _ string) string { return filepath.Join(c.TempDir, filepath.Base(role), own) },
 		}
 	}
 	memory := func(path string) roleReplacement {
@@ -205,6 +248,8 @@ func (c RoleCover) replaced() []roleReplacement {
 		{path: c.systemPath("dev/pts"), kind: roleTerminals, optional: true},
 		{path: c.systemPath("dev/mqueue"), kind: roleQueues, optional: true},
 		{path: c.RolesDir, kind: roleHidden},
+		{path: c.TempDir, kind: roleHidden},
+		{path: c.homeLayersRoot(), kind: roleHidden},
 		{path: c.HomeMounts, kind: roleHidden},
 	}
 	if c.AdminDir != "" {
@@ -213,9 +258,39 @@ func (c RoleCover) replaced() []roleReplacement {
 	return append(replaced, roleReplacement{path: c.systemPath("proc"), kind: roleProc})
 }
 
+// homeLayersRoot is the directory that holds every pod's home layers on the volume, which the cover
+// hides whole, so a role sees neither a sibling's home layer nor what a pod before it left there.
+func (c RoleCover) homeLayersRoot() string { return filepath.Dir(filepath.Clean(c.HomeLayers)) }
+
+// homeLayerOf is the directory that holds role's home layer outside a microVM: its overlay's upper
+// directory and a work directory for each generation.
+func (c RoleCover) homeLayerOf(role string) string { return filepath.Join(c.HomeLayers, role) }
+
+func makeUnlinked(root string, names ...string) error {
+	path := root
+	for _, name := range append([]string{""}, names...) {
+		path = filepath.Join(path, name)
+		if err := os.Mkdir(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is a %s, not a directory", path, rolefile.Kind(info.Mode()))
+		}
+	}
+	return nil
+}
+
 func eachReplaced(cover RoleCover, replace func(roleReplacement, string) error) error {
+	return eachReplacedOf(cover.replaced(), replace)
+}
+
+func eachReplacedOf(list []roleReplacement, replace func(roleReplacement, string) error) error {
 	replaced := map[string]bool{}
-	for _, candidate := range cover.replaced() {
+	for _, candidate := range list {
 		path, err := filepath.EvalSymlinks(candidate.path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist) && candidate.optional:
@@ -317,6 +392,7 @@ const (
 )
 
 const RoleInitSetupFailedExit = 71
+const RoleInitMissingCheckoutExit = 72
 
 const RoleLeftExit = 1
 
@@ -350,11 +426,12 @@ func LayOutRole(dir, role string) (RoleCover, error) {
 	cover := RoleCover{
 		RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"),
 		HomeMounts: filepath.Join(dir, "home-mounts"), FixedRoot: filepath.Join(dir, "fixed"),
+		TempDir: filepath.Join(dir, "role-tmp"), HomeLayers: filepath.Join(dir, "role-homes", "pod"),
 	}
 	dirs := append(cover.requiredUnder(dir), testPGDir(cover.RolesDir))
 	own, homes := filepath.Join(cover.RolesDir, role), filepath.Join(cover.RolesDir, RoleHomesDir, role)
 	for _, replaced := range cover.replaced() {
-		if replaced.kind == roleBound && !replaced.optional && !replaced.inHomes {
+		if replaced.kind == roleBound && !replaced.optional && !replaced.temporary {
 			dirs = append(dirs, replaced.from(own, homes))
 		}
 	}
@@ -428,7 +505,10 @@ func RoleInitArgv(cfg RoleInitConfig) ([]string, error) {
 	return argv, err
 }
 
+// overlaps tells whether a and b are one directory or one lies in the other, compared as clean
+// paths, so a trailing slash or a dot segment does not hide an overlap.
 func overlaps(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
 	under := func(child, parent string) bool { return parent == "/" || strings.HasPrefix(child, parent+"/") }
 	return a == b || under(a, b) || under(b, a)
 }

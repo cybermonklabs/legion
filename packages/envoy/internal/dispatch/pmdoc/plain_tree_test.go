@@ -59,5 +59,5 @@ func insertTableRows(doc *Node, target Range, markdown string, after bool, budge
 	if err != nil {
 		return nil, false, err
 	}
-	return valid.InsertTableRows(target, markdown, after, budget)
+	return valid.InsertTableRows(target, markdown, after, nil, budget)
 }

@@ -5,6 +5,7 @@ import {
   CONTROL_ROW,
   Collapsible,
   Count,
+  Description,
   Field,
   ICON_NAMES,
   IconButton,
@@ -27,6 +28,9 @@ const ICON_ROWS = [
   ["icons-more", ICON_NAMES.slice(4)],
 ] as const;
 
+const LONG_CHOICE =
+  "release:read_every_build_of_the_shared_pipeline_and_each_of_its_records:with_the_artifacts_and_the_reports_each_of_them_kept";
+
 function Section({ heading, children }: { heading: string; children: ReactNode }) {
   const id = useId();
   return (
@@ -42,6 +46,7 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
 export function Page() {
   const [presses, setPresses] = useState(0);
   const press = () => setPresses((count) => count + 1);
+  const sharedHint = useId();
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-xl font-semibold">Controls</h1>
@@ -80,6 +85,12 @@ export function Page() {
             <TextButton onClick={press}>Laptop</TextButton>
             <Button onClick={press}>Rename</Button>
           </div>
+          <div className={CONTROL_ROW}>
+            <TextButton onClick={press} wrap>
+              observatory/telescope-dome-controller
+            </TextButton>
+            <Button onClick={press}>Change</Button>
+          </div>
         </div>
       </Section>
       <Section heading="Icons">
@@ -95,12 +106,13 @@ export function Page() {
       </Section>
       <Section heading="Fields">
         <div className="flex max-w-sm flex-col gap-4">
-          <Field label="Title">
+          <Field describedBy={sharedHint} label="Title">
             <Input defaultValue="One design language" />
           </Field>
-          <Field error="A key is three to six capital letters" label="Key">
-            <Input defaultValue="infra" />
+          <Field describedBy={sharedHint} error="A key is three to six capital letters" label="Key">
+            <Input defaultValue="infra" mono />
           </Field>
+          <Description id={sharedHint}>Shown in every list</Description>
           <Field description="Shown under the title" label="Summary">
             <Textarea defaultValue="Every page draws its controls from the package." />
           </Field>
@@ -117,6 +129,15 @@ export function Page() {
           <Radio label="Low" value="low" />
           <Radio label="High" value="high" />
         </RadioGroup>
+      </Section>
+      <Section heading="Long choices">
+        <div className="flex flex-col items-start gap-2">
+          <Checkbox label={LONG_CHOICE} />
+          <Switch label={LONG_CHOICE} />
+          <RadioGroup label="Scope">
+            <Radio label={LONG_CHOICE} value="records" />
+          </RadioGroup>
+        </div>
       </Section>
       <Section heading="Disclosure">
         <div className={CONTROL_ROW} data-row="disclosure">

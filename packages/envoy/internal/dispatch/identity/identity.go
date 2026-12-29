@@ -16,6 +16,10 @@ var ErrNoIdentity = errors.New("no identity")
 
 var ErrCredentialExpired = fmt.Errorf("%w: the credential has expired", ErrNoIdentity)
 
+// ErrSignInReplaced is a membership check that wrote nothing, since the sign-in it judged no longer
+// stands: a newer one may, so it is no evidence that the person's membership ended.
+var ErrSignInReplaced = fmt.Errorf("%w: the sign-in that was judged no longer stands", ErrNoIdentity)
+
 var ErrSignInUnavailable = errors.New("the sign-in issuer cannot be reached")
 
 type Identity interface {

@@ -36,7 +36,7 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 }
 
 func (route apiRoute) answersAmbiguousID() bool {
-	if route.IDs != nil && route.IDs.resolves() {
+	if route.IDs != nil && resolves(*route.IDs) {
 		return true
 	}
 	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
@@ -86,7 +86,6 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		who := actor.Recorded()
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true}
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
@@ -96,7 +95,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			if entry.WithinIssue {
 				scope.IssueKey = r.PathValue("key")
 			}
-			if !s.resolvePathValue(w, r, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)) {
+			if !s.resolvePathValue(w, r, "id", entry.Kind, scope, id, actor, viewer, itemNotFound(entry, id)) {
 				return
 			}
 		}
@@ -108,7 +107,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			}
 			if document != "" {
 				scope := refs.Scope{Document: document}
-				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
+				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, actor, viewer, prefixNotFound{code: entry.BlockNotFound}) {
 					return
 				}
 			}
@@ -129,16 +128,24 @@ func (s *server) resolvePathValue(
 	name, kind string,
 	scope refs.Scope,
 	prefix string,
-	who model.Actor,
+	caller model.Actor,
 	viewer refs.Viewer,
 	notFound prefixNotFound,
 ) bool {
-	whole, err := s.wholeID(r.Context(), kind, scope, prefix, who, viewer)
-	if err != nil {
+	candidate, err := refs.ResolvePrefix(r.Context(), s.deps.Store.Pool, caller.Recorded(), kind, scope, prefix, viewer)
+	// The same rule as the read by a whole id (readableThreadAs): only a credential without the
+	// person scope reads a direct conversation as the session `session=` names.
+	if kind == "message" && !viewer.Human && viewer.Session != "" && !caller.Credential.Holds(model.ScopePerson) && namesDirectMessage(candidate, err) {
+		if err := s.refuseNamedConversationSession(r.Context(), caller, viewer.Session); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		s.writeIDPrefixError(w, r, err)
 		return false
 	}
-	if whole == "" {
+	if candidate.ID == "" {
 		if notFound.none {
 			return true
 		}
@@ -149,8 +156,18 @@ func (s *server) resolvePathValue(
 		writeError(w, r, notFound.code, message)
 		return false
 	}
-	r.SetPathValue(name, whole)
+	r.SetPathValue(name, candidate.ID)
 	return true
+}
+
+func namesDirectMessage(candidate refs.Candidate, err error) bool {
+	if err == nil {
+		return candidate.IssueKey == ""
+	}
+	var ambiguous *refs.ErrPrefixAmbiguous
+	return errors.As(err, &ambiguous) && slices.ContainsFunc(ambiguous.Candidates, func(candidate refs.Candidate) bool {
+		return candidate.IssueKey == ""
+	})
 }
 
 func (s *server) wholeID(
