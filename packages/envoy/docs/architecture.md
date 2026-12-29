@@ -1207,10 +1207,11 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The listener knows a sequence that all old mail lies before: the stream's last one of up to 36 hours ago.
   This rests on one fact: a message that is stored after that sequence is young, because the stream stores each message with the server's own stamp and takes over none from elsewhere, and a restored stream has another identity.
   A source that brings mail with old stamps into the stream would break it, and a set could close over old mail that still waits (`sessionRelays.expiryYoung`).
-  On a consumer with one copy the server reports the last delivery as the position, however far it has looked, and a skip over exactly one message of another session is not stored either.
-  There a set stays open until later mail moves the position, which can end in a notice that is none, and never in a loss that nobody hears of.
-  With one copy, the default of `ENVOY_NATS_REPLICAS`, a session can be told of such a loss with nothing lost where its last message was over 48 hours old when it answered it, or expired unread.
-  In the first case it is told once, about a day later. In both it is told at most once more at each return after a stop, until it answers a new message.
+  On a consumer with one copy the server reports the last delivery as the position, however far it has looked, and with more copies it does not store a skip over exactly one message of another session.
+  The pull's idle heartbeat says how far the consumer has looked (`bus.SessionLook`), every 15 s, and the listener adds the last one to the position (`bus.SessionPosition.After`).
+  A heartbeat carries no time, so it counts only where it came before the question for the position, and only where both name the same number of deliveries.
+  It passes a message that expired unread without a word, as the position does, so the rules above judge it too.
+  Until the first heartbeat a set stays open, which can end in a notice that is none, and never in a loss that nobody hears of.
 
 - **What leaves the stream while a set is open:** where the front passes the set's place before a position has moved it, a message can have expired before it was handed out.
   No message names such a possible loss, so it is recorded under `after:` with the stream's identity, together with the time at which it is due.

@@ -562,41 +562,55 @@ func TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing(t *testing.T) {
 	}
 }
 
-// On one server the listener does not learn that a session has caught up which has no mail after an old message: the
-// consumer reports its last delivery, and not how far it has looked. So a possible loss that was none is told, at most
-// once more at each return, until the session answers a new message.
-func TestAQuietSessionWhoseLastMessageWasOldIsToldOnceMoreAtMostAtEachReturn(t *testing.T) {
+// A consumer with one copy reports its last delivery, and not how far it has looked. The pull's heartbeats say that, so a
+// session with no mail after an old message has caught up all the same, and hears of what it lost alone. Where its mail
+// expired before its relay ran, nothing shows what else left the stream until then: it hears of that once, after its loss.
+func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		reads bool
+		name          string
+		relayed, read bool
+		want          int
 	}{
-		{"after a last message that it read", true},
-		{"after a last message that expired unread", false},
+		{"after a last message that it read", true, true, 0},
+		{"after a last message that it was handed and did not read", true, false, 1},
+		{"after a last message that expired before its relay ran", false, false, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := &agingRig{expiryRig: newExpiryRig(t)}
+			rig.deps.consumers.consumers.SetPullHeartbeat(300 * time.Millisecond)
+			relayed := false
 			hourPasses := func() {
 				t.Helper()
 				rig.hourPasses(t)
+				if relayed {
+					rig.awaitLook(t)
+				}
 				rig.pass(t, 0)
 			}
 			var heard []string
 			began := rig.now()
 			back := expiryReturn{confirms: true}
-			hoursPass := func(hours int) (told int) {
+			var standIn *sessionStandIn
+			hoursPass := func(hours int) {
 				t.Helper()
 				for range hours {
 					hourPasses()
 					answer := rig.comeBack(t, back)
-					back.confirmed = answer.key
-					if answer.gap {
-						told++
+					relayed = standIn != nil
+					if back.confirmed = answer.key; answer.gap {
 						heard = append(heard, fmt.Sprintf("%s old: %+v", rig.now().Sub(began).Round(time.Hour), rig.reported(t, rig.sessionID, *answer.key)))
 					}
 				}
-				return told
+			}
+			stopsPass := func() {
+				t.Helper()
+				for range 3 {
+					rig.leave(t)
+					relayed = false
+					hoursPass(12)
+				}
 			}
 
 			last := rig.keep(t, rig.inbox())
@@ -604,39 +618,53 @@ func TestAQuietSessionWhoseLastMessageWasOldIsToldOnceMoreAtMostAtEachReturn(t *
 				hourPasses()
 			}
 			rig.requireOwed(t, "before the session reads it", last)
-			told := 0
-			if !row.reads {
-				told = hoursPass(int((agedMailLife - walkedAge) / time.Hour))
+			if !row.relayed {
+				hoursPass(int((agedMailLife - walkedAge) / time.Hour))
 			}
-			standIn := rig.attach(t, answerDone)
-			if row.reads {
+			var reads atomic.Bool
+			reads.Store(row.read)
+			standIn = rig.attach(t, func(frame relayedFrame) []string {
+				if reads.Load() {
+					return answerDone(frame)
+				}
+				return answerReceived(frame)
+			})
+			switch {
+			case row.read:
 				rig.finish(t, standIn)
 				back.resume = &last
+			case row.relayed:
+				standIn.receive(t, 1)
 			}
-			if told += hoursPass(48); told > 1 || !row.reads && told == 0 {
-				t.Fatalf("in two quiet days after its last message the session is told %d times, want its loss once, and at most one notice where it lost nothing", told)
-			}
-			for stop := 1; stop <= 3; stop++ {
-				rig.leave(t)
-				if again := hoursPass(12); again > 1 {
-					t.Fatalf("in the 12 hours after stop %d the session is told %d times, want once at most; it has heard, by the age of its last message then,\n%s", stop, again, strings.Join(heard, "\n"))
-				}
-			}
-			before := len(heard)
+			rig.awaitStartJudged(t)
+			relayed = true
+			hoursPass(48)
+			reads.Store(true)
+			stopsPass()
 			last = rig.keep(t, rig.inbox())
 			if got := rig.finish(t, standIn); got != last {
 				t.Fatalf("UNKNOWN: the session answers the message at %d, want the new one at %d", got, last)
 			}
 			back.resume = &last
 			hoursPass(12)
-			for range 3 {
-				rig.leave(t)
-				hoursPass(12)
-			}
-			t.Logf("the session has heard, by the age of its last old message then,\n%s", strings.Join(heard, "\n"))
-			if len(heard) != before {
-				t.Fatalf("after it has answered a new message the session is told %d times, want never; its record: %s", len(heard)-before, mustJSON(t, rig.readExpiry(t, rig.sessionID)))
+			stopsPass()
+			if len(heard) != row.want {
+				t.Fatalf("the session is told %d times, want %d; it has heard, by the age of its first message then,\n%s\nits record: %s",
+					len(heard), row.want, strings.Join(heard, "\n"), mustJSON(t, rig.readExpiry(t, rig.sessionID)))
 			}
 		})
 	}
+}
+
+// awaitLook waits for a heartbeat that names the stream's last message.
+func (r *expiryRig) awaitLook(t *testing.T) {
+	t.Helper()
+	info, err := r.harness.client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream's last message: %v", err)
+	}
+	streamID := r.streamID(t)
+	testwait.Eventually(t, "a heartbeat of the session's pull to name the stream's last message", func() bool {
+		return r.relays.expiryLook(r.sessionID, streamID).Stream >= info.State.LastSeq
+	})
 }

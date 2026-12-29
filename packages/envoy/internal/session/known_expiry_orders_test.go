@@ -121,6 +121,7 @@ type orderRule struct {
 	unchecked     bool
 	earlyIgnored  bool
 	waitsIgnored  bool
+	lateLook      bool
 }
 
 type orderWalk struct {
@@ -324,6 +325,9 @@ func (w orderWalk) note(s orderState, first uint8, position *orderPosition, earl
 		return note
 	}
 	answer := ExpiryAnswer{Position: w.positionOf(*position), Relay: relay}
+	if w.rule.lateLook && s.live {
+		answer.Position = answer.Position.After(bus.SessionLook{Stream: uint64(s.scan), Consumer: uint64(s.count)})
+	}
 	if earlier && !w.rule.relayIgnored {
 		answer.Relay = &ExpiryProgress{}
 	}
@@ -1182,6 +1186,7 @@ func TestEachPartOfTheRuleIsNeeded(t *testing.T) {
 		{"an empty memory closes a set", orderRule{countCloses: true}, orderRow{mail: "aa", limit: 1}},
 		{"a set closes while an old message waits for its answer", orderRule{waitsIgnored: true}, orderRow{mail: "aa", limit: 1}},
 		{"a set closes while one of several old messages waits for its answer", orderRule{waitsIgnored: true}, orderRow{mail: "aa", limit: 3}},
+		{"a heartbeat that came after the question counts", orderRule{lateLook: true}, orderRow{mail: "aa", limit: 1}},
 		{"the memory takes only old mail", orderRule{oldMailOnly: true}, orderRow{mail: "aa", limit: 3}},
 		{"an earlier relay's open deliveries do not count", orderRule{openIgnored: true}, orderRow{mail: "aa", old: 2, limit: 3, restarts: 1}},
 		{"a judgement counts for a relay that has started since", orderRule{relayIgnored: true}, orderRow{mail: "aa", old: 2, limit: 3, restarts: 1, beside: true}},
