@@ -23,6 +23,20 @@ const (
 	effectGitHubAuthority = "github_authority"
 	effectMergeWindow     = "merge_window"
 	effectPushHandOff     = "push_hand_off"
+	// effectResultsReadOwed is a completed CI-results delivery whose read GitHub answered pending
+	// or failed: the delivery is handled, and the CI-results repair pass (CIResultsRepair) owes
+	// the run's read, as it owes every completed run with no recorded read. Its name keeps clear of
+	// the CI receipts' "ci_<kind>" effects.
+	effectResultsReadOwed = "results_read_owed"
+	// effectJobEvent is a job event the job intake is done with (JobIntake.receive): its run was
+	// not tracked, its run's stored jobs were final for it, or the read of the run's jobs it
+	// scheduled stored them. A repeat of it schedules no read of the run's jobs.
+	effectJobEvent = "job_event"
+	// effectRunUnfinished is a workflow delivery whose read GitHub answered with the run
+	// unfinished: it wrote the run's row (effectRun) and owes no read of the run's jobs, which the
+	// run's completed delivery, the job intake and the checks reconcile read. A repeat of it reads
+	// nothing (workflowDeliveryHandled).
+	effectRunUnfinished = "run_unfinished"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
@@ -81,6 +95,19 @@ func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error)
 	err := q.QueryRow(ctx, `select exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $2)`,
 		delivery, effect).Scan(&claimed)
 	return claimed, err
+}
+
+// claimEffects claims each of effects for the delivery in ctx with no write of its own: the work
+// each names is done for the delivery, or owes nothing. A delivery with no id claims nothing.
+func claimEffects(ctx context.Context, q dbWriter, effects ...string) error {
+	delivery := deliveryIDOf(ctx)
+	if delivery == "" {
+		return nil
+	}
+	_, err := q.Exec(ctx, `insert into applied_deliveries (delivery_id, effect)
+		select $1, e.effect from unnest($2::text[]) as e(effect) on conflict (delivery_id, effect) do nothing`,
+		delivery, effects)
+	return err
 }
 
 func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {

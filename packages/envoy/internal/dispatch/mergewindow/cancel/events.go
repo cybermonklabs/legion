@@ -79,15 +79,25 @@ const (
 			head_ref, head_sha, base_ref, base_sha, reason, issued_at, received_at, next_due_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10, ''), $11, $12, $12)
 		on conflict (delivery_key, workflow) do nothing`
+	// reopenEvent opens a failed or handed-off event again only for a later issuance of its
+	// delivery (issued_at, the listener's envelope time). A repeat that carries the issuance the
+	// event holds, or an earlier one, is a replay of a message already recorded: a take-over that
+	// replays the stream from a floor below it, or JetStream's redelivery of the same stored
+	// message. It changes nothing, so a replay spends no GitHub request on a decided event.
 	reopenEvent = `
 		update merge_group_cancel_events
 		set issued_at = $3, received_at = $4, next_due_at = $4,
 			first_snapshot_at = null, first_branch_sha = null, first_base_sha = null,
 			second_snapshot_at = null, second_branch_sha = null, second_base_sha = null,
 			decided_at = null, outcome = null
-		where delivery_key = $1 and workflow = $2 and outcome in ('` + string(OutcomeFailed) + `', '` + string(OutcomeHandedOff) + `')`
+		where delivery_key = $1 and workflow = $2 and outcome in ('` + string(OutcomeFailed) + `', '` + string(OutcomeHandedOff) + `')
+			and issued_at < $3`
 )
 
+// RecordEvent records the merge group event of delivery d for the cancel: a new delivery key and
+// workflow is inserted and notified on Channel. A delivery already recorded is left as it stands
+// (EventUnchanged), except a failed or handed-off event that d issues later than the event's own
+// issued_at, which is opened again, due at receivedAt with no reads (EventReopened, notified).
 func RecordEvent(ctx context.Context, db DB, d Delivery, receivedAt time.Time) (Recorded, error) {
 	var recorded Recorded
 	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
