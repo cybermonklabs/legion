@@ -102,7 +102,6 @@
 ["TestALaterCallOverwritesEveryFieldOfTheStepRecord"]	300
 ["TestALaunchRowOfTheReleaseBeforeNamesNoProfile"]	300
 ["TestALaunchRowTakesTheProfileOfItsOwnLaunch"]	300
-
 ["TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision"]	300
 ["TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState"]	300
 ["TestALongSessionsWholeRowWriteStaysHOT"]	300
