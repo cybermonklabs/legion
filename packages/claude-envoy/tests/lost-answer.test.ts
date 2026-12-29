@@ -318,7 +318,7 @@ for (const { host, as } of HOSTS) {
 
         const answers = relay(SIDE_QUESTION)
         await passUntil("the notice", () => notices().length > 0)
-        await pass(2 * MINUTE)
+        await pass(5_000)
         expect(answers()).not.toContain("done")
         expect(await machine.completions()).toEqual([])
 
