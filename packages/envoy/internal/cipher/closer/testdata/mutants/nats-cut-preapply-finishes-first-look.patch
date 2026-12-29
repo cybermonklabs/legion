@@ -1,0 +1,14 @@
+# nats-cut-preapply-finishes-first-look: the first empty census finishes while a pre-Apply answer is still paused.
+# package: ./cmd/cipherd/
+# must fail: TestAPreApplyAnswerIsCutAcrossTheFirstLook
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -504,7 +504,7 @@
+ 		case l.stays[i]:
+ 			report.States[i] = ConnectionStays
+-		case row.Age < settle:
++		case row.Age < 0*settle:
+ 			report.States[i] = Waiting
+ 		default:
+ 			report.States[i] = Finished
+ 		}

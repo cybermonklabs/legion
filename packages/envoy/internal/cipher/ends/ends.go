@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
@@ -92,7 +93,18 @@ func (s Store) Open(ctx context.Context) ([]Row, error) {
 
 // Finish closes those of the rows that are open.
 func (s Store) Finish(ctx context.Context, numbers []int64) error {
-	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
+	return s.finish(ctx, s.Pool, numbers)
+}
+
+// FinishIn is Finish in the transaction that has judged that the rows may close.
+func (s Store) FinishIn(ctx context.Context, tx pgx.Tx, numbers []int64) error {
+	return s.finish(ctx, tx, numbers)
+}
+
+func (s Store) finish(ctx context.Context, on interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}, numbers []int64) error {
+	if _, err := on.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
 		where number = any($1) and finished_at is null`, numbers); err != nil {
 		return fmt.Errorf("ends: finish the rows without a connection: %w", err)
 	}

@@ -1,0 +1,10 @@
+# nats-people-connection-kind-ignored: two connections of one session use the held row's kind.
+# package: ./internal/login/people/
+# must fail: TestEachConnectionCarriesItsOwnMemberKind
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -150,3 +150,3 @@
+ 		if member, known := r.members[label]; known {
+-			c.member = member
++			c.member = rights.MemberUnknown; _ = member
+ 		}

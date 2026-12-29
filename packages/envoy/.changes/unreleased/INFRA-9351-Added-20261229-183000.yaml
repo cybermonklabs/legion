@@ -1,0 +1,5 @@
+kind: Added
+body: |
+  Resolve Dispatch loss events against current held authority and retain event-scoped completion guards.
+  Use each connection's member label while preserving authenticated candidates and server coverage.
+  Keep uncertain delayed answers open without cutting connections newer than the loss.
