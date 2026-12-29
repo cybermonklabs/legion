@@ -33,13 +33,36 @@ var listedFencedReads = []string{
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
+	"record Postgres.SparedThroughLinger",
 	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
 	"record FlowRepositoriesTx", "record FlowIssueFactsTx",
 }
 
-func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
+func argumentCalls(t *testing.T, records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
+	t.Helper()
 	const taskID = "a"
 	const rowID = "f152995c-de90-4632-9abd-93ce64e33c20"
+	const stopped = "TEST-901"
+	const spared = "TEST-902"
+	const actor = "session:scope-test"
+	const wakeToken = "scope-check-wake"
+	root := Issue{Key: "TEST-903", Generation: 1}
+	now := time.Now()
+	var wakeID int64
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := t.Context()
+		_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+			stopped_by, stop_actor, linger_until) values
+			($1, 'A', $4, 'stopped', 'done', 1, 'backlog', 'A', 1, $1, $5, null),
+			($2, 'B', $4, 'spared', 'implementing', 1, 'in_progress', 'B', 1, '', '', null),
+			($3, $3, $4, 'root', 'done', 1, 'backlog', 'C', 1, $3, 'user:scope-test', $6)`,
+			stopped, spared, root.Key, testpg.Project, actor, now.Add(time.Hour))
+		must(t, err)
+		must(t, SpareThroughLinger(ctx, tx, root, []string{spared}))
+		must(t, tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
+			values ('check_wake', $1, '{}'::jsonb, 0, $2, '', $3, $4) returning id`,
+			stopped, now, wakeToken, now.Add(time.Hour)).Scan(&wakeID))
+	})
 	worker := claim.Token("legion-test-test-1-implementer")
 	locator := runtime.Locator{
 		Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("scope-test-pod", 1),
@@ -81,6 +104,34 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.ClaimStopSeen": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ClaimStopSeen(ctx, tx, "A-1", "OTHER-1", 1, time.Now())
+			return err
+		},
+		"record Postgres.HoldStopSeq": func(ctx context.Context, tx pgx.Tx) error {
+			changed, err := records.HoldStopSeq(ctx, tx, stopped, stopped, 2)
+			if err != nil || !changed {
+				t.Errorf("HoldStopSeq changed=%t err=%v, want the fixture's positive stop sequence recorded", changed, err)
+			}
+			return err
+		},
+		"record Postgres.ResumeOwnStop": func(ctx context.Context, tx pgx.Tx) error {
+			keys, err := records.ResumeOwnStop(ctx, tx, stopped, actor)
+			if err != nil || !slices.Equal(keys, []string{stopped}) {
+				t.Errorf("ResumeOwnStop resumed=%v err=%v, want %s resumed by its own actor", keys, err, stopped)
+			}
+			return err
+		},
+		"record Postgres.LockCheckWakeLease": func(ctx context.Context, tx pgx.Tx) error {
+			err := records.LockCheckWakeLease(ctx, tx, stopped, wakeID, wakeToken, now)
+			if err != nil {
+				t.Errorf("LockCheckWakeLease rejected the fixture's live lease: %v", err)
+			}
+			return err
+		},
+		"record Postgres.SparedThroughLinger": func(ctx context.Context, tx pgx.Tx) error {
+			got, err := records.SparedThroughLinger(ctx, tx, root)
+			if !errors.Is(err, treelock.ErrNeedsExclusive) && (err != nil || len(got) != 1 || !got[spared]) {
+				t.Errorf("SparedThroughLinger spared=%v err=%v, want the member %s", got, err, spared)
+			}
 			return err
 		},
 		"record Postgres.AncestorsOf": func(ctx context.Context, tx pgx.Tx) error {
@@ -143,6 +194,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.ScanConversations(ctx, []store.AgentConversation{{Session: "session-1", Project: "TEST", Issue: "TEST-1",
 				Role: "implementer", Token: "legion-test-test-1-implementer", Harness: runtime.BackendOmp, StartedAt: time.Now(), RecordedAt: time.Now()}})
 			return err
+		},
+		"store Store.StartKeptPod": func(ctx context.Context, _ pgx.Tx) error {
+			return st.StartKeptPod(ctx, strings.ToLower(testpg.Project), stopped, locator.Sandbox.PodUID, now)
 		},
 		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
 			return st.BindTaskProcessAt(ctx, launch, locator)
@@ -508,7 +562,7 @@ func fenceReadCalls(t *testing.T) (*store.Store, *sqlcheck.Tracer, map[string]re
 		t.Fatal(err)
 	}
 	records := NewStore()
-	calls := argumentCalls(records, st, pods)
+	calls := argumentCalls(t, records, st, pods)
 	for _, receiver := range []struct {
 		pkg   string
 		value any
