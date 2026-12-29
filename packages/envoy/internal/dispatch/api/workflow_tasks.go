@@ -981,7 +981,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	workspace := "issue"
 	if a.Definition.Workspace != nil {
-		workspace = *a.Definition.Workspace
+		workspace = "issue"
 	}
 	repo := input.Repository
 	if !production {
