@@ -328,7 +328,6 @@
 ["TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken"]	120
 ["TestRetirePlainRefreshTokensStopsAtItsPassBound"]	120
 ["TestRunSubcommandRefusesAnUnknownSubcommand"]	120
-["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]	120
 ["TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit"]	120
 ["TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget"]	120
 ["TestServedAndFormerAddressesAreRefusedAtBoot"]	120
