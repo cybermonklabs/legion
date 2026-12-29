@@ -239,8 +239,8 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 }
 
 // TestAListAtACutBuildsNoIssueThatNobodyTouched: a filtered list at a cut reads no more rows of
-// events once its project has thousands more issues that it does not list and that nobody touched
-// since the cut. The first count is of a project that already holds as many.
+// events once its project has thousands more issues that it does not list, with their parents, and
+// that nobody touched since the cut. The first count is of a project that already holds as many.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -269,7 +269,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		return recorder.readAtTheCut(t, handler, database, target, cut, "events")
 	}, func() {
 		cutBulk{project: project, first: next, count: 2000, title: `'An unlisted issue ' || n`, states: []cutBulkState{
-			{at: cut.Literal() + ` - interval '3 hours'`, parent: `null::text`, blocked: `'{}'::text[]`},
+			{at: cut.Literal() + ` - interval '3 hours'`, parent: groupParent(project, next), blocked: `'{}'::text[]`},
 		}}.write(t, database, template)
 		next += 2000
 		vacuumCutTables(t, database)

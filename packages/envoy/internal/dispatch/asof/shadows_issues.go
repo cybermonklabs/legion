@@ -2,6 +2,7 @@ package asof
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -109,6 +110,23 @@ func deliveryRankIssueRevisionsShadow(cut string) string {
 //   - the task counts are written without raising updated_at (docs.RecordTaskProgress).
 func IssueUnchangedAfter(issue, cut string) string {
 	return `(` + issue + `.updated_at <= ` + cut + `)`
+}
+
+// IssueThen joins, under the name issue, the columns of one issue as it stood at the cut to a from
+// list that holds its row of public.issues under the name row. An issue that nobody touched since the
+// cut (IssueUnchangedAfter) gives them from the row, and the issues view is not read for it.
+func IssueThen(row, cut, issue string, columns ...string) string {
+	now, then := make([]string, len(columns)), make([]string, len(columns))
+	for index, column := range columns {
+		now[index], then[index] = row+"."+column, "x."+column
+	}
+	return `
+		cross join lateral (select ` + IssueUnchangedAfter(row, cut) + ` as unchanged offset 0) ` + issue + `_unchanged
+		cross join lateral (
+			select ` + strings.Join(now, ", ") + ` where ` + issue + `_unchanged.unchanged
+			union all
+			select ` + strings.Join(then, ", ") + ` from issues x where x.key = ` + row + `.key and not ` + issue + `_unchanged.unchanged
+		) ` + issue
 }
 
 // IssueRowsAtCut selects every issue that existed at the cut, with the columns that a list filters

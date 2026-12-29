@@ -116,7 +116,8 @@ func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters in
 
 func listingQueryAtCut(filters, projectFilter, order string, paged bool) string {
 	param := nextParameters(issueListFiltersParameters)
-	rows := asof.IssueRowsAtCut(param() + `::timestamptz`)
+	cut := param() + `::timestamptz`
+	rows := asof.IssueRowsAtCut(cut)
 	listed, pageTerms, inPage, total := "matched", "", "", ""
 	if paged {
 		listed, inPage = "listed", `, listed.in_page`
@@ -132,7 +133,7 @@ func listingQueryAtCut(filters, projectFilter, order string, paged bool) string 
 	)`, order, param(), param())
 	}
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + issuePriorityFilterTermsAtCut(rows, projectFilter) + `, matched as (
+	return `with recursive ` + reads.filterTerms + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
@@ -415,13 +416,14 @@ func advancesOriginTerms(relations, keys string, seen func(alias string) string)
 	)`
 }
 
-func issuePriorityFilterTermsAtCut(rows, projectFilter string) string {
+func issuePriorityFilterTermsAtCut(rows, cut, projectFilter string) string {
 	return `priority_candidates as (
 		select i.key, i.parent_key, i.priority from ` + rows + ` i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
 		  and ` + projectFilter + ` and ` + issueListOpenFilterAtCut + `
 	), ` + refs.IssuePriorityTermsOverRows("priority_candidates", "priority_inherited",
-		`cross join lateral (select one.key, one.parent_key, one.priority from `+rows+` one where one.key = c.parent_key offset 0) p`) + `, priority_none as (
+		`join public.issues present_parent on present_parent.key = c.parent_key`+
+			asof.IssueThen("present_parent", cut, "p", "key", "parent_key", "priority")) + `, priority_none as (
 		select s.key from priority_candidates s
 		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
 	)`
