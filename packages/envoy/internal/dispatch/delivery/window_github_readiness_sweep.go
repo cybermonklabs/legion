@@ -560,6 +560,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			if !newerHeld {
 				fence.apply(o, p, verified)
 			}
+			if invalidated != nil {
+				fence.Statuses, recent = nil, nil
+			}
 			fence.applyChecks(o, recent)
 		}
 		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
