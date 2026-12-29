@@ -26,13 +26,6 @@ var versionFormMigrations = []string{
 	taskRunStartsMigration,
 }
 
-const artifactVersionsTriggerMigration = "20261224203453_artifact_versions_search_items_queue.up.sql"
-
-func appliesBesideTheHeldLocks(migration pgmigrate.Migration) bool {
-	return slices.Contains(versionFormMigrations, migration.Name) ||
-		migration.Version >= readerGrantVersion && migration.Name != artifactVersionsTriggerMigration
-}
-
 var heldTables = []string{"artifact_versions", "server_processes"}
 
 var heldTableModes = []string{"ShareLock", "ShareRowExclusiveLock", "AccessExclusiveLock"}
@@ -108,8 +101,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
+		through := migrations[len(migrations)-1].Version
 		start := time.Now()
-		err := store.Migrate(ctx)
+		err := store.MigrateThrough(ctx, through)
 		took := time.Since(start)
 		if err != nil {
 			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
@@ -123,7 +117,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		}
 		var want []string
 		for _, migration := range shippedMigrations(t) {
-			if migration.Baseline == nil && appliesBesideTheHeldLocks(migration) {
+			if migration.Baseline == nil && migration.Version <= through && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
 				want = append(want, migration.Name)
 			}
 		}
@@ -359,7 +353,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return coversTheVersionForm(migration) || appliesBesideTheHeldLocks(migration)
+		return slices.Contains(versionFormMigrations, migration.Name) || coversTheVersionForm(migration) || migration.Version >= readerGrantVersion
 	})
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion)
