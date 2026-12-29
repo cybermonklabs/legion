@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
@@ -496,28 +496,52 @@ describe("followNatsCredential", () => {
     expect(rig.stoppedReader()).toBe(true);
   });
 
-  test("a follow that ends at its bound has asked for the reconnect its last redial still needed", async () => {
+  for (const early of [1_000, 1]) {
+    test(`a connection that is back with the old token ${early} ms before the follow ends reconnects once what it published is out`, async () => {
+      const credential = await switched();
+      const rig = controlledConnection(credential);
+      const answer = Promise.withResolvers<void>();
+      let asked = 0;
+      let flushing = 0;
+      Object.assign(rig.connection, {
+        reconnect: async () => {
+          asked += 1;
+        },
+        flush: () => {
+          flushing += 1;
+          return flushing === 1 ? Promise.resolve() : answer.promise;
+        },
+      });
+      jest.useFakeTimers();
+      const outcome = followNatsCredential(rig.connection, credential).catch(String);
+      await turnsUntil("the follow's first reconnect", () => asked === 1);
+      jest.advanceTimersByTime(8_000 - early);
+      rig.push("reconnect");
+      await turnsUntil("the flush of what waits in the connection", () => flushing === 2);
+      jest.advanceTimersByTime(early);
+      expect(await outcome).toContain("did not come back as the new session within 8 s");
+      expect(asked).toBe(1);
+      answer.resolve();
+      await turnsUntil("the reconnect after the follow's end", () => asked === 2);
+    });
+  }
+
+  test("a clock that is set forward during the trade takes no time from the reconnect", async () => {
     const credential = await switched();
     const rig = controlledConnection(credential);
-    let asked = 0;
-    let unanswered = false;
-    Object.assign(rig.connection, {
-      reconnect: async () => {
-        asked += 1;
+    const following = followNatsCredential(rig.connection, {
+      ...credential,
+      renew: async (...given) => {
+        await credential.renew(...given);
+        setSystemTime(new Date(Date.now() + 60_000));
       },
-      flush: () => (unanswered ? new Promise<void>(() => {}) : Promise.resolve()),
     });
-    jest.useFakeTimers();
-    const outcome = followNatsCredential(rig.connection, credential).catch(String);
-    await turnsUntil("the follow's first reconnect", () => asked === 1);
-    unanswered = true;
-    jest.advanceTimersByTime(7_000);
-    rig.push("reconnect");
-    await turnsUntil("the reader at rest after the redial with the old token", rig.drained);
-    jest.advanceTimersByTime(999);
-    await turn();
-    expect(asked).toBe(2);
-    jest.advanceTimersByTime(1);
-    expect(await outcome).toContain("did not come back as the new session within 8 s");
+    try {
+      await until("the follow's reconnect", () => rig.reconnects() === 1);
+      rig.push("reconnect");
+      await following;
+    } finally {
+      setSystemTime();
+    }
   });
 });
