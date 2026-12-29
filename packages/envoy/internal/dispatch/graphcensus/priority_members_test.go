@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -528,6 +529,9 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 	t.Helper()
 	ctx := context.Background()
 	const subtreeSize = 150
+	t.Run("seed_writes_what_its_triggers_write", func(t *testing.T) {
+		requireSubtreeSeedWritesWhatItsTriggersWrite(t, project, subtreeSize)
+	})
 	for at, order := range orders {
 		t.Run(order.name, func(t *testing.T) {
 			offset := 100000 * at
@@ -538,19 +542,7 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 				r.ancestor = insertPriorityIssue(t, database, project, base+1, nil)
 				r.x = insertPriorityIssue(t, database, project, base+2, &r.ancestor)
 				r.y = insertPriorityIssue(t, database, project, base+3, nil)
-
-				for _, subtree := range []struct {
-					from   int
-					parent string
-				}{{r.underA, r.ancestor}, {r.underY, r.y}} {
-					if _, err := database.Pool.Exec(ctx, `
-						insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-						select $4::text || '-' || ($1::int + n), $4::text, $1::int + n, 'Sub ' || n, $2, '{"kind":"user","id":"alice"}', lpad(($1::int + n)::text, 8, '0')
-						from generate_series(1, $3::int) n
-					`, subtree.from, subtree.parent, subtreeSize, project); err != nil {
-						t.Fatalf("seed the subtree under %s: %v", subtree.parent, err)
-					}
-				}
+				seedSubtrees(t, database, project, subtreeSize, subtree{r.underA, r.ancestor}, subtree{r.underY, r.y})
 
 				txs := map[string]pgx.Tx{}
 				rollback := func() {
@@ -606,5 +598,159 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 				check(t, r, fmt.Sprintf("%s round %d", order.name, round))
 			}
 		})
+	}
+}
+
+// subtree names one batch of seeded issues: the numbers from+1 to from+size, each a child of parent.
+type subtree struct {
+	from   int
+	parent string
+}
+
+// insertSubtree inserts $3 issues of the project $4, numbered from $1+1, each a child of $2.
+const insertSubtree = `
+	insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+	select $4::text || '-' || ($1::int + n), $4::text, $1::int + n, 'Sub ' || n, $2, '{"kind":"user","id":"alice"}', lpad(($1::int + n)::text, 8, '0')
+	from generate_series(1, $3::int) n`
+
+// subtreeSeedTriggers are the deferred insert triggers on issues that seedSubtrees turns off. At the
+// commit each calls, for its one new issue, priority_members_recompute(array[key], null, true) or
+// issue_resolved_recompute(array[key], false).
+var subtreeSeedTriggers = []string{"issues_priority_members_insert", "issues_issue_resolved_insert"}
+
+// seedSubtrees inserts size issues under each subtree's parent in one transaction. A plain insert
+// runs subtreeSeedTriggers once for each new issue, about 2.5 ms of PostgreSQL a row, and the
+// 9,000 seeded issues made that about half of
+// TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk's time. Here the
+// transaction turns the two triggers off for the insert, turns them on again, and calls their two
+// functions once over every new key, which writes the rows the triggers would write
+// (requireSubtreeSeedWritesWhatItsTriggersWrite). Every other trigger fires on each new row as
+// before, and every trigger is on when the race that follows the seed runs.
+func seedSubtrees(t *testing.T, database *store.Store, project string, size int, subtrees ...subtree) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the subtree seed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	exec := func(what, sql string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed the subtrees: %s: %v", what, err)
+		}
+	}
+	alter := func(action string) string {
+		clauses := make([]string, len(subtreeSeedTriggers))
+		for i, name := range subtreeSeedTriggers {
+			clauses[i] = action + " trigger " + name
+		}
+		return "alter table issues " + strings.Join(clauses, ", ")
+	}
+	exec("turn the per-row recomputes off", alter("disable"))
+	var keys []string
+	for _, s := range subtrees {
+		rows, err := tx.Query(ctx, insertSubtree+" returning key", s.from, s.parent, size, project)
+		if err != nil {
+			t.Fatalf("seed the subtree under %s: %v", s.parent, err)
+		}
+		inserted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("seed the subtree under %s: %v", s.parent, err)
+		}
+		keys = append(keys, inserted...)
+	}
+	// ALTER TABLE refuses a table with pending trigger events, and the insert queued those of the
+	// deferred triggers that stay on (task_progress_owe_issues): fire them now, as the commit would.
+	exec("fire the other deferred triggers", "set constraints all immediate")
+	exec("turn the per-row recomputes on", alter("enable"))
+	exec("recompute priority_members", "select public.priority_members_recompute($1::text[], null, true)", keys)
+	exec("recompute issue_resolved", "select public.issue_resolved_recompute($1::text[], false)", keys)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the subtree seed: %v", err)
+	}
+	var on int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from pg_trigger
+		where tgrelid = 'public.issues'::regclass and tgname = any($1) and tgenabled = 'O'`, subtreeSeedTriggers).Scan(&on); err != nil {
+		t.Fatalf("read the seed's triggers: %v", err)
+	}
+	if on != len(subtreeSeedTriggers) {
+		t.Fatalf("after the subtree seed, %d of %v fire on an insert, want all", on, subtreeSeedTriggers)
+	}
+}
+
+// requireSubtreeSeedWritesWhatItsTriggersWrite seeds the same issues on two databases, once by a
+// plain insert of each subtree, whose triggers recompute each new issue alone, and once by
+// seedSubtrees, and requires every row of the two tables those triggers write, priority_members and
+// issue_resolved, to be the same on both. The subtrees hang under a parent and under its child, and
+// the parent holds an asserted priority, a repository, a priority and a component, so each table
+// holds a row of every issue that names them.
+func requireSubtreeSeedWritesWhatItsTriggersWrite(t *testing.T, project string, size int) {
+	t.Helper()
+	ctx := context.Background()
+	seeds := []struct {
+		name string
+		seed func(*testing.T, *store.Store, []subtree)
+	}{
+		{"a plain insert", func(t *testing.T, database *store.Store, subtrees []subtree) {
+			for _, s := range subtrees {
+				execIssues(t, database, "seed the subtree under "+s.parent, insertSubtree, s.from, s.parent, size, project)
+			}
+		}},
+		{"seedSubtrees", func(t *testing.T, database *store.Store, subtrees []subtree) {
+			seedSubtrees(t, database, project, size, subtrees...)
+		}},
+	}
+	tables := []struct{ name, rows string }{
+		{"priority_members", `
+			select (to_jsonb(m) - 'created_at' || jsonb_build_object('created_at_is_the_issues', m.created_at = i.created_at))::text
+			from priority_members m join issues i on i.key = m.issue_key
+			order by m.priority_id, m.issue_key`},
+		{"issue_resolved", `select to_jsonb(r)::text from issue_resolved r order by r.issue_key`},
+	}
+	read := make([][][]string, len(seeds))
+	for i, seed := range seeds {
+		database := storetest.Open(t)
+		seedPriorityProject(t, database, project)
+		createPriorityNode(t, database, "seed")
+		parent := insertPriorityIssue(t, database, project, 1, nil)
+		child := insertPriorityIssue(t, database, project, 2, &parent)
+		execIssues(t, database, "give the parent a repository and a priority", `update issues set repo = 'acme/seed', priority = 2 where key = $1`, parent)
+		execIssues(t, database, "attach the parent", `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'Seed')`, parent)
+		writeAdvance(t, database, parent, "seed", true)
+		seed.seed(t, database, []subtree{{10, parent}, {500, child}})
+		for _, table := range tables {
+			rows, err := database.Pool.Query(ctx, table.rows)
+			if err != nil {
+				t.Fatalf("after %s: read %s: %v", seed.name, table.name, err)
+			}
+			found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("after %s: read %s: %v", seed.name, table.name, err)
+			}
+			read[i] = append(read[i], found)
+		}
+	}
+	for j, table := range tables {
+		plain, seeded := read[0][j], read[1][j]
+		if want := 2*size + 2; len(plain) != want {
+			t.Fatalf("after %s, %s holds %d rows, want one for each of the %d issues", seeds[0].name, table.name, len(plain), want)
+		}
+		if slices.Equal(plain, seeded) {
+			continue
+		}
+		at := 0
+		for at < min(len(plain), len(seeded)) && plain[at] == seeded[at] {
+			at++
+		}
+		row := func(rows []string) string {
+			if at < len(rows) {
+				return rows[at]
+			}
+			return "no row"
+		}
+		t.Fatalf("%s: %s wrote %d rows and %s %d; at row %d %s wrote\n  %s\nand %s wrote\n  %s",
+			table.name, seeds[0].name, len(plain), seeds[1].name, len(seeded), at, seeds[0].name, row(plain), seeds[1].name, row(seeded))
 	}
 }
