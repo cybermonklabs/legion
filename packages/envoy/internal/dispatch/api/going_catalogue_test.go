@@ -52,7 +52,7 @@ func goingRowName(routes []apiRoute, version apiVersion, row goingToolRoute) str
 
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := (&server{deps: everyRouteDeps()}).routes()
 	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{Path: map[string]string{"id": "widget"}})
 		_, err := buildGoingCatalogue(routes, apiV1)
