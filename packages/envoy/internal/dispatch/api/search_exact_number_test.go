@@ -220,7 +220,7 @@ func TestAnIssueWithoutABareRunIDStandsBehindTheItemsThatHoldIt(t *testing.T) {
 		issueEmbeddingText(liftedTitle, liftedSpec): angledVector(0.4, 2),
 		issueEmbeddingText(nearTitle, nearSpec):     angledVector(0.95, 3),
 	}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, searchAddedIssues: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, searchAddedIssues: true})
 	w := runIDWorld{handler: handler, names: map[string]string{}}
 	document := func(name, issue, body string) {
 		w.names[issue] = name
@@ -278,6 +278,71 @@ func TestAnIssueWithoutABareRunIDStandsBehindTheItemsThatHoldIt(t *testing.T) {
 			}
 		})
 	}
+
+	ranking, err := database.SearchRead(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatalf("read how the database ranks: %v", err)
+	}
+	if ranking.Builtin {
+		return
+	}
+	t.Run("by its document alone while the issue keyword index is missing", func(t *testing.T) {
+		held := createSearchIssue(t, handler, "RUNS", "Turnstone watch notes",
+			strings.Repeat("The watch logged wind, tide and visibility at each marker. ", 12)+"Run "+searchedRunID+" closed the survey.")
+		w.names[held] = "held"
+		w.names[readTestIssue(t, handler, held).PrimaryArtifactID] = "held's document"
+		drainSearchItems(t, t.Context(), database)
+		var holds bool
+		if err := database.Pool.QueryRow(t.Context(), `select position($1 in text) > 0 from search_items where kind = 'issue' and id = $2`,
+			searchedRunID, held).Scan(&holds); err != nil {
+			t.Fatal(err)
+		}
+		if !holds {
+			t.Fatalf("the indexed text of issue %s lacks the number of its spec", held)
+		}
+		dropSearchIndex(t, database, searchBM25KindIndex("issue"))
+		served.searchReadSettled.Store(nil)
+		search := func(query url.Values) displaymodel.SearchResponse {
+			t.Helper()
+			answer := searchResponseOn(t, handler, "/api/v1/search/results", query.Encode())
+			if answer.Degraded != contracts.SearchDegradedIndexesBuilding {
+				t.Fatalf("%v answered degraded %q, want %q", query, answer.Degraded, contracts.SearchDegradedIndexesBuilding)
+			}
+			return answer
+		}
+		query := url.Values{"q": {searchedRunID}, "author": {"alice"}, "keywords_only": {"true"}, "kind": {"issue"}}
+		if got, want := w.named(search(query)), []string{"literal"}; !slices.Equal(got, want) {
+			t.Fatalf("issues alone = %q, want %q: the held issue must come from its document", got, want)
+		}
+		delete(query, "kind")
+		holders := []string{"literal", "literal's document", "added's document", "lifted's document", "held", "held's document"}
+		answer := search(query)
+		got := w.named(answer)
+		if want := append(slices.Clone(holders), "added", "lifted"); !slices.Equal(got, want) {
+			t.Errorf("results = %q, want %q", got, want)
+		}
+		requireHeldCounts := func(answer displaymodel.SearchResponse) {
+			t.Helper()
+			if answer.Total != 6 || answer.Reachable != 8 || answer.TotalCapped {
+				t.Errorf("total=%d reachable=%d total_capped=%t, want 6, 8 and false", answer.Total, answer.Reachable, answer.TotalCapped)
+			}
+		}
+		requireHeldCounts(answer)
+		query.Set("limit", "6")
+		page := search(query)
+		if got := w.named(page); !slices.Equal(got, holders) {
+			t.Errorf("first page = %q, want %q", got, holders)
+		}
+		requireHeldCounts(page)
+		delete(query, "limit")
+		query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
+		withoutHolders := func(names []string) []string {
+			return slices.DeleteFunc(names, func(name string) bool { return slices.Contains(holders, name) })
+		}
+		if got, want := withoutHolders(got), withoutHolders(w.named(search(query))); !slices.Equal(got, want) {
+			t.Errorf("nonholders = %q, want unchanged order %q from the explicitly named kinds", got, want)
+		}
+	})
 }
 
 func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
@@ -296,10 +361,16 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 		{"meaning alone", "message", "The quay is quiet.", 0.99},
 		{"larger number", "message", "Attempt 470110015221 passed.", 0.98},
 		{"inside a word", "message", "Attempt x" + searchedRunID + "y passed.", 0.97},
+		{"decimal", "message", "Attempt " + searchedRunID + ".5 passed.", 0.96},
 		{"query address", "comment", "https://ci.example.org?run=" + searchedRunID, 0},
 		{"split address", "comment", "https://ci.example.org/daily_build_for_linux_arm64_debug_with_all_optional_checks_enabled_for_the_merge_train_run_" + searchedRunID, 0},
 		{"literal", "comment", "Run " + searchedRunID + " passed. " + searchedRunID, 0},
 		{"numeric label", "comment", "[" + searchedRunID + "](https://ci.example.org/build) [" + searchedRunID + "](https://ci.example.org/receipt)", 0},
+		{"underscored", "comment", "run_" + searchedRunID, 0},
+		{"italic", "comment", "_" + searchedRunID + "_", 0},
+		{"after an address", "comment", "https://ci.example.org/build_ " + searchedRunID, 0},
+		{"code call", "comment", "`handlers[0](" + searchedRunID + ")`", 0},
+		{"parenthesized words", "comment", "[ci](run " + searchedRunID + " passed)", 0},
 	} {
 		var id string
 		if row.kind == "message" {
@@ -325,25 +396,25 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 	if !strings.Contains(splitText, "_ ") {
 		t.Fatalf("split-address fixture has no search_text split: %q", splitText)
 	}
-	holders := []string{"literal", "numeric label"}
+	holders := []string{"after an address", "code call", "italic", "literal", "numeric label", "parenthesized words", "underscored"}
 	for route, search := range map[string]func(*testing.T, url.Values) displaymodel.SearchResponse{"/api/v1": w.search, "/api/v2": w.searchV2} {
 		t.Run(route, func(t *testing.T) {
 			query := url.Values{"q": {searchedRunID}}
 			answer := search(t, query)
 			got := w.named(answer)
-			if len(got) != 7 {
-				t.Fatalf("results = %q, want seven returned candidates", got)
+			if len(got) != 13 {
+				t.Fatalf("results = %q, want thirteen returned candidates", got)
 			}
 			first := slices.Clone(got[:len(holders)])
 			slices.Sort(first)
 			if !slices.Equal(first, holders) {
-				t.Errorf("results = %q, want the literal and numeric-label holders first", got)
+				t.Errorf("results = %q, want the quoted-number holders %q first", got, holders)
 			}
-			requireCounts(t, answer, 7)
+			requireCounts(t, answer, 13)
 			query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
 			control := search(t, query)
 			controlNames := w.named(control)
-			for _, address := range []string{"query address", "split address"} {
+			for _, address := range []string{"query address", "split address", "decimal"} {
 				if before, linked := slices.Index(controlNames, "meaning alone"), slices.Index(controlNames, address); before < 0 || linked <= before {
 					t.Fatalf("control = %q, want meaning alone before %q", controlNames, address)
 				}
@@ -358,17 +429,18 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 				t.Errorf("nonholders = %q, want unchanged order %q", got, want)
 			}
 			delete(query, "kind")
-			query.Set("limit", "2")
+			query.Set("limit", "7")
 			page := search(t, query)
 			first = w.named(page)
 			slices.Sort(first)
 			if !slices.Equal(first, holders) {
 				t.Errorf("first page = %q, want %q", first, holders)
 			}
-			requireCounts(t, page, 7)
+			requireCounts(t, page, 13)
 			delete(query, "limit")
 			query.Set("q", `"`+searchedRunID+`"`)
 			quoted := search(t, query)
+			requireCounts(t, quoted, 9)
 			query["kind"] = []string{"issue", "document", "comment", "ask", "message"}
 			quotedControl := search(t, query)
 			if got, want := w.named(quoted), w.named(quotedControl); !slices.Equal(got, want) {

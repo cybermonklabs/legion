@@ -13,11 +13,18 @@ func (p searchParameters) listsWordsFirst() bool {
 	return !p.kindsNamed && searchExactNumberPattern.MatchString(strings.TrimSpace(p.text))
 }
 
+const searchWithoutLinkAddressesSQL = `regexp_replace(
+                    regexp_replace(
+                      regexp_replace(own.text, '((?:[A-Za-z0-9.-]+_){16}) ', '\1', 'g'),
+                      '\]\((?:[^[:space:]()]|\([^[:space:]()]*\))*(?:[/:?#.]|\([^[:space:]()]*[/:?#.][^[:space:]()]*\))(?:[^[:space:]()]|\([^[:space:]()]*\))*(?:[[:space:]]+(?:"[^"]*"|''[^'']*''))?\)', ']', 'g'),
+                    '(?:[[:alpha:]][[:alnum:]+.-]*://|mailto:|www\.)[^[:space:]<>"]+', ' ', 'gi')`
+
 func searchExactNumberHoldsSQL(text string) string {
-	return `regexp_replace(
-           regexp_replace(` + text + `, '\]\((?:[^()]|\([^()]*\))*\)', ']', 'g'),
-           '(?:[[:alpha:]][[:alnum:]+.-]*://|mailto:|www\.)(?:[^[:space:]<>"]|(?<=_) )+', ' ', 'gi')
-         ~ ('\m' || substring($1 from '[0-9]+') || '\M')`
+	holds := `public.search_vector('', public.search_text(` + searchWithoutLinkAddressesSQL + `)) @@ phraseto_tsquery('english', own.number)`
+	return `(select case when position(own.number in own.text) > 0
+                        then ` + holds + `
+                        else false end
+              from (select ` + text + ` as text, substring($1 from '[0-9]+') as number offset 0) own)`
 }
 
 var searchLiteralItemsSQL = `literal_items as materialized (
@@ -29,6 +36,6 @@ var searchLiteralItemsSQL = `literal_items as materialized (
             where s.kind = candidate.kind and s.id = candidate.id
             offset 0), false)
          else false end as literal
-    from (select distinct kind, id from legs) candidate
+    from fused_unplaced candidate
 ),
 `
