@@ -9,7 +9,7 @@ api.acceptDeliveryInput actor.act.session none
 api.acceptDeliveryInput actor.act.session_proven none
 api.acceptDeliveryInput actor.act.token_id none
 api.acceptDeliveryInput actor.act.token_name none
-api.acceptDeliveryInput actor.id none
+api.acceptDeliveryInput actor.id issue
 api.acceptDeliveryInput actor.kind none
 api.acceptDeliveryInput actor.origin.cwd none
 api.acceptDeliveryInput actor.origin.host none
@@ -608,7 +608,7 @@ api.createIssueInput external none
 api.createIssueInput force none
 api.createIssueInput labels[] none
 api.createIssueInput needs issue
-api.createIssueInput parent issue
+api.createIssueInput parent none
 api.createIssueInput priority none
 api.createIssueInput project none
 api.createIssueInput repo none
