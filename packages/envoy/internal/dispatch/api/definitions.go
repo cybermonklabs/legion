@@ -596,7 +596,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err := refuseDeletedAskDocument(ctx, s.deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
-		subject.Reader = person
+		subject.Reader, subject.Viewer = person, viewer
 		rewrites, err := readAskRewrites(ctx, s.deps.Store.Pool, []string{askID})
 		if err != nil {
 			return defineSubject{}, err
