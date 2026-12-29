@@ -18,7 +18,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -244,12 +246,29 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 	)
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	rig.makePrivate(t)
+	if settled, err := store.RecordSessionUse(t.Context(), rig.database.Pool, store.SessionUse{
+		Session: hiddenWriterSession, Person: brokerTestPerson, Project: privateTestProject, Projects: []string{privateTestProject}, Broker: true,
+	}); err != nil || !settled {
+		t.Fatalf("record the holder's use of the private project: settled=%t error=%v", settled, err)
+	}
 	served := rig.served
-	claim := issueClaimedError{Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject)}, At: time.Unix(0, 0).UTC()}, Code: "ISSUE_CLAIMED"}
+	readBy := func(ctx context.Context, viewer model.Viewer) context.Context {
+		return served.requestContext(withHeldViewer(ctx, viewer))
+	}
+	holder := model.IssueClaim{At: time.Unix(0, 0).UTC(), Actor: model.Actor{
+		Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject), Origin: &model.ActorOrigin{SessionTitle: hiddenWriterTitle},
+	}}
+	claimed := func(state string, lastSeen time.Time) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			served.writeClaimError(w, r, &claimConflict{
+				claim: holder, liveTitle: hiddenWriterTitle, state: state, lastSeen: lastSeen,
+			})
+		}
+	}
 	outsider := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}}
 	send := func(viewer model.Viewer, etag string, write http.HandlerFunc) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/comments/readable", nil)
-		request = request.WithContext(withHeldViewer(request.Context(), viewer))
+		request = request.WithContext(readBy(request.Context(), viewer))
 		if etag != "" {
 			request.Header.Set("If-None-Match", etag)
 		}
@@ -275,7 +294,8 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		hides  bool
 	}{
 		{"WriteJSON", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, json.RawMessage(body)) }, http.StatusOK, true},
-		{"a refusal that carries an actor", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusConflict, claim) }, http.StatusConflict, true},
+		{"a claim whose session runs", claimed(envoy.StateLive, time.Time{}), http.StatusConflict, true},
+		{"a claim whose session is silent", claimed(envoy.StateUnresponsive, time.Unix(60, 0)), http.StatusConflict, true},
 		{"raw chunks", raw("", "", body[:20], body[20:]), http.StatusOK, true},
 		{"a body of a stated length", raw("Content-Length", "120", body), http.StatusOK, true},
 		{"a person's JSON file", raw("Content-Disposition", `attachment; filename="notes.json"`, body), http.StatusOK, false},
@@ -285,7 +305,8 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			bare := httptest.NewRecorder()
-			row.write(bare, httptest.NewRequest(http.MethodGet, "/", nil))
+			own := httptest.NewRequest(http.MethodGet, "/", nil)
+			row.write(bare, own.WithContext(readBy(own.Context(), model.Viewer{Open: true})))
 			for _, viewer := range []model.Viewer{{Open: true}, {Open: true, AnyPrivate: true, Sees: []string{brokerTestProject, privateTestProject}}} {
 				if got := send(viewer, "", row.write); got.Code != row.status || got.Body.String() != bare.Body.String() || got.Header().Get("Content-Length") != bare.Header().Get("Content-Length") {
 					t.Errorf("a reader of every actor gets %d %s, want the handler's own %s", got.Code, got.Body, bare.Body)
@@ -299,6 +320,14 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 				t.Errorf("the answer states the length of the body it replaced: %v", got.Header())
 			}
 		})
+	}
+	hiddenCtx := readBy(t.Context(), outsider)
+	if _, err := served.fetchHolderLiveness(hiddenCtx, holder); err == nil || namesHiddenWriter(err.Error()) != "" {
+		t.Errorf("the refusal without a listener names the hidden holder: %v", err)
+	}
+	refusal, err := served.namedClaimConflict(hiddenCtx, claimConflict{claim: holder, liveTitle: hiddenWriterTitle, state: envoy.StateLive})
+	if err != nil || namesHiddenWriter(refusal.Error()) != "" {
+		t.Errorf("the refusal of a claim names the live title of its hidden holder: %q (%v)", refusal.Error(), err)
 	}
 	first := send(outsider, "", raw("ETag", tagged, body))
 	tag := first.Header().Get("ETag")

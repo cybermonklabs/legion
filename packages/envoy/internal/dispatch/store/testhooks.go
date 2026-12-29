@@ -116,6 +116,8 @@ func WithoutInsertStepForTest(table string) string {
 
 // RequestViewerStateForTest is what the database held for one request operation: the role it ran
 // as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
+// Queryer borrows the observed transaction only during observe; queries and their rows must finish
+// before observe returns. It is nil for batched statements, whose connection is still busy.
 type RequestViewerStateForTest struct {
 	SQL     string
 	Role    string
