@@ -59,7 +59,7 @@ export interface RoleHost {
   tellSession(notice: SessionNotice): void;
 }
 
-export interface SessionMailCopy {
+interface SessionMailCopy {
   readonly message_id: string;
   readonly first_at: number;
   readonly publication_digest: string;
@@ -108,7 +108,7 @@ export interface TopicChange {
   readonly kind: "follow" | "unfollow";
 }
 
-export interface ListAt {
+interface ListAt {
   readonly logId: string;
   readonly listSeq: bigint;
   readonly cameBy?: number;
@@ -126,7 +126,7 @@ export interface ReplacedAnswer {
   readonly since?: number;
 }
 
-export type ProjectRecord = string;
+type ProjectRecord = string;
 
 export type SessionWord =
   | { readonly kind: "project-lost"; readonly project: string; readonly since: number }
@@ -177,7 +177,7 @@ export type SessionMailNotice =
   | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
   | { readonly kind: "project-gone"; readonly project: string };
 
-export interface MailHost {
+interface MailHost {
   give(given: RoleGiven | SessionGiven): void | Promise<void>;
   tell(role: RoleName, notice: RoleNotice): void;
   tellSession(notice: SessionNotice): void;
