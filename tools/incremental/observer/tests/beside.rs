@@ -25,14 +25,14 @@ fn another_child_of_this_program_is_not_of_the_work() {
         });
         for _ in 0..40 {
             let scratch = Scratch::new("beside");
-            scratch.write("a.txt", "a");
             let mut settings = common::settings(&scratch.at);
             settings.variables = vec!["PATH".to_owned(), observer::MARK.to_owned()];
             settings.mark = Some(scratch.at.join("marks"));
             let mut worker = Worker::start(&[env!("CARGO_BIN_EXE_toy-worker")], &scratch.at, &settings);
             assert_eq!(worker.ask("begin one"), "ok");
             let mut lasts = Command::new("/bin/sleep").arg("100").spawn().expect("sleep starts");
-            assert_eq!(worker.ask("read a.txt"), "ok");
+            // The recorder asks for processes that go on only where the unit started one.
+            assert_eq!(worker.ask("run /bin/true"), "ok");
             assert_eq!(worker.ask("end one"), "ok");
             gaps.extend(worker.watched.seen("one", &[], &[]).gaps);
             lasts.kill().expect("it runs");
