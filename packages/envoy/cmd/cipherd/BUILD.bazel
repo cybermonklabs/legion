@@ -153,6 +153,8 @@ _WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds
 
 _HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
 
+_OWNER_JOURNEY = "TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers"
+
 _SEPARATE_PROCESSES = "TestAWithdrawalAtOneBrokerEndsTheUseAtAnother"
 
 _CIPHERD_BINARIES = [
@@ -292,6 +294,7 @@ go_test(
         "oauth_secret_timeout_test.go",
         "ordering_test.go",
         "outage_test.go",
+        "owner_journey_test.go",
         "peer_reread_test.go",
         "person_containers_test.go",
         "person_pod_test.go",
@@ -415,6 +418,7 @@ go_test(
         "//packages/envoy/internal/cipher/ghrequest",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/groups",
+        "//packages/envoy/internal/cipher/helper",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/identity/google",
@@ -468,6 +472,7 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "@com_github_aws_aws_sdk_go_v2//aws",
@@ -732,12 +737,25 @@ go_tagged_test(
     of = "cipherd_test",
     args = [
         "-test.skip",
-        anchored(_ROLLOUT_TESTS.values() + [_SEPARATE_PROCESSES]),
+        anchored(_ROLLOUT_TESTS.values() + [_OWNER_JOURNEY, _SEPARATE_PROCESSES]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     shards = 6,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_owner_journey_test",
+    size = "small",
+    of = "cipherd_multiprocess_test",
+    args = [
+        "-test.run",
+        anchored([_OWNER_JOURNEY]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
 )
 
 # keep
