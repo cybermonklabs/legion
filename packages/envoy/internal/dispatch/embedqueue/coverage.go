@@ -400,6 +400,16 @@ const foreignRowsLeft = `
 // takes. foreignRows names them as literals instead (coverageKindsIn).
 var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
 
+func countsByKind(kinds *model.SearchCoverageKinds) map[string]*model.SearchCoverageCounts {
+	return map[string]*model.SearchCoverageCounts{
+		issueKind:        &kinds.Issue,
+		"document_block": &kinds.DocumentBlock,
+		"comment_block":  &kinds.CommentBlock,
+		"message_block":  &kinds.MessageBlock,
+		"ask_part":       &kinds.AskPart,
+	}
+}
+
 // coverageKindsIn is the test a row of embeddings meets to be of a covered kind (coverageKinds),
 // each kind a literal, as foreignRows' probes name it: `kind in ('issue', 'document_block', …)`, in
 // coverageKinds' order. It is, word for word, the kind test of the predicates of the two indexes
@@ -1030,13 +1040,7 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 		place, name := embed.IdentityPlace(identity)
 		report.Identity, report.Place, report.Model = &identity, &place, &name
 	}
-	kinds := map[string]*model.SearchCoverageCounts{
-		"issue":          &report.Kinds.Issue,
-		"document_block": &report.Kinds.DocumentBlock,
-		"comment_block":  &report.Kinds.CommentBlock,
-		"message_block":  &report.Kinds.MessageBlock,
-		"ask_part":       &report.Kinds.AskPart,
-	}
+	kinds := countsByKind(&report.Kinds)
 	report.NotIndexed = make([]model.SearchCoverageNotIndexed, len(notIndexedKinds))
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind

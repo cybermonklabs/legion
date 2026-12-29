@@ -568,8 +568,8 @@ func TestANoticeAnOlderDaemonPostedAsAMessageIsNotPostedAgain(t *testing.T) {
 		t.Errorf("the upgraded daemon sent %q, want no post of a notice already on the issue", posts)
 	}
 	for _, id := range []int64{keyedID, unkeyedID} {
-		if got := markedEvents(t, d.base, d.token, issue, record.MessageMarker(id)); !slices.Equal(got, []string{"message.created"}) {
-			t.Errorf("the events that carry row %d's marker = %q, want the older daemon's one message.created", id, got)
+		if got := markedEvents(t, d.base, d.token, issue, record.MessageMarker(id)); !slices.Equal(got, []string{"comment.created"}) {
+			t.Errorf("the events that carry row %d's marker = %q, want the comment that Dispatch keeps of the older daemon's one message", id, got)
 		}
 	}
 }

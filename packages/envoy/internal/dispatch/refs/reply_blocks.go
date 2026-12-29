@@ -295,6 +295,7 @@ func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) b
 	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
 		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 	}
+	stored := quote != nil
 	var err error
 	if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
 		return "", nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
@@ -307,6 +308,7 @@ func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) b
 	if block.DeletedAt == nil {
 		block.Quote, block.Occurrence = quote, occurrence
 	}
+	block.QuoteWithheld = stored && block.Quote == nil
 	block.EditedAt = marks.editedAt
 	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
 	return replyID, &block, nil

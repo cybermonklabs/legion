@@ -568,7 +568,8 @@ test("every known block is coloured when the highlighter's first load is slow", 
   }
 });
 
-test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it", async ({
+// SLOW(>=2s): opens a conversation three times, in three engines.
+test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it @firefox @webkit", async ({
   page,
   context,
 }) => {

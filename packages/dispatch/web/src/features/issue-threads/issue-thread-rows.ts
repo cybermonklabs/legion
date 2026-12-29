@@ -38,6 +38,7 @@ export interface IssueThreadStream {
 }
 
 export interface IssueThreads {
+  readonly boundary: string | undefined;
   readonly next: readonly number[];
   readonly rows: readonly MyReplyRow[];
 }
@@ -221,6 +222,7 @@ export function mergeIssueThreads(
     rows.push(marks.get(row.thread_id) ?? row);
   }
   return {
+    boundary,
     next: limits.filter(({ at }) => at === boundary).map(({ index }) => index),
     rows,
   };

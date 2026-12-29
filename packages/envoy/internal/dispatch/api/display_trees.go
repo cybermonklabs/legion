@@ -300,7 +300,8 @@ func askWordingTreeField(question *displaymodel.DisplayTree, options []askOption
 
 type replyBlockRead struct {
 	model.ReplyBlock
-	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	TextTree      displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	QuoteWithheld bool                     `json:"quote_withheld,omitempty" description:"True where the reply quotes words that this answer leaves out, because the post they are of was deleted or because the caller does not see the project that they name. The thread is then one that a list of threads with person=in holds."`
 	model.NamedDocument
 }
 
@@ -308,7 +309,7 @@ func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *repl
 	if block == nil {
 		return nil
 	}
-	read := &replyBlockRead{ReplyBlock: *block, NamedDocument: model.NamedDocumentOf(block.Scope)}
+	read := &replyBlockRead{ReplyBlock: *block, QuoteWithheld: block.QuoteWithheld, NamedDocument: model.NamedDocumentOf(block.Scope)}
 	owner, excerpt := replyBlockOwner(block.Node), block.Text
 	if itemBodyBlock(owner) {
 		excerpt = pmdoc.PieceMarkdown(excerpt)

@@ -2544,6 +2544,12 @@ test("the add menu opened by the keyboard takes the focus, walks by the arrows a
     expect(document.activeElement, "ArrowDown did not move to the next entry").toBe(entries[1]);
     await user.keyboard("{ArrowUp}");
     expect(document.activeElement, "ArrowUp did not move back to the first entry").toBe(entries[0]);
+    await user.keyboard("{End}");
+    expect(document.activeElement, "End did not move to the last entry").toBe(
+      entries[entries.length - 1] ?? null
+    );
+    await user.keyboard("{Home}");
+    expect(document.activeElement, "Home did not move to the first entry").toBe(entries[0]);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu"), "Escape left the add menu open").not.toBeInTheDocument();
     expect(document.activeElement, "Escape did not give the focus back to Add").toBe(add);
