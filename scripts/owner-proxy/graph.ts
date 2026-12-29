@@ -1,4 +1,4 @@
-import { flag, flags } from "./graph/args.ts";
+import { ArgsError, type Flags, parseFlags, shellArg } from "./graph/args.ts";
 import { graphAskLine } from "./graph/ask-marker.ts";
 import type { GraphConfig, Mode } from "./graph/config.ts";
 import {
@@ -48,40 +48,74 @@ function usage(error: string): number {
   return answer({ result: "usage", error }, EXIT.usage as number);
 }
 
-function changeOf(argv: string[], entry: string, reversing: boolean): RecordChange {
+const WRITE_FLAGS = [
+  "--path",
+  "--expect-sha256",
+  "--entry",
+  "--status",
+  "--tracked-by",
+  "--remove-tracked-by",
+  "--quote",
+  "--source",
+  "--tier",
+  "--note",
+];
+
+const LINK = /^(?:https|dispatch):\/\/\S+$/;
+
+function linksOf(found: Flags, name: string): string[] {
+  const urls = found.all(name);
+  for (const url of urls) {
+    if (!LINK.test(url)) {
+      throw new ArgsError(`${name} takes an https:// or dispatch:// reference, not ${url}`);
+    }
+  }
+  return urls;
+}
+
+function changeOf(found: Flags, entry: string, reversing: boolean): RecordChange {
   const change: RecordChange = {};
-  const status = flag(argv, "--status");
+  const status = found.one("--status");
   if (status !== undefined) change.status = status;
-  const adds = flags(argv, "--tracked-by");
+  const adds = linksOf(found, "--tracked-by");
   if (adds.length > 0) change.addTrackedBy = adds;
-  const removes = flags(argv, "--remove-tracked-by");
+  const removes = linksOf(found, "--remove-tracked-by");
   if (removes.length > 0) change.removeTrackedBy = removes;
-  const quote = flag(argv, "--quote");
-  const source = flag(argv, "--source");
-  const tier = flag(argv, "--tier");
-  if (quote !== undefined && source !== undefined && tier !== undefined) {
+  const quote = found.one("--quote");
+  const source = found.one("--source");
+  const tier = found.one("--tier");
+  if (quote !== undefined || source !== undefined || tier !== undefined) {
+    if (quote === undefined || source === undefined || tier === undefined) {
+      throw new ArgsError("--quote, --source and --tier go together");
+    }
+    if (!/^\d+$/.test(tier)) throw new ArgsError(`--tier takes a whole number, not ${tier}`);
     change.addQuote = { quote, source, tier: Number(tier) };
   }
   if (reversing) change.note = `Reversed at the owner's word: owner proxy entry ${entry}`;
   else {
-    const note = flag(argv, "--note");
+    const note = found.one("--note");
     if (note !== undefined) change.note = note;
   }
   return change;
 }
 
-function reversalOf(argv: string[], path: string, entry: string) {
+function reversalOf(found: Flags, path: string, entry: string) {
   return (before: ShownRecord, shaAfter: string): string => {
-    const parts = [`graph.ts reverse --path ${path} --expect-sha256 ${shaAfter} --entry ${entry}`];
+    const parts = [
+      "graph.ts reverse",
+      `--path ${shellArg(path)}`,
+      `--expect-sha256 ${shellArg(shaAfter)}`,
+      `--entry ${shellArg(entry)}`,
+    ];
     const front = recordFacts(before.text).front;
-    const status = flag(argv, "--status");
+    const status = found.one("--status");
     const was = front.status;
     if (status !== undefined && typeof was === "string" && was !== status) {
-      parts.push(`--status ${was}`);
+      parts.push(`--status ${shellArg(was)}`);
     }
     const held = Array.isArray(front.tracked_by) ? front.tracked_by : [];
-    for (const url of flags(argv, "--tracked-by")) {
-      if (!held.includes(url)) parts.push(`--remove-tracked-by ${url}`);
+    for (const url of found.all("--tracked-by")) {
+      if (!held.includes(url)) parts.push(`--remove-tracked-by ${shellArg(url)}`);
     }
     return parts.join(" ");
   };
@@ -92,9 +126,10 @@ async function writeCommand(
   deps: GraphCliDeps,
   reversing: boolean
 ): Promise<number> {
-  const path = flag(argv, "--path");
-  const expect = flag(argv, "--expect-sha256");
-  const entry = flag(argv, "--entry");
+  const found = parseFlags(argv, WRITE_FLAGS);
+  const path = found.one("--path");
+  const expect = found.one("--expect-sha256");
+  const entry = found.one("--entry");
   if (path === undefined || expect === undefined || entry === undefined) {
     return usage("--path, --expect-sha256 and --entry are required");
   }
@@ -102,14 +137,14 @@ async function writeCommand(
     path,
     expect,
     entry,
-    change: changeOf(argv, entry, reversing),
-    reverseOf: reversing ? undefined : reversalOf(argv, path, entry),
+    change: changeOf(found, entry, reversing),
+    reverseOf: reversing ? undefined : reversalOf(found, path, entry),
   });
   return answer({ ...result }, EXIT[result.result] as number);
 }
 
 async function readCommand(argv: string[], deps: GraphCliDeps): Promise<number> {
-  const path = flag(argv, "--path");
+  const path = parseFlags(argv, ["--path"]).one("--path");
   if (path === undefined) return usage("--path is required");
   const shown = await showRecord(deps.run, path);
   if (!shown.ok) return answer({ result: "not_written", path }, EXIT.not_written as number);
@@ -133,7 +168,7 @@ const CONFIRMED = "write confirmed by settle-unknown";
 const REQUEUED = "write did not land; the next wake judges the item again";
 
 async function settleCommand(argv: string[], deps: GraphCliDeps): Promise<number> {
-  const id = flag(argv, "--entry");
+  const id = parseFlags(argv, ["--entry"]).one("--entry");
   if (id === undefined) return usage("--entry is required");
   const last = (await deps.readEntry(id)).at(-1);
   if (last === undefined) return usage(`no entry ${id}`);
@@ -162,7 +197,7 @@ async function coveredCommand(
   deps: GraphCliDeps,
   configPath: string | undefined
 ): Promise<number> {
-  const named = PR.exec(flag(argv, "--pr") ?? "");
+  const named = PR.exec(parseFlags(argv, ["--pr"]).one("--pr") ?? "");
   if (named === null) return usage("--pr <owner>/<repo>#<n> is required");
   const pr: PullRequest = {
     owner: named[1] as string,
@@ -194,11 +229,16 @@ async function coveredCommand(
 export async function main(argv: string[], deps: GraphCliDeps): Promise<number> {
   const configPath = argv[0] === "--config" ? argv[1] : undefined;
   const rest = argv[0] === "--config" ? argv.slice(2) : argv;
-  const command = rest[0];
-  if (command === "read") return readCommand(rest, deps);
-  if (command === "write") return writeCommand(rest, deps, false);
-  if (command === "reverse") return writeCommand(rest, deps, true);
-  if (command === "settle-unknown") return settleCommand(rest, deps);
-  if (command === "covered") return coveredCommand(rest, deps, configPath);
+  const [command, ...flags] = rest;
+  try {
+    if (command === "read") return await readCommand(flags, deps);
+    if (command === "write") return await writeCommand(flags, deps, false);
+    if (command === "reverse") return await writeCommand(flags, deps, true);
+    if (command === "settle-unknown") return await settleCommand(flags, deps);
+    if (command === "covered") return await coveredCommand(flags, deps, configPath);
+  } catch (error) {
+    if (!(error instanceof ArgsError)) throw error;
+    return usage(error.message);
+  }
   return usage(`unknown subcommand ${command ?? ""}`);
 }

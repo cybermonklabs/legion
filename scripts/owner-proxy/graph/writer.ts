@@ -113,7 +113,11 @@ export async function runWrite(run: RunCtx, request: WriteRequest): Promise<Writ
     if (after.ok && after.sha256 === shaExpected) return landed(shaExpected);
     const over = { sha_before: before.sha256, sha_expected: shaExpected };
     if (lost && after.ok && after.sha256 === expect) return failure("not_written", over);
-    return failure("unknown", { ...over, sha_after: after.ok ? after.sha256 : null });
+    return failure("unknown", {
+      ...over,
+      sha_after: after.ok ? after.sha256 : null,
+      reverse: request.reverseOf?.(before, shaExpected) ?? null,
+    });
   };
   if (put.timedOut || put.code === null) return readBack(true);
   if (put.code === 0) return readBack(false);

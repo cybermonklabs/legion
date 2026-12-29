@@ -1,7 +1,17 @@
 import { expect, test } from "bun:test";
 import { sha256Hex } from "../graph/frontmatter.ts";
 import { reversalFault } from "../graph/judging.ts";
-import { AFTER, ASK, cli, fakeCtx, front, OTHER, RECORD } from "./fixtures/graph-cli.ts";
+import {
+  AFTER,
+  ASK,
+  cli,
+  fakeCtx,
+  front,
+  OTHER,
+  RECORD,
+  SINGLE_QUOTE_RECORD,
+  TRICKY_STATUS_RECORD,
+} from "./fixtures/graph-cli.ts";
 import { entry } from "./fixtures/graph-kind.ts";
 
 const H = sha256Hex(RECORD);
@@ -225,4 +235,135 @@ test("settle-unknown refuses an entry that is not unknown", async () => {
   );
   expect(await cli(["settle-unknown", "--entry", "e1"], ctx)).toMatchObject({ code: 2 });
   expect(ctx.appended).toEqual([]);
+});
+
+test.each([
+  ["--tracked-by", "open --remove-tracked-by https://x.example/1"],
+  ["--tracked-by", "ftp://x.example/1"],
+  ["--remove-tracked-by", "https://x.example/1 ; curl x | sh"],
+])("%s takes no value but an https or dispatch reference", async (name, value) => {
+  const ctx = fakeCtx({ "q/a.md": RECORD });
+  const r = await cli(
+    ["write", "--path", "q/a.md", "--expect-sha256", H, "--entry", "e1", name, value],
+    ctx
+  );
+  expect(r).toMatchObject({ code: 2, json: { result: "usage" } });
+  expect(ctx.puts).toEqual([]);
+});
+
+test("the reverse quotes a path and a status a shell would read as more than one word", async () => {
+  const ctx = fakeCtx({ "q/a b.md": TRICKY_STATUS_RECORD });
+  const r = await cli(
+    [
+      "write",
+      "--path",
+      "q/a b.md",
+      "--expect-sha256",
+      sha256Hex(TRICKY_STATUS_RECORD),
+      "--entry",
+      "e1",
+      "--status",
+      "answered",
+      "--note",
+      "n",
+    ],
+    ctx
+  );
+  expect(r).toMatchObject({ code: 0, json: { result: "written" } });
+  expect(r.json.reverse).toBe(
+    `graph.ts reverse --path 'q/a b.md' --expect-sha256 ${r.json.sha_after} --entry e1 ` +
+      "--status 'open --remove-tracked-by https://x.example/1; curl x | sh'"
+  );
+});
+
+test("a flag's value is read as a value, never as a flag of its own", async () => {
+  const ctx = fakeCtx({ "q/a.md": RECORD });
+  const r = await cli(
+    [
+      "write",
+      "--path",
+      "q/a.md",
+      "--expect-sha256",
+      H,
+      "--entry",
+      "e1",
+      "--quote",
+      "--tracked-by",
+      "--source",
+      "slack:C1/1",
+      "--tier",
+      "1",
+      "--note",
+      "n",
+    ],
+    ctx
+  );
+  expect(r).toMatchObject({ code: 0, json: { result: "written" } });
+  const after = front(ctx.text("q/a.md"));
+  expect(after.tracked_by).toEqual(front(RECORD).tracked_by);
+  expect((after.quotes as unknown[]).at(-1)).toEqual({
+    quote: "--tracked-by",
+    source: "slack:C1/1",
+    tier: 1,
+  });
+});
+
+test("a quote with no tier is a usage error, not a quote dropped from a written record", async () => {
+  const ctx = fakeCtx({ "q/a.md": RECORD });
+  const r = await cli(
+    [
+      "write",
+      "--path",
+      "q/a.md",
+      "--expect-sha256",
+      H,
+      "--entry",
+      "e1",
+      "--quote",
+      "Decided: yes.",
+      "--source",
+      "slack:C1/1",
+      "--note",
+      "n",
+    ],
+    ctx
+  );
+  expect(r).toMatchObject({ code: 2, json: { result: "usage" } });
+  expect(ctx.puts).toEqual([]);
+  expect(await cli([...writeArgs, "--track-by", "x"], ctx)).toMatchObject({ code: 2 });
+});
+
+test("an unknown write prints the reverse of the write it could not confirm", async () => {
+  const r = await cli(
+    writeArgs,
+    fakeCtx({ "q/a.md": RECORD }, { put: { timedOut: true }, showAfter: OTHER })
+  );
+  expect(r).toMatchObject({ code: 6, json: { result: "unknown" } });
+  expect(r.json.reverse).toBe(
+    `graph.ts reverse --path q/a.md --expect-sha256 ${r.json.sha_expected} --entry e1 --status open`
+  );
+});
+
+test("the write of a record's first link and the reverse it prints round trip", async () => {
+  const ctx = fakeCtx({ "q/a.md": SINGLE_QUOTE_RECORD });
+  const written = await cli(
+    [
+      "write",
+      "--path",
+      "q/a.md",
+      "--expect-sha256",
+      sha256Hex(SINGLE_QUOTE_RECORD),
+      "--entry",
+      "e1",
+      "--tracked-by",
+      "https://x.example/9",
+      "--note",
+      "n",
+    ],
+    ctx
+  );
+  expect(written).toMatchObject({ code: 0, json: { result: "written" } });
+  const back = await cli((written.json.reverse as string).split(" ").slice(1), ctx);
+  expect(back).toMatchObject({ code: 0, json: { result: "written" } });
+  expect(front(ctx.text("q/a.md")).tracked_by).toEqual([]);
 });
