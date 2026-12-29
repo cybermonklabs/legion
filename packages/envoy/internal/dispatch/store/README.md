@@ -275,7 +275,7 @@ The rollback floor, `legion-envoy-v56.2.3` (`d9a8040c67e0`), includes retirement
 
 After its applied-version recheck, the store drains transactions that can still execute the pre-retirement function body, before explicit transaction-id assignment or preliminary table locks.
 `schema_migrations.applied_at` is the recording transaction's start, not its commit.
-The earliest greater `applied_at`, across every recorded version, bounds retirement's commit from above: that later migration ran under the same migration key after retirement committed.
+The earliest greater `applied_at`, across every recorded version, bounds retirement's commit from above: a version under the migration key waits for that key, and a deferred index version is built only by a process that has found retirement applied.
 Version order supplies no such bound because migrations can merge out of order.
 Without a later timestamp, the runner uses its current transaction's start and counts every transaction already open.
 Without a retirement row, it refuses: it has no record that the function's old body was replaced.
