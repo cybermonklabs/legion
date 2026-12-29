@@ -28,6 +28,10 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
+- Priority issue lists: `api/issue-pages.ts` assembles one complete array for the query cache and table actions.
+  Walks share their request capacity within a tab, and check the rows where pages meet and each page's total before accepting the array, because a concurrent change can shift offset pages.
+  Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
+
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.

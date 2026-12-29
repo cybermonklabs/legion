@@ -34,7 +34,7 @@ import type {
 } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
-import { issuePageOf } from "../project/issue-page-fixture";
+import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -162,7 +162,7 @@ function page(
   issues: IssueSummary[] = [],
   writer = true,
   search = "",
-  gate?: (options: { open?: boolean }) => Promise<void>,
+  gate?: (options: { readonly offset: number }) => Promise<void>,
   makeClient: () => QueryClient = () =>
     new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
@@ -173,13 +173,13 @@ function page(
         advances === undefined ||
         (row.advances ?? []).some((relation) => advances.includes(relation.id))
     );
-  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
-    if (gate !== undefined && options.advances !== undefined) await gate(options);
-    return listed(options.advances);
-  });
-  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
-    issuePageOf(listed(options.advances), options)
+  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) =>
+    listed(options.advances)
   );
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+    if (gate !== undefined && readsWhole(options)) await gate(options);
+    return issuePageOf(listed(options.advances), options);
+  });
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const whoami = writer
@@ -537,11 +537,11 @@ test("the work under the priority is the issues table, scoped, under its own pre
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   expect(await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(within(work).queryByRole("row", { name: "OPS-2 Work OPS-2" })).toBeNull();
-  expect(pages.mock.calls.map(([options]) => options)).toEqual([
-    { advances: ["rocq-lean"], open: true, limit: 200, offset: 0 },
-  ]);
-  const wholeReads = listing.mock.calls.filter(([options]) => options?.advances !== undefined);
-  expect(wholeReads.map(([options]) => options?.open)).toEqual([true]);
+  expect(pageRequests(pages)).toEqual({
+    first: [{ advances: ["rocq-lean"], open: true, limit: 200, offset: 0 }],
+    whole: [{ advances: ["rocq-lean"], open: true, limit: 250, offset: 0 }],
+  });
+  expect(listing.mock.calls.filter(([options]) => options?.advances !== undefined)).toEqual([]);
   await description();
 });
 
@@ -556,12 +556,13 @@ const drawnNumbers = (work: HTMLElement) =>
 
 function heldWhole(): { gate: () => Promise<void>; release: () => void } {
   const held = Promise.withResolvers<void>();
+  restores.push(() => held.resolve());
   return { gate: () => held.promise, release: () => held.resolve() };
 }
 
 test("the work's first page draws at once in the server's order, and the rest loads behind it", async () => {
   const { gate, release } = heldWhole();
-  const { description, listing, pages } = page("rocq-lean", manyIssues(450), true, "", gate);
+  const { description, pages } = page("rocq-lean", manyIssues(450), true, "", gate);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
   const firstPage = drawnNumbers(work);
@@ -569,12 +570,13 @@ test("the work's first page draws at once in the server's order, and the rest lo
   expect(Math.max(...firstPage)).toBeLessThanOrEqual(200);
   expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
   expect(screen.queryByRole("link", { name: "Open in CORE" })).toBeNull();
-  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0]);
-  expect(listing.mock.calls.filter(([options]) => options?.advances !== undefined)).toHaveLength(1);
+  expect(pageRequests(pages).first.map(({ offset }) => offset)).toEqual([0]);
+  expect(pageRequests(pages).whole.map(({ offset }) => offset)).toEqual([0]);
   await act(async () => release());
   await waitFor(() => expect(within(work).queryByText(/Loading the rest/)).toBeNull());
   expect(await screen.findByRole("link", { name: "Open in CORE" })).toBeDefined();
-  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0]);
+  expect(pageRequests(pages).first.map(({ offset }) => offset)).toEqual([0]);
+  expect(pageRequests(pages).whole.map(({ offset }) => offset)).toEqual([0, 249]);
   await description();
 });
 
@@ -610,7 +612,8 @@ test("a priority no open issue advances says so in the line of links out", async
 test("a whole read of the work that fails ends the notice of the rest, and Retry reads it again", async () => {
   const user = userEvent.setup();
   let reads = 0;
-  const gate = async () => {
+  const gate = async ({ offset }: { readonly offset: number }) => {
+    if (offset > 0) return;
     reads += 1;
     if (reads <= 1) throw new ApiError(500, { error: "Dispatch could not read it" });
   };
@@ -707,7 +710,7 @@ test("a priority picked on the work table shows on its row at once, and stays un
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   restores.push(() => patchIssue.mockRestore());
   const rows = [issue("CORE-1", ["rocq-lean"])];
-  const { client, description, listing } = page("rocq-lean", rows);
+  const { client, description, pages } = page("rocq-lean", rows);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" });
   await user.click(within(work).getByRole("button", { name: "Columns" }));
@@ -725,9 +728,9 @@ test("a priority picked on the work table shows on its row at once, and stays un
   expect(cached()).toBe(2);
   await afterFrameAndTasks();
   expect(shownBy(trigger())).toBe("P2");
-  const sent = listing.mock.calls.length;
+  const sent = pageRequests(pages).whole.length;
   await act(() => client.refetchQueries({ queryKey: ["issues", "advances"] }));
-  expect(listing.mock.calls.length).toBeGreaterThan(sent);
+  expect(pageRequests(pages).whole.length).toBeGreaterThan(sent);
   expect(cached()).toBe(2);
   expect(shownBy(trigger())).toBe("P2");
   rows.splice(0, 1, { ...issue("CORE-1", ["rocq-lean"]), priority: 2, resolved_priority: 2 });

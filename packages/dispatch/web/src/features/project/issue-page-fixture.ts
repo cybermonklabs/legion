@@ -1,8 +1,25 @@
 import type { IssueSummary, IssueSummaryPage } from "../../api/types";
 
+interface PageRequest {
+  readonly limit: number;
+  readonly offset: number;
+}
+
 export function issuePageOf(
   rows: readonly IssueSummary[],
-  { limit, offset }: { readonly limit: number; readonly offset: number }
+  { limit, offset }: PageRequest
 ): IssueSummaryPage {
   return { issues: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
+}
+
+export const readsWhole = ({ limit }: Pick<PageRequest, "limit">): boolean => limit !== 200;
+
+export function pageRequests<T extends PageRequest>(pages: {
+  readonly mock: { readonly calls: readonly (readonly [T])[] };
+}): { readonly first: T[]; readonly whole: T[] } {
+  const asked = pages.mock.calls.map(([options]) => options);
+  return {
+    first: asked.filter((options) => !readsWhole(options)),
+    whole: asked.filter(readsWhole),
+  };
 }
