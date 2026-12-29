@@ -146,6 +146,7 @@ go_library(
         "copy_cmd.go",
         "copy_complete.go",
         "copy_guard.go",
+        "copy_fills.go",
         "copy_largest.go",
         "copy_multiple.go",
         "copy_multiply.go",
@@ -153,6 +154,7 @@ go_library(
         "copy_private_text.go",
         "copy_probe.go",
         "copy_rename.go",
+        "copy_schema.go",
         "copy_rules.go",
         "copy_scrub.go",
         "copy_version_forms.go",
@@ -374,6 +376,8 @@ go_library(
         "cluster/manifests/recall-collector.yaml",
         "cluster/replay-residual.md",
         "commit-trigger.sql",
+        "copy-ledger-084016198.json",
+        "copy-ledger-e157848f.json",
         "outage-2026-10-26-buckets.csv",
         "proposals-64796913-byid.tsv",
         "refs-sample-2026-10-27.json",
@@ -2603,4 +2607,47 @@ go_test(
         "restartreport_test.go",
     ],
     embed = [":loadtest_lib"],
+)
+
+# keep
+tool_harness_test(
+    name = "loadtest_fill_fixture_generate",
+    size = "large",
+    src = "testdata/fillcompat/regenerate.sh",
+    checkout = True,
+    data = glob(["testdata/fillcompat/*"]),
+    deadline = 1800,
+    services = ["postgres"],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "git",
+        "go",
+        "postgresql",
+    ],
+)
+
+# gazelle:exclude copy_fill_compat_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fill_compat_test",
+    size = "medium",
+    srcs = [
+        "copy_fill_compat_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
