@@ -500,8 +500,8 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				name, age string
 				sends     int
 			}{
-				{"it ends before a send", "25 hours", 2},
-				{"it ends after a send", "23 hours 56 minutes", 3},
+				{"it ends before a send", "73 hours", 2},
+				{"it ends after a send", "71 hours 56 minutes", 3},
 			} {
 				t.Run(kind+", "+row.name, func(t *testing.T) {
 					post := rig.seed(t, kind)

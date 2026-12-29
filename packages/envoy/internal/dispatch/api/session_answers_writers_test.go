@@ -1337,10 +1337,11 @@ func otherWriterRows() []answersWriterRow {
 			rig.requireOutcome(t, asBTW, model.SessionAnswerCommandNotKnown)
 			rig.lapseClaim(t, asCommand)
 			rig.lapseClaim(t, asBTW)
+			replaced := model.DeliveryStateFailed + ": " + sessionanswers.MessageReplacedUntried
 			rig.retry(t, asCommand, "steer")
 			rig.retry(t, asBTW, "btw")
-			rig.requireAttempts(t, asCommand.id, model.DeliveryStatePending)
-			rig.requireAttempts(t, asBTW.id, model.DeliveryStatePending)
+			rig.requireAttempts(t, asCommand.id, replaced, model.DeliveryStatePending)
+			rig.requireAttempts(t, asBTW.id, replaced, model.DeliveryStatePending)
 			rig.requireOutcome(t, asCommand, model.SessionAnswerCommandNotKnown)
 			rig.requireOutcome(t, asBTW, "")
 			rig.runOutbox(t, "the relay to send both in their new modes", rig.settled(t, asCommand.id, asBTW.id))
@@ -2104,6 +2105,9 @@ func otherWriterRows() []answersWriterRow {
 				attempts := rig.attempts(t, comment.id)
 				return strings.Join(attempts, ", "), len(attempts) == 1 && strings.HasPrefix(attempts[0], model.DeliveryStateFailed)
 			})
+			if comments := undeliveredComments(t, rig.database); len(comments) != 1 || !strings.Contains(comments[0], comment.id) {
+				t.Fatalf("the kept attempt ended with the comments %q, want one about comment %s", comments, comment.id)
+			}
 			rig.checkListing(t, "the keep's expiry", comment, true)
 		}},
 	}
