@@ -780,3 +780,21 @@ fn a_damaged_file_of_lists_keys_or_notes_lets_nothing_be_kept_wrongly() {
     }
     assert!(kept > 0 && ran > 0, "{kept} kept and {ran} ran: a damage has to be seen, and must not end all reuse");
 }
+
+#[test]
+fn an_answer_in_the_list_that_nobody_knows() {
+    let scratch = Scratch::new();
+    let units = || vec![Unit { sees: Some(vec![Seen::Got(own("m", "m"), Answer::Unknown)]), ..unit("u") }];
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => value(json!(units())),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let used = Some(Used { keys: vec![(vec![NAMES], vec![key("x")])], list: false });
+        Ran { used, ..done(name, Vec::new()) }
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    scratch.drive(&mut plugin);
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
+}

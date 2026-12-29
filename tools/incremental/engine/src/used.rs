@@ -245,6 +245,11 @@ impl Engine<'_> {
         for entry in entries {
             let question = match entry {
                 Entry::Note(note) => {
+                    let given = self.store.facts.notes.get(*note);
+                    if given.answer == Answer::Unknown {
+                        self.lists.unanswered.get_or_insert(given.question);
+                        return None;
+                    }
                     items.push(Item::Note(*note));
                     continue;
                 }
