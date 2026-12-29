@@ -3313,7 +3313,7 @@ refusal: its `create`, `set`, `retag` and `restore` print
 and exit 1, and its `delete` prints the same line and exits 0. Every one of those writes stands.
 Use the CLI of the broker's own release.
 
-Four types are not a person's to write. A `google-service-account`, `anthropic-federation` or
+Five types are not a person's to write. A `google-service-account`, `anthropic-federation` or
 `userdata` secret the deployment binds to an account (`BROKER_SERVICE_ACCOUNT_SECRETS`) releases a
 token that acts as that account, as the Anthropic service account its value names, or as the bound
 account limited to the asking person's prefix of the bucket its value names, respectively.
@@ -3322,7 +3322,10 @@ scopes it carries. A
 `github-app-kms` secret the deployment binds to a Cloud KMS key version (`BROKER_KMS_APP_SECRETS`)
 releases installation tokens of that App, and its own tags (`owner`, `requesters`,
 `github-owners`) say who may ask for them and on which accounts, so whoever may write those tags
-decides who can get the App's tokens. A
+decides who can get the App's tokens. A `google-session` secret the deployment binds to a Cloud KMS
+key version (`BROKER_GOOGLE_SESSION_SECRETS`) releases assertions signed with that key: its own tags
+(`owner`, `requesters`) say who may ask for one, and its value says which issuer, audience and
+accounts they name. A
 deployment that binds names adds one
 term for each bound name to the grant it gives its
 people, rather than withholding the grant: on GCP a
@@ -3334,16 +3337,16 @@ term, since the setting names them, rather than testing the `type` tag.
 The binding names a secret by its name alone, so a bound name with no secret behind it is open to
 whoever may create a secret in the namespace: they create it under that name, own it, list
 themselves, store the bound account or key version as its value, and the broker mints that
-account's or that App's token for them. So keep every bound name held by the administrator's own
+account's or that App's token, or signs assertions with that key version, for them. So keep every bound name held by the administrator's own
 secret, which is what the term
 above leaves to the administrator. Create the secret before
 its binding is written, and remove the binding before the secret is deleted, since a deleted
 secret's name is free again once its recovery window ends.
 
-A `google-service-account`, `anthropic-federation` or `userdata` secret under a name the deployment binds to nothing mints nothing, so
-a person who creates one of their own under such a name, with any account in its value, is
-answered `MINT_FAILED` rather than a token. The `requesters` tag bounds who may *ask* for a
-secret; the binding is what bounds which account it mints for.
+A `google-service-account`, `anthropic-federation`, `userdata` or `google-session` secret under a name the deployment binds to nothing mints nothing, so
+a person who creates one of their own under such a name, with any account or key version in its
+value, is answered `MINT_FAILED` rather than a token. The `requesters` tag bounds who may *ask* for a
+secret; the binding is what bounds which account it mints for, or which key version signs.
 
 ### AWS Secrets Manager
 

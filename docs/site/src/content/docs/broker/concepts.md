@@ -796,12 +796,14 @@ marked with tags or annotations:
   deployment registers them under, separated by spaces
   (`ada@example.com group:approvers@example.com legion-daemon`). A session whose person the list
   does not name, and a pod whose service it does not name, is denied `requester-not-listed`. On a
-  `google-session` secret, a service entry also admits the people signed in on that service's VMs. A
+  `google-session` secret, a service entry is matched against the service that the session's VM or pod
+  proves for a Google session ([Google session grants](#google-session-grants)), so it admits the
+  people signed in on that service's VMs, and no session that proves none. A
   comma, a list that names nobody, an email with a capital letter, a `group:` entry whose rest is
   no lowercase email, or a service the deployment does not register is refused
   `requesters-malformed`. The list narrows who may ask and bounds no grant by itself: a secret
-  that is neither `admin`, `google-service-account` nor `anthropic-federation` keeps whatever
-  `max-grant` it has, or none, so a person's own mail and Drive logins stay at their tier and are
+  that is neither `admin`, `google-service-account`, `google-session` nor `anthropic-federation` keeps
+  whatever `max-grant` it has, or none, so a person's own mail and Drive logins stay at their tier and are
   capped by nothing. A `google-service-account` or `anthropic-federation` secret's list names its
   owner once, as the owner tag writes it, and no other person or group, and the secret is refused
   `requesters-not-owner` otherwise, so a secret owned by `shared` or by a service carries neither
@@ -2436,7 +2438,7 @@ The `request.created` audit row and its grant-log line name that service as `goo
 A secret that a service owns is granted to that service alone, never to a person on its VM.
 The deployment enables signing for a stored secret with `BROKER_GOOGLE_SESSION_SECRETS`, a whitespace-separated list of `<SECRET>=<key version>` entries.
 The stored `kms_key_version` must match that binding exactly.
-Give the broker `roles/cloudkms.signer` on the dedicated key for this issuer.
+Give the broker `roles/cloudkms.signer` on that version's key, and dedicate the key to the `issuer` that the stored value names.
 A missing or mismatched binding is refused as `class=binding` before a signature.
 The grant creation check validates the value and binding without signing.
 

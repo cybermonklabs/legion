@@ -1419,8 +1419,9 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
 // holds the one pointer, which typeMinters' copies keep. kms is the broker's one Cloud KMS
-// (newKMS), which the GitHub App minter signs for each github-app-kms secret with, nil for a
-// machine that mints none. dispatch is the broker's one read of Dispatch (judgeDispatch), nil where
+// (newKMS), which the GitHub App minter signs with for each github-app-kms secret and the Google
+// session minter for each google-session one, nil for a machine that mints neither. dispatch is the
+// broker's one read of Dispatch (judgeDispatch), nil where
 // BROKER_JUDGE_DISPATCH_URL is unset; where it is set it also names a Legion pod's issue's
 // assignee, whose Inbox lists that pod's request for a shared secret.
 // groupReader is the broker's one reader of group members (newGroupReader), which the machine's
