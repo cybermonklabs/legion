@@ -73,7 +73,7 @@ func runRealGh(t *testing.T, gh string, env map[string]string, args ...string) s
 }
 
 type legionGhOverRun struct {
-	code                        int
+	code               int
 	stdout, stderr, gh string
 }
 

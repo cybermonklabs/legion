@@ -539,7 +539,6 @@
 ["TestTheRoleConfigFilesFlagTakesARoleOncePerArmAndReadsEach"]	300
 ["TestTheRuntimesGhWrappersAreOnesLegionGhAccepts"]	300
 ["TestTheShippedWordsNameTheWaitingLineCount"]	300
-["TestTheSlotsLineAndTheJSONAgreeAndTheTickWakesNoController"]	300
 ["TestTheStateLineCountsEachOpenCheckOfAnIssue"]	300
 ["TestTheStepsCommandsRunOneAfterAnother"]	300
 ["TestTheStepsReadsOfAListOfIDsStayUnderTheBound"]	300
