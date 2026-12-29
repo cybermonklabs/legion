@@ -745,6 +745,372 @@ func TestKeptRoleDeadLetterAdmitsOnlyAnOrdinarySender(t *testing.T) {
 	}
 }
 
+func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) {
+	t.Parallel()
+	gate := dispatchstore.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	require.NoError(t, gate.Initialize(t.Context(), nil))
+	for _, fault := range []string{"healthy", "no_responder", "no_reply", "permit_unreadable"} {
+		t.Run(fault, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			_, uri := testnats.Start(t)
+			provisionOriginSizeNoticeStream(t, uri)
+			reader := bustest.Client(t, uri, answeredClient(t)...)
+			var reads *bustest.UnreadableReads
+			var replies *testnats.ReplyHold
+			writerURL := uri
+			if fault == "permit_unreadable" {
+				reads = bustest.StartUnreadableReads(t, uri)
+				replies = testnats.StartReplyHold(t, reads.URL())
+				writerURL = replies.URL()
+			}
+			writer := bustest.Client(t, writerURL, answeredClient(t)...)
+			authority := serveKeptControllerDelivery(t, reader, gate)
+			harness := newListenerDeliveryHarnessOver(t, writer, reader.Conn, nil,
+				[]store.OpenOption{store.WithControllerDeliveryClaims(reader)})
+			cfg := harness.config
+			cfg.controllerDeliveryGate = true
+			const role = "kept-letter-awaiting-authority"
+			sender, holder := "ses_letter_sender_"+fault, "ses_letter_holder_"+fault
+			requireKeptClaim(t, harness, sender, "kept-letter-sender")
+			requireKeptClaim(t, harness, holder, role)
+			state, err := reader.ControllerDeliveryState(ctx, sender)
+			require.NoError(t, err)
+			require.False(t, state.Controller)
+			require.False(t, state.Pending)
+			require.NotZero(t, state.Epoch)
+
+			lane := keptLane{role: role}
+			start := time.Now().Truncate(time.Millisecond)
+			firstCopy := listenerCopy(role, sender, "awaiting a dead letter")
+			first, err := reader.PublishStoredAckKeptFor(ctx, lane.subject(), firstCopy, firstCopy.DedupeKey,
+				bus.Keep{Since: start.Add(-listenerRoleKeepWindow - time.Minute)})
+			require.NoError(t, err)
+			deliberate := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "deliberate-after-dead-letter")
+			deliberate.EventID, deliberate.Source = deliberate.DedupeKey, "dispatch"
+			deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			deliberate.Payload = `{"message":"deliver while the earlier letter waits"}`
+			deliberateSince := start
+			if replies != nil {
+				// Put the copy's original deadline inside even one outstanding claim.
+				deliberateSince = start.Add(bus.KeptRoleClaimWindow/2 - listenerRoleKeepWindow)
+			}
+			later, err := reader.PublishStoredAckKeptFor(ctx, lane.subject(), deliberate, deliberate.DedupeKey, bus.Keep{Since: deliberateSince})
+			require.NoError(t, err)
+			require.Greater(t, later.Sequence, first.Sequence)
+
+			stored := func(subject string) []bus.StoredMessage {
+				t.Helper()
+				copies, err := readStored(ctx, reader, subject)
+				require.NoError(t, err)
+				return copies
+			}
+			walk := func(at time.Time) error {
+				t.Helper()
+				head, err := readKeptLaneHead(ctx, writer, lane)
+				if err != nil {
+					return err
+				}
+				_, err = walkKeptRole(ctx, cfg, lane, holder, liveRoleActEntry, head, func() time.Time { return at }, reportsInline)
+				return err
+			}
+			source := stored(lane.subject())
+			require.Len(t, source, 2)
+			require.Equal(t, first.Sequence, source[0].Sequence)
+			require.Equal(t, later.Sequence, source[1].Sequence)
+			target := contracts.LegacyAgentSubject(holder)
+			letterSubject := contracts.LegacyAgentSubject(sender)
+			letterKey := fmt.Sprintf("envoy.dead-letter.%s.%d", role, first.Sequence)
+			expirySubject := bus.KeptExpiredSubject(role)
+			require.Empty(t, stored(target))
+			require.Empty(t, stored(letterSubject))
+			authoritySubject := bus.ControllerDeliveryServicePrefix + bus.ControllerDeliveryStateOperation
+			proveOutage := func() {
+				t.Helper()
+				_, err := writer.ControllerDeliveryState(ctx, sender)
+				require.ErrorIs(t, err, nats.ErrNoResponders)
+				require.ErrorContains(t, err, authoritySubject)
+			}
+			unanswered := make(chan *nats.Msg, 2)
+			authorityUnavailable := fault == "no_responder" || fault == "no_reply"
+			if authorityUnavailable {
+				require.NoError(t, authority.Unsubscribe())
+				require.NoError(t, reader.Conn.FlushWithContext(ctx))
+				if fault == "no_reply" {
+					authority, err = reader.Conn.ChanSubscribe(authoritySubject, unanswered)
+					require.NoError(t, err)
+					require.NoError(t, reader.Conn.FlushWithContext(ctx))
+				} else {
+					proveOutage()
+				}
+			}
+
+			var beforeErr error
+			var committedLetter uint64
+			var permitSubject string
+			if replies == nil {
+				beforeErr = walk(start)
+			} else {
+				held := replies.Hold(letterSubject)
+				done := make(chan error, 1)
+				go func() { done <- walk(start) }()
+				select {
+				case <-held.Withheld():
+				case err := <-done:
+					t.Fatalf("walk ended before the letter acknowledgement was withheld: %v", err)
+				case <-ctx.Done():
+					t.Fatal("the letter acknowledgement was not withheld")
+				}
+				letter, err := reader.LastStoredMessage(ctx, letterSubject)
+				require.NoError(t, err)
+				require.Equal(t, letterKey, letter.MsgID)
+				require.Greater(t, letter.Sequence, uint64(2))
+				committedLetter = letter.Sequence
+				// The batch stores the committed permit, duplicate marker, and letter in order.
+				witness, err := reader.StoredMessageAt(ctx, committedLetter-2)
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(witness.Subject, bus.ControllerDeliveryPermits))
+				require.Equal(t, string(bus.DeliveryPermitCommitted), string(witness.Data))
+				duplicate, err := reader.StoredMessageAt(ctx, committedLetter-1)
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(duplicate.Subject, bus.ControllerDeliveryDuplicates))
+				require.Equal(t, strings.TrimPrefix(witness.Subject, bus.ControllerDeliveryPermits), string(duplicate.Data))
+				permitSubject = witness.Subject
+				reads.Fail(bustest.LastRead, permitSubject, -1)
+				replies.Release()
+				beforeErr = testwait.Receive(t, "the walk with an unreadable letter permit", done)
+				require.True(t, slices.ContainsFunc(reads.Reads(), func(read bustest.StoredRead) bool {
+					return read.Kind == bustest.LastRead && read.Subject == permitSubject && read.Unread
+				}), "the walk must reach the exact permit read")
+				t.Logf("withheld atomic acknowledgement destination=%s key=%s letter_sequence=%d permit=%s witness_sequence=%d first_walk=%v",
+					letterSubject, letterKey, committedLetter, permitSubject, witness.Sequence, beforeErr)
+				t.Logf("holder keep time remaining after the isolated acknowledgement wait: %s", time.Until(deliberateSince.Add(listenerRoleKeepWindow)))
+			}
+			before := stored(target)
+			lettersBefore := stored(letterSubject)
+			require.Empty(t, stored(expirySubject))
+			debt, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+			require.NoError(t, err)
+			t.Logf("authority=%s fault=%s source=%s first=%d later=%d destination=%s before deadline copies=%d letters=%d cursor=%+v walk=%v",
+				authoritySubject, fault, lane.subject(), first.Sequence, later.Sequence, target, len(before), len(lettersBefore), debt.Cursor, beforeErr)
+			afterDeadline := deliberateSince.Add(listenerRoleKeepWindow + time.Millisecond)
+			var probeSequence uint64
+			if permitSubject != "" {
+				_, err := writer.LastStoredMessage(ctx, permitSubject)
+				require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+				throughDeadlineErr := walk(afterDeadline)
+				t.Logf("permit=%s unreadable past the original keep deadline: destination=%s deliberate_copies=%d walk=%v",
+					permitSubject, target, len(stored(target)), throughDeadlineErr)
+				_, err = writer.LastStoredMessage(ctx, permitSubject)
+				require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+				probe := listenerTestEnvelope(target, "holder-route-control")
+				probe.Source, probe.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
+				ack, err := writer.PublishStoredAckKeptFor(ctx, target, probe, probe.DedupeKey, bus.Keep{})
+				require.NoError(t, err, "the writer must still be able to publish deliberately to the exact holder subject")
+				witness, err := reader.StoredMessageAt(ctx, ack.Sequence)
+				require.NoError(t, err)
+				require.Equal(t, target, witness.Subject)
+				require.Equal(t, probe.DedupeKey, witness.MsgID)
+				probeSequence = ack.Sequence
+				t.Logf("holder write remained healthy during permit fault: destination=%s probe_sequence=%d cursor_sequence=%d",
+					target, probeSequence, debt.Sequence)
+				reads.Heal()
+				visible, err := writer.LastStoredMessage(ctx, permitSubject)
+				require.NoError(t, err)
+				require.Equal(t, string(bus.DeliveryPermitCommitted), string(visible.Data))
+				if afterClaim := debt.Written.Add(bus.KeptRoleClaimWindow + time.Millisecond); afterClaim.After(afterDeadline) {
+					afterDeadline = afterClaim
+				}
+			}
+			if authorityUnavailable {
+				require.Empty(t, lettersBefore)
+				if fault == "no_responder" {
+					proveOutage()
+				}
+				crossingErr := walk(afterDeadline)
+				require.Empty(t, stored(letterSubject))
+				t.Logf("authority=%s still unavailable past the original keep deadline: destination=%s copies=%d walk=%v",
+					authoritySubject, target, len(stored(target)), crossingErr)
+				if fault == "no_reply" {
+					for range 2 {
+						msg := testwait.Receive(t, "the unanswered admission request", unanswered)
+						require.Equal(t, authoritySubject, msg.Subject)
+						var request bus.ControllerDeliveryStateRequest
+						require.NoError(t, json.Unmarshal(msg.Data, &request))
+						require.Equal(t, sender, request.SessionID)
+					}
+					require.NoError(t, authority.Unsubscribe())
+					require.NoError(t, reader.Conn.FlushWithContext(ctx))
+				}
+				proveOutage()
+				serveKeptControllerDelivery(t, reader, gate)
+				restored, err := writer.ControllerDeliveryState(ctx, sender)
+				require.NoError(t, err)
+				require.Equal(t, state, restored)
+			}
+			afterErr := walk(afterDeadline)
+			after, letters, expired := stored(target), stored(letterSubject), stored(expirySubject)
+			after = slices.DeleteFunc(after, func(copy bus.StoredMessage) bool { return copy.Sequence == probeSequence })
+			for _, row := range expired {
+				var notice bus.KeptCopyExpiry
+				require.NoError(t, json.Unmarshal(row.Data, &notice))
+				t.Logf("expiry=%s source=%d event=%s dropped_at=%d", expirySubject, notice.Sequence, notice.EventID, notice.DroppedAt)
+			}
+			t.Logf("after original keep deadline and with authority available: destination=%s copies=%d letter_subject=%s letters=%d expiry_notices=%d walk=%v",
+				target, len(after), letterSubject, len(letters), len(expired), afterErr)
+			if committedLetter != 0 {
+				require.Len(t, lettersBefore, 1)
+				require.Equal(t, committedLetter, lettersBefore[0].Sequence)
+				require.Len(t, letters, 1)
+				require.Equal(t, committedLetter, letters[0].Sequence)
+			}
+			require.Len(t, before, 1, "the later deliberate copy must be stored before its deadline")
+			require.NoError(t, beforeErr)
+			require.NoError(t, afterErr)
+			require.Len(t, after, 1)
+			require.Equal(t, before[0].Sequence, after[0].Sequence)
+			frame, err := roleframe.Read(after[0].Data)
+			require.NoError(t, err)
+			require.Equal(t, deliberate.EventID, frame.Envelope().EventID)
+			require.Equal(t, deliberate.Payload, frame.Envelope().Payload)
+			require.Empty(t, expired)
+			if fault != "healthy" {
+				require.Less(t, debt.Cursor.Kept, first.Sequence)
+				require.Zero(t, debt.Cursor.Claiming)
+				require.Equal(t, &bus.KeptRoleProgress{Through: later.Sequence, Owed: []bus.KeptRoleOwedCopy{
+					{Sequence: first.Sequence, ExpiryClaim: "expired", DroppedAt: start.UnixMilli(), DroppedWithHolder: true},
+				}}, debt.Cursor.Progress)
+			}
+			require.Len(t, letters, 1)
+			require.Equal(t, letterKey, letters[0].MsgID)
+			frame, err = roleframe.Read(letters[0].Data)
+			require.NoError(t, err)
+			require.Equal(t, firstCopy.EventID, frame.Envelope().SourceEventID)
+			require.Equal(t, start.UnixMilli(), frame.Envelope().IssuedAt)
+			settled, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+			require.NoError(t, err)
+			require.Equal(t, later.Sequence, settled.Cursor.Kept)
+			require.Nil(t, settled.Cursor.Progress)
+		})
+	}
+}
+
+func TestKeptRoleDrainPassesAnOwedCopyRemovedByRetention(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	_, uri := testnats.Start(t)
+	provisionOriginSizeNoticeStream(t, uri)
+	reader := bustest.Client(t, uri, answeredClient(t)...)
+	reads := bustest.StartUnreadableReads(t, uri)
+	writer := bustest.Client(t, reads.URL(), answeredClient(t)...)
+	harness := newListenerDeliveryHarnessOver(t, writer, reader.Conn, nil, nil)
+	cfg := harness.config
+	const role = "kept-debt-after-retention"
+	lane := keptLane{role: role}
+	ordinary := keptLane{role: role, ordinaryOnly: true}
+	js, err := jetstream.New(reader.Conn)
+	require.NoError(t, err)
+	stream, err := js.Stream(ctx, bus.Stream)
+	require.NoError(t, err)
+	now := time.Now().Truncate(time.Millisecond)
+	publish := func(key string) (contracts.Envelope, uint64) {
+		t.Helper()
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
+		item.EventID, item.Source = key, "dispatch"
+		item.ControllerDelivery = contracts.ControllerDeliveryRoutine
+		item.Payload = fmt.Sprintf(`{"message":%q}`, key)
+		ack, err := reader.PublishStoredAckKeptFor(ctx, lane.subject(), item, bus.KeptAttemptMsgID(key, role, 1),
+			bus.Keep{Since: now, Origin: item.Topic})
+		require.NoError(t, err)
+		return item, ack.Sequence
+	}
+	_, removed := publish("owed-copy-to-be-removed")
+	want, kept := publish("owed-copy-to-be-parked")
+	require.Greater(t, kept, removed)
+	first, err := stream.GetMsg(ctx, removed)
+	require.NoError(t, err)
+	require.Equal(t, lane.subject(), first.Subject)
+	require.Equal(t, removed, first.Sequence)
+	debt := bus.KeptRoleCursor{Progress: &bus.KeptRoleProgress{
+		Through: kept, Owed: []bus.KeptRoleOwedCopy{{Sequence: removed}, {Sequence: kept}},
+	}}
+	initial := writeCursorOn(t, reader, lane, debt, 0)
+	cfg.keptScanMax = 1
+	walk := func() roleKeepDrainResult {
+		t.Helper()
+		head, err := readKeptLaneHead(ctx, writer, lane)
+		require.NoError(t, err)
+		result, err := walkKeptRole(ctx, cfg, lane, "", liveRoleActEntry, head, func() time.Time { return now }, reportsInline)
+		require.NoError(t, err)
+		return result
+	}
+	reads.Fail(bustest.SequenceRead, "", -1)
+	result := walk()
+	require.Equal(t, roleKeepCopyWaits, result.end)
+	require.Equal(t, removed, result.waiting)
+	misses := 0
+	for _, read := range reads.Reads() {
+		if read.Kind == bustest.SequenceRead && read.Seq == removed && read.Unread {
+			misses++
+		}
+	}
+	require.GreaterOrEqual(t, misses, 2, "the listener and its absence proof must both reach an exact JetStream miss")
+	protected, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+	require.NoError(t, err)
+	require.Equal(t, initial, protected.Sequence)
+	require.Equal(t, debt, protected.Cursor)
+	stillThere, err := stream.GetMsg(ctx, removed)
+	require.NoError(t, err)
+	require.Equal(t, first.Data, stillThere.Data)
+	require.Equal(t, removed, stillThere.Sequence)
+	t.Logf("unreadable source=%s sequence=%d listener exact misses=%d independent exact read present=true cursor=%d",
+		lane.subject(), removed, misses, protected.Sequence)
+	reads.Heal()
+
+	info, err := stream.Info(ctx)
+	require.NoError(t, err)
+	limited := info.Config
+	limited.MaxMsgsPerSubject = 1
+	stream, err = js.UpdateStream(ctx, limited)
+	require.NoError(t, err)
+	info, err = stream.Info(ctx)
+	require.NoError(t, err)
+	_, err = stream.GetMsg(ctx, removed)
+	require.ErrorIs(t, err, jetstream.ErrMsgNotFound)
+	require.Equal(t, kept, info.State.FirstSeq, "the broker's retention floor must exclude the missing exact sequence")
+	remaining, err := stream.GetMsg(ctx, kept)
+	require.NoError(t, err)
+	require.Equal(t, lane.subject(), remaining.Subject)
+	frame, err := roleframe.Read(remaining.Data)
+	require.NoError(t, err)
+	require.Equal(t, want, frame.Envelope())
+	t.Logf("retention subject=%s removed exact sequence=%d (%v) stream_first=%d surviving sequence=%d event=%s payload=%s",
+		lane.subject(), removed, jetstream.ErrMsgNotFound, info.State.FirstSeq, kept, want.EventID, want.Payload)
+
+	for pass := 1; pass <= 2; pass++ {
+		result := walk()
+		parked, err := readStored(ctx, reader, ordinary.subject())
+		require.NoError(t, err)
+		cursor, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
+		require.NoError(t, err)
+		t.Logf("pass=%d cursor=%s kept=%d progress=%+v parked_subject=%s copies=%d result=%+v",
+			pass, lane.cursorSubject(), cursor.Cursor.Kept, cursor.Cursor.Progress, ordinary.subject(), len(parked), result)
+		if pass == 1 {
+			require.Empty(t, parked, "one walk can only reconcile the first owed sequence")
+			require.Equal(t, roleKeepWorkLeft, result.end, "retiring absent debt must schedule an immediate follow-up")
+			require.Equal(t, 1, result.ended)
+			require.Equal(t, &bus.KeptRoleProgress{Through: kept, Owed: []bus.KeptRoleOwedCopy{{Sequence: kept}}}, cursor.Cursor.Progress)
+			continue
+		}
+		require.Len(t, parked, 1, "the next walk must park the surviving owed copy")
+		require.Equal(t, fmt.Sprintf("envoy.kept-ordinary.%d.1", kept), parked[0].MsgID)
+		frame, err := roleframe.Read(parked[0].Data)
+		require.NoError(t, err)
+		require.Equal(t, want, frame.Envelope())
+		require.Equal(t, kept, cursor.Cursor.Kept)
+		require.Nil(t, cursor.Cursor.Progress)
+	}
+}
+
 func requireKeptClaim(t *testing.T, harness listenerDeliveryHarness, holder, role string) {
 	t.Helper()
 	ctx := testwait.Context(t)

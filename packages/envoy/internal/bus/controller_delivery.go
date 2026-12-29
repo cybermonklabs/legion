@@ -92,6 +92,9 @@ const (
 // ErrAutomaticDeliveryIneligible reports that a session currently holds a controller role.
 var ErrAutomaticDeliveryIneligible = errors.New("the recipient holds a controller role")
 
+// ErrAutomaticDeliveryNotStarted marks a failure before the automatic effect was sent.
+var ErrAutomaticDeliveryNotStarted = errors.New("automatic delivery was not sent")
+
 // ControllerDeliveryStateRequest looks up the generation of an exact recipient session.
 type ControllerDeliveryStateRequest struct {
 	SessionID string `json:"session_id"`
@@ -155,17 +158,17 @@ func (c *Client) StoreAutomaticDelivery(ctx context.Context, session string, eff
 func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, effect nats.Msg, epochMessageID bool, fit func(*nats.Msg) error) (StoredAck, error) {
 	state, err := c.ControllerDeliveryState(ctx, session)
 	if err != nil {
-		return StoredAck{}, err
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrAutomaticDeliveryNotStarted, err)
 	}
 	if state.Controller {
 		return StoredAck{}, ErrAutomaticDeliveryIneligible
 	}
 	if state.Epoch == 0 || state.Pending {
-		return StoredAck{}, fmt.Errorf("%w: the recipient's delivery epoch is not ready", ErrDeliveryPermitLost)
+		return StoredAck{}, fmt.Errorf("%w: %w: the recipient's delivery epoch is not ready", ErrAutomaticDeliveryNotStarted, ErrDeliveryPermitLost)
 	}
 	permit, err := c.PrepareDeliveryPermit(ctx, uuid.NewString())
 	if err != nil {
-		return StoredAck{}, err
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrAutomaticDeliveryNotStarted, err)
 	}
 	_, err = ControllerDeliveryRequest[struct{}](ctx, c, ControllerDeliveryReserveOperation, ControllerDeliveryReserveRequest{
 		SessionID: session, Epoch: state.Epoch, Permit: permit,
@@ -177,7 +180,7 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 			// A lost reserve reply may have left a durable binding.
 			_ = c.FinishControllerDelivery(record, permit, result)
 		}
-		return StoredAck{}, err
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrAutomaticDeliveryNotStarted, err)
 	}
 	effect.Header = maps.Clone(effect.Header)
 	if effect.Header == nil {

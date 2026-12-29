@@ -724,11 +724,12 @@ type KeptRoleProgress struct {
 	Owed    []KeptRoleOwedCopy `json:"owed"`
 }
 
-// KeptRoleOwedCopy names a source copy that still needs parking or its original expiry notice.
+// KeptRoleOwedCopy names a source copy that still needs parking or its original notice.
 type KeptRoleOwedCopy struct {
 	Sequence           uint64 `json:"sequence"`
 	ExpiryClaim        string `json:"expiry_claim,omitempty"`
 	DroppedAt          int64  `json:"dropped_at,omitempty"`
+	DroppedWithHolder  bool   `json:"dropped_with_holder,omitempty"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
 }
 

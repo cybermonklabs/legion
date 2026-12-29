@@ -429,7 +429,7 @@ func (c *roleKeepLaneCursor) deferCopy(ctx context.Context, copy bus.KeptRoleOwe
 		return errors.Join(cause, err)
 	}
 	c.progress = progress
-	c.cfg.logger.Warn("listener kept role copy remains owed after a refused write",
+	c.cfg.logger.Warn("listener kept role copy remains owed after a failed write",
 		slog.String("role", c.role), slog.Uint64("sequence", copy.Sequence), slog.String("error", cause.Error()))
 	return nil
 }
@@ -1014,6 +1014,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			owed = progress.Owed[0]
 		}
 	}
+	firstOwed := owed.Sequence
 	subject := contracts.LegacyAgentSubject(holder)
 	seen := func(key bus.MsgKey, recipient string) bool {
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
@@ -1100,23 +1101,47 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		retry := owed
 		owed = bus.KeptRoleOwedCopy{}
-		readAfter, searched := after, result.searched
-		if retry.Sequence != 0 {
-			readAfter, searched = retry.Sequence-1, bus.KeptSearch{}
-		} else {
-			scanned++
-		}
-		stored, searched, err := nextKeptCopyOn(ctx, cfg, keptLane, readAfter, searched)
+		var stored bus.StoredMessage
+		var err error
 		if retry.Sequence == 0 {
-			result.searched = searched
-		}
-		if retry.Sequence != 0 && (errors.Is(err, nats.ErrMsgNotFound) || err == nil && stored.Sequence != retry.Sequence) {
-			cfg.logger.Error("listener kept role lane could not read its owed copy",
-				slog.String("role", role), slog.Uint64("sequence", retry.Sequence))
-			continue
+			scanned++
+			stored, result.searched, err = nextKeptCopyOn(ctx, cfg, keptLane, after, result.searched)
+		} else {
+			// Try one owed sequence per walk, leaving the scan budget for later copies.
+			stored, err = cfg.client.StoredMessageAt(ctx, retry.Sequence)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				absent, proofErr := keptOwedCopyAbsent(ctx, cfg.client, retry.Sequence, lane.seq)
+				if lostConnection(proofErr) != nil || ctx.Err() != nil {
+					result.end = roleKeepDrainFailed
+					return result, fmt.Errorf("prove absence of role %s's owed copy %d: %w", role, retry.Sequence, errors.Join(proofErr, ctx.Err()))
+				}
+				if absent {
+					if err := lane.end(ctx, retry.Sequence); err != nil {
+						result.end, err = roleKeepWriteFailed(err)
+						return result, err
+					}
+					kept = lane.kept
+					result.ended++
+					cfg.logger.Error("listener retired an owed role copy the stream no longer holds",
+						slog.String("role", role), slog.Uint64("sequence", retry.Sequence))
+				} else {
+					cfg.logger.Error("listener kept role lane could not prove its owed copy absent",
+						slog.String("role", role), slog.Uint64("sequence", retry.Sequence), slog.Any("error", proofErr))
+				}
+				continue
+			}
+			if err == nil && stored.Subject != keptLane.subject() {
+				cfg.logger.Error("listener owed sequence now names another subject",
+					slog.String("role", role), slog.Uint64("sequence", retry.Sequence), slog.String("subject", stored.Subject))
+				continue
+			}
 		}
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			if lane.progress != nil {
+				if firstOwed != 0 && lane.progress.Owed[0].Sequence > firstOwed {
+					result.end = roleKeepWorkLeft
+					return result, nil
+				}
 				result.end, result.waiting = roleKeepCopyWaits, lane.progress.Owed[0].Sequence
 				return result, nil
 			}
@@ -1137,6 +1162,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
 		if retry.DroppedAt != 0 {
 			judged.at = time.UnixMilli(retry.DroppedAt)
+			judged.drop.Holder = retry.DroppedWithHolder
 		} else if head.cursor.Claiming == stored.Sequence && head.cursor.ClaimedAt != 0 {
 			judged.at = time.UnixMilli(head.cursor.ClaimedAt)
 			judged.drop.Holder = head.cursor.ClaimedWithHolder
@@ -1343,6 +1369,17 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			return result, err
 		}
 	}
+}
+
+func keptOwedCopyAbsent(ctx context.Context, client *bus.Client, sequence, cursorSequence uint64) (bool, error) {
+	stream, err := client.NotificationStreamInfo(ctx)
+	if err != nil {
+		return false, err
+	}
+	result := client.ReadSequencePresence(ctx, bus.SequenceBinding{Epoch: stream.Epoch}, []bus.SequenceTarget{
+		{Sequence: sequence, ReceiptSequence: cursorSequence},
+	})[0]
+	return result.Presence == bus.SequenceAbsent, result.Err
 }
 
 func classifyLegacyRoleCopy(item contracts.Envelope, role string) contracts.Envelope {
@@ -1840,8 +1877,9 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 		publish: func(ctx context.Context) error {
 			return publishKeptRoleDeadLetter(ctx, cfg, item.SourceSession, letter, msgID)
 		},
-		what:   fmt.Sprintf("send the dead letter of role %s's kept message %s to %s", role, item.EventID, item.SourceSession),
-		report: report,
+		what:          fmt.Sprintf("send the dead letter of role %s's kept message %s to %s", role, item.EventID, item.SourceSession),
+		report:        report,
+		guardedLetter: cfg.controllerDeliveryGate && letter.Topic == contracts.LegacyAgentSubject(item.SourceSession),
 	})
 }
 
@@ -1851,12 +1889,14 @@ func publishKeptRoleDeadLetter(ctx context.Context, cfg listenerDeliveryHandlerC
 	}
 	if cfg.controllerDeliveryGate {
 		letter.ControllerDelivery = contracts.ControllerDeliveryRoutine
+		ctx, cancel := context.WithTimeout(ctx, roleForwardBound())
+		defer cancel()
 		_, err := cfg.client.PublishAutomaticEnvelope(ctx, sender, letter.Topic, letter, msgID, bus.Keep{})
 		return err
 	}
 	controllers, err := roles.NewBuckets(cfg.client, roles.Windows{}).ReadControllerHolders(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", bus.ErrAutomaticDeliveryNotStarted, err)
 	}
 	if _, controller := controllers[sender]; controller {
 		return bus.ErrAutomaticDeliveryIneligible
@@ -1872,6 +1912,7 @@ type keptCopyPublish struct {
 	report        keptCopyEndReport
 	requireStored bool
 	expiryNotice  bool
+	guardedLetter bool
 }
 
 func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, end keptCopyPublish) (ended, unconfirmed bool, err error) {
@@ -1882,15 +1923,20 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 		return false, false, err
 	}
 	published := end.publish(ctx)
-	refused := forwardRefused(published) ||
-		end.report.deadLetter && errors.Is(published, bus.ErrAutomaticDeliveryIneligible) && !mayHaveStored(published)
-	if published != nil && (end.requireStored || !refused) {
+	sent := published == nil
+	uncertain := mayHaveStored(published)
+	admissionFailed := end.report.deadLetter && errors.Is(published, bus.ErrAutomaticDeliveryNotStarted)
+	refused := !uncertain && (!admissionFailed && forwardRefused(published) ||
+		end.report.deadLetter && errors.Is(published, bus.ErrAutomaticDeliveryIneligible))
+	if !sent && (end.requireStored || !refused) {
 		failure := fmt.Errorf("%s: %w", end.what, published)
 		var brokerError *nats.APIError
-		definite := !mayHaveStored(published) && (refused || errors.As(published, &brokerError))
-		if end.expiryNotice && lane.shared && definite && ctx.Err() == nil && lostConnection(published) == nil {
+		expiryRefused := end.expiryNotice && !uncertain && (refused || errors.As(published, &brokerError))
+		retry := admissionFailed || end.guardedLetter && uncertain || expiryRefused
+		if lane.shared && retry && ctx.Err() == nil && lostConnection(published) == nil {
 			if err := lane.deferCopy(ctx, bus.KeptRoleOwedCopy{
 				Sequence: stored.Sequence, ExpiryClaim: end.claim, DroppedAt: end.judged.at.UnixMilli(),
+				DroppedWithHolder: end.judged.drop.Holder,
 			}, failure); err != nil {
 				return false, false, err
 			}
@@ -1899,7 +1945,8 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 			}
 			return false, false, failure
 		}
-		if !bus.RequestUnsent(published) && !(end.requireStored && forwardRefused(published)) {
+		verifiedUnsent := !uncertain && (bus.RequestUnsent(published) || end.requireStored && refused)
+		if !verifiedUnsent {
 			return false, false, failure
 		}
 		var forwardUnconfirmed uint64

@@ -518,7 +518,11 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 }
 
 func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, from uint64, now time.Time, scanMax int) (bool, error) {
-	after, searched := from-1, bus.KeptSearch{}
+	cursor, err := cfg.client.ReadKeptRoleCursorAt(ctx, lane.role, lane.cursorSubject())
+	if err != nil {
+		return false, err
+	}
+	after, searched := max(from-1, cursor.Cursor.Kept), bus.KeptSearch{}
 	for range scanMax {
 		var stored bus.StoredMessage
 		var err error
@@ -530,6 +534,9 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, after+1, err)
 		}
 		after = stored.Sequence
+		if cursor.Cursor.Finished(stored.Sequence) {
+			continue
+		}
 		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
 			continue
 		}
