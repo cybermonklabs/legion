@@ -75,16 +75,18 @@ export interface SessionListBase {
 
 /**
  * A change of what the session follows. `base` is the list on which it rests, or null for none. `add` and
- * `remove` are the topics whose change was never answered. With `whole`, `add` is the host's whole list, only
- * where `start` is true and `base` null. `start` is true for a program's first list, which has the
- * `presence` of the session. `saved` are the topics of an earlier answer that the host has saved now.
- * `new_session` is true from a program that has just made the session's id. `replaces` are the sessions that
- * this one replaced, the newest first and at most `SESSION_LIST_MAX_REPLACES`. It stands beside `start`, and
- * without it where the session names one again after `try_again`. An empty one is not the same as none: only a
- * request that has it gets `replaced` in its answer.
- * `path_change` is the number of the session's newest move between its two paths, as its sign-in named it, and
- * 0 if it never moved. It is left out where the sign-in named none, and stands only beside `start`. So does
- * `path_change_saved`, the newest one of an answer that the host has saved, sent back as it came.
+ * `remove` are the topics whose change was never answered. With `whole`, which stands only beside `start`,
+ * `add` is the host's whole list, and `base` is null or the list that the host remembers. `start` is true for
+ * a program's first list, which has the `presence` of the session. `saved` are the topics of an earlier
+ * answer that the host has saved now. `new_session` is true from a program that starts the session for the
+ * first time, on an empty conversation and with no earlier start in its record, whoever made the session's
+ * id. `replaces` are the sessions that this one replaced, the newest first and at most
+ * `SESSION_LIST_MAX_REPLACES`. It stands beside `start`, and without it where the session names one again
+ * after `try_again`. An empty one is not the same as none: only a request that has it gets `replaced` in its
+ * answer.
+ * `path_change` is the number of the session's newest move between its two paths, as its sign-in named it,
+ * and 0 if it never moved. It is left out where the sign-in named none, and stands only beside `start`. So
+ * does `path_change_saved`, the newest one of an answer that the host has saved, sent back as it came.
  */
 export interface SessionListChange {
   readonly request_id: string;
@@ -223,7 +225,6 @@ export function decodeSessionListRequest(body: string | Uint8Array): SessionList
   const whole = reader.boolean("whole");
   const base = reader.isNull("base") ? null : readBase(reader.object("base"));
   if (whole && !start) reader.fail("a whole list without start");
-  if (whole && base !== null) reader.fail("a whole list on a base");
   if (start !== reader.has("presence")) reader.fail("only one of start and presence");
   for (const key of ["path_change", "path_change_saved"]) {
     if (!start && reader.has(key)) reader.fail(`${key} without start`);
