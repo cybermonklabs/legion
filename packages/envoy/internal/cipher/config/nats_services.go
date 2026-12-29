@@ -40,6 +40,7 @@ const (
 	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
 	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
 	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
+	NATSRoleService       NATSServiceKind = natsgrant.KindRoleService
 	NATSAuditRead         NATSServiceKind = natsgrant.KindAuditRead
 	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
@@ -50,7 +51,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
-	NATSConsumerDrill: false, NATSCaptureRead: false,
+	NATSConsumerDrill: false, NATSCaptureRead: false, NATSRoleService: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
 }
 
@@ -92,6 +93,8 @@ func (s NATSService) User() string {
 		return natscred.StepDownUser
 	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl:
 		return string(s.Kind)
+	case NATSRoleService:
+		return natscred.RoleServiceUser
 	default:
 		return natscred.ServiceUser
 	}
@@ -156,7 +159,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, audit-read, audit-drill, audit-drill-control, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, role-service, audit-read, audit-drill, audit-drill-control, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -202,6 +205,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		switch entry.Kind {
 		case NATSIntakeReceiver:
 			return NATSService{}, fmt.Errorf("%s entry %q scopes the receiver to exchange projects; its stores span all projects, so write *", NATSServicesVariable, text)
+		case NATSRoleService:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes the role service to exchange projects; it passes on every project's role sends, so write *", NATSServicesVariable, text)
 		case NATSMeasure:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the measurement job to its exchange projects, which its grant cannot be held to: it reads a KV bucket and no project's messages, so write *", NATSServicesVariable, text)
 		case NATSJSRead:

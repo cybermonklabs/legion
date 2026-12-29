@@ -54,7 +54,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Reconciliation reads the issue's current facts from Dispatch and starts work under confirmed task custody.
   Different issues reconcile independently. The daemon recovers its own launches from runtime records.
 
-- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image.
+- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the role service, the Dispatch server and the secrets broker, four servers released in one image.
 
 - [`packages/envoy/infra/ARCHITECTURE.md`](packages/envoy/infra/ARCHITECTURE.md) covers the separately released Pulumi components, the `envoy-infra` command and the pinned AWS provider build.
 
@@ -119,7 +119,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
   `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
-  `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
+  `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the role service `envoy-role-service`, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
   A run whose source `release.yaml`'s `admission` job finds to be a strict ancestor of a newer main push with a non-completed run ends in that job, outside every queue; `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max` while a read-only job checks that again and freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
   Builds run concurrently outside that lock.
