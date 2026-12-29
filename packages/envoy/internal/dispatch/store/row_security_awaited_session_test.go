@@ -100,17 +100,19 @@ var sessionEntries = []sessionEntry{
 }
 
 var sessionReadsWithoutAnEntry = map[string]string{
-	"agent_sessions_first_use":               "it takes a lock",
-	"agent_sessions_row_security_propagate":  "the row is there",
-	"agent_sessions_row_security_stamp":      "the row is there",
-	"artifact_reviews_row_security_stamp":    "a review is about a document, which has a project",
-	"decision_keeps_row_security_stamp":      "a person writes it",
-	"going_requests_row_security_stamp":      "a person writes it",
-	"going_runs_row_security_stamp":          "a person writes it",
-	"user_document_reads_row_security_stamp": "a person writes it",
-	"dispatch_recipient_keys":                "the entries of messages reach it",
-	"dispatch_title_writer_keys":             "the agent's title reaches it",
-	"dispatch_writer_keys":                   "each entry with a writer reaches it",
+	"agent_sessions_first_use":                 "it takes a lock",
+	"agent_sessions_row_security_propagate":    "the row is there",
+	"agent_sessions_row_security_stamp":        "the row is there",
+	"artifact_reviews_row_security_stamp":      "a review is about a document, which has a project",
+	"decision_keeps_row_security_stamp":        "a person writes it",
+	"going_request_sources_row_security_stamp": "the source of an agent without a row waits, as TestARowWithoutItsSourceIsNotFinished shows",
+	"going_requests_row_security_stamp":        "a person writes it",
+	"going_runs_row_security_stamp":            "a person writes it",
+	"user_document_reads_row_security_stamp":   "a person writes it",
+	"dispatch_lock_going_inputs":               "it takes a lock",
+	"dispatch_recipient_keys":                  "the entries of messages reach it",
+	"dispatch_title_writer_keys":               "the agent's title reaches it",
+	"dispatch_writer_keys":                     "each entry with a writer reaches it",
 }
 
 func (e sessionEntry) id(side, at int) string {
@@ -255,7 +257,7 @@ func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 		if strings.Count(stamp, waits) != 1 {
 			t.Fatalf("the stamp of %s waits at %d places for a session without its project, want one", table, strings.Count(stamp, waits))
 		}
-		changeRow(t, database, strings.Replace(stamp, waits, "if false and ", 1))
+		changeRow(t, database, strings.NewReplacer(waits, "if false and ", "if answer_awaited and ", "if false and ").Replace(stamp))
 	}
 	for at, held := range late(4, "without-a-row-control", func() {}) {
 		if entry := sessionEntries[at]; (held == want[at]) != entry.reached {

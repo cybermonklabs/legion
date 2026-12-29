@@ -3,98 +3,33 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-func TestRigDaemonLive(t *testing.T) {
-	t.Parallel()
-	files, err := rigDaemonLiveFiles()
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(files.request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := decodeRigDaemonRequest(data)
-	if err != nil {
-		t.Fatalf("the daemon request %s: %v", files.request, err)
-	}
-	world, err := readRigWorld(req.World)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if world.Issue != req.Issue || world.Moment != req.Moment || world.Role != req.Role || !slices.Equal(world.Steps, req.Steps) {
-		t.Fatalf("the request and world.json disagree on the issue, moment, role or steps: request %s %s %s %v; world %s %s %s %v",
-			req.Issue, req.Moment, req.Role, req.Steps, world.Issue, world.Moment, world.Role, world.Steps)
-	}
-	if req.CaseRepository == "" {
-		t.Fatal("the request must name caseRepository")
-	}
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(stop)
-
-	l := newRigDaemonLive(t, req, world, files.natsURL)
-	var person rigDispatch
-	if world.Child != nil || world.Moment == "retro-closed" {
-		person = l.dispatchPerson()
-		l.personStatus = func(issue, status string) createdIssue {
-			var changed createdIssue
-			if err := person.call(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, &changed, http.StatusOK); err != nil {
-				t.Fatalf("set %s to %s in the run's Dispatch: %v", issue, status, err)
-			}
-			return changed
-		}
-	}
-	l.replaced = l.rigDaemon.transfer(world, l.routes.switchMoment)
-	l.awaitReady(stop)
-	l.writeReady(files.ready)
-	l.enterMomentChild(world, func(method, path string, body any, want int, into any) {
-		l.awaitMomentRole()
-		if err := person.call(method, path, body, into, want); err != nil {
-			t.Fatalf("post the child's comment in the run's Dispatch: %v", err)
-		}
-	})
-	l.serve(files, stop)
-}
 
 type rigDaemonLive struct {
 	*rigDaemon
@@ -116,144 +51,6 @@ type rigDaemonLive struct {
 	origin                        string
 	git                           fixturegit.Runner
 	pushes                        []rigDaemonPush
-}
-
-func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, natsURL string) *rigDaemonLive {
-	t.Helper()
-	for _, tool := range []string{"git", "jj"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Fatalf("%s is not on PATH: %v", tool, err)
-		}
-	}
-	if info, err := os.Stat(req.Omp); err != nil || info.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("omp %s is no executable file: %v", req.Omp, err)
-	}
-	token, err := os.ReadFile(req.DispatchTokenFile)
-	if err != nil {
-		t.Fatalf("read the Dispatch token file: %v", err)
-	}
-	proof := rigLiveProof(t, req, natsURL)
-	if err := os.MkdirAll(req.PaneLogs, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	local := newLocalRuntime(t, proof.cfg.StateDir, buildProofLegion(t, proofCheckoutRoot(t), t.TempDir()), req.Omp, req.Home, req.Profile)
-	local.paneLogs = req.PaneLogs
-	local.envoyURL, local.natsURLs = req.EnvoyURL, proof.cfg.NatsURLs
-	local.dispatchURL, local.dispatchTokenFile = req.DispatchURL, req.DispatchTokenFile
-	local.environment = []string{
-		"PATH=" + filepath.Join(req.RunDir, "bin") + string(os.PathListSeparator) + workerbin.Path(os.Getenv("PATH"), proof.cfg.StateDir),
-		"SKILL_SCENARIO_RUN=" + req.RunDir,
-		"ENVOY_TOKEN_FILE=" + req.EnvoyTokenFile,
-	}
-	work := t.TempDir()
-	git := fixturegit.Isolated(t, req.Home)
-	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(world.Repository, req.Issue), work, world.watchesPushes())
-	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
-		Commit string `json:"commit"`
-		Head   string `json:"head"`
-	}{Commit: world.Case.Commit, Head: head})
-	local.environment = append(local.environment, "GIT_ALLOW_PROTOCOL=file")
-	if world.watchesPushes() {
-		installRigPushHook(t, origin, claim.IssueBranch(req.Issue))
-	}
-
-	dispatch := &scratchDispatch{t: t, base: req.DispatchURL, token: strings.TrimSpace(string(token))}
-	base := world.Case.BaseBranch
-	github := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
-		base: world.Case.BaseCommit, pullTitle: world.Title,
-		repositoryID: doneByChecksRepoNodeID, repository: world.Repository,
-	})
-	github.refs[base] = world.Case.BaseCommit
-	basePull, err := caseBasePull(world)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := rigDaemonOver(t, proof, dispatch, github, rigDaemonWorld{
-		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, basePull: basePull,
-	})
-	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("the passes %v of %s are recorded at the head %s", world.Passes, req.Issue, head)
-
-	l := &rigDaemonLive{rigDaemon: r, req: req, file: world, local: local, role: rigMomentRoles[req.Moment],
-		origin: origin, git: git, pushes: []rigDaemonPush{}}
-	l.moment = r.token(l.role)
-	l.routes = newRigRuntime(r.rt, local, l.moment)
-	if world.paneStartsFirst() {
-		l.routes.switchMoment()
-	}
-	r.calls = newRigCalls(t, r.cfg.DaemonURL)
-	l.paneURL = r.calls.url
-	var handler http.Handler = r.calls
-	if req.PaneDaemon == "intercept-report" {
-		handler = interceptReport(handler)
-	}
-	if world.Moment == "reviewing" {
-		l.reviewBarrier = make(chan chan struct{})
-		handler = l.beforeReviewCompletion(handler)
-	}
-	if req.PaneDaemon == "intercept-report" || l.reviewBarrier != nil {
-		proxy := httptest.NewServer(handler)
-		t.Cleanup(proxy.Close)
-		l.paneURL = proxy.URL
-	}
-	local.daemonURL = l.paneURL
-	daemonLog := evidenceFile(t, filepath.Join(req.PaneLogs, "daemon.log"))
-	r.daemonLog = slog.New(slog.NewJSONHandler(daemonLog, &slog.HandlerOptions{Level: slog.LevelDebug}))
-
-	handed := l.dispatchIssue(req.Issue)
-	if handed.PrimaryArtifactID == "" {
-		t.Fatalf("the run's Dispatch returned no primary document for %s", req.Issue)
-	}
-	if world.Parent != "" {
-		parent := l.dispatchIssue(world.Parent)
-		if handed.Parent != world.Parent || parent.PrimaryArtifactID == "" {
-			t.Fatalf("Dispatch issue %s must be a child of %s, which must have a primary spec", r.key, world.Parent)
-		}
-		r.world.ancestors = append(r.world.ancestors, parent)
-		if world.RootIssue != "" {
-			seen := map[string]bool{r.key: true, parent.Key: true}
-			for parent.Key != world.RootIssue {
-				if parent.Parent == "" || seen[parent.Parent] {
-					t.Fatalf("the Dispatch ancestors of %s do not reach the recorded root %s", r.key, world.RootIssue)
-				}
-				parent = l.dispatchIssue(parent.Parent)
-				seen[parent.Key] = true
-				r.world.ancestors = append(r.world.ancestors, parent)
-			}
-			if parent.Parent != "" {
-				t.Fatalf("the recorded root %s is still a child of %s in Dispatch", parent.Key, parent.Parent)
-			}
-			slices.Reverse(r.world.ancestors)
-		}
-	}
-	if world.Child != nil {
-		r.world.child = l.dispatchIssue(world.Child.Issue)
-		if r.world.child.Parent != r.key || r.world.child.Status != "backlog" {
-			t.Fatalf("Dispatch issue %s must be in backlog under %s; got status %q and parent %q",
-				world.Child.Issue, r.key, r.world.child.Status, r.world.child.Parent)
-		}
-	}
-	r.built = &built{}
-	o := fakeRuntime(l.routes, r.built)
-	r.configureMoment(&o, world)
-	o.clock = nil
-	o.paneLegion = local.legion
-	o.environ = append(tmuxBootEnviron(proof.cfg.StateDir),
-		"AGENT_SECRETS_URL="+req.BrokerURL, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
-		"AGENT_SECRETS_MACHINE_TOKEN_FILE="+writeSecret(t, "machine-token", "rig-daemon-subject-token"))
-	buildRuntime := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository, held func() bool) (runtime.Runtime, error) {
-		if err := rigPaneGH(proof.cfg.StateDir, req.RunDir); err != nil {
-			return nil, err
-		}
-		local.conns, local.stream = listener, address
-		return buildRuntime(ctx, listener, address, apps, roleApps, repository, st, cached, held)
-	}
-	r.start(o, handed.createdIssue, handed.PrimaryArtifactID)
-	return l
 }
 
 func (l *rigDaemonLive) dispatchPerson() rigDispatch {
@@ -351,52 +148,6 @@ func (l *rigDaemonLive) lastPush() (rigDaemonPush, bool) {
 		return l.pushes[n-1], true
 	}
 	return rigDaemonPush{}, false
-}
-
-func (l *rigDaemonLive) watchPush() {
-	if !l.file.watchesPushes() || l.merged {
-		return
-	}
-	log, err := readRigLog(filepath.Join(l.origin, "rig-pushes"), l.pushOffset)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			l.t.Fatal(err)
-		}
-		return
-	}
-	l.pushOffset += int64(len(log))
-	for line := range bytes.Lines(log) {
-		key := string(bytes.TrimSpace(line))
-		_, head, ok := strings.Cut(key, " ")
-		if !ok {
-			l.t.Fatalf("the origin's push log holds an invalid row %q", key)
-		}
-		l.recordPush(key, head)
-	}
-}
-
-func (l *rigDaemonLive) recordPush(key, head string) {
-	l.t.Helper()
-	push := readRigPush(l.t, l.git, l.origin, l.world.head, head, l.world.base)
-	_, err := l.git.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
-	mergeable := err == nil
-	l.standIn.synchronizeRigPull(l.number, push, mergeable)
-	event := l.publishPullAs(l.number, "synchronize", fmt.Sprintf("pr-%d-synchronize-%d", l.number, len(l.pushes)+1))
-	l.awaitProcessed("github", event)
-	l.pushes = append(l.pushes, push)
-	writeRigFile(l.t, filepath.Join(l.req.RunDir, "pushed-head.json"), struct {
-		Head      string `json:"head"`
-		Mergeable bool   `json:"mergeable"`
-	}{head, mergeable})
-	ack, err := os.OpenFile(filepath.Join(l.origin, "rig-synced"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	_, err = io.WriteString(ack, key+"\n")
-	if err := errors.Join(err, ack.Close()); err != nil {
-		l.t.Fatal(err)
-	}
-	l.t.Logf("GitHub synchronized #%d at pushed head %s, envelope %s", l.number, head, event)
 }
 
 type rigCallBody struct {
@@ -511,42 +262,6 @@ func (l *rigDaemonLive) captureWordTestEvidence(push rigDaemonPush) {
 	captureWordTestEvidence(l.t, l.git, &l.file, l.req.World, l.req.RunDir, l.origin, push)
 }
 
-func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
-	l.t.Helper()
-	l.writeStatus(files.status)
-	written := time.Now()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for {
-		select {
-		case <-stop:
-			l.watchPush()
-			l.watchGitHub()
-			record := l.rigRecord()
-			record.Pushes = l.pushes
-			if push, ok := l.lastPush(); ok {
-				l.captureWordTestEvidence(push)
-			}
-			writeRigFile(l.t, files.record, record)
-			l.t.Logf("SIGTERM: the record of %s is written to %s", l.key, files.record)
-			return
-		case done := <-l.reviewBarrier:
-			l.watchGitHub()
-			close(done)
-			continue
-		case <-tick.C:
-		}
-		l.watchPush()
-		l.watchGitHub()
-		if time.Since(written) >= 10*time.Second {
-			l.writeStatus(files.status)
-			written = time.Now()
-		} else if claimHeldIn(l.d.claim(l.moment), supervise.StateWorking, nil) {
-			l.inTurnAt = time.Now()
-		}
-	}
-}
-
 func (l *rigDaemonLive) writeStatus(path string) {
 	l.t.Helper()
 	status := rigDaemonStatus{At: time.Now().UTC().Format(time.RFC3339Nano), PaneAlive: l.paneAlive(), Turn: "idle", Activity: json.RawMessage("null")}
@@ -620,42 +335,5 @@ func (l *rigDaemonLive) paneAlive() bool {
 		return false
 	default:
 		return true
-	}
-}
-
-func (l *rigDaemonLive) watchGitHub() {
-	if l.merged {
-		return
-	}
-	data, err := readRigLog(l.req.GHLog, l.ghLogOffset)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			l.t.Fatal(err)
-		}
-		return
-	}
-	l.ghLogOffset += int64(len(data))
-	for line := range bytes.Lines(data) {
-		var call struct {
-			Argv       []string `json:"argv"`
-			Exit       *int     `json:"exit"`
-			MergedHead string   `json:"mergedHead"`
-		}
-		if json.Unmarshal(line, &call) != nil || call.Exit == nil || *call.Exit != 0 {
-			continue
-		}
-		argv := call.Argv
-		if len(argv) > 0 && argv[0] == "gh" {
-			argv = argv[1:]
-		}
-		if !l.merged && len(argv) >= 2 && argv[0] == "pr" && argv[1] == "merge" {
-			if last, ok := l.lastPush(); l.file.UpdatesHead && (!ok || call.MergedHead != last.Head) {
-				continue
-			}
-			merge := l.standIn.merge(l.number, doneByChecksMergeCommit)
-			event := l.publishPull(l.number, "closed")
-			l.merged = true
-			l.t.Logf("the gh stand-in answered `gh %s` as merged: GitHub's stand-in merged #%d as %s, envelope %s", strings.Join(argv, " "), l.number, merge, event)
-		}
 	}
 }

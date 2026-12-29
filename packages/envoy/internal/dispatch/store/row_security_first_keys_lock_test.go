@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ const (
 	firstKeysCarol = `{"kind":"user","id":"carol"}`
 	firstKeysOne   = "95000000-0000-4000-8000-000000000001"
 	firstKeysTwo   = "95000000-0000-4000-8000-000000000002"
+	firstKeysThree = "95000000-0000-4000-8000-000000000003"
 )
 
 var firstKeysPassedOnlyToStartedFills = regexp.MustCompile(`(?m)^  if [^\n]* then\n    started := [^\n]*\n    if not [^\n]*\n  end if;\n`)
@@ -45,14 +48,27 @@ func requireFilled(t *testing.T, database *Store, table string, want int) {
 	}
 }
 
+func plantReplyToAnOldMessage(t *testing.T, database *Store, beside func()) {
+	t.Helper()
+	plant(t, database, "messages", map[string]any{"id": firstKeysOne, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old question",
+		"created_at": "2026-01-01T00:01:00Z"})
+	changeRow(t, database, `insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_quote)
+		values ($1, 'KEYCASE-1', $2::jsonb, 'a reply', 'session:reader', $3, 'old question')`, firstKeysTwo, firstKeysCarol, firstKeysOne)
+	beside()
+	changeRow(t, database, `update messages set body = 'an old question, edited', edited_at = now() where id = $1`, firstKeysOne)
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, firstKeysTwo),
+		`{"project_key":"SEEDA", "target_project_keys":null}`)
+}
+
 type firstKeysStatement struct {
 	sql  string
 	args []any
 }
 
-// TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter: before any fill has begun, a request that gives old rows their first
-// keys and a writer that takes the same rows in the opposite order both commit. The control passes first keys on at once,
-// which holds the changed row against that writer.
+// TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter: before any fill has begun, a request that gives rows their first
+// keys, or the first second projects of a reply whose quoted message was an old row, and a writer that takes the same rows
+// in the opposite order both commit. The control passes first keys on at once, in each table on the way from the changed row
+// to the one that the other writer holds.
 func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 	t.Parallel()
 	question := func(id string) firstKeysStatement {
@@ -60,7 +76,9 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 	}
 	for _, pair := range []struct {
 		name, table string
+		onTheWay    []string
 		plant       func(*testing.T, *Store)
+		filled      int
 		rows        int
 		change      firstKeysStatement
 		changeNext  firstKeysStatement
@@ -94,6 +112,33 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 			}},
 			changeNext: question(firstKeysTwo),
 		},
+		{
+			name: "the deletion of a reply and the relay of its delivery", table: "messages", filled: 1, rows: 2,
+			plant: func(t *testing.T, database *Store) {
+				plantReplyToAnOldMessage(t, database, func() {
+					changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', 'reader', 'pending')`, firstKeysTwo)
+				})
+			},
+			otherHolds: firstKeysStatement{`select 1 from message_deliveries where message_id = $1 and attempt = 1 for update`, []any{firstKeysTwo}},
+			change: firstKeysStatement{`update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`,
+				[]any{firstKeysTwo, firstKeysCarol}},
+			otherWrites: firstKeysStatement{`update message_deliveries set claimed_at = now() where message_id = $1 and attempt = 1`, []any{firstKeysTwo}},
+			changeNext:  firstKeysStatement{`update message_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where message_id = $1 and state = 'pending'`, []any{firstKeysTwo}},
+		},
+		{
+			name: "a frame that shows a reply and the edit of that reply", table: "messages", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
+			plant: func(t *testing.T, database *Store) {
+				plantReplyToAnOldMessage(t, database, func() {
+					changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at) values ($1, $2::jsonb, 'SEEDA', 'question', now() + interval '1 hour')`, firstKeysThree, firstKeysCarol)
+					changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`, firstKeysThree, firstKeysTwo)
+					changeRow(t, database, `insert into going_request_posts (request_id, message_id) values ($1, $2)`, firstKeysThree, firstKeysTwo)
+				})
+			},
+			change:      firstKeysStatement{`select 1 from going_requests where id = $1 for key share`, []any{firstKeysThree}},
+			otherWrites: firstKeysStatement{`update messages set body = 'a reply, edited', edited_at = now() where id = $1`, []any{firstKeysTwo}},
+			changeNext: firstKeysStatement{`insert into going_events (request_id, sequence, name, data) values ($1, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
+				[]any{firstKeysThree, firstKeysTwo}},
+		},
 	} {
 		for _, atOnce := range []bool{false, true} {
 			t.Run(pair.name+map[bool]string{false: "", true: ", first keys passed on at once"}[atOnce], func(t *testing.T) {
@@ -102,10 +147,12 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 				database := openTestStore(t)
 				seedContentProjects(t, database)
 				if atOnce {
-					passFirstKeysOnAtOnce(t, database, pair.table)
+					for _, table := range append([]string{pair.table}, pair.onTheWay...) {
+						passFirstKeysOnAtOnce(t, database, table)
+					}
 				}
 				pair.plant(t, database)
-				requireFilled(t, database, pair.table, 0)
+				requireFilled(t, database, pair.table, pair.filled)
 
 				other, otherPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 				if pair.otherHolds.sql != "" {
@@ -146,6 +193,98 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 				requireFilled(t, database, pair.table, pair.rows)
 			})
 		}
+	}
+}
+
+var rowsWithSecondProjects = map[string]map[string]any{
+	"check_results":        {"commit_sha": strings.Repeat("0", 40), "verdict": "pass", "role": ""},
+	"definitions":          {"ask_id": firstKeysOne},
+	"events":               {"type": "issue.updated", "issue_key": "KEYCASE-1", "actor": map[string]any{"kind": "user", "id": "carol"}},
+	"going_plan_rows":      {"state": "waiting"},
+	"going_plans":          {"plan": 1, "step": 1, "state": "waiting"},
+	"going_request_posts":  {"message_id": firstKeysOne},
+	"going_runs":           {"kind": "new_issue", "level": "fast", "line": "ask", "mode": "ask", "state": "queued"},
+	"messages":             {"issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}},
+	"search_text_versions": {"kind": "issue", "project_key": "ALPHA", "body_from": "row"},
+}
+
+// TestOnlyTheFirstSecondProjectsOfARowLeaveItFreeForTheRowsThatNameIt asks each table that passes its second projects on.
+// A stamp of a row below takes a key share lock on the row that it names, so that lock, asked for beside the open change,
+// says whether the change holds such a writer up.
+func TestOnlyTheFirstSecondProjectsOfARowLeaveItFreeForTheRowsThatNameIt(t *testing.T) {
+	t.Parallel()
+	const known = `target_owner_required = false, target_parties = '{}', target_project_keys = `
+	classes := contentFinalRegistry()
+	installed := activePropagationTables(classes)
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	asked := 0
+	for _, name := range installed {
+		steps := slices.DeleteFunc(classes.propagationSteps(name, installed), func(step propagationStep) bool { return !step.above && classes[name].FixedKeys != "" })
+		if classes[name].TargetOnly || !classes[name].HasTargets() || len(steps) == 0 {
+			continue
+		}
+		asked++
+		t.Run(name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			home := classes[name].KeyColumn()
+			row := map[string]any{home: "ALPHA"}
+			maps.Copy(row, rowsWithSecondProjects[name])
+			plant(t, database, name, row)
+			for _, trigger := range []string{"zz_row_security_stamp", "zz_row_security_stamp_unfilled"} {
+				changeRow(t, database, `alter table `+name+` disable trigger `+trigger)
+			}
+			type lockedChange struct {
+				name, stored string
+				begun        bool
+				update       string
+				free         bool
+			}
+			changes := []lockedChange{
+				{"the first second projects", `null`, false, known + `'{}'`, true},
+				{"the first second projects once the fill below has begun", `null`, true, known + `'{}'`, false},
+				{"the first second projects and another home", `null`, false, known + `'{}', ` + home + ` = 'BETA'`, false},
+				{"other second projects", `'{ALPHA}'`, false, known + `'{BETA}'`, false},
+			}
+			if classes.HoldsOwner(name) {
+				changes = append(changes,
+					lockedChange{"the first second projects and another owner", `null`, false, known + `'{}', owner = 'person:dave'`, false},
+					lockedChange{"the first second projects and other parties", `null`, false, known + `'{}', ` + classes[name].PartiesColumn() + ` = '{person:dave}'`, false})
+			}
+			for _, change := range changes {
+				changeRow(t, database, `update `+name+` set `+known+change.stored)
+				changing, changingPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				if change.begun {
+					if _, err := changing.Exec(ctx, `insert into key_fills (table_name, started_at) values ($1, now())`, steps[0].table); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := changing.Exec(ctx, `update `+name+` set `+change.update); err != nil {
+					t.Fatalf("%s: %v", change.name, err)
+				}
+				below, belowPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				locked := startRowSecurityStatement(t, ctx, below, `select 1 from `+name+` for key share`)
+				err, free := awaitBlockedBy(t, database, changingPID, belowPID, locked)
+				if free != change.free {
+					t.Errorf("%s: a row below finds its source free: %t, want %t", change.name, free, change.free)
+				}
+				if ended := changing.Rollback(ctx); ended != nil {
+					t.Fatal(ended)
+				}
+				if !free {
+					err = testwait.Receive(t, "the lock of a row below after the change is undone", locked)
+				}
+				if err != nil {
+					t.Fatalf("%s: %v", change.name, err)
+				}
+				if err := below.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	if asked == 0 {
+		t.Fatal("no table passes its second projects on")
 	}
 }
 

@@ -110,8 +110,8 @@ func TestTheEventOfAChildBelongsToTheParentToo(t *testing.T) {
 	database := openTestStore(t)
 	for _, project := range []string{"SEEN", "SHUT"} {
 		plant(t, database, "projects", map[string]any{"key": project})
-		for _, issue := range []string{"-1", "-2"} {
-			plant(t, database, "issues", map[string]any{"key": project + issue, "project_key": project})
+		for number, issue := range []string{"-1", "-2"} {
+			plant(t, database, "issues", map[string]any{"key": project + issue, "project_key": project, "number": number + 1})
 		}
 	}
 	classes := cloneRowSecurityClasses(RowSecurityClasses)
