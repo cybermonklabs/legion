@@ -250,23 +250,13 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 }
 
 func declaredClass(route apiRoute) readEntry {
-	if route.columns {
-		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
-	}
-	name := route.Method + " " + route.Pattern
-	for _, declaration := range packageRegistries().declarations() {
-		if declaration.Method+" "+declaration.Pattern == name ||
-			(declaration.TestHook && declaration.Method+" "+testHookV2Pattern(declaration.Pattern) == name) {
-			return declaration.Read
-		}
-	}
-	return readEntry{}
+	return declaredRouteReads()[composedName(route)]
 }
 
-var declaredRowReads = sync.OnceValue(func() map[string]readEntry {
+var declaredRouteReads = sync.OnceValue(func() map[string]readEntry {
 	reads := map[string]readEntry{}
-	for _, row := range (&server{}).routeRows() {
-		reads[row.Method+" "+row.Pattern] = row.Read
+	for _, route := range composedTable(true) {
+		reads[composedName(route)] = route.Read
 	}
 	return reads
 })
