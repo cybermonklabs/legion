@@ -39,7 +39,9 @@ harness_test(
 )
 
 # The go_library rules of each program that a Dockerfile copies package by package, on any platform,
-# and their srcs and embedsrcs, each line "<kind> <label>".
+# and their srcs and embedsrcs, each line "<kind> <label>". A genquery reads no configuration, so it
+# also gives the filegroups of each library's mutation control branch (bazel/go/library.bzl's
+# _control_selects), which docker/dockerfile_packages_test.py leaves out.
 # keep
 [
     genquery(
