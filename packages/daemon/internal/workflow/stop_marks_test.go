@@ -93,12 +93,11 @@ func TestAVerifyingRootResumesOnlyOnItsOwnPersonTodo(t *testing.T) {
 		}
 	}
 	move("todo", rig.issue(waitRoot).LastDispatchSeq+1, "smoke", true)
-	if got := rig.issue(waitRoot); got.StoppedBy != "" || got.Phase != phase.Verifying || got.Status != "in_progress" { // R47: only the architect uses testing/needs_review
-		t.Fatalf("person todo left %s at %s/%s, stopped by %q; want verifying/testing with no stop", got.Key, got.Phase, got.Status, got.StoppedBy)
+	if got := rig.issue(waitRoot); got.StoppedBy != "" || got.Phase != phase.Verifying || got.Status != "in_progress" {
+		t.Fatalf("person todo left %s at %s/%s, stopped by %q; want verifying/in_progress with no stop", got.Key, got.Phase, got.Status, got.StoppedBy)
 	}
 }
 
-// A done close is not a stop and does not clear a stop it finds.
 func TestADoneCloseKeepsAnEarlierStopsMarkAndReleasesNoProcess(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -208,11 +207,14 @@ func TestAStopThatReachesAnIssueAtDoneNamesItsSourceInTheSessionsEnd(t *testing.
 	t.Parallel()
 	const root, child, ancestor = "LEGION-208", "LEGION-209", "OTHER-7"
 	for _, tc := range []struct {
-		name string
-		by   string
+		name   string
+		by     string
+		hidden bool
+		own    bool
 	}{
 		{name: "a source that Dispatch shows", by: ancestor},
-		{name: "a source that Dispatch does not show", by: child},
+		{name: "a source that Dispatch does not show", by: child, hidden: true},
+		{name: "control an own stop with recipient-only scope", by: child, own: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -223,23 +225,78 @@ func TestAStopThatReachesAnIssueAtDoneNamesItsSourceInTheSessionsEnd(t *testing.
 				Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1}, phase.Done)
 			seedWorkingClaim(t, pool, child, root)
 
-			applyFacts(t, pool, readsAfter(3*time.Minute))("stop-child",
-				intake.StopReached{Issue: child, By: tc.by, Cause: record.StopBacklog, BySeq: 2, Seq: 2})
+			engine := readsAfter(3 * time.Minute)
+			if tc.own {
+				onStored(t, pool, engine, child, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+					_, err := engine.ApplyStop(ctx, tx, issue, record.StopInput{
+						Issue: child, By: child, Source: child, Cause: record.StopBacklog, BySeq: 6, Alone: true})
+					return err
+				})
+			} else {
+				applyFacts(t, pool, engine)("stop-child",
+					intake.StopReached{Issue: child, By: tc.by, Cause: record.StopBacklog, BySeq: 6, Seq: 6})
+			}
 
-			if got := issueRecord(t, pool, child).StoppedBy; got != tc.by {
-				t.Fatalf("%s after the stop is stopped by %q, want %s", child, got, tc.by)
+			wantBy, wantSeq := tc.by, int64(0)
+			if tc.hidden || tc.own {
+				wantSeq = 6
+			}
+			if got := issueRecord(t, pool, child); got.StoppedBy != wantBy || got.StopSeq != wantSeq {
+				t.Fatalf("%s after the stop is held by %q at %d, want %q at %d", child, got.StoppedBy, got.StopSeq, wantBy, wantSeq)
 			}
 			rows := superviseRowsOf(t, pool, child, "end_session")
 			if len(rows) == 0 {
 				t.Fatalf("the stop of %s queued no end of its working session", child)
 			}
 			for _, row := range rows {
-				if row.Reason == "" || tc.by == ancestor && !strings.Contains(row.Reason, ancestor) {
+				if row.Reason == "" || !tc.hidden && !strings.Contains(row.Reason, tc.by) {
 					t.Errorf("the %s's end lost the named stop source: %q", row.Role, row.Reason)
 				}
-				if tc.by == child && (strings.Contains(row.Reason, child) || strings.Contains(row.Reason, root)) {
+				if tc.hidden && (strings.Contains(row.Reason, child) || strings.Contains(row.Reason, root)) {
 					t.Errorf("the %s's end attributes the unseen source to a recorded issue: %q", row.Role, row.Reason)
 				}
+			}
+		})
+	}
+}
+
+func TestAStopNoticeKeepsAnAlreadyHeldIssueWithoutEndingItsSessionAgain(t *testing.T) {
+	t.Parallel()
+	const root, child, ancestor = "LEGION-208", "LEGION-209", "OTHER-7"
+	for _, by := range []string{ancestor, child} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			liveRootOf(t, pool, root, 0)
+			seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Parent: record.ParentOf(root), Project: "LEGION", Title: child, Phase: phase.Done, Generation: 1,
+				Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 4}, phase.Done)
+			seedWorkingClaim(t, pool, child, root)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				if _, err := records.MarkStoppedBy(t.Context(), tx, []string{child}, child, "session:ses-parent"); err != nil {
+					return err
+				}
+				_, err := records.HoldStopSeq(t.Context(), tx, child, child, 4)
+				return err
+			})
+			engine := readsAfter(3 * time.Minute)
+			apply := applyFacts(t, pool, engine)
+			for _, id := range []string{"notice", "notice-replayed"} {
+				apply(id, intake.StopReached{Issue: child, By: by, Cause: record.StopBacklog, BySeq: 6, Seq: 6})
+				if got := issueRecord(t, pool, child); got.StoppedBy != child || got.StopSeq != 4 || got.Generation != 1 || got.Phase != phase.Done {
+					t.Fatalf("the workflow changed the existing hold to %+v, want its original source, sequence and generation kept", got)
+				}
+				if rows := superviseRowsOf(t, pool, child, "end_session"); len(rows) != 0 {
+					t.Fatalf("the notice on the held child queued %+v, want no second session end", rows)
+				}
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					seen, err := record.NewStore().StopsSeen(t.Context(), tx, child)
+					if err == nil && seen[by].BySeq != 6 {
+						t.Errorf("the workflow left fences %+v, want %s at 6 claimed on the held child", seen, by)
+					}
+					return err
+				})
 			}
 		})
 	}
@@ -323,8 +380,6 @@ func TestAPersonsParkOfAVerifyingChildRetainsItsCheckAndReleasesItsProcess(t *te
 				t.Errorf("person's %s queued %d checker releases and %d starts, with %d suspensions total; want one release, no starts and %d suspensions",
 					status, releases, addedStarts, rig.rows(waitChild, "issue_suspend"), suspensions+1)
 			}
-			// Ported from E6 (f4630431) workflow/merged_new_work_test.go:836-848: the stop ends the
-			// child's other roles as well, not just the checker it releases.
 			if otherEnds == 0 {
 				t.Errorf("person's %s queued no session end for %s's roles other than its checker, want them ended by the stop", status, waitChild)
 			}

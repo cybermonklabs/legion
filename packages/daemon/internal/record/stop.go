@@ -55,16 +55,15 @@ const (
 
 // StopInput names one issue a stop reaches, the source key that orders it, and what caused it.
 // By names the stopped issue, possibly in another project, or Issue for a notice whose source is
-// hidden. A hidden-source notice's BySeq is its own sequence in Issue's event log.
+// hidden. Source names the stopped issue in a text for a reader. BySeq is the sequence of the stop's
+// event in By's event log, which for a hidden-source notice is the notice's own, or zero where the
+// entry does not know it. Alone keeps the stop from what lies beneath Issue.
 type StopInput struct {
-	Issue string
-	By    string
-	Cause StopCause
+	Issue  string
+	By     string
+	Source string
+	Cause  StopCause
 
-	// BySeq is the sequence in By's event log: the stopping event when the source is visible, or
-	// the notice itself when the source is hidden and By equals Issue. A stop that knows it
-	// claims (issue, By, BySeq) on each issue it marks or releases, so the same stop reaching an
-	// issue again by another route applies nothing there. Zero where the entry does not know it.
 	BySeq int64
 
 	// LeaveStatus is set when the caller owns the named issue's leave.
@@ -76,4 +75,13 @@ type StopInput struct {
 	SparesIssue bool
 
 	Alone bool
+}
+
+// StopSource names, in a text for a reader, the issue whose stop the record says holds key. A stop
+// recorded under key itself is key's own, or that of an ancestor that Dispatch does not show.
+func StopSource(key, by string) string {
+	if by != key {
+		return by
+	}
+	return key + " itself or an ancestor that Dispatch does not show"
 }

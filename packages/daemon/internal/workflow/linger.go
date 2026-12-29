@@ -36,7 +36,7 @@ func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if status == labelRemovedLeave {
 		cause = record.StopLabelRemoved
 	}
-	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: cause, BySeq: seq}
+	in := record.StopInput{Issue: issue.Key, By: issue.Key, Source: issue.Key, Cause: cause, BySeq: seq}
 	if status == labelRemovedLeave {
 		reaches, err := e.stopReaches(ctx, tx, issue)
 		if err != nil {
@@ -1226,16 +1226,9 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if err != nil {
 		return nil, err
 	}
-	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", stopSource(in),
+	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", in.Source,
 		"cause", string(in.Cause), "stopped", len(marked))
 	return fenced, nil
-}
-
-func stopSource(in record.StopInput) string {
-	if in.Alone {
-		return intake.StopReached{Issue: in.Issue, By: in.By}.Source()
-	}
-	return in.By
 }
 
 func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) ([]string, map[string]bool, error) {
@@ -1288,15 +1281,15 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		}
 	}
 	if in.LeaveStatus == "" && stopNeedsRelease(ctx, issue) {
-		request := record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(stopSource(in), status)}
+		request := record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(in.Source, status)}
 		if err := e.superviseIssueClaims(ctx, tx, issue, request, true); err != nil {
 			return nil, nil, err
 		}
 	}
-	if err := e.stopMembers(ctx, tx, root, members, status, in.By); err != nil {
+	if err := e.stopMembers(ctx, tx, root, members, status, in.Source); err != nil {
 		return nil, nil, err
 	}
-	return marked, fenced, e.stopTrees(ctx, tx, trees, status, in.By)
+	return marked, fenced, e.stopTrees(ctx, tx, trees, status, in.Source)
 }
 
 // treeStops answers the separate trees beneath a stop's issue that it reaches and the keys it marks
@@ -1395,12 +1388,12 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 			"issue", fact.Issue, "by", fact.Source(), "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
 		return intake.Result{}, nil
 	}
-	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq, Alone: true}
+	in := record.StopInput{Issue: fact.Issue, By: fact.By, Source: fact.Source(), Cause: fact.Cause, BySeq: fact.BySeq, Alone: true}
 	if issue.Phase == phase.Done {
 		_, err := e.ApplyStop(ctx, tx, *issue, in)
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), fact.Source(), in)
+	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), in.Source, in)
 }
 
 func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReached, key string) (bool, error) {

@@ -870,7 +870,7 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 			return intake.Result{}, err
 		}
 		if issue.StoppedBy != "" {
-			why = "its issue is stopped by " + issue.StoppedBy
+			why = "its issue is stopped by " + record.StopSource(issue.Key, issue.StoppedBy)
 		} else if record.VerificationParked(issue) {
 			why = "its issue is parked in " + issue.Status
 		}
