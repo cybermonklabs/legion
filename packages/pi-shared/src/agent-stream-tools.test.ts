@@ -13,7 +13,7 @@ import {
   fitAgentStreamToolResultView,
 } from "@legion/contracts/agent-stream-tools";
 import { AgentStreamPublisher } from "./agent-stream";
-import { historyCursor } from "./agent-stream-history";
+import { agentStreamFrameWithoutTools, historyCursor } from "./agent-stream-history";
 import {
   type AgentStreamToolDescriber,
   agentStreamPlanUpdate,
@@ -761,6 +761,44 @@ describe("a description at the byte budget", () => {
     expect(JSON.stringify(await page(length, execute))).toBe(JSON.stringify(plain));
     const smaller = await page(length - 200, execute);
     expect(smaller[0]?.kind === "tool-result" ? smaller[0].result.view : undefined).toBeDefined();
+  });
+
+  test("costs a frame without its descriptions none of its pictures", () => {
+    const images = [{ bytes: 68, cursor: "c1", mimeType: "image/png" }];
+    const described = {
+      kind: "tool-result",
+      result: {
+        at: 60,
+        status: "completed",
+        endedAt: 60,
+        view: { exitCode: 2, kind: "execute" },
+        isError: false,
+        output: "a.ts",
+        toolCallId: "call-1",
+        toolName: "bash",
+        images,
+        imagesOmitted: 1,
+      },
+      seq: 3,
+      v: 1,
+    } as const satisfies AgentStreamFrame;
+    const plain = agentStreamFrameWithoutTools(described);
+    expect(JSON.stringify(plain)).toBe(
+      JSON.stringify({
+        kind: "tool-result",
+        result: {
+          at: 60,
+          isError: false,
+          output: "a.ts",
+          toolCallId: "call-1",
+          toolName: "bash",
+          images,
+          imagesOmitted: 1,
+        },
+        seq: 3,
+        v: 1,
+      })
+    );
   });
 
   test("holds the frames in a replay and an older page that it holds without a describer", async () => {
