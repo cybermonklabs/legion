@@ -1,19 +1,17 @@
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { type ReactNode, useId, useRef } from "react";
 
 import type { StatusChangeEntry } from "../../../api/types";
 import { heldPress } from "../../../components/held-press";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
-  backdrop50,
-  borderDefault,
-  card,
   dangerText,
   secondaryButton,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import { statusText } from "../../project/board-model";
-import { useCloseOnNavigation, useDialog } from "../../shell/useDialog";
+import { useCloseOnNavigation, usePackageDialog } from "../../shell/useDialog";
 import type {
   ParentStatusChoice,
   ParentStatusOption,
@@ -83,87 +81,77 @@ function ChoiceRow({
 
 export function ParentStatusDialog({ question }: { question: ParentStatusQuestion }): ReactNode {
   const keepRef = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: keepRef,
-    onClose: question.close,
-    open: true,
-  });
+  const dialog = usePackageDialog({ initialFocusRef: keepRef, onClose: question.close });
   useCloseOnNavigation(true, question.close);
   const title = `Move ${question.key} to ${statusText(question.status)}?`;
   const closing = question.writing !== undefined;
   return (
-    <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-40 ${backdrop50}`}
-        onClick={question.close}
-      />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        <div
-          aria-label={title}
-          aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
-          <p className={`text-sm ${textSecondaryOnSurface}`}>
-            A closed issue has no open issue below it. These issues stop this change:
-          </p>
-          <ul aria-label="Issues that stop this change" className="space-y-1 text-sm">
-            {question.issues.map((issue) => (
-              <li className={textPrimaryOnSurface} key={issue.key}>
-                <span className="font-semibold">{issue.key}</span> {issue.title}{" "}
-                <span className={textMutedOnSurface}>
-                  ({issue.relation === "descendant" ? `below ${question.key}` : issue.relation},{" "}
-                  {statusText(issue.status)})
-                </span>
-              </li>
-            ))}
-          </ul>
-          {question.changed.length === 0 ? null : (
-            <>
-              <p className={`text-sm ${textSecondaryOnSurface}`}>
-                Dispatch already made these changes:
-              </p>
-              <ul aria-label="Changes already made" className={`text-sm ${textSecondaryOnSurface}`}>
-                {question.changed.map((entry) => (
-                  <li key={entry.key}>{entryText(entry)}</li>
-                ))}
-              </ul>
-            </>
-          )}
-          <ul aria-label="Choices" className="space-y-3">
-            {question.choices.map((choice) => (
-              <ChoiceRow choice={choice} key={choice.option} question={question} />
-            ))}
-          </ul>
-          {question.refusal === undefined ? null : (
-            <p className={`text-sm ${dangerText}`} role="alert">
-              {question.refusal}
+    <Dialog {...dialog.root}>
+      <DialogPopup
+        {...dialog.popup}
+        aria-label={title}
+        backdrop={50}
+        className="space-y-3"
+        placement="top"
+        width="lg"
+      >
+        <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
+        <p className={`text-sm ${textSecondaryOnSurface}`}>
+          A closed issue has no open issue below it. These issues stop this change:
+        </p>
+        <ul aria-label="Issues that stop this change" className="space-y-1 text-sm">
+          {question.issues.map((issue) => (
+            <li className={textPrimaryOnSurface} key={issue.key}>
+              <span className="font-semibold">{issue.key}</span> {issue.title}{" "}
+              <span className={textMutedOnSurface}>
+                ({issue.relation === "descendant" ? `below ${question.key}` : issue.relation},{" "}
+                {statusText(issue.status)})
+              </span>
+            </li>
+          ))}
+        </ul>
+        {question.changed.length === 0 ? null : (
+          <>
+            <p className={`text-sm ${textSecondaryOnSurface}`}>
+              Dispatch already made these changes:
             </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              className={secondaryButton}
-              disabled={closing}
-              onClick={question.close}
-              ref={keepRef}
-              type="button"
-            >
-              Keep as it is
-            </button>
-            <button
-              className={secondaryButton}
-              disabled={closing}
-              onClick={question.close}
-              type="button"
-            >
-              Cancel
-            </button>
-          </div>
+            <ul aria-label="Changes already made" className={`text-sm ${textSecondaryOnSurface}`}>
+              {question.changed.map((entry) => (
+                <li key={entry.key}>{entryText(entry)}</li>
+              ))}
+            </ul>
+          </>
+        )}
+        <ul aria-label="Choices" className="space-y-3">
+          {question.choices.map((choice) => (
+            <ChoiceRow choice={choice} key={choice.option} question={question} />
+          ))}
+        </ul>
+        {question.refusal === undefined ? null : (
+          <p className={`text-sm ${dangerText}`} role="alert">
+            {question.refusal}
+          </p>
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <button
+            className={secondaryButton}
+            disabled={closing}
+            onClick={question.close}
+            ref={keepRef}
+            type="button"
+          >
+            Keep as it is
+          </button>
+          <button
+            className={secondaryButton}
+            disabled={closing}
+            onClick={question.close}
+            type="button"
+          >
+            Cancel
+          </button>
         </div>
-      </div>
-    </>
+      </DialogPopup>
+    </Dialog>
   );
 }

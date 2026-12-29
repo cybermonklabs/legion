@@ -369,3 +369,31 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     await context.close();
   }
 });
+
+test("while a parent's close asks about its open issues a screen reader reaches only the question, and the page again once Escape gives the focus back to Close issue", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Hidden");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/issues/${tree.parent.key}`);
+    const heading = page.getByRole("heading", { level: 1, name: tree.parent.title });
+    await expect(heading).toBeVisible();
+    const closeButton = page.getByRole("button", { name: "Close issue", exact: true });
+    await closeButton.click();
+    const asking = question(page, tree.parent.key);
+    await expect(asking.getByRole("button", { name: "Keep as it is" })).toBeFocused();
+    await expect(heading).toHaveCount(0);
+    await expect(closeButton).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await expect(asking).toHaveCount(0);
+    await expect(closeButton).toBeFocused();
+    await expect(heading).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
