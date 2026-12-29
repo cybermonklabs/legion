@@ -124,6 +124,7 @@ a fact with no such time counts as before.
 
 - A status of a check that Dispatch's or Legion's own processes post ([Dispatch verification](/legion/dispatch/server/dispatch-verification/)) holds only its own context: neither it nor a newer status that replaces it holds the head as a whole.
   A hold of a head that a release before this rule wrote for such a status replaced by a newer one names no context, so it still holds the head as a whole until a full run covers the head.
+  In the merge window, a hold that statuses alone caused, of any context and also of the head as a whole, hides no run of such a check, since the window reads no status of it; a hold that a check run caused hides every name.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads.
   An exit code of 0 does not mean that the record is complete.

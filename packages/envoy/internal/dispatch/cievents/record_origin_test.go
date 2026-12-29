@@ -140,7 +140,11 @@ func TestAStatusOfASelfPostedCheckMadeBeforeTheActivationHoldsNoOtherName(t *tes
 		held    bool
 	}{
 		{checknames.DispatchVerificationCheck, false},
+		{checknames.LegionVerificationCheck, false},
 		{checknames.LegionVerdictCheck, false},
+		{checknames.MergeOrderCheck, false},
+		{checknames.MergeWindowCheck, false},
+		{checknames.MergeBotCheck, false},
 		{"ci/early", true},
 	} {
 		sha := headSHA(90 + i)

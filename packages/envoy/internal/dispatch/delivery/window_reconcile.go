@@ -1997,22 +1997,22 @@ func (r *WindowReconcile) rebuildUnreadViews(ctx context.Context, full string, c
 	if err != nil {
 		return err
 	}
-	var errs, undecoded []error
+	var errs []error
 	unprojected := 0
 	for _, v := range held {
 		if err := ctx.Err(); err != nil {
-			return errors.Join(append(append(errs, undecoded...), err)...)
+			return errors.Join(append(errs, err)...)
 		}
 		var view cievents.WindowChecks
 		if err := json.Unmarshal(v.settlement, &view); err != nil {
-			undecoded = append(undecoded, fmt.Errorf("read event checks of #%d at %s: %w", v.number, v.head, err))
+			errs = append(errs, fmt.Errorf("read event checks of #%d at %s: %w", v.number, v.head, err))
 			continue
 		}
 		if !view.Unread() {
 			continue
 		}
 		if event, err := serving(); err != nil || !event {
-			return errors.Join(append(append(errs, undecoded...), err)...)
+			return errors.Join(append(errs, err)...)
 		}
 		projected, err := r.projectChecks(ctx, repo, v.number, v.head, cost)
 		if err != nil {
@@ -2029,7 +2029,7 @@ func (r *WindowReconcile) rebuildUnreadViews(ctx context.Context, full string, c
 		r.unreadRebuilt[full] = true
 		r.unreadRebuiltMu.Unlock()
 	}
-	return errors.Join(append(errs, undecoded...)...)
+	return errors.Join(errs...)
 }
 
 type windowChecksRow struct {

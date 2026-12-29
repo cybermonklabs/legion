@@ -84,7 +84,10 @@ const windowPending = "pending"
 // cancellation of any App's newest run fails it, though another App's run of it is newer and
 // passed, and it passes only where every App's newest run passed (#11225, #11280); each context's
 // newest status merges with the runs of its name (MergeStatuses); and a name a gap of the record
-// touches reads unread, whatever its runs and status say. No rule of INFRA-7388's selection
+// touches reads unread, whatever its runs and status say. A gap that statuses alone caused
+// (Gap.FromStatus), whatever context it names and also where it holds the head as a whole, hides
+// nothing of a name checknames.DispatchWritten holds: the window reads no status of such a name
+// (spec R32), so no gap in statuses can hide evidence of it. No rule of INFRA-7388's selection
 // (cichecks.Select, which the results routes and the settler apply) and no list of the runs
 // Dispatch writes apply here: the window leaves out its own checks by its own rule, and takes the
 // approval check from the trusted App's run.

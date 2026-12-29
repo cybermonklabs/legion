@@ -1,10 +1,11 @@
 kind: Changed
 body: |-
-  A Verification check's `ci_check`, and a name in a repository's `.dispatch/ci-checks.yaml`, may no
-  longer name any check that Dispatch's or Legion's own processes post: `Dispatch verification`,
-  `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` or `merge-bot`.
-  Before, only `merge-bot` and `merge-window` were refused. A write that names one is refused with
-  `400 INVALID_CI_CHECK`, and settlement removes one from a browser's write. The merge window now
+  A Verification check's `ci_check`, and a mapped name, an `apps` name or a `workflows` name in a
+  repository's `.dispatch/ci-checks.yaml`, may no longer name any check that Dispatch's or Legion's
+  own processes post: `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion
+  merge order`, `merge-window` or `merge-bot`. Before, only `merge-bot` and `merge-window` were
+  refused. A write that would introduce such a `ci_check` is refused with `400 INVALID_CI_CHECK`,
+  and settlement removes one from a browser's write. The merge window now
   counts a commit status of one of those names in none of its check lists; only the check's run
   counts. Such a status made before the CI lane's latest activation no longer leaves the other
   checks of its head unread, though a hold an earlier release wrote for it stays until a full CI

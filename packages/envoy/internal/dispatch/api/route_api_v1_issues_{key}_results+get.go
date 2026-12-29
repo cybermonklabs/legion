@@ -17,9 +17,9 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = routeDescriptionNumbers.Sprintf("%d", ciObservedOutputRunes)
 
 var selfPostedCICheckText = "A ci_check may not name a check that Dispatch's or Legion's own processes post (" +
-	checknames.DispatchWrittenList() + "): a write that adds or changes a check whose ci_check names one is " +
-	"refused with 400 INVALID_CI_CHECK, settlement removes one from a browser's write, and Dispatch applies no " +
-	"version of a repository's .dispatch/ci-checks.yaml that names one. "
+	checknames.DispatchWrittenList() + "): a write that would introduce such a ci_check is refused with " +
+	"400 INVALID_CI_CHECK, settlement removes one from a browser's write, and Dispatch applies no version of a " +
+	"repository's .dispatch/ci-checks.yaml that names one as a mapped name, an apps name or a workflows name. "
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,

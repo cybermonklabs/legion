@@ -1825,12 +1825,13 @@ func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
 // post, such a status whose body was not stored, and an ordinary name that an older build's
 // head-wide gap left unread each now read their passing run. Where a gap of the check's run touches
 // it, the new view leaves it unread for that gap (the control). A pass whose read of the record
-// fails, or whose snapshot newer evidence made stale before its write, takes the view again in the
-// next pass. A later pass of the same process, once each view was taken again, takes no view again,
-// so a gap that stays costs one read in each process (the bound).
+// fails, whose snapshot newer evidence made stale before its write, or whose stored view this build
+// cannot decode, takes the view again in the next pass. A later pass of the same process, once each
+// view was taken again, takes no view again, so a gap that stays costs one read in each process
+// (the bound).
 // Mutants: no rebuild in the pass; a rebuild that finds no stale view; a rebuild of only a
 // self-posted name beside its status; a rebuild in every pass; a failed read counted as taken; a
-// refused stale write counted as taken.
+// refused stale write counted as taken; a view that does not decode counted as taken.
 func TestTheRepairPassTakesAgainAViewThatAnOlderBuildLeftUnread(t *testing.T) {
 	t.Parallel()
 	verification := checknames.DispatchVerificationCheck
@@ -1844,21 +1845,24 @@ func TestTheRepairPassTakesAgainAViewThatAnOlderBuildLeftUnread(t *testing.T) {
 		want         string
 		failFirst    bool
 		staleFirst   bool
+		undecodable  bool
 	}{
 		{"a status gap of a self-posted check", verification, cievents.Head{Known: true, Generation: 1,
 			Runs: []cievidence.CheckRun{ciOK, verificationRun}, Statuses: failedStatus,
-			Missing: []cievents.Gap{{Name: verification, Reason: cievents.GapStatusBeforeLaneGap, FromStatus: true}}}, "success", false, false},
+			Missing: []cievents.Gap{{Name: verification, Reason: cievents.GapStatusBeforeLaneGap, FromStatus: true}}}, "success", false, false, false},
 		{"a self-posted status whose body was not stored", verification, cievents.Head{Known: true, Generation: 1,
-			Runs: []cievidence.CheckRun{ciOK, verificationRun}}, "success", false, false},
+			Runs: []cievidence.CheckRun{ciOK, verificationRun}}, "success", false, false, false},
 		{"an ordinary name an older head-wide gap left unread", "lint", cievents.Head{Known: true, Generation: 1,
-			Runs: []cievidence.CheckRun{ciOK, lint}}, "success", false, false},
+			Runs: []cievidence.CheckRun{ciOK, lint}}, "success", false, false, false},
 		{"a read of the record that fails in the first pass", "lint", cievents.Head{Known: true, Generation: 1,
-			Runs: []cievidence.CheckRun{ciOK, lint}}, "success", true, false},
+			Runs: []cievidence.CheckRun{ciOK, lint}}, "success", true, false, false},
 		{"a snapshot that newer evidence made stale in the first pass", "lint", cievents.Head{Known: true, Generation: 1,
-			Runs: []cievidence.CheckRun{ciOK, lint}}, "success", false, true},
+			Runs: []cievidence.CheckRun{ciOK, lint}}, "success", false, true, false},
+		{"a stored view the first pass cannot decode", "lint", cievents.Head{Known: true, Generation: 1,
+			Runs: []cievidence.CheckRun{ciOK, lint}}, "success", false, false, true},
 		{"a gap of the run of a self-posted check", verification, cievents.Head{Known: true, Generation: 1,
 			Runs: []cievidence.CheckRun{ciOK, verificationRun}, Statuses: failedStatus,
-			Missing: []cievents.Gap{{SuiteID: 3, Name: verification, Reason: cievents.GapUnresolved}}}, "", false, false},
+			Missing: []cievents.Gap{{SuiteID: 3, Name: verification, Reason: cievents.GapUnresolved}}}, "", false, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1896,6 +1900,20 @@ func TestTheRepairPassTakesAgainAViewThatAnOlderBuildLeftUnread(t *testing.T) {
 			storeStale()
 			if view := stored(); view.NotPassed[row.unread] != "unread: a gap an older build read" || !view.Unread() {
 				t.Fatalf("the stored view %+v does not leave %s unread", view, row.unread)
+			}
+			if row.undecodable {
+				tag, err := r.pool.Exec(ctx, `
+					update pull_request_event_window_checks set settlement = jsonb_set(settlement, '{not_passed}', '{"lint": 5}'::jsonb)
+					where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("store a view this build cannot decode: %v, %v", tag, err)
+				}
+				if err := r.Repair(ctx); err == nil {
+					t.Fatal("the repair pass whose stored view does not decode reports no error")
+				} else {
+					t.Logf("the repair pass whose stored view does not decode: %v", err)
+				}
+				storeStale()
 			}
 			if row.failFirst {
 				ci.set(row.head, true, errors.New("the CI record is out of reach"))

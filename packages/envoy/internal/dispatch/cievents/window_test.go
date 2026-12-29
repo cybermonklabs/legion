@@ -225,8 +225,12 @@ func TestWindowStatusesMergeWithRunsOfTheirName(t *testing.T) {
 
 // A gap in the statuses of a name that Dispatch's or Legion's own processes post hides nothing of
 // that name's runs, since the window reads no status of such a name (spec R32); a gap in its runs
-// still leaves it unread, and a gap in the statuses of any other name still hides that name.
-// Mutant: every gap applied alike (Dispatch verification reads unread; fails).
+// still leaves it unread, and a gap in the statuses of any other name still hides that name. A hold
+// of the head as a whole that statuses alone caused, such as an ordinary status made before the CI
+// lane's activation, also hides nothing of such a name's runs and hides every other name; a hold of
+// the head that a check run caused hides every name (the control).
+// Mutants: every gap applied alike (Dispatch verification reads unread; fails); the exemption kept
+// to a gap that names the check (the head-wide status hold hides Dispatch verification; fails).
 func TestAGapInTheStatusesOfASelfPostedCheckHidesNothingOfItsRuns(t *testing.T) {
 	t.Parallel()
 	before := contracts.CIOKEvidenceEnd.Add(-time.Hour)
@@ -250,6 +254,36 @@ func TestAGapInTheStatusesOfASelfPostedCheckHidesNothingOfItsRuns(t *testing.T) 
 	}
 	if len(view.NotPassed) != 2 || !strings.HasPrefix(view.NotPassed["lint"], "unread: ") || !strings.HasPrefix(view.NotPassed["Legion verification"], "unread: ") {
 		t.Errorf("NotPassed = %v, want lint and Legion verification unread", view.NotPassed)
+	}
+	for _, row := range []struct {
+		name       string
+		fromStatus bool
+		passed     map[string]string
+		unread     []string
+	}{
+		{"a head-wide hold that statuses alone caused", true, map[string]string{"Dispatch verification": "success"}, []string{"lint"}},
+		{"a head-wide hold that a check run caused", false, map[string]string{}, []string{"Dispatch verification", "lint"}},
+	} {
+		held := Head{
+			Known: true,
+			Runs: []cievidence.CheckRun{
+				windowRun(1, "Dispatch verification", 5341305, 1, done, cievidence.ConclusionSuccess, before),
+				windowRun(3, "lint", 15368, 3, done, cievidence.ConclusionSuccess, before),
+			},
+			Missing: []Gap{{Reason: GapHeadBeforeActivation, FromStatus: row.fromStatus}},
+		}
+		view := WindowView(held, windowTestVerdictApp)
+		if !reflect.DeepEqual(view.Passed, row.passed) {
+			t.Errorf("%s: Passed = %v, want %v", row.name, view.Passed, row.passed)
+		}
+		if len(view.NotPassed) != len(row.unread) {
+			t.Errorf("%s: NotPassed = %v, want %v unread", row.name, view.NotPassed, row.unread)
+		}
+		for _, name := range row.unread {
+			if !strings.HasPrefix(view.NotPassed[name], "unread: ") {
+				t.Errorf("%s: NotPassed = %v, want %s unread", row.name, view.NotPassed, name)
+			}
+		}
 	}
 }
 
