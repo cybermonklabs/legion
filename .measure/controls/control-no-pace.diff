@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/stored_words.go
++++ b/packages/envoy/internal/dispatch/delivery/stored_words.go
+@@ -168,7 +168,7 @@
+ 	if at.Before(now) {
+ 		at = now
+ 	}
+-	u.later[account] = at.Add(time.Duration(calls) * time.Hour / storedWordsHourly)
++	u.later[account] = at.Add(time.Duration(calls) * 0)
+ 	u.mu.Unlock()
+ 	_, err := u.pool.Exec(ctx, `update pull_request_items set item_claims_retry_after = $3 where repo = $1 and number = $2`, pull.Repo, pull.Number, at)
+ 	return err

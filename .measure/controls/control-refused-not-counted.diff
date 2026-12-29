@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/unread_metrics.go
++++ b/packages/envoy/internal/dispatch/delivery/unread_metrics.go
+@@ -18,7 +18,7 @@
+ 	select count(*), count(*) filter (where u.refused), coalesce(greatest(extract(epoch from clock_timestamp() - min(u.since)), 0), 0)::bigint
+ 	from (
+ 		select i.item_claims_gone_since is not null as refused, i.first_unread_at as since from pull_request_items i
+-		where i.item_claims_unread or i.item_words_unread or i.own_words_owed_head is not null
++		where (i.item_claims_unread or i.item_words_unread or i.own_words_owed_head is not null) and i.item_claims_gone_since is null
+ 		union all
+ 		select false, h.unread_since from (` + headsWithoutItem + `) h
+ 	) u`

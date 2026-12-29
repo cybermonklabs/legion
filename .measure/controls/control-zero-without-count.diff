@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/unread_metrics.go
++++ b/packages/envoy/internal/dispatch/delivery/unread_metrics.go
+@@ -42,7 +42,7 @@
+ 			counts.mu.Lock()
+ 			defer counts.mu.Unlock()
+ 			counts.read()
+-			return of(), counts.held
++			return of(), true
+ 		})
+ 	}
+ 	gauge("envoy_dispatch_unread_pull_requests",

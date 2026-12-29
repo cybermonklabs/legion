@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/stored_words.go
++++ b/packages/envoy/internal/dispatch/delivery/stored_words.go
+@@ -141,7 +141,7 @@
+ 		}
+ 		key := PullRequestKey{Repo: pull.Repo, Number: pull.Number}
+ 		if answer, found := answers[pull.Number]; found {
+-			if answer.payload.Commits > storedWordsCommits {
++			if answer.payload.Commits < 0 {
+ 				if err := u.readLater(ctx, key, answer.payload.Commits, now); err != nil {
+ 					u.logger().Warn("dispatch delivery: put off the read of a long pull request", "repo", pull.Repo, "number", pull.Number, "error", err)
+ 				}

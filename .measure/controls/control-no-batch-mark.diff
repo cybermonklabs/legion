@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261229043000_unknown_pull_requests.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261229043000_unknown_pull_requests.up.sql
+@@ -59,8 +59,6 @@
+ 
+ create trigger issue_external_links_unknown_pulls after insert on public.issue_external_links
+     referencing new table as new_rows for each statement execute function public.issue_external_links_unknown_pulls();
+-create trigger merge_bot_stagings_unknown_pulls after insert on public.merge_bot_stagings
+-    referencing new table as new_rows for each statement execute function public.merge_bot_stagings_unknown_pulls();
+ 
+ revoke all on function
+     public.mark_unknown_pull_requests(text[], integer[]),

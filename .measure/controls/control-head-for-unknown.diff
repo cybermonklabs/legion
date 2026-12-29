@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/delivery/reconcile_item_claims.go
++++ b/packages/envoy/internal/dispatch/delivery/reconcile_item_claims.go
+@@ -292,14 +292,12 @@
+ 			where repo = $1 and number = $2 and (own_claims_unread or own_words_unread is distinct from false) and xmin::text = $3`, item, pull.Number, itemBefore); err != nil {
+ 			return err
+ 		}
+-		if len(heads) == 0 {
+-			return storeUnknownItemWords(ctx, tx, item, pull.Number, words)
+-		}
+-		at := heads[0].Repo
+-		if same {
++		var at string
++		if same = same && len(heads) != 0; same {
++			at = heads[0].Repo
+ 			words.EventAt = heads[0].EventAt
+ 		} else {
+-			if heads[0].OfParent {
++			if len(heads) != 0 && heads[0].OfParent {
+ 				return fmt.Errorf("%w: %s#%d", errParentHeadMoved, pull.Repo, pull.Number)
+ 			}
+ 			attributed, err := r.attributor.headAttribution(ctx, silentLog, tx, facts, *words.Inputs.HeadRepo)

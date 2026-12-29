@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/reconcile_item_claims.go
++++ b/packages/envoy/internal/dispatch/delivery/reconcile_item_claims.go
+@@ -275,7 +275,7 @@
+ 		if err != nil {
+ 			return err
+ 		}
+-		same := !slices.ContainsFunc(heads, func(head storedHead) bool { return !head.Same })
++		same := false
+ 		if slices.ContainsFunc(heads, func(head storedHead) bool {
+ 			switch {
+ 			case head.EventAt == nil:
