@@ -264,6 +264,10 @@ A named unsubscribe removes both forms of a single-role lane only when they name
 Named release and hand-back judge each full claim key once and use that result for every duplicate or accepted alias.
 During a private-project-list outage, fallback deregistration gives the same answer and makes the same earlier authorized releases whether a stated hidden role is absent or held by another session.
 
+An explicit `ids` list with `include=unresponsive` refuses an unrecorded candidate while the private-project list is unavailable, just as it refuses a hidden recorded candidate.
+It excludes standing entries before that check, so a title filter that omits an authorized standing entry still answers an empty list.
+The implicit gone-session scan and unrestricted callers keep their existing behavior.
+
 The publish route refuses `dedupe_key` values beginning with `agent.takeover.` with `400` naming `dedupe_key`.
 The send route refuses the target session `takeover`, including surrounding whitespace, with `400` naming `target_session`.
 Those forms belong to the listener's takeover copies.

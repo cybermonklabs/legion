@@ -1239,22 +1239,32 @@ func TestAListsTitleFilterTellsNothingOfASessionTheRuleCannotJudge(t *testing.T)
 		return recorded && record.ScopeRecorded() && record.Title == title
 	})
 	h.answerProbes(t, titled)
-	path := func(filter string) string {
-		return "/v1/sessions?include=unresponsive&ids=" + titled + "&title=" + filter
+	path := func(id, filter string) string {
+		return "/v1/sessions?include=unresponsive&ids=" + id + "&title=" + filter
 	}
 	for _, when := range []string{"with the list of private projects", "with no list of private projects"} {
 		if when == "with no list of private projects" {
 			h.offset.Store(int64(privateProjectsStale + time.Minute))
 		}
-		matching, other := h.call(t, http.MethodGet, h.outsider, path("architects"), ""), h.call(t, http.MethodGet, h.outsider, path("no-such-title"), "")
+		matching, other := h.call(t, http.MethodGet, h.outsider, path(titled, "architects"), ""), h.call(t, http.MethodGet, h.outsider, path(titled, "no-such-title"), "")
 		if matching.Code != other.Code || matching.Body.String() != other.Body.String() || matching.Header().Get("Retry-After") != other.Header().Get("Retry-After") {
 			t.Errorf("%s, the list filtered by a title %s's record holds answers %d %s (Retry-After %q), and by another title %d %s (Retry-After %q); want one answer",
 				when, titled, matching.Code, matching.Body.String(), matching.Header().Get("Retry-After"), other.Code, other.Body.String(), other.Header().Get("Retry-After"))
 		}
-		if _, found := listed(t, h.callShared(t, http.MethodGet, path("architects"), ""))[titled]; !found {
+		missing := h.call(t, http.MethodGet, h.outsider, path(noTarget, "no-such-title"), "")
+		if missing.Code != other.Code || missing.Body.String() != other.Body.String() || missing.Header().Get("Retry-After") != other.Header().Get("Retry-After") {
+			t.Errorf("%s, a hidden recorded target answers %d %s (Retry-After %q), and a missing target %d %s (Retry-After %q); want one answer",
+				when, other.Code, other.Body.String(), other.Header().Get("Retry-After"), missing.Code, missing.Body.String(), missing.Header().Get("Retry-After"))
+		}
+		standing := h.call(t, http.MethodGet, h.outsider, path(privIntruder, "no-such-title"), "")
+		requireStatus(t, standing, http.StatusOK, "the authorized standing entry filtered out by title")
+		if rows := listed(t, standing); len(rows) != 0 {
+			t.Errorf("control: the nonmatching title lists the authorized standing entry: %+v", rows)
+		}
+		if _, found := listed(t, h.callShared(t, http.MethodGet, path(titled, "architects"), ""))[titled]; !found {
 			t.Errorf("control: %s, the list for the shared bearer filtered by a title %s's record holds does not show it", when, titled)
 		}
-		if _, found := listed(t, h.callShared(t, http.MethodGet, path("no-such-title"), ""))[titled]; found {
+		if _, found := listed(t, h.callShared(t, http.MethodGet, path(titled, "no-such-title"), ""))[titled]; found {
 			t.Errorf("control: %s, the list for the shared bearer filtered by another title shows %s", when, titled)
 		}
 	}

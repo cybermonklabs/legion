@@ -1406,7 +1406,8 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		list := sessions.List
 		readRoles := registry.RolesBySession
 		withoutEntry := sessions.GoneIDs
-		if query.Has("ids") {
+		requested := query.Has("ids")
+		if requested {
 			values := query["ids"]
 			if len(values) != 1 {
 				writeJSONError(w, http.StatusBadRequest, "send the ids parameter once", "ids")
@@ -1477,7 +1478,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			result = append(result, info)
 		}
 		if unresponsive && scope == nil {
-			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, result, filter); err != nil {
+			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), requested, entries, result, filter); err != nil {
 				writeListedWithoutEntryError(w, err)
 				return
 			}

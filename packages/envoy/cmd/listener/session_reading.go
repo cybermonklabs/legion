@@ -182,7 +182,7 @@ func (f listFilter) matches(dir, title string) bool {
 	return strings.Contains(dir, f.dir) && strings.Contains(title, f.title)
 }
 
-func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, entries []session.ListEntry, listed []listenerwire.SessionInfo, filter listFilter) ([]listenerwire.SessionInfo, error) {
+func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, requested bool, entries []session.ListEntry, listed []listenerwire.SessionInfo, filter listFilter) ([]listenerwire.SessionInfo, error) {
 	type candidate struct {
 		entry  session.SessionEntry
 		record session.KnownSession
@@ -202,6 +202,9 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 			return nil, err
 		}
 		if !recorded {
+			if requested && hold.blind() {
+				return nil, errPrivateProjectsUnknown
+			}
 			continue
 		}
 		candidates[id] = candidate{entry: entry, record: record}
