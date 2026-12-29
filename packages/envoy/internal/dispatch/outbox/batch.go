@@ -189,15 +189,6 @@ const (
 	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
-	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
-	// made no send to this destination because a mention of this comment is
-	// still being sent to that session, and the copy behind it cannot be decided until that
-	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
-	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
-	// no attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it. An
-	// intent's own send settles so too where a later release took its attempt after this batch
-	// read it (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -620,8 +611,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
 		case errors.Is(err, errIntentLeftToLaterRelease):
-			// The relay sent nothing and nothing failed: the attempt changed hands after the batch
-			// read it. The next read decides who sends the attempt and a copy behind it.
 			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {

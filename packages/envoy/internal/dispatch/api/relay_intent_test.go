@@ -35,6 +35,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 		answered func(model.IntentOutcome, error) bool
 		wants    string
 		noSend   bool
+		tried    bool
 	}{
 		{
 			name:   "its first read fails before its turn",
@@ -55,6 +56,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			answered: cancelled,
 			wants:    "context.Canceled",
 			noSend:   true,
+			tried:    true,
 		},
 		{
 			name:     "its target resolves to no live session and it records its retry",
@@ -64,6 +66,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			answered: retried,
 			wants:    "a retry",
 			noSend:   true,
+			tried:    true,
 		},
 		{
 			name:   "its attempt cannot be read past its bound and it ends with no receipt",
@@ -85,6 +88,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			relay:    cancelledOnceAnswered,
 			answered: cancelled,
 			wants:    "context.Canceled",
+			tried:    true,
 		},
 		{
 			name:     "a live session's listener took its send and answered nothing, and it records its retry",
@@ -92,6 +96,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			relay:    relayed,
 			answered: retried,
 			wants:    "a retry",
+			tried:    true,
 		},
 		{
 			name:     "it settles once a live session's listener answered its send",
@@ -99,6 +104,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			relay:    relayed,
 			answered: settledSent,
 			wants:    "the intent settled sent",
+			tried:    true,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -133,6 +139,9 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			}
 			if sends := listener.sentTo(row.target); len(sends) != wantSends {
 				t.Fatalf("the listener took %d sends for %s, want %d", len(sends), row.target, wantSends)
+			}
+			if kept := intentOfPost(t, database, message.ID).FirstTriedAt; (kept != nil) != row.tried {
+				t.Fatalf("the relay answered %+v, %v, leaving the first try %v; want one kept: %t", outcome, err, kept, row.tried)
 			}
 		})
 	}

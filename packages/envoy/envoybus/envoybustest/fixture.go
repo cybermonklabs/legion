@@ -11,10 +11,11 @@ import (
 )
 
 type (
-	NoBatches       = bustest.NoBatches
 	UnreadableReads = bustest.UnreadableReads
 	StoredRead      = bustest.StoredRead
 )
+
+type NoBatches = bustest.NoBatches
 
 const NextRead = bustest.NextRead
 
