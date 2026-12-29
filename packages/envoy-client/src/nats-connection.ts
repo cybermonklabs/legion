@@ -108,7 +108,7 @@ export function natsConnectionOptions(input: {
     reconnect: true,
     maxReconnectAttempts: -1,
     pingInterval: input.timing?.pingIntervalMs ?? NATS_PING_INTERVAL_MS,
-    maxPingOut: NATS_MAX_PINGS_OUT,
+    maxPingOut: Number.MAX_SAFE_INTEGER,
     ...(input.credential.kind === "broker"
       ? {
           ignoreAuthErrorAbort: true,
