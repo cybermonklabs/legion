@@ -23,6 +23,7 @@ import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
+  namedWithoutPage,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
@@ -286,10 +287,6 @@ function linkPassReads(node: Node, root: Node): boolean {
     current = current.parentNode;
   }
   return true;
-}
-
-function namedWithoutPage(route: DispatchReferenceRoute): boolean {
-  return route.kind === "person" || route.kind === "requirement" || route.kind === "check";
 }
 
 function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {

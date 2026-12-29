@@ -632,6 +632,12 @@ const SAME_SITE_PROBE_ORIGIN = "https://same-site.invalid";
 
 /** A person and a row of a conversation tree stand in no page of their own: a reader goes to the
  *  tree that holds the row, and the tree takes the press. */
+/** A person, a requirement and a check are drawn by their name or words although they open no
+ *  page of their own. */
+export function namedWithoutPage(route: DispatchReferenceRoute): boolean {
+  return route.kind === "person" || route.kind === "requirement" || route.kind === "check";
+}
+
 export function pagedRoute(route: DispatchReferenceRoute): PagedReferenceRoute | undefined {
   return opensPage(route) ? route : undefined;
 }

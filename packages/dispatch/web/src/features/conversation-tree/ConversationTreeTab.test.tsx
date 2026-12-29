@@ -820,6 +820,26 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
   });
 });
 
+test("a stored address of a row of this tree is drawn as the row's words, not as the address", async () => {
+  const given = server();
+  given.page = {
+    ...given.page,
+    nodes: given.page.nodes.map((node) =>
+      node.id === IDS.r3
+        ? { ...node, text: `It follows dispatch://requirement/${IDS.r1}`, text_tree: undefined }
+        : node
+    ),
+  };
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    await waitFor(() => {
+      const words = row(R3).textContent ?? "";
+      expect(words).toContain("Each requirement stands under");
+      expect(words).not.toContain(`dispatch://requirement/${IDS.r1}`);
+    });
+  });
+});
+
 test("a row that cites another row of this tree draws the words and the press goes to that row", async () => {
   const given = server();
   given.page = {
