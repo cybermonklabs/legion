@@ -540,7 +540,7 @@ func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	}
 	hints := r.board.commit(move)
 	for _, recipient := range recipients {
-		hints = append(hints, r.board.notice(recipient, move, cause))
+		_ = r.board.notice(recipient, move, cause) // CONTROL, not for merge: the notice is on the board and its delivery is dropped.
 	}
 	for _, hint := range hints {
 		if err := r.queue.reconcile(r.admissionCtx(r.ctx), hint); err != nil {
