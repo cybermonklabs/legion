@@ -3,8 +3,8 @@ body: |-
   Four tests of Dispatch's lock waits no longer fail by chance on a busy machine. Each
   gave up 500 or 600 ms after its wait had queued, though the wait then ended with the
   right error. Now each waits until its own give-up, and still fails when the wait runs
-  under another limit than its transaction's own: each reads that limit where the lock is
-  taken.
+  under another limit than its transaction's own: one reads that limit where the lock is
+  taken, and three read it from a statement that runs in the lock's place.
 time: 2026-12-27T19:35:00Z
 custom:
   Issue: INFRA-10186

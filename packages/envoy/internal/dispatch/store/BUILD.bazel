@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # keep
 
 # gazelle:build_tags testhooks
 
@@ -13,15 +14,13 @@ ISOLATED = {
 RANKERS = {
     "postgres": (
         "store_bm25_ranker_test",
-        [
-            "TestACreationOfPgTextsearchWaitsForAnotherSessions",
-            "TestAMoveIsReadFromItsRecordAlone",
-        ],
+        ["TestACreationOfPgTextsearchWaitsForAnotherSessions"],
     ),
     "postgres17": (
         "store_builtin_ranker_test",
         [
             "TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch",
+            "TestEachBaselineChosenAloneRunsWithoutPgTextsearch",
             "TestTheRepackLineNamesOnlyVersionsBelow170",
         ],
     ),
@@ -74,7 +73,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _READS_REST_ON + [
+        anchored(ISOLATED.values() + REQUEST_ROLE_TESTS + _READS_REST_ON + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -82,7 +81,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
-        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
+        ":files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
@@ -105,6 +104,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/embed",
@@ -126,8 +126,10 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/checkwords",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/gitfs",
@@ -148,6 +150,7 @@ go_test(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
@@ -229,7 +232,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/graphstore:__pkg__",
         "//packages/envoy/internal/dispatch/issuetree:__pkg__",
         "//packages/envoy/internal/dispatch/legion/legionbench:__pkg__",
-        "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
@@ -253,3 +255,6 @@ go_control_test(
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
 )
+
+# keep
+request_role_tests()

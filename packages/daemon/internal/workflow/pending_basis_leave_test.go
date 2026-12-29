@@ -49,28 +49,8 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	copyReading(t, pool, basisAncestor, "retro", 12)
 	apply("session-retro", retro(12, "session-outside"))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
-		t.Fatalf("a session's retro at seq 12 left the spec step %#v; want it still waiting: the daemon may set that write back", gate)
+		t.Fatalf("a session's retro at seq 12 left the spec step %#v; want it still waiting: a session's event only cues a read of Dispatch", gate)
 	}
-	var over map[string]bool
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		over, err = record.ReassertedStatuses(t.Context(), record.NewStore(), tx, basisAncestor)
-		return err
-	})
-	if !over["retro"] {
-		t.Fatalf("the re-asserts queued over %s's statuses after the session's retro = %v, want one over retro: the daemon sets that write back", basisAncestor, over)
-	}
-	apply("session-retro-seed", seedRead(requestOpen(), intake.AncestorRead{Status: "retro", HandedOver: true}))
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
-		t.Fatalf("the seed after the session's retro, reading Dispatch still showing retro with the daemon's re-assert queued, left the spec step %#v; want it still waiting", gate)
-	}
-	copyReading(t, pool, basisAncestor, "retro", 13)
-	apply("person-under-set-back", retro(13, ""))
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
-		t.Fatalf("a person's event at seq 13, with the daemon's set-back over retro still queued, left the spec step %#v; want it still waiting", gate)
-	}
-
-	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().DropStatusWrites(t.Context(), tx, basisAncestor) })
 	copyReading(t, pool, basisAncestor, "in_progress", 14)
 	ancestor = issueRecord(t, pool, basisAncestor)
 	ancestor.DispatchStatus, ancestor.LastDispatchSeq = "in_progress", 14
@@ -78,7 +58,7 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	copyReading(t, pool, basisAncestor, "retro", 15)
 	apply("fresh-retro", retro(15, ""))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.PendingOnBasis() {
-		t.Fatalf("a person's retro at seq 15, with the copy showing it and no set-back queued, left the spec step %#v waiting; want the wait ended", gate)
+		t.Fatalf("a person's retro at seq 15, with the copy showing it, left the spec step %#v waiting; want the wait ended", gate)
 	}
 	const act = "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."
 	if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 1 || !strings.Contains(ended[0].Reason, act) {

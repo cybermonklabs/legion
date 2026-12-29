@@ -2125,7 +2125,7 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 	}
 	for _, kind := range append(append([]string{}, contracts.GithubTopicKinds...), "*", ">") {
 		topic := "notifications.github.example-org.example-repo." + kind
-		if kind != ">" {
+		if kind != ">" && kind != contracts.GithubReadinessKind && kind != contracts.GithubBodyKind {
 			topic += ".>"
 		}
 		if got := warnings(t, topic); len(got) != 0 {
@@ -2136,6 +2136,8 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.site.io.pr.7.>", "notifications.github.acme.site_io.pr.7.>"},
 		{"notifications.github.acme.a.b.c.pr.>", "notifications.github.acme.a_b_c.pr.>"},
 		{"notifications.github.sjawhar..github.>", "notifications.github.sjawhar._github.>"},
+		{"notifications.github.acme.docs.body.pr.42", "notifications.github.acme.docs_body.pr.42"},
+		{"notifications.github.acme.docs.readiness.pr.>", "notifications.github.acme.docs_readiness.pr.>"},
 	} {
 		want := tc.topic + ` spells a repository name with a dot, and GitHub topics write each dot in a name as "_": subscribe to ` + tc.spelled
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
@@ -2150,6 +2152,15 @@ func TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot(t *testi
 		{"notifications.github.acme.a.b.c.>", "b", "acme/a"},
 	} {
 		want := tc.topic + `: "` + tc.token + `" after ` + tc.repository + ` is not a GitHub topic kind (` + kinds + `), and a dot in a repository name is written "_"`
+		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
+			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
+		}
+	}
+	for _, tc := range []struct{ topic, kind, named string }{
+		{"notifications.github.acme.widgets.body.>", "body", "notifications.github.acme.widgets.body"},
+		{"notifications.github.acme.widgets.readiness.*", "readiness", "notifications.github.acme.widgets.readiness"},
+	} {
+		want := tc.topic + `: "` + tc.kind + `" is a kind only as a topic's last token, as in ` + tc.named + `, and a dot in a repository name is written "_"`
 		if got := warnings(t, tc.topic); len(got) != 1 || got[0] != want {
 			t.Errorf("subscribe %s: warnings %q, want [%q]", tc.topic, got, want)
 		}
@@ -3785,7 +3796,7 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	handler := subscribeHandler(onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())), "test-machine", logging.New("test"))
 	private := func(topic, sessionID string) string {
-		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 			topic, contracts.LegacyAgentSubject(sessionID))
 	}
 	for index, topic := range []string{
@@ -3902,6 +3913,9 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 		bus.ExceptionTopicPrefix + own,
 		"notifications.legion.ACME.controller",
 		"notifications.envoy.>",
+		bus.ListTopicPrefix + interestSession,
+		bus.ListTopicPrefix + "*",
+		bus.ListTopicPrefix + ">",
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 

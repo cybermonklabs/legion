@@ -32,7 +32,12 @@ For each issue in scope the loader copies its spec and Verification document at 
 It links the parent if the scope also names that parent.
 Other documents, their comments and asks, files, images and children stay in the source.
 If a comment's quote is absent from the newest text, the copy keeps the comment without its anchor.
+An ask whose question is longer than an ask's create route takes (1,000 UTF-16 units) opens with its question cut to fit, and its writer then edits in the whole question, so the copy shows it as edited.
+An approval request cannot be edited, so an approval summary longer than that is cut to fit and counted as left out.
+Each document is copied as one version, so once a copied approval request is approved, the server opens no ask for a later request whose documents all stand approved; the copy counts each such request as left out.
+An answer, resolution or reply under an item the copy left out is counted as left out too, and one under an item it refused is listed as refused.
 The last line of the run counts what it copied and what it skipped per issue.
+Its count of copied asks leaves out the asks that a copied document's own ask blocks open, since the document's upload opens them.
 
 ## What never reaches the copy
 

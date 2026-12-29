@@ -497,7 +497,7 @@ func TestResolveBootConfigRejectsAgentSecretsURLWithPathOrBadScheme(t *testing.T
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/broker/token",
 	}
-	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1"} {
+	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1", "http://LOCALHOST:9090"} {
 		env := map[string]string{}
 		for key, value := range base {
 			env[key] = value
@@ -2733,7 +2733,7 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDeni
 	if !errors.Is(explained, original) {
 		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
 	}
-	for _, want := range []string{"dispatch_reader", "deployment's bootstrap"} {
+	for _, want := range []string{"dispatch_reader", "dispatch_app", "dispatch_row_limited", "deployment's bootstrap"} {
 		if !strings.Contains(explained.Error(), want) {
 			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
 		}

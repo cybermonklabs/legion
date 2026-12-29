@@ -6,11 +6,13 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -460,6 +462,91 @@ func TestAskAskedOf(t *testing.T) {
 		if read.Ask.Question != before.Question || read.Ask.EditedAt != nil || len(read.Edits) != 0 {
 			t.Fatalf("after the hand-on the ask reads %q edited at %v with %d edits, want the wording it opened with and no edit",
 				read.Ask.Question, read.Ask.EditedAt, len(read.Edits))
+		}
+	})
+}
+
+func TestAHandOnOfAHiddenAskAnswersAsAnIDNoAskHas(t *testing.T) {
+	t.Parallel()
+	const project = "VEILED"
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, project)
+	opened := f.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+		map[string]string{"question": "Where are the notes?", "asked_of": accessFull}, accessOwner)
+	requireTaken(t, "open the ask of the private project", opened, http.StatusCreated)
+	hiddenID := decodeBody[model.Ask](t, opened).ID
+	f.makePrivate(t, project)
+
+	sameAnswer := func(t *testing.T, what string, hidden, missing *httptest.ResponseRecorder, asHidden *strings.Replacer) {
+		t.Helper()
+		if hidden.Code != missing.Code || hidden.Body.String() != asHidden.Replace(missing.Body.String()) {
+			t.Errorf("%s: the hidden ask answered %d %s and an id no ask has %d %s, want one answer",
+				what, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+		wantHeaders := missing.Header().Clone()
+		for name, values := range wantHeaders {
+			for i, value := range values {
+				wantHeaders[name][i] = asHidden.Replace(value)
+			}
+		}
+		if !reflect.DeepEqual(hidden.Header(), wantHeaders) {
+			t.Errorf("%s: the hidden ask answered headers %#v and an id no ask has %#v, want every header line equal", what, hidden.Header(), wantHeaders)
+		}
+	}
+	t.Run("v1", func(t *testing.T) {
+		for _, c := range []struct {
+			by, named string
+			status    int
+			refusal   refusalAnswer
+		}{
+			{accessRestricted, accessFull, http.StatusBadRequest,
+				refusalAnswer{Code: "ASSIGNEE_NOT_ALLOWED", Error: `"full@example.com" is not an available assignee on this project`}},
+			{accessRestricted, accessRestricted, http.StatusNotFound, refusalAnswer{Code: "NOT_FOUND", Error: "not found"}},
+			{accessFull, "mallory@example.com", http.StatusBadRequest,
+				refusalAnswer{Code: "ASSIGNEE_NOT_ALLOWED", Error: `"mallory@example.com" has not signed in to Dispatch`}},
+			{accessFull, accessRestricted, http.StatusNotFound, refusalAnswer{Code: "NOT_FOUND", Error: "not found"}},
+		} {
+			hidden, missing := handAskTo(t, f.handler, hiddenID, c.named, c.by), handAskTo(t, f.handler, missingAsk, c.named, c.by)
+			if refusal := gateRefusalOf(missing); missing.Code != c.status || refusal != c.refusal {
+				t.Errorf("%s names %s on an id no ask has: %d %s, want %d %+v", c.by, c.named, missing.Code, missing.Body.String(), c.status, c.refusal)
+			}
+			sameAnswer(t, c.by+" names "+c.named, hidden, missing, strings.NewReplacer(missingAsk, hiddenID))
+		}
+	})
+
+	t.Run("v2", func(t *testing.T) {
+		const hiddenKey, missingKey = "hand-on-hidden", "hand-on-missing"
+		want := refusalAnswer{Code: "ASK_NOT_FOUND", Error: "no ask has the id " + missingAsk}
+		for _, sent := range []struct{ what, hiddenKey, missingKey, replayed string }{
+			{what: "with no key"},
+			{what: "under a key", hiddenKey: hiddenKey, missingKey: missingKey},
+			{what: "repeated under its key", hiddenKey: hiddenKey, missingKey: missingKey, replayed: "?1"},
+		} {
+			send := func(id, key string) *httptest.ResponseRecorder {
+				return keyedRequest(t, f.handler, http.MethodPatch, "/api/v2/asks/"+id, map[string]any{"asked_of": accessFull}, accessRestricted, key)
+			}
+			hidden, missing := send(hiddenID, sent.hiddenKey), send(missingAsk, sent.missingKey)
+			if refusal := gateRefusalOf(missing); missing.Code != http.StatusNotFound || refusal != want {
+				t.Errorf("%s, on an id no ask has: %d %s, want 404 %+v", sent.what, missing.Code, missing.Body.String(), want)
+			}
+			if replayed := missing.Header().Get(contracts.IdempotencyReplayedHeader); replayed != sent.replayed {
+				t.Errorf("%s, on an id no ask has: %s %q, want %q", sent.what, contracts.IdempotencyReplayedHeader, replayed, sent.replayed)
+			}
+			sameAnswer(t, sent.what, hidden, missing, strings.NewReplacer(missingAsk, hiddenID, missingKey, hiddenKey))
+		}
+	})
+
+	askedOf, by, at := askedOfColumns(t, f.database, hiddenID)
+	if askedOf == nil || *askedOf != accessFull || by != nil || at != nil {
+		t.Fatalf("the refused ask holds asked_of=%v asked_of_by=%v asked_of_at=%v, want %s as it was opened", askedOf, by, at, accessFull)
+	}
+
+	t.Run("a member who reads the ask names the person its project allows", func(t *testing.T) {
+		requireTaken(t, "list the restricted member", f.send(t, http.MethodPut,
+			"/api/v2/projects/"+project+"/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
+		moved := handAskOn(t, f.handler, hiddenID, accessFull, accessRestricted)
+		if moved.AskedOf == nil || *moved.AskedOf != accessFull || moved.AskedOfBy == nil || *moved.AskedOfBy != accessRestricted {
+			t.Fatalf("the hand-on answered asked_of=%v asked_of_by=%v, want %s handed on by %s", moved.AskedOf, moved.AskedOfBy, accessFull, accessRestricted)
 		}
 	})
 }
