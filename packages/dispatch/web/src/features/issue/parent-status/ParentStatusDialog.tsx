@@ -42,21 +42,28 @@ function entryText(entry: StatusChangeEntry): string {
 function ChoiceRow({
   choice,
   question,
+  refusalId,
 }: {
   choice: ParentStatusChoice;
   question: ParentStatusQuestion;
+  refusalId: string;
 }): ReactNode {
   const sentenceId = useId();
-  const checkingId = useId();
+  const checkId = useId();
   const { check, option } = choice;
   const label = CHOICE_LABELS[option];
   const writing = question.writing === option;
   const checking = check.state === "checking";
-  const refusal = check.state === "refused" ? check.message : question.refusal;
+  const refusal =
+    check.state === "refused"
+      ? { id: checkId, words: check.message }
+      : question.refusal === undefined
+        ? undefined
+        : { id: refusalId, words: question.refusal };
   return (
     <li className="space-y-1">
       <Button
-        aria-describedby={checking ? `${sentenceId} ${checkingId}` : sentenceId}
+        aria-describedby={checking ? `${sentenceId} ${checkId}` : sentenceId}
         onClick={(event) => {
           armHeldClick(event);
           question.choose(option);
@@ -70,11 +77,13 @@ function ChoiceRow({
         {choiceSentence(option, question.key, question.status)}
       </p>
       {checking ? (
-        <p className={`text-xs ${textMutedOnSurface}`} id={checkingId}>
+        <p className={`text-xs ${textMutedOnSurface}`} id={checkId}>
           Checking what this changes…
         </p>
       ) : check.state === "refused" ? (
-        <p className={`text-xs ${dangerText}`}>{check.message}</p>
+        <p className={`text-xs ${dangerText}`} id={checkId}>
+          {check.message}
+        </p>
       ) : (
         <ul aria-label={`What ${label} changes`} className={`text-xs ${textSecondaryOnSurface}`}>
           {check.changed.map((entry) => (
@@ -88,6 +97,7 @@ function ChoiceRow({
 
 export function ParentStatusDialog({ question }: { question: ParentStatusQuestion }): ReactNode {
   const keepRef = useRef<HTMLButtonElement>(null);
+  const refusalId = useId();
   const dialog = useDialog<HTMLDivElement>({
     initialFocusRef: keepRef,
     onClose: question.close,
@@ -140,11 +150,16 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
           )}
           <ul aria-label="Choices" className="space-y-3">
             {question.choices.map((choice) => (
-              <ChoiceRow choice={choice} key={choice.option} question={question} />
+              <ChoiceRow
+                choice={choice}
+                key={choice.option}
+                question={question}
+                refusalId={refusalId}
+              />
             ))}
           </ul>
           {question.refusal === undefined ? null : (
-            <p className={`text-sm ${dangerText}`} role="alert">
+            <p className={`text-sm ${dangerText}`} id={refusalId} role="alert">
               {question.refusal}
             </p>
           )}

@@ -96,7 +96,7 @@ export function IssueRouteForm({
     ? CLOSED_ISSUE_ROUTE_REFUSAL
     : drafts.routeIsValid
       ? undefined
-      : ROUTE_RULE;
+      : { id: "issue-route-help", words: ROUTE_RULE };
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
       <input

@@ -511,7 +511,9 @@ test("asking: a choice whose dry run is refused is held and gives that refusal a
     expect(unlink).toHaveAttribute("aria-disabled", "true");
     expect(unlink).not.toHaveAttribute("aria-busy");
     expect(unlink.getAttribute("aria-describedby")?.split(" ")).toHaveLength(2);
-    expect(unlink.nextElementSibling).toHaveTextContent(refusal.message);
+    expect(unlink.getAttribute("aria-describedby")?.split(" ")[1]).toBe(
+      screen.getByText(refusal.message).id
+    );
     act(() => unlink.focus());
     await user.keyboard("{Enter}");
     await user.click(unlink);
@@ -717,12 +719,14 @@ test("a choice keeps the focus while its move runs and after the move is refused
         await settle();
       });
     }
-    expect(await within(question()).findByRole("alert")).toHaveTextContent(refusal.message);
+    const alert = await within(question()).findByRole("alert");
+    expect(alert).toHaveTextContent(refusal.message);
     expect(pressed).toHaveFocus();
     expect(pressed).toHaveAccessibleName(name);
     expect(heldNotDisabled(pressed, name)).toBe(true);
     expect(heldNotDisabled(sibling, "Unlink them")).toBe(true);
     for (const each of [pressed, sibling]) {
+      expect(each.getAttribute("aria-describedby")?.split(" ")[1]).toBe(alert.id);
       expect(each).toHaveAttribute("title", refusal.message);
       expect(each).not.toHaveAttribute("aria-busy");
     }
