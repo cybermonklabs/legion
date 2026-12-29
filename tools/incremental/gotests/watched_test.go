@@ -489,24 +489,33 @@ import (
 	"time"
 )
 
-func TestAlone(t *testing.T) { time.Sleep(time.Second) }
-
 func TestOrphan(t *testing.T) {
-	to := filepath.Join(t.TempDir(), "number")
-	out, err := exec.Command("sh", "-c", "(sleep 0.3; cat late.txt; echo; exec sh -c 'echo $$') >\"$1\" 2>&1 & echo started", "sh", to).Output()
+	first, to := filepath.Join(t.TempDir(), "first"), filepath.Join(t.TempDir(), "to")
+	if err := syscall.Mkfifo(first, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	said, err := exec.Command("sh", "-c", "cat \"$1\" late.txt >\"$2\" 2>&1 & echo $!", "sh", first, to).Output()
 	if err != nil {
-		t.Fatal(err, string(out))
+		t.Fatal(err)
+	}
+	number, err := strconv.Atoi(strings.TrimSpace(string(said)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its parent has ended, and it waits for this.
+	if err := os.WriteFile(first, []byte("and "), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		text, _ := os.ReadFile(to)
-		_, line, _ := strings.Cut(string(text), "\n")
-		number, err := strconv.Atoi(strings.TrimSpace(line))
-		if err == nil && syscall.Kill(number, 0) == syscall.ESRCH {
+		if text, _ := os.ReadFile(to); syscall.Kill(number, 0) == syscall.ESRCH {
+			t.Log(string(text))
 			return
 		}
 	}
 	t.Fatal("the program that this test started is still there")
 }
+
+func TestAfter(t *testing.T) {}
 `,
 	})
 	w.settled()
