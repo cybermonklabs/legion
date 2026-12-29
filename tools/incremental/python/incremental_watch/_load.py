@@ -129,7 +129,7 @@ class _Load:
         if not is_log and self._asked_by() is not None:
             _missed[_hooks.AT_ITS_END.format(self._places.short(path))] = None
 
-    def list(self, path: str) -> None:
+    def list(self, path: str, like: str | None = None) -> None:
         self.note("dir", path)
 
     def ask(self, path: str) -> None:

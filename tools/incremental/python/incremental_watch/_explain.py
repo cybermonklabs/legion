@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 from incremental_watch._places import COMPILED
@@ -35,6 +36,9 @@ def explain(record: Record | None) -> list[str]:
         lines.append(f"{path}: it read and changed this file; another change of it runs the stage")
     for path in record["dirs"]:
         lines.append(_find(path, "it listed", f"pipeline.input({path!r})", earlier))
+    for path, names, _ in record["like"]:
+        how = f"it looked for names like {_pattern_of(names)} there"
+        lines.append(_find(path, how, f"pipeline.input({path!r})", earlier))
     for path in _without_forms(record["links"]):
         lines.append(_find(path, "it looked whether this is there", None, earlier))
     for name in record["of_project"]:
@@ -49,6 +53,12 @@ def explain(record: Record | None) -> list[str]:
     if names := sorted({os.path.basename(path) for path in record["programs"]}):
         lines.append(OF_PROGRAMS.format(", ".join(names)))
     return lines
+
+
+def _pattern_of(names: str) -> str:
+    """The pattern of `glob` of which this regular expression was made, near enough to know it."""
+    text = names.removeprefix("(?s:").removesuffix(r")\Z")
+    return re.sub(r"\\(.)", r"\1", re.sub(r"(\[\^/\]|(?<!\\)\.)[*+]", "*", text))
 
 
 def _without_forms(links: list[str]) -> list[str]:

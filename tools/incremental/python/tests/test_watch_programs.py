@@ -134,6 +134,30 @@ LISTS = "import os\nfor entry in os.scandir({}): {}"
 OPENED = "os.open('notes', os.O_RDONLY)"
 
 
+@pytest.mark.parametrize(
+    ("asks", "is_whole"),
+    [
+        ("glob.glob('notes/*.txt')", False),
+        ("glob.glob('*.txt', root_dir='notes')", False),
+        ("list(pathlib.Path('notes').glob('*.txt'))", False),
+        ("glob.glob('notes/*.txt'); os.listdir('notes')", True),
+        ("glob.glob('notes/*.txt'); subprocess.run(['ls', 'notes'], check=True)", True),
+        ("subprocess.run(['ls', 'notes'], check=True); glob.glob('notes/*.txt')", True),
+        (
+            "glob.glob('notes/*.txt'); c = ctypes.CDLL(None); c.closedir.argtypes = [ctypes.c_void_p]"
+            "; c.opendir.restype = ctypes.c_void_p; c.closedir(c.opendir(b'notes'))",
+            True,
+        ),
+    ],
+)
+def test_a_glob_takes_the_names_like_it_unless_somebody_else_lists_all(
+    asks: str, is_whole: bool, stages: Stages
+) -> None:
+    (record,) = stages("import ctypes, glob, os, pathlib, subprocess; " + asks)
+    assert record["dirs"] == ["notes"] * is_whole
+    assert [folder for folder, _, _ in record["like"]] == ["notes"]
+
+
 @pytest.mark.parametrize("place", ["'notes'", OPENED])
 @pytest.mark.parametrize("look", ["entry.stat()", "entry.stat(follow_symlinks=False)"])
 def test_a_look_by_an_entry_of_a_directory_is_a_read(

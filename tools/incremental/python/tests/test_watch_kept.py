@@ -287,6 +287,20 @@ def test_a_variable_that_a_library_asked_for_counts_for_each_later_stage(
     assert stage(lambda: None)["earlier_variables"] == ["BACKEND"]
 
 
+def test_the_names_that_a_module_keeps_count_for_a_later_stage(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    (root / "notes").mkdir()
+    (root / "notes/old.csv").write_text("x")
+    text = "import glob\nfound = glob.glob('notes/*.csv')\nglob.glob('notes/*.txt')"
+    module = list[types.ModuleType]()
+    first = stage(lambda: module.append(load(text, "tables")))
+    later = stage(lambda: module[0].found)
+    assert first["like"] == later["like"]
+    assert [names for _, _, names in later["like"]] == [["old.csv"], []]
+    assert (later["dirs"], later["earlier"]) == ([], ["notes"])
+
+
 def test_what_is_read_between_two_stages_counts_for_each_later_one(
     root: pathlib.Path, stage: Finish
 ) -> None:
