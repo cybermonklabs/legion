@@ -84,14 +84,18 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## Which store holds the corpus\n\nThe person chose the database. Decided in dispatch://DOC-1/ask/"+asked["q-person"]+".\n")
 	issue.replace(decisions, "# Decisions\n\n## Which store holds the corpus\n\nThe person chose the database. Decided in dispatch://DOC-1/ask/"+asked["q-person"]+".\n\n"+
-		"## Which way the census reads\n\n"+removedRestoreAsk("q-moved", "Which way does the census read?"))
+		"## Which way the census reads\n\n"+removedRestoreAsk("q-moved", "Which way does the census read?")+
+		"\n## Replaced\n\n### Files held the corpus once\n\nFiles held it until dispatch://DOC-1/ask/"+asked["q-person"]+" moved it.\n")
 	moved := blockAskOn(t, issue.service, decisions, "q-moved").ID
 	name[moved] = "q-moved"
 	sections := decisionSectionsOf(liveTree(t, issue.service, decisions))
-	if len(sections) != 2 {
-		t.Fatalf("the decisions document holds %d sections, want two", len(sections))
+	if len(sections) != 3 {
+		t.Fatalf("the decisions document holds %d sections, want three", len(sections))
 	}
-	heading := refs.BlockAddress(issue.refKey(decisions), sections[0].headingID())
+	headings := []string{
+		refs.BlockAddress(issue.refKey(decisions), sections[0].headingID()),
+		refs.BlockAddress(issue.refKey(decisions), sections[2].headingID()),
+	}
 
 	work, err := graphcensus.ReadRestoreWork(ctx, issue.database.Pool)
 	if err != nil {
@@ -154,8 +158,8 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 		if len(declined) != 2 || declined["q-person"].Person != "carol" || declined["q-scoped"].Person != "dave" {
 			t.Fatalf("the restore declined %+v, want q-person to carol and q-scoped to dave", result.Declined)
 		}
-		if result.Removed != 1 || result.Left != 0 || result.Readings != 0 || !result.Retired {
-			t.Fatalf("the conversion did %+v, want the section citing q-person deleted by its rule, none left, no reading, the document retired", result)
+		if result.Removed != 2 || result.Left != 0 || result.Readings != 0 || result.Decisions != 0 || !result.Retired {
+			t.Fatalf("the conversion did %+v, want both sections citing q-person deleted, none left, no reading or decision, the document retired", result)
 		}
 		versions = latestVersionNumber(t, issue.service, issue.spec)
 	}
@@ -184,22 +188,22 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 			t.Errorf("the spec holds no block of %s, which the restore returns:\n%s", id, latest)
 		}
 	}
-	if strings.Contains(latest, "The person chose the database") {
-		t.Errorf("the spec holds the deleted section's words, which no rule writes:\n%s", latest)
+	if strings.Contains(latest, "The person chose the database") || strings.Contains(latest, "Files held it until") {
+		t.Errorf("the spec holds a deleted section's words, which no rule writes:\n%s", latest)
 	}
 
-	var to []graphstore.Tuple
-	tuples, err := graphstore.History(ctx, issue.database.Pool, refs.BlockNodeKind, heading, graphstore.TupleMovedTo)
-	if err != nil {
-		t.Fatalf("read the moves of the section's heading: %v", err)
-	}
-	to = tuples
-	if len(to) != 1 || to[0].ToKind != graphstore.KindAsk || to[0].ToID != asked["q-person"] || !to[0].Asserted {
-		t.Fatalf("the section's heading %s holds the moves %+v, want one to the ask q-person %s", heading, to, asked["q-person"])
-	}
-	reached, ok, err := graphstore.MovedTo(ctx, issue.database.Pool, heading)
-	if want := "dispatch://DOC-1/ask/" + asked["q-person"]; err != nil || !ok || reached.Ask != asked["q-person"] || reached.Address != want {
-		t.Fatalf("MovedTo(%s) = %+v, %t (%v), want the ask's own address %s", heading, reached, ok, err, want)
+	for _, heading := range headings {
+		tuples, err := graphstore.History(ctx, issue.database.Pool, refs.BlockNodeKind, heading, graphstore.TupleMovedTo)
+		if err != nil {
+			t.Fatalf("read the moves of the section's heading: %v", err)
+		}
+		if len(tuples) != 1 || tuples[0].ToKind != graphstore.KindAsk || tuples[0].ToID != asked["q-person"] || !tuples[0].Asserted {
+			t.Fatalf("the section's heading %s holds the moves %+v, want one to the ask q-person %s", heading, tuples, asked["q-person"])
+		}
+		reached, ok, err := graphstore.MovedTo(ctx, issue.database.Pool, heading)
+		if want := "dispatch://DOC-1/ask/" + asked["q-person"]; err != nil || !ok || reached.Ask != asked["q-person"] || reached.Address != want {
+			t.Fatalf("MovedTo(%s) = %+v, %t (%v), want the ask's own address %s", heading, reached, ok, err, want)
+		}
 	}
 	var retired bool
 	if err := issue.database.Pool.QueryRow(ctx, `select exists (select 1 from artifact_retirements where artifact_id = $1)`, decisions).Scan(&retired); err != nil || !retired {

@@ -930,10 +930,9 @@ and text entries, quoted user agents, non-request warnings and a missing timing 
 
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
-`answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
-`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
-`node-visibility-census.sh`, `parent-pull-requests.sh`,
-`parent-pull-requests-roll.sh` and `results-commit-pulls.sh` source it through `lib-processes.sh`,
+`answer-attribute-removal.sh` and `restore-redirects.sh` source `lib-baseline.sh` beside it, and
+`lens-schema.sh`, `parent-pull-requests.sh`, `parent-pull-requests-roll.sh` and
+`results-commit-pulls.sh` source it through `lib-processes.sh`,
 which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
@@ -946,7 +945,7 @@ too, the Codex release it pins and its install, which `scripts/e2e/envoy-session
 shares.
 `with-harness.sh` is no driver and sources none of it, and a file another script of the directory
 sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
-`node-visibility-census-lib.sh`, `outside-agent-lib.sh` or `outside-agent-codex-install.sh`, is a
+`outside-agent-lib.sh` or `outside-agent-codex-install.sh`, is a
 file a driver sources, not a driver.
 `e2e/acceptance/node-projects.sh`, which sources it directly, is the driver of the check
 `c-a-node-projects`.
