@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -285,6 +286,22 @@ func (s scene) key() string {
 		s.at.mark.State, name(s.at.mark.ID), s.at.mark.Reason, s.at.found.Data == nil, name(s.mail), name(s.roles), s.isAsleep, s.isHeld, s.isUnheard)
 }
 
+// plain is the record without what no turn of this search asks for: when and where its marks were set, and which end by somebody
+// else it has noted. A value that nobody can decode has another number by now.
+func plain(is marks.Agent) marks.Agent {
+	is.OperatorEndedAt, is.SuspendedAt, is.MarkStore, is.UnmarkedIn = time.Time{}, time.Time{}, "", ""
+	if is.OpenStore != "" {
+		is.OpenStore = here
+	}
+	if is.MarkEndedAs != "" {
+		is.MarkEndedAs = native.MarkEndSession
+	}
+	if is.FoundNumber != 0 {
+		is.FoundNumber = 3
+	}
+	return is
+}
+
 func TestARecordFromABackupMeetsWhatIsNewer(t *testing.T) {
 	t.Parallel()
 	st := newStage(t)
@@ -300,6 +317,7 @@ func TestARecordFromABackupMeetsWhatIsNewer(t *testing.T) {
 		if is.State != marks.AgentRunning && is.State != marks.AgentStarting {
 			continue
 		}
+		is = plain(is)
 		own := cmp.Or(is.EndID(), newer)
 		keys := []look{{name: "no mark"}, unknown, st.mark(native.MarkStateStands, newer, ""), st.mark(native.MarkStateEnded, newer, native.MarkEndSession),
 			st.mark(native.MarkStateEnded, newer, native.MarkEndResumed), st.mark(native.MarkStateStands, own, ""), st.mark(native.MarkStateEnded, own, native.MarkEndResumed)}
@@ -308,7 +326,8 @@ func TestARecordFromABackupMeetsWhatIsNewer(t *testing.T) {
 				for _, roles := range []string{"", newer, own} {
 					for _, sleeps := range [][2]bool{{false, false}, {true, false}, {true, true}} {
 						s := scene{record: is, at: at, mail: mail, roles: roles, isAsleep: sleeps[0], isHeld: sleeps[1]}
-						s.isUnheard = s.isStanding() && !(is.State == marks.AgentRunning && is.ReportID == "" && is.HasMark(at.mark.ID))
+						isReported := is.State == marks.AgentRunning && is.ReportID == "" && at.mark.ID != "" && (is.HasMark(at.mark.ID) || is.FoundID == at.mark.ID)
+						s.isUnheard = s.isStanding() && !isReported
 						begins(s)
 					}
 				}
@@ -316,6 +335,7 @@ func TestARecordFromABackupMeetsWhatIsNewer(t *testing.T) {
 		}
 	}
 	begun := len(from)
+	t.Logf("DBG begun %d", begun)
 	fails := func(what string, s scene, last string) {
 		trace := []string{last}
 		for at := s; came[at.key()].name != "it begins"; at = came[at.key()].to {
