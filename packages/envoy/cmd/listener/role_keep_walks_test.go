@@ -51,15 +51,17 @@ func findOnKeptWalk(t *testing.T, cfg listenerDeliveryHandlerConfig, walk *keptC
 	cfg.roleKeepDrains.walks.found(walk, stored)
 }
 
-func startSweepThatOnlyClaimsWake(t *testing.T, cfg listenerDeliveryHandlerConfig) {
+func startSweepThatOnlyClaimsWake(t *testing.T, cfg listenerDeliveryHandlerConfig) (stop func()) {
 	t.Helper()
 	const interval = 24 * time.Hour
 	ctx, cancel := context.WithCancel(context.Background())
 	done := startKeptRoleSweep(ctx, cfg, interval, time.Duration(cfg.clk().Now().UnixNano()%int64(interval)))
-	t.Cleanup(func() {
+	stop = func() {
 		cancel()
 		<-done
-	})
+	}
+	t.Cleanup(stop)
+	return stop
 }
 
 func awaitKeptWalkFinished(t *testing.T, cfg listenerDeliveryHandlerConfig) {
@@ -230,6 +232,13 @@ func TestADrainSearchesForItselfOnlyWhereNoWalkDoesItForIt(t *testing.T) {
 		{name: "no walk yet, a short stretch", after: cursor, want: waiting, searches: true},
 		{name: "no walk yet, a long stretch"},
 		{name: "no sweep to walk, a long stretch", unswept: true, want: ended, searches: true},
+		{name: "a new sweep before the former one's end, a long stretch",
+			walk: func(_ *testing.T, cfg listenerDeliveryHandlerConfig) {
+				walks := &cfg.roleKeepDrains.walks
+				former := walks.sweepStarts()
+				walks.sweepStarts()
+				walks.sweepEnds(former)
+			}},
 		{name: "a walk that has not come to the short stretch", after: cursor, want: waiting, searches: true,
 			walk: func(t *testing.T, cfg listenerDeliveryHandlerConfig) { beginKeptWalk(t, cfg) }},
 		{name: "a walk inside the short stretch", after: cursor,
@@ -265,7 +274,7 @@ func TestADrainSearchesForItselfOnlyWhereNoWalkDoesItForIt(t *testing.T) {
 		cfg.roleKeepDrains = newRoleKeepGuards()
 		cfg.keptSearchMax, cfg.sweeping = newest-cursor, row.sweeping
 		if !row.unswept {
-			cfg.roleKeepDrains.walks.wakes()
+			cfg.roleKeepDrains.walks.sweepStarts()
 		}
 		if row.walk != nil {
 			row.walk(t, cfg)
@@ -382,6 +391,48 @@ func TestClaimsSearchForThemselvesWhereNoWalkCanBegin(t *testing.T) {
 	clk.Advance(keptWalkRestartPause)
 
 	far.requireHandedOver(t)
+}
+
+func TestClaimsSearchForThemselvesOnceTheSweepHasEnded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		waiting bool
+	}{
+		{name: "claims that wait for its walk", waiting: true},
+		{name: "claims made after it"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+			far := keepFarFromTheirCursors(t, harness, "kept-sweep-ended", 0, 2)
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			walking := *far.lane.deps.delivery
+			walking.client = setupPublishTestClientOn(t, reads.URL())
+			held, reached := make(chan struct{}), make(chan struct{})
+			resume, reach := sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(reached) })
+			reads.Before(func(read bustest.StoredRead) {
+				if read.Kind == bustest.NextRead {
+					reach()
+					<-held
+				}
+			})
+			stop := startSweepThatOnlyClaimsWake(t, walking)
+			t.Cleanup(resume)
+			if row.waiting {
+				far.claimAll(t)
+				testwait.Receive(t, "the walk that is held before its first find", reached)
+				awaitClaimsAtTheWalks(t, walking, len(far.roles))
+			}
+
+			stop()
+
+			if !row.waiting {
+				far.claimAll(t)
+			}
+			far.requireHandedOver(t)
+		})
+	}
 }
 
 func TestAClaimMadeBeforeTheListenerBindsHasTheSweepSearchForIt(t *testing.T) {

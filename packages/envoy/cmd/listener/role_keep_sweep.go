@@ -31,13 +31,21 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		close(done)
 		return done
 	}
-	sweep := newKeptRoleSweep()
-	return startWokenSweep(ctx, cfg.clk(), interval, phase, cfg.roleKeepDrains.walks.wakes(), func(ctx context.Context) {
+	sweep, walks := newKeptRoleSweep(), &cfg.roleKeepDrains.walks
+	asked := walks.sweepStarts()
+	swept := startWokenSweep(ctx, cfg.clk(), interval, phase, asked, func(ctx context.Context) {
 		if wait := sweep.rests.Sub(cfg.clk().Now()); wait > 0 && cfg.clk().Sleep(ctx, wait) != nil {
 			return
 		}
 		sweepKeptRoleLanes(ctx, cfg, sweep)
 	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-swept
+		walks.sweepEnds(asked)
+	}()
+	return done
 }
 
 type keptRoleSweep struct {

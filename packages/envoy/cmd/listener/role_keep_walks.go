@@ -53,13 +53,22 @@ type keptWalks struct {
 	news     map[string]chan struct{}
 }
 
-func (w *keptWalks) wakes() <-chan struct{} {
+func (w *keptWalks) sweepStarts() chan struct{} {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.asked == nil {
-		w.asked = make(chan struct{}, 1)
-	}
+	w.asked = make(chan struct{}, 1)
+	w.endLocked(false)
 	return w.asked
+}
+
+func (w *keptWalks) sweepEnds(asked chan struct{}) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.asked != asked {
+		return
+	}
+	w.asked = nil
+	w.endLocked(false)
 }
 
 func (w *keptWalks) ask(news <-chan struct{}) {

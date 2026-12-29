@@ -2137,6 +2137,7 @@ A drain searches for itself in these cases:
 - The walk failed under a leader that still leads, or two passes in a row could not begin one. The drains go
   on from where the walk stopped, until the next pass begins.
 - The leader gives no name, so no walk can be told from one of another leader.
+- No sweep runs beside it: none was started, or the one that ran has ended.
 
 A handover of the sweep's own waits for no walk, since the sweep can be waiting for one of them to end. It
 leaves a lane with a long stretch to the next pass.
