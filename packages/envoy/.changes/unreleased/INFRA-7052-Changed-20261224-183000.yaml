@@ -12,7 +12,7 @@ body: |-
   of `natsMemory` less 2,271 MiB, the most memory measured outside its heap, in place of 80%, so
   its resident memory stays at or under 70% of the container's limit, and the floor counts by the
   same rule: its need plus 2,271 MiB, over 0.7. Without `streamMaxBytes` it stays at 80%. At
-  today's table and INFRA-546's `streamMaxBytes` the floor is 103.54 GiB, above the 32 GiB servers,
+  today's table and INFRA-546's `streamMaxBytes` the floor is 103.54 GiB, above the 48 GiB servers,
   so `natsMemory` 5Gi is refused and the default is 104Gi, which Autopilot runs only with `natsCpu`
   of at least `15929m`. 64.31 GiB of it is `KV_envoy_fanout`'s placeholder count, which the refusal
   names. The store need is 2,343.44 GiB.
