@@ -281,9 +281,6 @@ func (c *Client) buildREST() error {
 					req, endSends = req.WithContext(sendCtx), cancel
 				}
 				take := func() error {
-					if err := sendCtx.Err(); err != nil {
-						return err
-					}
 					if err := permit(sendCtx, installation); err != nil {
 						refused := &restPermitRefusal{err}
 						if call != nil {
