@@ -1,0 +1,289 @@
+name: Scratch run
+run-name: 'INFRA-8612 #15760 · B-gh4 · b7c966fe8296'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-B-gh4'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'b7c966fe82965f95739b6f6c7d97f08b6dd7de36'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Start PostgreSQL
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres psql -qc "CREATE ROLE tester SUPERUSER LOGIN PASSWORD 'tester'" -c 'CREATE DATABASE tester OWNER tester'
+          for v in LEGION_TEST_PG_DSN DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL; do
+            echo "$v=postgres://tester:tester@127.0.0.1:5432/tester?sslmode=disable" >> "$GITHUB_ENV"
+          done
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          LIST=.\ sudo\ -n\ sysctl\ -w\ kernel.apparmor_restrict_unprivileged_userns=0\ \&\&\ main-compare\ ./claudebridge\ ./shimwire\ ./launcher\ ./ompsessions
+          AT_ONCE=1
+          MAIN_SHA=e8740a8be868e971e8b7e1ee63c848583408a3e7
+          sudo mkdir -p /work/bin /work/tmp/bin /work/parts && sudo chown -R "$(id -u)" /work
+          printf '#!/bin/sh\nexec "$@"\n' >/work/bin/rt-npm-cache && chmod +x /work/bin/rt-npm-cache
+          out=/work/parts
+          root=$(git rev-parse --show-toplevel)
+          export ROOT=$root MAIN_SHA
+          git fetch -q --depth=1 origin "$MAIN_SHA" || exit 2
+          COMMENTS_INNER=$'TREE=a165d61ee0ac29037264a35f36da7791da4b4f20\nPACK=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\n# Runs in the Job\'s pod, on a checkout of the base. run.sh puts TREE and PACK before this text.\nout=/work/comments\nmkdir -p "$out"\nroot=$(git rev-parse --show-toplevel)\ncd "$root" || exit 2\nstop() { echo "STOP $*"; exit 2; }\nwork=$(mktemp -d) || exit 2\nprintf %s "$PACK" | base64 -d | tar -xz -C "$work" || stop \'the scripts did not unpack\'\n/work/bin/rt-npm-cache bun install --frozen-lockfile >"$out/install.log" 2>&1 || { cat "$out/install.log"; stop \'bun install failed\'; }\n\n[ -d tools/uncomment ] || stop \'the base has no tools/uncomment\'\ngo build -o "$work/plain" ./tools/uncomment || stop \'tools/uncomment does not build\'\ncp -r tools/uncomment tools/uncomment-ours\nrm -f tools/uncomment-ours/*_test.go tools/uncomment-ours/*.test.ts\npython3 "$work/adapt.py" tools/uncomment-ours || stop \'tools/uncomment is another version than adapt.py knows\'\ngo build -o "$work/asks" ./tools/uncomment-ours || stop \'the adapted tool does not build\'\nrm -rf tools/uncomment-ours\n[ -z "$(git status --porcelain)" ] || stop "the checkout is not clean: $(git status --porcelain | sed -n 1,5p)"\n\ncommit() { git -c user.name=comments -c user.email=comments@invalid commit -q --no-verify --allow-empty -m "$1"; }\nbase=$(git rev-parse HEAD)\npython3 -c \'import lzma,sys; sys.stdout.buffer.write(lzma.open(sys.argv[1]).read())\' "${RT_INPUTS:-/work/in}/tree.patch.xz" >"$work/tree.patch" || exit 2\ngit update-index -q --refresh\ngit apply --index --binary "$work/tree.patch" || stop \'the difference to the base does not apply\'\ncommit \'the tree\' || exit 2\nhead=$(git rev-parse HEAD)\n[ "$(git rev-parse \'HEAD^{tree}\')" = "$TREE" ] || stop "the tree is $(git rev-parse \'HEAD^{tree}\'), not $TREE"\necho "READY $(date -u +%T) $(git diff --shortstat "$base" "$head")"\n\nread_by_tool=\'\\.(go|ts|tsx|mts|cts|js|jsx|mjs|cjs|bazel|bzl|sh|bash)$|(^|/)(BUILD|WORKSPACE)$|(^|/)[^./]+$\'\ngit diff --name-only -M --diff-filter=d "$base" "$head" | grep -E "$read_by_tool" >"$work/head.files"\ngit diff --name-status -M --diff-filter=MRT "$base" "$head" | cut -f2 | grep -E "$read_by_tool" >"$work/base.files"\n\n# all <list of files> <command...>: runs the command on the files at once. Where a file stops it, names that file and goes on without it.\nall() {\n  local list=$1 file\n  shift\n  [ -s "$list" ] || return 0\n  xargs -d \'\\n\' "$@" <"$list" >/dev/null 2>"$work/err" && return 0\n  [ -z "${COMMENTS_CHOSEN:-}" ] || stop "the comments could not be taken out: $(cut -c1-600 "$work/err")"\n  : >"$work/good"\n  while IFS= read -r file; do\n    if "$@" "$file" >/dev/null 2>"$work/err"; then printf \'%s\\n\' "$file" >>"$work/good"\n    elif ! grep -q \'no tracked files match\' "$work/err"; then echo "LEFT OUT $file: $(tr \'\\n\' \' \' <"$work/err" | cut -c1-300)"; fi\n  done <"$list"\n  cp "$work/good" "$list"\n  [ -z "${COMMENTS_LIST:-}" ] || rm -f "$COMMENTS_LIST"\n  xargs -d \'\\n\' "$@" <"$list" >/dev/null 2>"$work/err" || stop "the tool failed on files that pass alone: $(cat "$work/err")"\n}\nlisted() { COMMENTS_LIST=$2 all "$1" "$work/asks"; }\n\ngit checkout -q "$base" && listed "$work/base.files" "$work/base.list"\ngit checkout -q "$head" && listed "$work/head.files" "$work/head.list"\n[ -z "$(git status --porcelain)" ] || stop \'the listing changed a file\'\ngit diff --no-color --no-ext-diff -U0 -M "$base" "$head" >"$work/lines.diff"\npython3 "$work/pick.py" "$work/base.list" "$work/head.list" "$work/lines.diff" "$work/chosen.json" "$out/comments.json" || exit 2\n\ngit diff --name-only --diff-filter=d "$base" "$head" | grep -E \'\\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc)$\' >"$work/biome.files"\ngit diff --name-only --diff-filter=d "$base" "$head" | grep -E \'\\.go$\' | grep -v \'/testdata/\' >"$work/go.files"\nlayout() {\n  [ ! -s "$work/biome.files" ] || xargs -d \'\\n\' node_modules/.bin/biome format --write --no-errors-on-unmatched <"$work/biome.files" >"$out/biome-format.log" 2>&1 || echo "FORMAT Biome said: $(grep -aE \'×|error\' "$out/biome-format.log" | sed -n 1,3p | tr \'\\n\' \' \')"\n  [ ! -s "$work/go.files" ] || xargs -d \'\\n\' gofmt -w <"$work/go.files" >"$out/gofmt.log" 2>&1 || echo "FORMAT gofmt said: $(sed -n 1,3p "$out/gofmt.log")"\n}\nlint() { xargs -d \'\\n\' node_modules/.bin/biome check --diagnostic-level=warn --max-diagnostics=none --no-errors-on-unmatched --reporter=github <"$work/biome.files" 2>/dev/null | grep -aoE \'title=[^,]+,file=[^,]+\' | sort | uniq -c; }\n\n: >"$work/lint.before"\n: >"$work/lint.after"\nlayout\ngit diff --name-only >"$work/layout.files"\ngit checkout -q -- .\n[ ! -s "$work/biome.files" ] || lint >"$work/lint.before"\nCOMMENTS_CHOSEN=$work/chosen.json all "$work/head.files" "$work/asks"\ngit diff --name-only >"$work/changed.files"\nlayout\ngit add -A && commit \'without our comments\' || exit 2\nresult=$(git rev-parse HEAD)\ngit diff --binary --full-index "$head" "$result" >"$out/comments.patch"\nsort -u "$work/changed.files" "$work/layout.files" | comm -13 <(sort -u "$work/changed.files") - | sed \'s/^/LAYOUT ONLY /\'\n[ ! -s "$work/biome.files" ] || lint >"$work/lint.after"\ndiff "$work/lint.before" "$work/lint.after" | grep \'^>\' | sed \'s/^> */NEW LINT /\'\n\n# The comments that stay are those of the head without ours, and the unchanged tool leaves the same code of both trees.\nlisted "$work/head.files" "$work/left.list"\npython3 - "$out/comments.json" "$work/left.list" <<\'PY\'\nimport json, os, sys\nentries = json.load(open(sys.argv[1]))\nrows = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8")] if os.path.exists(sys.argv[2]) else []\nleft = {}\nfor row in rows:\n    left.setdefault(row["path"], []).append("".join(row["text"].split()))\nwant = {}\nfor entry in entries:\n    if entry["why"] != "ours":\n        want.setdefault(entry["path"], []).append("".join(entry["text"].split()))\nbad = [path for path in sorted(set(left) | set(want)) if "".join(left.get(path, [])) != "".join(want.get(path, []))]\nprint("STAY each comment of the base stayed, and none of ours" if not bad else f"STAY wrong in {\', \'.join(bad)}")\nsys.exit(1 if bad else 0)\nPY\ncode=$?\nplain() { { all "$work/head.files" "$work/plain"; layout; git add -A; } >&2; git write-tree; }\ngit checkout -q "$result" && after=$(plain) && git reset -q --hard && git checkout -q "$head" && before=$(plain) && git reset -q --hard\nif [ "$before" = "$after" ]; then echo \'CODE the same in both trees once every comment is gone\'\nelse echo "CODE differs: $(git diff --stat "$before" "$after" | sed -n 1,10p)"; code=1; fi\necho "PATCH $(git diff --shortstat "$head" "$result")"\necho "END $code"\nexit "$code"'
+          # The comment cutter starts on the base and gets the change as a patch, as in a Job of the build service.
+          export RT_INPUTS=/work/tmp/in && mkdir -p "$RT_INPUTS"
+          git diff --binary --full-index "$MAIN_SHA" HEAD | xz -c >"$RT_INPUTS/tree.patch.xz"
+          printf '%s\n' "$COMMENTS_INNER" | sed "s#^out=/work/comments\$#out=$out/comments#" >/work/tmp/comments-inner.sh
+          grep -q "^out=$out/comments\$" /work/tmp/comments-inner.sh || exit 2
+          git worktree add -q --detach /work/tmp/comments-tree "$MAIN_SHA" || exit 2
+          (cd /work/tmp/comments-tree && bash /work/tmp/comments-inner.sh) >/work/tmp/comments.said 2>&1
+          code=$?
+          grep -aE '^(READY|STOP|LEFT OUT|COMMENTS|FORMAT|LAYOUT ONLY|NEW LINT|STAY|CODE|PATCH|END) ' /work/tmp/comments.said | sed 's/^/COMMENT /'
+          [ "$code" -eq 0 ] || { tail -n 20 /work/tmp/comments.said; echo "COMMENT the cut failed with $code"; exit 2; }
+          if [ -s "$out/comments/comments.patch" ]; then
+            git apply --index --binary "$out/comments/comments.patch" || exit 2
+            git -c user.name=parts -c user.email=parts@invalid commit -q --no-verify -m 'Without the comments' || exit 2
+            echo "COMMENTS_PATCH $(xz -9 -c "$out/comments/comments.patch" | base64 -w0)"
+          fi
+          git diff --name-only --diff-filter=d "$MAIN_SHA" HEAD >/work/tmp/changed
+          echo "PATCHED tree $(git rev-parse 'HEAD^{tree}'), $(git diff --shortstat "$MAIN_SHA" HEAD)"
+          /work/bin/rt-npm-cache bun install --frozen-lockfile >"$out/install.log" 2>&1 || { cat "$out/install.log"; echo 'INSTALL failed'; exit 2; }
+          git status --short | sed -n 1,5p
+          echo "READY $(date -u +%T) bun $(bun --version), $(go version), $(nproc) CPUs"
+          export ROW="--preload @legion/test-fixtures/row-deadline"
+          
+          cat >/work/tmp/bin/types <<'EOF'
+          #!/usr/bin/env bash
+          # types <package folder or project folder from the root>
+          cd "$ROOT/$1" && if grep -q '"typecheck"' package.json 2>/dev/null; then bun run typecheck; else "$ROOT/node_modules/.bin/tsgo" --noEmit -p .; fi
+          EOF
+          cat >/work/tmp/bin/lint-changed <<'EOF'
+          #!/usr/bin/env bash
+          # Biome, markdownlint, the line breaks of guides, shell syntax and gofmt on the files that the part changes.
+          cd "$ROOT" || exit 2
+          code=0
+          mapfile -t code_files < <(grep -E '\.(ts|tsx|js|cjs|mjs|json|jsonc)$' /work/tmp/changed)
+          # The verdict is ci's: errors only. Warnings are counted, since their text would hide the errors.
+          if [ ${#code_files[@]} -gt 0 ]; then
+            node_modules/.bin/biome check --diagnostic-level=error --max-diagnostics=none --colors=off "${code_files[@]}" >/work/tmp/biome.said 2>&1 || { code=1; sed 's/^/error: biome: /' /work/tmp/biome.said; }
+            echo "biome warnings: $(node_modules/.bin/biome check --diagnostic-level=warn --max-diagnostics=none --colors=off "${code_files[@]}" 2>&1 | grep -aoE 'Found [0-9]+ warnings?' | tail -n 1)"
+          fi
+          mapfile -t docs < <(grep -E '\.md$' /work/tmp/changed)
+          if [ ${#docs[@]} -gt 0 ]; then
+            node_modules/.bin/markdownlint-cli2 "${docs[@]}" >/work/tmp/md.now 2>&1
+            git worktree add -q --detach /work/tmp/md-main "$MAIN_SHA" && ln -s "$ROOT/node_modules" /work/tmp/md-main/node_modules
+            (cd /work/tmp/md-main && for f in "${docs[@]}"; do [ -e "$f" ] && echo "$f"; done | xargs -r node_modules/.bin/markdownlint-cli2) >/work/tmp/md.main 2>&1
+            strip() { grep -E ' MD[0-9]+/' "$1" | sed -E 's/:[0-9]+(:[0-9]+)? / /' | sort; }
+            new=$(comm -23 <(strip /work/tmp/md.now) <(strip /work/tmp/md.main))
+            [ -z "$new" ] || { echo "$new" | sed 's/^/error: markdownlint, new: /'; code=1; }
+            for f in "${docs[@]}"; do
+              case $f in *ARCHITECTURE.md | *AGENTS.md) bun scripts/semantic-line-breaks.ts "$f" || { echo "error: line breaks of $f"; code=1; } ;; esac
+            done
+          fi
+          while IFS= read -r f; do bash -n "$f" || code=1; done < <(grep -E '\.sh$' /work/tmp/changed)
+          mapfile -t go_files < <(grep -E '\.go$' /work/tmp/changed)
+          if [ ${#go_files[@]} -gt 0 ]; then unformatted=$(gofmt -l "${go_files[@]}"); [ -z "$unformatted" ] || { echo "error: gofmt $unformatted"; code=1; }; fi
+          exit $code
+          EOF
+          cat >/work/tmp/bin/knip-new <<'EOF'
+          #!/usr/bin/env bash
+          # What Knip finds on the part and not on main below it.
+          cd "$ROOT" || exit 2
+          node_modules/.bin/knip --no-progress --reporter json >/work/parts/knip-part.json 2>/work/parts/knip-part.err
+          git worktree add -q --detach /work/tmp/knip-main "$MAIN_SHA" || exit 2
+          (cd /work/tmp/knip-main && /work/bin/rt-npm-cache bun install --frozen-lockfile >/dev/null 2>&1 && node_modules/.bin/knip --no-progress --reporter json) >/work/parts/knip-main.json 2>/work/parts/knip-main.err
+          python3 - <<'PY'
+          import json, sys
+          def findings(name):
+              text = open(f'/work/parts/knip-{name}.json').read()
+              data = json.loads(text[text.index('{'):])
+              found = set()
+              for issue in data['issues']:
+                  for kind, rows in issue.items():
+                      if isinstance(rows, list):
+                          for row in rows:
+                              rows_in = row if isinstance(row, list) else [row]
+                              for one in rows_in:
+                                  found.add((kind, issue.get('file', ''), one.get('name', str(one)) if isinstance(one, dict) else str(one)))
+              for name in data.get('files', []):
+                  found.add(('files', name if isinstance(name, str) else str(name), ''))
+              return found
+          now, before = findings('part'), findings('main')
+          print(f'Knip: {len(now)} findings on the part, {len(before)} on main')
+          new = sorted(now - before)
+          for row in new: print('error: knip, new:', *row)
+          for row in sorted(before - now): print('gone:', *row)
+          sys.exit(bool(new))
+          PY
+          EOF
+          cat >/work/tmp/bin/with-bazel <<'EOF'
+          # Sourced: puts the pinned Bazel on the path, once for all lines of the list.
+          cd "$ROOT" || exit 2
+          bin=/work/tmp/bazel-bin home=/work/tmp/bazelisk
+          (
+            flock 9
+            [ ! -e "$bin/ready" ] || exit 0
+            . .github/scripts/ci-tools.sh
+            version=$(ci_tools_field bazel version) digest=$(ci_tools_digest bazel)
+            mkdir -p "$bin" "$home/downloads/sha256/$digest/bin" "$home/downloads/metadata/bazelbuild"
+            ci_tools_fetch bazelisk "$bin/bazel" && ci_tools_fetch bazel "$home/downloads/sha256/$digest/bin/bazel" || exit 1
+            chmod +x "$bin/bazel" "$home/downloads/sha256/$digest/bin/bazel"
+            printf '%s' "$digest" >"$home/downloads/metadata/bazelbuild/bazel-$version-linux-x86_64"
+            echo "$digest" >"$bin/ready"
+          ) 9>/work/tmp/bazel.lock || exit 2
+          export BAZELISK_HOME=$home BAZELISK_VERIFY_SHA256=$(cat "$bin/ready") PATH=$bin:$PATH
+          EOF
+          cat >/work/tmp/bin/inventory <<'EOF'
+          #!/usr/bin/env bash
+          # The first check of ci: the test inventory against main.
+          . /work/tmp/bin/with-bazel
+          # The check has 360 s for each tree. On a busy Job it can pass that and say UNKNOWN, which is no verdict: then once more.
+          for try in 1 2; do
+            LEGION_BASE_SHA=$MAIN_SHA BAZEL=$bin/bazel bash bazel/check-inventory.sh 2>&1 | tee /work/tmp/inventory.said
+            code=${PIPESTATUS[0]}
+            echo "inventory try $try ended with $code"
+            grep -q 'is UNKNOWN' /work/tmp/inventory.said || break
+          done
+          exit "$code"
+          EOF
+          cat >/work/tmp/bin/gazelle-drift <<'EOF'
+          #!/usr/bin/env bash
+          # Gazelle in a tree of its own: a BUILD file that it would change is an error. Then Bazel reads the packages that are named.
+          . /work/tmp/bin/with-bazel
+          git worktree add -q --detach /work/tmp/gazelle HEAD && cd /work/tmp/gazelle || exit 2
+          bazel --output_user_root=/work/tmp/gazelle-root run --config=ci //:gazelle 2>&1 | tail -n 15
+          code=${PIPESTATUS[0]}
+          drift=$(git status --short)
+          [ -z "$drift" ] || { echo "error: gazelle changes $drift"; git diff | sed -n 1,80p; code=1; }
+          if [ $# -gt 0 ]; then
+            bazel --output_user_root=/work/tmp/gazelle-root build --nobuild --config=ci "$@" 2>&1 | tail -n 15
+            [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+          fi
+          exit "$code"
+          EOF
+          cat >/work/tmp/bin/main-compare <<'EOF'
+          #!/usr/bin/env bash
+          # main-compare <go package>...: main's own tests of packages/daemon/internal on the part's code, against the same tests on main, on this machine.
+          # An error is a test that fails only on the part, or one that passes on main and has no result on the part.
+          said=$(mktemp -d /work/tmp/main-compare.XXXX)
+          main-tests packages/daemon/internal go test -count=1 -v "$@" >"$said/part.log" 2>&1
+          git -C "$ROOT" worktree add -q --detach "$said/main" "$MAIN_SHA" && cd "$said/main/packages/daemon/internal" || exit 2
+          go test -count=1 -v "$@" >"$said/main.log" 2>&1
+          names() { sed -nE "s/^ *--- $2: ([^ ]+) .*/\1/p" "$said/$1.log" | sort -u; }
+          for side in part main; do
+            for end in PASS FAIL SKIP; do names $side $end >"$said/$side.$end"; done
+            echo "$side: $(wc -l <"$said/$side.PASS") passed, $(wc -l <"$said/$side.FAIL") failed, $(wc -l <"$said/$side.SKIP") skipped"
+          done
+          echo " $(wc -l <"$said/part.PASS") pass"
+          echo " $(comm -12 "$said/part.FAIL" "$said/main.FAIL" | wc -l) fail on both"
+          code=0
+          while read -r name; do echo "error: only the part fails $name"; code=1; done < <(comm -23 "$said/part.FAIL" "$said/main.FAIL")
+          while read -r name; do echo "error: passes on main, not on the part: $name"; code=1; done < <(comm -13 "$said/part.PASS" "$said/main.PASS")
+          grep -E '^(panic:|FAIL.*\[(build|setup) failed\])' "$said/part.log" | sed 's/^/error: /' | grep . && code=1
+          [ -s "$said/part.PASS" ] && [ -s "$said/main.PASS" ] || { echo "error: a side has no passed test"; code=1; }
+          echo "both fail: $(comm -12 "$said/part.FAIL" "$said/main.FAIL" | tr '\n' ' ' | cut -c1-1500)"
+          exit "$code"
+          EOF
+          cat >/work/tmp/bin/main-tests <<'EOF'
+          #!/usr/bin/env bash
+          # main-tests <folder from the root> <command...>: the part's code with main's own version of each test file and helper under that folder.
+          tree=$(mktemp -d /work/tmp/main-tests.XXXX) folder=$1
+          shift
+          git -C "$ROOT" worktree add -q --detach "$tree/t" HEAD && cd "$tree/t" || exit 2
+          mapfile -t tests < <(git diff --name-only "$MAIN_SHA" HEAD -- "$folder" | grep -E '(\.test\.ts|_test\.go)$|/(tests?|__tests__)/')
+          for f in "${tests[@]}"; do
+            if git cat-file -e "$MAIN_SHA:$f" 2>/dev/null; then git checkout -q "$MAIN_SHA" -- "$f"; echo "main's own: $f"; else rm -- "$f"; fi
+          done
+          [ ! -e package.json ] || case $folder in *daemon*) ;; *) /work/bin/rt-npm-cache bun install --frozen-lockfile >/dev/null 2>&1 || exit 2 ;; esac
+          cd "$folder" && "$@"
+          EOF
+          cat >/work/tmp/bin/extra-tests <<'EOF'
+          #!/usr/bin/env bash
+          # extra-tests <folder from the root> <command...>: the command on the part with the test files of EXTRA laid over it, such as a reviewer's own.
+          tree=$(mktemp -d /work/tmp/extra-tests.XXXX) folder=$1
+          shift
+          [ -s /work/tmp/extra.tgz ] || { echo "error: this run got no EXTRA folder"; exit 2; }
+          git -C "$ROOT" worktree add -q --detach "$tree/t" HEAD && cd "$tree/t" || exit 2
+          tar -xzf /work/tmp/extra.tgz && git status --porcelain --untracked-files=all | sed 's/^/laid over: /' || exit 2
+          cd "$folder" && "$@"
+          EOF
+          cat >/work/tmp/bin/on-main <<'EOF'
+          #!/usr/bin/env bash
+          # on-main <folder from the root> <command...>: the same command on main below the part, to see that a red is main's or the Job's.
+          tree=$(mktemp -d /work/tmp/on-main.XXXX) folder=$1
+          shift
+          git -C "$ROOT" worktree add -q --detach "$tree/t" "$MAIN_SHA" && cd "$tree/t" || exit 2
+          case $folder in *daemon*) ;; *) /work/bin/rt-npm-cache bun install --frozen-lockfile >/dev/null 2>&1 || exit 2 ;; esac
+          cd "$folder" && "$@"
+          EOF
+          cat >/work/tmp/bin/bazel-tests <<'EOF'
+          #!/usr/bin/env bash
+          # bazel-tests <query>: the tests that a Bazel query names, in a tree of their own.
+          . /work/tmp/bin/with-bazel
+          git worktree add -q --detach /work/tmp/bazel-tests HEAD && cd /work/tmp/bazel-tests || exit 2
+          run() { bazel --output_user_root=/work/tmp/bazel-tests-root "$@"; }
+          mapfile -t targets < <(run query "$1" 2>/work/parts/bazel-query.err)
+          [ ${#targets[@]} -gt 0 ] || { echo "error: the query names no test"; tail -n 5 /work/parts/bazel-query.err; exit 2; }
+          run test --config=ci --keep_going --local_test_jobs=4 --test_output=errors --test_summary=short "${targets[@]}" 2>&1 | tail -n 400
+          code=${PIPESTATUS[0]}
+          [ "$code" -eq 0 ] || echo "error: Bazel ended with $code"
+          echo " ${#targets[@]} targets"
+          exit "$code"
+          EOF
+          chmod +x /work/tmp/bin/*
+          export PATH=/work/tmp/bin:$PATH
+          
+          cat >/work/tmp/one.sh <<'ONE'
+          n=$1 folder=$2 command=$3
+          name=$(printf '%02d-%s' "$n" "$(echo "$command" | tr -c 'a-zA-Z0-9\n' '-' | cut -c1-50)") out=/work/parts
+          export TMPDIR=/work/tmp/$n
+          mkdir -p "$TMPDIR"
+          cd "$ROOT/$folder" || exit 2
+          begun=$(date +%s)
+          timeout --kill-after=30 4500 bash -c "$command" >"$out/$name.log" 2>&1
+          code=$?
+          counts=$(grep -aE '^ *[0-9]+ (pass|fail|skip)' "$out/$name.log" | tr -s ' \n' ' ')
+          {
+            echo "CMD $n $folder | exit $code | $counts| $(($(date +%s) - begun)) s | ${command:0:200}"
+            [ "$code" -eq 0 ] || grep -aE '^\(fail\)|^ *--- FAIL|^FAIL|^panic:|^error|::error|error TS|^Expected|^Received|# Unhandled|gave up|^packages/|│ [-+] |_test\.go:[0-9]+:' "$out/$name.log" | cut -c1-300 | awk 'NR <= 80; END { if (NR > 80) print "CUT OFF: " NR - 80 " more lines, so this is not the whole list" }' | sed "s/^/  $n: /"
+          } >"$out/$name.said"
+          cat "$out/$name.said"
+          echo "$code" >"$out/$name.exit"
+          ONE
+          [ -z "${EXTRA_PACK:-}" ] || printf %s "$EXTRA_PACK" | base64 -d >/work/tmp/extra.tgz || exit 2
+          mapfile -t lines < <(printf '%s\n' "$LIST" | grep -vE '^\s*(#|$)')
+          n=0
+          for line in "${lines[@]}"; do
+            n=$((n + 1))
+            while [ "$(jobs -rp | wc -l)" -ge "$AT_ONCE" ]; do wait -n; done
+            bash /work/tmp/one.sh "$n" "${line%% *}" "${line#* }" &
+          done
+          wait
+          # Names each test file that a Bun command ran and each case that it skipped, for the table on the pull request. Bun repeats the skipped ones at the end; those are left out.
+          for log in "$out"/[0-9][0-9]-*.log; do
+            sed 's/\x1b\[[0-9;]*m//g' "$log" | awk -v n="$(basename "$log" | cut -c1-2)" '
+              /^[0-9]+ tests? (skipped|failed|todo):$/ { exit }
+              /(\.(test|integration)\.tsx?|session-stall\.ts):$/ || /^\((skip|todo|fail)\) / { print "SKIPS " n " " $0 }'
+          done
+          red=$(grep -L '^0$' "$out"/*.exit | wc -l)
+          echo "END ${#lines[@]} lines, $red red, $(ls "$out"/*.exit | wc -l) ended"
+          [ "$red" -eq 0 ] && [ "$(ls "$out"/*.exit | wc -l)" -eq "${#lines[@]}" ]
