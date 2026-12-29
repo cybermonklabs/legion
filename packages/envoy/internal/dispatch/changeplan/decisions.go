@@ -59,6 +59,7 @@ var operations = []operation{
 	{"release", "Does `request` ask to release, drop or clear the claim that someone holds on an existing issue, such as: release A-1?", "the claim", []string{"dispatch_claim"}},
 	{"claim", "Does `request` ask to claim an existing issue for the person who writes?", "the claim", []string{"dispatch_claim"}},
 	{"setting", "Does `request` ask to change this Dispatch itself rather than an issue: to create a project, to change a project's default assignee, the repository its issues take by default or whether its sessions must be proved, to give a project to another person, to change who may see a project, to name a person on a project's list or take them off it, or to make a person a full or a restricted member of this Dispatch? Answer no for a change to an issue, to a comment, to a message or to a document.", "", nil},
+	{"mark", "Does `request` ask for a record beside the work rather than a change to an issue's own fields: to open or change a priority, to retract a check result, to stop an agent's turn, to agree with a decision of a document, to mark the person's own Inbox read or unread, to take an agent's session off what it follows, or to correct, delete, answer or send again a message already sent? Answer no for a new comment, a new message to an agent, a change to an issue's fields, and a change to how Dispatch or a project is set up.", "", nil},
 }
 
 type intent struct {
