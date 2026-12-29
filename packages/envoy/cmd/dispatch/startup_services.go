@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"time"
 
+	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -29,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"golang.org/x/oauth2/google"
 )
@@ -256,6 +260,19 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentTokens = boot.AgentTokens
 	built.Admins = boot.Admins
 	built.CodegraphOwnerProject = boot.CodegraphOwnerProject
+	built.CodegraphAuthorizationOnlySources = boot.CodegraphAPI.authorizationOnlySources
+	built.CodegraphRegistration = api.CodegraphRegistrationConfig{
+		ProductionBuckets: boot.CodegraphAPI.production, TestBuckets: boot.CodegraphAPI.test,
+		Audience: boot.CodegraphAPI.audience, Subject: boot.CodegraphAPI.subject,
+	}
+	if boot.CodegraphAPI.audience != "" {
+		built.CodegraphRegistration.TokenVerifier = oidc.NewLazyVerifier(oidc.GoogleIssuer, boot.CodegraphAPI.audience, oidcOptions(boot)...)
+	}
+	built.CodegraphTestGuard = boot.CodegraphAPI.testBucketGuard()
+	built.CodegraphBuildProfile = func(repositoryID int64, engineHash string) error {
+		config := boot.CodegraphAPI
+		return config.diskProfiles.RequireBuildPair(repositoryID, engineHash, config.spotClass, config.onDemandClass)
+	}
 	built.AccessAccounts = boot.AccessAccounts
 	built.PrivacyStores = boot.PrivacyStores
 	built.NewIssueLabel = boot.NewIssueLabel
@@ -310,6 +327,22 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.Telemetry = telemetry.NewReader(boot.ClickHouse)
 	built.DispatchChecks = dispatchChecks(boot)
 	return built
+}
+
+func (config codegraphAPIConfig) testBucketGuard() func(context.Context) error {
+	if len(config.test) == 0 {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+		defer cancel()
+		objects, err := storage.NewClient(read)
+		if err != nil {
+			return fmt.Errorf("open the test bucket marker reader: %w", err)
+		}
+		defer objects.Close()
+		return testguard.VerifyMarkers(read, objects, config.test)
+	}
 }
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {

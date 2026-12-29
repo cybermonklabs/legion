@@ -240,6 +240,8 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		sessionMoveConsumers:     callerProjectRepositoryReaders,
 		admins:                   callerAdmins,
 		codegraphOwnerProject:    driveProject,
+		codegraphRegistration:    registrationTestConfig(),
+		codegraphTestGuard:       func(context.Context) error { return nil },
 		exclusionRosterReaders:   callerExclusionRosterReaders,
 		agentStream:              stream,
 		agentSecretsURL:          newTourSecretsBroker(t).server.URL,
@@ -322,6 +324,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		sessionMoveConsumers:     callerProjectRepositoryReaders,
 		admins:                   callerAdmins,
 		codegraphOwnerProject:    codegraphTourProject,
+		codegraphTestGuard:       func(context.Context) error { return nil },
 		exclusionRosterReaders:   callerExclusionRosterReaders,
 		listenerRosterUncached:   true,
 		logger:                   callerQuiet,
@@ -439,7 +442,11 @@ func callerReadsGitHub(t *testing.T, drive string) string {
 		callerGitHubJSON(`{"id":77,"app_slug":"dispatch-test","permissions":{"actions":"read","contents":"read"}}`))
 	mux.HandleFunc("GET /repos/"+driveWindowRepo+"/actions/", callerGitHubJSON(`{"total_count":0,"workflow_runs":[]}`))
 	mux.Handle("/", httputil.NewSingleHostReverseProxy(base))
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if !respondCodegraphTourRepository(w, r) {
+			mux.ServeHTTP(w, r)
+		}
+	}})
 }
 
 func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {

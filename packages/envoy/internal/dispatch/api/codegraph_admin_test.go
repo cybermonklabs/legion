@@ -47,6 +47,43 @@ func codegraphFixtureGitHub(t *testing.T) githubTestOptions {
 	})
 }
 
+func TestCodegraphEnrollmentRequiresMeasuredBuildPair(t *testing.T) {
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		admins: []string{"alice"}, codegraphOwnerProject: "CGB", githubTestOptions: codegraphFixtureGitHub(t),
+	})
+	createTestProject(t, handler, "CGB")
+	engine := codegraphTestEngine(true)
+	testSource := codegraphSourceInput{Repo: codegraphAdminFixtureRepo, Test: true}
+	assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", "/api/v2/codegraph-sources", testSource, "alice"), http.StatusNoContent)
+
+	measured := false
+	served.deps.CodegraphBuildProfile = func(repositoryID int64, hash string) error {
+		if !measured || repositoryID != codegraphAdminFixtureID || hash != engine.Hash {
+			return fmt.Errorf("%w: missing measured profile for repository %d and engine %s", codegraphsched.ErrInvalid, repositoryID, hash)
+		}
+		return nil
+	}
+	post := func(path string, body any, want int) {
+		t.Helper()
+		assertCodegraphStatus(t, dispatchRequest(t, handler, "POST", path, body, "alice"), want)
+	}
+	post("/api/v2/codegraph-engines", engine, http.StatusBadRequest)
+	if got := countRows(t, database, `select count(*) from codegraph_engines where test`); got != 0 {
+		t.Fatalf("engine enrollment created %d rows despite missing measurements", got)
+	}
+	measured = true
+	post("/api/v2/codegraph-engines", engine, http.StatusNoContent)
+	post("/api/v2/codegraph-sources", codegraphSourceInput{Repo: codegraphOperatorFixtureRepo, Test: true}, http.StatusBadRequest)
+
+	measured = false
+	selection := codegraphEngineSelection{Hash: engine.Hash, Test: true}
+	post("/api/v2/codegraph-engine-activations", selection, http.StatusBadRequest)
+	if _, err := database.Pool.Exec(t.Context(), `update codegraph_engines set state = 'broken' where test and hash = $1`, engine.Hash); err != nil {
+		t.Fatal(err)
+	}
+	post("/api/v2/codegraph-engine-retries", selection, http.StatusBadRequest)
+}
+
 func TestCodegraphOperatorRoutesRefuseUnauthorizedCallers(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{

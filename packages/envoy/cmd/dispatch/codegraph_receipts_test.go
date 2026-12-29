@@ -212,8 +212,11 @@ func TestCodegraphListReceiptIgnoresPhaseSiblings(t *testing.T) {
 
 func TestCodegraphListReceiptRefusesBaseIdentity(t *testing.T) {
 	for field, value := range map[string]any{
-		"generation": receiptGenWest,
-		"parent":     map[string]string{"generation": receiptGenCenter, "bucket": receiptCenter},
+		"repo":         receiptRepo,
+		"repositoryId": receiptRepoID,
+		"engineHash":   receiptEngine,
+		"generation":   receiptGenWest,
+		"parent":       map[string]string{"generation": receiptGenCenter, "bucket": receiptCenter},
 	} {
 		t.Run(field, func(t *testing.T) {
 			f := newReceiptStorage(t)
@@ -411,7 +414,8 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 			entries := []map[string]any{{
 				"repositoryId": receiptRepoID, "generation": generation, "commit": commit, "tree": receiptCommit,
 				"parent": "39f5d31e-c451-4505-9db8-94d3638ecd2e", "created": "2026-01-10T00:00:00Z",
-				"run": receiptRun, "runSequence": sequence, "kind": "update", "manifest": ref(manifest, 33), "database": ref(database, 34),
+				"publishedAt": "2026-01-10T00:00:00Z",
+				"run":         receiptRun, "runSequence": sequence, "kind": "update", "manifest": ref(manifest, 33), "database": ref(database, 34),
 				"raw": map[string]any{"size": 51, "sha256": receiptEngine}, "withdrawn": central && f.withdrawnCentral,
 			}}
 			if central && f.centralIndexEmpty {

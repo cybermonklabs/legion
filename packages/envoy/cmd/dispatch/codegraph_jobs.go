@@ -245,7 +245,7 @@ func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool
 			return nil, fmt.Errorf("%w: source bundle needs its verified object generation, size and checksum", codegraphsched.ErrJobRefused)
 		}
 		bundle = &builder.SourceBundle{
-			Bucket: request.Bundle.Bucket, Object: request.Bundle.Object,
+			Bucket: request.Bundle.Bucket, Object: request.Bundle.Object, RepositoryID: request.Source.RepositoryID,
 			Generation: evidence.Generation, Size: evidence.Size, CRC32C: evidence.CRC32C,
 		}
 		brokerURL, brokerProfile = "", ""
@@ -266,22 +266,37 @@ func (b *codegraphBackend) render(request codegraphsched.JobRequest, dryRun bool
 		Predecessor: request.Predecessor, WithdrawGeneration: request.Generation, ArchiveSHA256: request.Engine.ArchiveSHA256,
 		Bundle: bundle, BrokerURL: brokerURL, BrokerProfile: brokerProfile,
 	}
-	body, err := json.Marshal(input)
-	if err != nil {
-		return nil, err
-	}
-	job, err := jobspec.Render(jobspec.Options{
+	opts := jobspec.Options{
 		Kind: jobspec.Kind(request.Kind), Name: request.Name, Chain: request.ChainID, Attempt: request.Attempt,
 		Namespace: b.config.namespace, Image: b.config.image, ServiceAccount: b.config.serviceAccount,
 		Queue: b.config.queue, SpotClass: b.config.spotClass, OnDemandClass: b.config.onDemandClass,
 		BrokerEgressLabel: b.config.brokerEgressLabel,
 		WorkerCluster:     request.ExpectedCluster,
-		ComputeClass:      request.ComputeClass, Fault: request.Fault.String(), Request: body,
-	})
+		ComputeClass:      request.ComputeClass, Fault: request.Fault.String(),
+	}
+	opts.DiskProfile, err = selectCodegraphJobDiskProfile(b.config.diskProfiles, opts, request.Source.RepositoryID, request.Engine.Hash, dryRun)
 	if err != nil {
 		return nil, err
 	}
-	body, err = json.Marshal(job)
+	if dryRun && request.Kind != codegraphsched.KindList {
+		input.RepositoryID = opts.DiskProfile.RepositoryID
+		input.Engine.Hash = opts.DiskProfile.EngineHash
+		input.Sources.Sources = []codegraphbases.Source{{
+			Repo: input.Repo, RepositoryID: input.RepositoryID, DefaultBranch: input.DefaultBranch,
+		}}
+	}
+	if err := input.Validate(opts.Kind); err != nil {
+		return nil, fmt.Errorf("%w: builder request: %w", codegraphsched.ErrJobRefused, err)
+	}
+	opts.Request, err = json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	job, err := jobspec.Render(opts)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(job)
 	if err != nil {
 		return nil, fmt.Errorf("encode rendered Job %s: %w", job.Name, err)
 	}
@@ -301,10 +316,12 @@ func (b *codegraphBackend) checkAdmission(ctx context.Context) error {
 		codegraphsched.KindBucketGC, codegraphsched.KindRetire, codegraphsched.KindFetchProbe,
 	} {
 		request := codegraphsched.JobRequest{
-			Kind: kind, Name: "cgb-admission-" + string(kind), ChainID: "admission-probe", RunID: "admission-probe", Attempt: 1, RunSequence: 1, Test: true,
-			Source: codegraphsched.Source{Repo: "github.com/example/admission-probe", DefaultBranch: "main", Test: true},
-			Engine: codegraphsched.Engine{Hash: engineHash, Release: "v1.0.0-fork.1", ArchiveSHA256: engineHash, Test: true},
-			Target: strings.Repeat("1", 40), Generation: generation,
+			Kind: kind, Name: "cgb-admission-" + string(kind), ChainID: "admission-probe", RunID: generation, Attempt: 1, Test: true,
+		}
+		if kind != codegraphsched.KindList {
+			request.Source = codegraphsched.Source{Repo: "github.com/example/admission-probe", DefaultBranch: "main", Test: true}
+			request.Engine = codegraphsched.Engine{Release: "v1.0.0-fork.1", ArchiveSHA256: engineHash, Test: true}
+			request.Target, request.Generation, request.RunSequence = strings.Repeat("1", 40), generation, 1
 		}
 		if kind == codegraphsched.KindUpdate {
 			request.Predecessor = generation
@@ -412,6 +429,14 @@ func (b *codegraphBackend) CreateJob(ctx context.Context, request codegraphsched
 	}
 	job, err := b.sealedJob(request)
 	if err != nil {
+		return codegraphsched.Job{}, err
+	}
+	class := job.Spec.Template.Spec.NodeSelector["cloud.google.com/compute-class"]
+	profile, err := b.config.diskProfiles.Lookup(request.Source.RepositoryID, request.Engine.Hash, request.Kind, class)
+	if err != nil {
+		return codegraphsched.Job{}, err
+	}
+	if err := verifyCodegraphJobDiskProfile(job, builderDiskProfile(profile)); err != nil {
 		return codegraphsched.Job{}, err
 	}
 	create, cancel := context.WithTimeout(ctx, codegraphIOTimeout)

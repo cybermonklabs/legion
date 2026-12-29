@@ -319,7 +319,8 @@ func (s *server) writeCodegraph(w http.ResponseWriter, r *http.Request, mutate f
 		return false
 	}
 	defer tx.Rollback(ctx)
-	if err := mutate(ctx, codegraphsched.NewAdminTx(tx, s.clock().Now)); err != nil {
+	admin := codegraphsched.NewAdminTx(tx, s.clock().Now).WithBuildProfileCheck(s.deps.CodegraphBuildProfile)
+	if err := mutate(ctx, admin); err != nil {
 		s.writeCodegraphError(w, r, err)
 		return false
 	}

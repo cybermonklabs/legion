@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const codegraphTourProbePath = "/api/v2/codegraph-fetch-probes"
@@ -73,6 +76,17 @@ func codegraphTourSteps() []tourStep {
 				tour.ensureCodegraphProject(t)
 				return tourRequest{As: alice, Path: map[string]string{"job": seedCodegraphTourProbe(t, tour.handler)}}
 			}},
+		post("/codegraph-test-holds", http.StatusNoContent, func(t *testing.T, tour *routeTour) any {
+			return codegraphHoldInput{HoldScope: seedCodegraphTourHold(t, tour.database), Seconds: 3600}
+		}),
+		post("/codegraph-test-hold-clears", http.StatusNoContent, func(t *testing.T, tour *routeTour) any {
+			return seedCodegraphTourHold(t, tour.database)
+		}),
+		{Method: http.MethodGet, Pattern: "/codegraph-test-hold-status", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.ensureCodegraphProject(t)
+				return tourRequest{As: alice, Query: codegraphTourHoldQuery(seedCodegraphTourHold(t, tour.database))}
+			}},
 	}
 }
 
@@ -123,4 +137,32 @@ func seedCodegraphTourProbe(t *testing.T, handler http.Handler) string {
 		t.Fatalf("scheduler request returned no Job name: %s", response.Body)
 	}
 	return job
+}
+
+func seedCodegraphTourHold(t *testing.T, database *store.Store) codegraphsched.HoldScope {
+	t.Helper()
+	source := codegraphTourSource()
+	id := codegraphTourRepositoryID(strings.TrimPrefix(source.Repo, "github.com/"))
+	admin := codegraphsched.NewAdmin(database.Pool, nil)
+	if err := admin.AddSource(t.Context(), codegraphsched.Source{Repo: source.Repo, RepositoryID: id, DefaultBranch: "main", Test: true}); err != nil {
+		t.Fatal(err)
+	}
+	engine := seedCodegraphTourEngine(t, database)
+	return codegraphsched.HoldScope{Kind: codegraphsched.HoldReplacement, Test: true, RepositoryID: id, EngineHash: engine.Hash}
+}
+
+func seedCodegraphTourEngine(t *testing.T, database *store.Store) codegraphEngineInput {
+	t.Helper()
+	engine := codegraphTourEngine()
+	if err := codegraphsched.NewAdmin(database.Pool, nil).AddEngine(t.Context(), codegraphsched.Engine{
+		Hash: engine.Hash, Release: engine.Release, ArchiveSHA256: engine.ArchiveSHA256, JSON: engine.Engine, Settings: engine.Settings, Test: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return engine
+}
+
+func codegraphTourHoldQuery(scope codegraphsched.HoldScope) url.Values {
+	return url.Values{"kind": {scope.Kind}, "test": {"true"}, "engine_hash": {scope.EngineHash},
+		"repository_id": {strconv.FormatInt(scope.RepositoryID, 10)}}
 }

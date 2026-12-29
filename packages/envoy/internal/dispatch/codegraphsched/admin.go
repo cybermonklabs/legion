@@ -14,9 +14,10 @@ import (
 )
 
 type Admin struct {
-	db  DB
-	tx  pgx.Tx
-	now func() time.Time
+	db           DB
+	tx           pgx.Tx
+	now          func() time.Time
+	buildProfile func(repositoryID int64, engineHash string) error
 }
 
 func NewAdmin(db DB, now func() time.Time) *Admin {
@@ -26,6 +27,12 @@ func NewAdmin(db DB, now func() time.Time) *Admin {
 // NewAdminTx joins the caller's transaction so that a keyed write commits with its own receipt.
 func NewAdminTx(tx pgx.Tx, now func() time.Time) *Admin {
 	return &Admin{tx: tx, now: clockOrWall(now)}
+}
+
+// WithBuildProfileCheck checks new build pairings under the same lock that enrolls them.
+func (a *Admin) WithBuildProfileCheck(check func(int64, string) error) *Admin {
+	a.buildProfile = check
+	return a
 }
 
 func clockOrWall(now func() time.Time) func() time.Time {
@@ -125,6 +132,11 @@ func (a *Admin) AddSource(ctx context.Context, source Source) error {
 		if conflict {
 			return ErrConflict
 		}
+		if !source.AuthorizationOnly {
+			if err := a.requireSourceProfiles(ctx, tx, source); err != nil {
+				return err
+			}
+		}
 		changed, err := tx.Exec(ctx, `
 			insert into codegraph_sources (test, repository_id, repo, default_branch, authorization_only) values ($1, $2, $3, $4, $5)
 			on conflict (test, repository_id) do update set repo = excluded.repo, default_branch = excluded.default_branch, enabled = true
@@ -145,6 +157,26 @@ func (a *Admin) AddSource(ctx context.Context, source Source) error {
 		}
 		return enqueueList(ctx, tx, source.Test, a.now())
 	})
+}
+
+func (a *Admin) requireSourceProfiles(ctx context.Context, tx pgx.Tx, source Source) error {
+	if a.buildProfile == nil {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `select hash from codegraph_engines where test = $1 and state <> 'retired' order by hash`, source.Test)
+	if err != nil {
+		return err
+	}
+	hashes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, hash := range hashes {
+		if err := a.buildProfile(source.RepositoryID, hash); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *Admin) RemoveSource(ctx context.Context, repo string, test bool) error {
@@ -302,6 +334,9 @@ func (a *Admin) AddEngine(ctx context.Context, engine Engine) error {
 		engine.Settings = map[string]string{}
 	}
 	return a.write(ctx, engine.Test, func(tx pgx.Tx) error {
+		if err := a.requireEngineProfiles(ctx, tx, engine.Hash, engine.Test); err != nil {
+			return err
+		}
 		changed, err := tx.Exec(ctx, `
 			insert into codegraph_engines (test, hash, release, archive_sha256, engine_json, settings, state)
 			values ($1, $2, $3, $4, $5, $6, 'preparing')
@@ -320,6 +355,26 @@ func (a *Admin) AddEngine(ctx context.Context, engine Engine) error {
 			on conflict (test, repository_id, engine_hash) do nothing`, engine.Test, engine.Hash, a.now().Add(gcInterval))
 		return err
 	})
+}
+
+func (a *Admin) requireEngineProfiles(ctx context.Context, tx pgx.Tx, hash string, test bool) error {
+	if a.buildProfile == nil {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `select repository_id from codegraph_sources where test = $1 and enabled and not authorization_only order by repository_id`, test)
+	if err != nil {
+		return err
+	}
+	repositories, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	for _, repositoryID := range repositories {
+		if err := a.buildProfile(repositoryID, hash); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *Admin) ListEngines(ctx context.Context, test bool) ([]Engine, error) {
@@ -349,6 +404,9 @@ func (a *Admin) ActivateEngine(ctx context.Context, hash string, test bool) erro
 		if state != Preparing {
 			return ErrConflict
 		}
+		if err := a.requireEngineProfiles(ctx, tx, hash, test); err != nil {
+			return err
+		}
 		now := a.now()
 		if _, err := tx.Exec(ctx, `update codegraph_engines set state = 'active', activated_at = $3, retire_at = null where test = $1 and hash = $2`, test, hash, now); err != nil {
 			return err
@@ -364,6 +422,9 @@ func (a *Admin) RetryEngine(ctx context.Context, hash string, test bool) error {
 	return a.changeEngine(ctx, hash, test, func(tx pgx.Tx, state EngineState) error {
 		if state != Broken {
 			return ErrConflict
+		}
+		if err := a.requireEngineProfiles(ctx, tx, hash, test); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `
 			update codegraph_engines set state = case when activated_at is null then 'preparing' else 'active' end, version = version + 1

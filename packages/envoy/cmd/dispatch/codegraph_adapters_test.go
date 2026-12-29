@@ -141,21 +141,27 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
+	hash := strings.Repeat("1", 64)
+	profiles, err := codegraphsched.ParseDiskProfiles(fixtureDiskProfilesJSON(2617, hash, "proof-spot", "proof-ondemand", codegraphsched.KindUpdate))
+	if err != nil {
+		t.Fatal(err)
+	}
 	backend := codegraphBackend{store: codegraphbases.Store{Client: client}, jobs: batch.Jobs("proof-builds"), config: codegraphConfig{
 		namespace: "proof-builds", image: "example.com/proof-builder:fixture", serviceAccount: "proof-builder",
 		queue: "proof", spotClass: "proof-spot", onDemandClass: "proof-ondemand",
-		production: codegraphbases.BucketPair{"us-west1": "proof-west", "us-central1": "proof-central"},
-		test:       codegraphbases.BucketPair{"us-west1": "proof-test-west", "us-central1": "proof-test-central"},
-		brokerURL:  "https://proof-broker.example", brokerProfile: profile, brokerEgressLabel: "example.com/broker-egress",
+		diskProfiles: profiles,
+		production:   codegraphbases.BucketPair{"us-west1": "proof-west", "us-central1": "proof-central"},
+		test:         codegraphbases.BucketPair{"us-west1": "proof-test-west", "us-central1": "proof-test-central"},
+		brokerURL:    "https://proof-broker.example", brokerProfile: profile, brokerEgressLabel: "example.com/broker-egress",
 		privateSources: []string{repo},
 	}}
-	hash := strings.Repeat("1", 64)
+	source := codegraphsched.Source{Repo: repo, RepositoryID: 2617, DefaultBranch: "scheduler-proof", Test: true}
 	request := codegraphsched.JobRequest{
 		Kind: codegraphsched.KindUpdate, Name: jobName, ChainID: "proof-chain", RunID: run, Attempt: 2, RunSequence: 7, Test: true,
-		Source: codegraphsched.Source{Repo: repo, DefaultBranch: "scheduler-proof", Test: true},
+		Source: source,
 		Engine: codegraphsched.Engine{Hash: hash, Release: "v1.0.0-fork.1", ArchiveSHA256: hash, Test: true},
 		Target: strings.Repeat("a", 40), Predecessor: "8c92662d-a303-4295-af44-628e453293fb",
-		List: codegraphsched.SourceList{Revision: 9},
+		List: codegraphsched.SourceList{Revision: 9, Sources: []codegraphsched.Source{source}},
 	}
 	request.JobManifest, err = backend.RenderJob(request)
 	if err != nil {
@@ -164,6 +170,23 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 	leaseLost := errors.New("the checked owner no longer holds its lease")
 	leaseErr := leaseLost
 	ownsLease := func() error { return leaseErr }
+	var undersized batchv1.Job
+	if err := json.Unmarshal(request.JobManifest, &undersized); err != nil {
+		t.Fatal(err)
+	}
+	resources := undersized.Spec.Template.Spec.Containers[0].Resources.Requests
+	measurement := resources[corev1.ResourceEphemeralStorage]
+	measurement.Set(1)
+	resources[corev1.ResourceEphemeralStorage] = measurement
+	unqualified := request
+	unqualified.JobManifest, err = json.Marshal(undersized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.CreateJob(t.Context(), unqualified, ownsLease); !errors.Is(err, codegraphsched.ErrJobRefused) ||
+		!strings.Contains(err.Error(), "ephemeral storage") {
+		t.Fatalf("submitting an undersized sealed Job returned %v, want profile refusal", err)
+	}
 	if _, err := backend.CreateJob(t.Context(), request, ownsLease); err == nil || !strings.Contains(err.Error(), `has role "production"`) {
 		t.Fatalf("test Job against a bucket marked production: %v, want marker refusal", err)
 	}
@@ -220,8 +243,9 @@ func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
 	bucketArgs := []string{
 		"--test-buckets", "us-central1=proof-test-central,us-west1=proof-test-west",
 		"--production-buckets", "us-central1=proof-central,us-west1=proof-west",
+		"--required-disk-bytes=4294967296",
 	}
-	if len(args) != 8 || !slices.Equal(args[:3], []string{"build", "update", "--request"}) ||
+	if len(args) != 9 || !slices.Equal(args[:3], []string{"build", "update", "--request"}) ||
 		!slices.Equal(args[4:], bucketArgs) {
 		t.Fatalf("unexpected builder command: %v", args)
 	}
@@ -258,6 +282,9 @@ func codegraphManagerFixture(t *testing.T) (*codegraphBackend, codegraphsched.Jo
 	request := bundleFixtureRequest()
 	request.Kind, request.Name, request.Test = codegraphsched.KindFull, "cgb-full-337fa45b1e6b4f13bff3797125a40002-2", false
 	request.Source.Test, request.Engine.Test = false, false
+	request.List.Sources[0].Test = false
+	request.Engine.Release, request.Engine.ArchiveSHA256 = "v1.0.0-fork.1", request.Engine.Hash
+	request.RunSequence = 1
 	request.Worker, request.ExpectedCluster, request.ComputeClass = "", "", ""
 	return &codegraphBackend{config: cfg}, request
 }

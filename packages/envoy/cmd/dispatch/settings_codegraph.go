@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	strictjson "sigs.k8s.io/json"
 )
 
 const codegraphSetting = "DISPATCH_CODEGRAPH_"
@@ -19,11 +21,11 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 31,
 	Settings: []setting{
 		{Name: codegraphSetting + "OWNER_PROJECT", Description: "Project whose scoped admin credentials can operate the CodeGraph commands. Unset disables the operator API."},
-		{Name: codegraphSetting + "MANAGER_PROJECT", Required: "with codegraph-bases and no manager kubeconfig", Description: "Google Cloud project of the build manager."},
-		{Name: codegraphSetting + "MANAGER_LOCATION", Required: "with codegraph-bases and no manager kubeconfig", Description: "Google Cloud location of the build manager."},
-		{Name: codegraphSetting + "MANAGER_CLUSTER", Required: "with codegraph-bases and no manager kubeconfig", Description: "Google Kubernetes Engine cluster of the build manager."},
+		{Name: codegraphSetting + "MANAGER_PROJECT", Required: "when the scheduler discovers the manager", Description: "Google Cloud project of the build manager."},
+		{Name: codegraphSetting + "MANAGER_LOCATION", Required: "when the scheduler discovers the manager", Description: "Google Cloud location of the build manager."},
+		{Name: codegraphSetting + "MANAGER_CLUSTER", Required: "when the scheduler discovers the manager", Description: "Google Kubernetes Engine cluster of the build manager."},
 		{Name: codegraphSetting + "MANAGER_KUBECONFIG_FILE", Description: "Explicit kubeconfig path for the build manager. With no path the role discovers the cluster using Google Application Default Credentials."},
-		{Name: codegraphSetting + "MANAGER_CONTEXT", Required: "with a manager kubeconfig", Description: "Context in the named manager kubeconfig."},
+		{Name: codegraphSetting + "MANAGER_CONTEXT", Required: "when a manager kubeconfig is configured", Description: "Context in the named manager kubeconfig."},
 		{Name: codegraphSetting + "NAMESPACE", Required: "when scheduling builder Jobs", Description: "Build namespace in which the scheduler creates Jobs."},
 		{Name: codegraphSetting + "BUILDER_IMAGE", Required: "when scheduling builder Jobs", Description: "Image containing the CodeGraph base builder."},
 		{Name: codegraphSetting + "BUILDER_SERVICE_ACCOUNT", Required: "when scheduling builder Jobs", Description: "Kubernetes ServiceAccount that executes builder Jobs."},
@@ -33,6 +35,10 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: codegraphSetting + "ON_DEMAND_CLASS", Required: "when scheduling builder Jobs", Description: "Compute class for full builds."},
 		{Name: codegraphSetting + "BUCKETS", Required: "when scheduling builder Jobs", Description: "Production buckets, as us-west1=name,us-central1=name."},
 		{Name: codegraphSetting + "TEST_BUCKETS", Required: "when scheduling builder Jobs", Description: "Separate test buckets, as us-west1=name,us-central1=name."},
+		{Name: codegraphSetting + "DISK_PROFILES", Required: "when scheduling builder Jobs", Description: "Measured ephemeral disk profiles as a JSON array. Enroll only repository and engine pairs whose full and update profiles name their actual compute classes."},
+		{Name: codegraphSetting + "REGISTRATION_AUDIENCE", Description: "Exact Google identity token audience for the CodeGraph release gate. Set it with REGISTRATION_SUBJECT."},
+		{Name: codegraphSetting + "REGISTRATION_SUBJECT", Description: "Numeric Google service account subject for the CodeGraph release gate."},
+		{Name: codegraphSetting + "AUTHORIZATION_ONLY_SOURCES", Description: "JSON object mapping normalized GitHub repository names to numeric repository IDs for authorization-only test enrollment."},
 		{Name: codegraphSetting + "TEST_ONLY", Description: "Set to 1 to limit the role to test chains and the test bucket pair."},
 		{Name: codegraphSetting + "DISCOVERY_ONLY", Description: "Set to 1 to read the named build manager's cluster metadata under the scheduler lease. Requires a manager project, location and cluster. Refuses kubeconfig and builder settings and leaves readiness unavailable."},
 		{Name: codegraphSetting + "BROKER_URL", Description: "URL from which the builder obtains a repository-scoped token."},
@@ -52,6 +58,7 @@ type codegraphConfig struct {
 	queue, spotClass, onDemandClass, brokerURL, brokerProfile string
 	brokerEgressLabel                                         string
 	production, test                                          codegraphbases.BucketPair
+	diskProfiles                                              codegraphsched.DiskProfiles
 	probeWorkers                                              map[string]codegraphProbeWorker
 	privateSources                                            []string
 	sourceBundleBucket                                        string
@@ -83,6 +90,7 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 	case "1":
 		for _, name := range []string{
 			"MANAGER_KUBECONFIG_FILE", "MANAGER_CONTEXT", "NAMESPACE", "BUILDER_IMAGE", "BUILDER_SERVICE_ACCOUNT",
+			"DISK_PROFILES",
 			"BUILDER_GOOGLE_ACCOUNT", "QUEUE", "SPOT_CLASS", "ON_DEMAND_CLASS", "BUCKETS", "TEST_BUCKETS", "TEST_ONLY",
 			"BROKER_URL", "BROKER_PROFILE", "BROKER_EGRESS_LABEL", "PROBE_WORKERS", "PRIVATE_SOURCES", "SOURCE_BUNDLE_BUCKET", "SOURCE_BUNDLE_FALLBACK",
 		} {
@@ -112,27 +120,10 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 	} else {
 		config.managerContext = require("MANAGER_CONTEXT")
 	}
-	parsePair := func(name string) codegraphbases.BucketPair {
-		raw := require(name)
-		if raw == "" {
-			return nil
-		}
-		pair, err := codegraphbases.ParseBucketPair(raw)
-		if err == nil && (pair["us-west1"] == "" || pair["us-central1"] == "") {
-			err = fmt.Errorf("expected us-west1 and us-central1")
-		}
-		if err != nil {
-			problems.invalid(codegraphSetting+name, fmt.Errorf("%s%s: %w", codegraphSetting, name, err))
-			return nil
-		}
-		return pair
-	}
-	config.production, config.test = parsePair("BUCKETS"), parsePair("TEST_BUCKETS")
-	if config.production != nil && config.test != nil {
-		if err := testguard.ValidateTargets(config.test, config.test, config.production); err != nil {
-			problems.invalid(codegraphSetting+"TEST_BUCKETS", fmt.Errorf("%sTEST_BUCKETS: %w", codegraphSetting, err))
-		}
-	}
+	config.production = codegraphBucketPair("BUCKETS", require("BUCKETS"), problems)
+	config.test = codegraphBucketPair("TEST_BUCKETS", require("TEST_BUCKETS"), problems)
+	validateCodegraphBucketPairs(config.production, config.test, problems)
+	config.diskProfiles = codegraphDiskProfiles(require("DISK_PROFILES"), problems)
 	switch get("TEST_ONLY") {
 	case "":
 	case "1":
@@ -168,6 +159,90 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 		}
 	}
 	return config
+}
+
+type codegraphAPIConfig struct {
+	production, test         codegraphbases.BucketPair
+	audience, subject        string
+	authorizationOnlySources map[string]int64
+	diskProfiles             codegraphsched.DiskProfiles
+	spotClass, onDemandClass string
+}
+
+var codegraphGoogleSubject = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+func configureCodegraphAPI(env settingValues, set roles.Set, problems *settingProblems) codegraphAPIConfig {
+	if !set.Has(roles.API) {
+		return codegraphAPIConfig{}
+	}
+	get := func(name string) string { return strings.TrimSpace(env.get(codegraphSetting + name)) }
+	config := codegraphAPIConfig{
+		production: codegraphBucketPair("BUCKETS", get("BUCKETS"), problems),
+		test:       codegraphBucketPair("TEST_BUCKETS", get("TEST_BUCKETS"), problems),
+		audience:   get("REGISTRATION_AUDIENCE"), subject: get("REGISTRATION_SUBJECT"),
+		spotClass: get("SPOT_CLASS"), onDemandClass: get("ON_DEMAND_CLASS"),
+		diskProfiles: codegraphDiskProfiles(get("DISK_PROFILES"), problems),
+	}
+	validateCodegraphBucketPairs(config.production, config.test, problems)
+	if (config.audience != "" || config.subject != "") && (config.audience == "" || !codegraphGoogleSubject.MatchString(config.subject)) {
+		const name = codegraphSetting + "REGISTRATION_SUBJECT"
+		problems.invalid(name, fmt.Errorf("%s requires a numeric Google subject and a configured registration audience", name))
+	}
+	if get("DISK_PROFILES") != "" && (config.spotClass == "" || config.onDemandClass == "") {
+		const name = codegraphSetting + "DISK_PROFILES"
+		problems.invalid(name, fmt.Errorf("%s requires both configured compute classes", name))
+	}
+	if raw := get("AUTHORIZATION_ONLY_SOURCES"); raw != "" {
+		const name = codegraphSetting + "AUTHORIZATION_ONLY_SOURCES"
+		strictErrs, err := strictjson.UnmarshalStrict([]byte(raw), &config.authorizationOnlySources)
+		if err != nil || len(strictErrs) != 0 || config.authorizationOnlySources == nil {
+			problems.invalid(name, fmt.Errorf("%s must be a JSON object mapping repositories to their numeric IDs", name))
+			return config
+		}
+		for repo, id := range config.authorizationOnlySources {
+			if !validCodegraphBundleRepo(repo) || id <= 0 || id > 1<<53-1 {
+				problems.invalid(name, fmt.Errorf("%s requires normalized GitHub repositories and positive numeric IDs", name))
+				break
+			}
+		}
+	}
+	return config
+}
+
+func codegraphBucketPair(name, raw string, problems *settingProblems) codegraphbases.BucketPair {
+	if raw == "" {
+		return nil
+	}
+	pair, err := codegraphbases.ParseBucketPair(raw)
+	if err == nil && (pair["us-west1"] == "" || pair["us-central1"] == "") {
+		err = fmt.Errorf("expected us-west1 and us-central1")
+	}
+	if err != nil {
+		problems.invalid(codegraphSetting+name, fmt.Errorf("%s%s: %w", codegraphSetting, name, err))
+		return nil
+	}
+	return pair
+}
+
+func validateCodegraphBucketPairs(production, test codegraphbases.BucketPair, problems *settingProblems) {
+	if production == nil && test == nil {
+		return
+	}
+	if err := testguard.ValidateTargets(test, test, production); err != nil {
+		problems.invalid(codegraphSetting+"TEST_BUCKETS", fmt.Errorf("%sTEST_BUCKETS: %w", codegraphSetting, err))
+	}
+}
+
+func codegraphDiskProfiles(raw string, problems *settingProblems) codegraphsched.DiskProfiles {
+	if raw == "" {
+		return codegraphsched.DiskProfiles{}
+	}
+	profiles, err := codegraphsched.ParseDiskProfiles(raw)
+	if err != nil {
+		const name = codegraphSetting + "DISK_PROFILES"
+		problems.invalid(name, fmt.Errorf("%s: %w", name, err))
+	}
+	return profiles
 }
 
 func parseCodegraphProbeWorkers(value string) (map[string]codegraphProbeWorker, error) {

@@ -141,7 +141,13 @@ type AppContextOptions struct {
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
-	CodegraphOwnerProject    string
+
+	CodegraphOwnerProject             string
+	CodegraphAuthorizationOnlySources map[string]int64
+	CodegraphRegistration             api.CodegraphRegistrationConfig
+	CodegraphTestGuard                func(context.Context) error
+	CodegraphBuildProfile             func(int64, string) error
+
 	APIV1End                 time.Time
 	Telemetry                *telemetry.Reader
 	TrustedProxyRanges       []netip.Prefix
@@ -207,11 +213,17 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store:                    opts.Store,
-		Identity:                 opts.Identity,
-		IdentityCache:            opts.IdentityCache,
-		AgentTokens:              opts.AgentTokens,
-		CodegraphOwnerProject:    opts.CodegraphOwnerProject,
+		Store:         opts.Store,
+		Identity:      opts.Identity,
+		IdentityCache: opts.IdentityCache,
+		AgentTokens:   opts.AgentTokens,
+
+		CodegraphOwnerProject:             opts.CodegraphOwnerProject,
+		CodegraphAuthorizationOnlySources: opts.CodegraphAuthorizationOnlySources,
+		CodegraphRegistration:             opts.CodegraphRegistration,
+		CodegraphTestGuard:                opts.CodegraphTestGuard,
+		CodegraphBuildProfile:             opts.CodegraphBuildProfile,
+
 		ServerURL:                opts.ServerURL,
 		ServedOrigins:            opts.ServedOrigins,
 		FormerOrigins:            opts.FormerOrigins,

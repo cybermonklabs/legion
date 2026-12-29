@@ -30,6 +30,7 @@ type bootConfig struct {
 	Roles                         dispatchroles.Set
 	PoolSizes                     store.PoolSizes
 	Codegraph                     codegraphConfig
+	CodegraphAPI                  codegraphAPIConfig
 	CodegraphOwnerProject         string
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
@@ -215,6 +216,7 @@ func collectBootConfig(env settingValues, problems *settingProblems) bootConfig 
 	}
 	boot.CodegraphOwnerProject = codegraphOwnerProject(env, problems)
 	boot.Codegraph = configureCodegraph(env, boot.Roles, problems)
+	boot.CodegraphAPI = configureCodegraphAPI(env, boot.Roles, problems)
 	if problems.stop() {
 		return boot
 	}

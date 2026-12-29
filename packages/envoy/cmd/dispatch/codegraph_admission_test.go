@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/builder"
+	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	batchv1 "k8s.io/api/batch/v1"
 	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
 	"k8s.io/client-go/rest"
@@ -42,12 +45,19 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 			if pin := job.Spec.Template.Annotations["theorem.dev/cluster"]; pin != "fixture-cluster" {
 				t.Errorf("dry-run fetch probe pins cluster %q, want fixture-cluster", pin)
 			}
-			if class := pod.NodeSelector["cloud.google.com/compute-class"]; class != "example-ondemand" {
-				t.Errorf("dry-run fetch probe uses compute class %q, want example-ondemand", class)
+			if class := pod.NodeSelector["cloud.google.com/compute-class"]; class != "example-spot" {
+				t.Errorf("dry-run fetch probe uses compute class %q, want example-spot", class)
 			}
 			if pod.RuntimeClassName != nil {
 				t.Errorf("dry-run fetch probe changed the native runtime to %q", *pod.RuntimeClassName)
 			}
+		}
+		args := pod.Containers[0].Args
+		var wire builder.Request
+		if len(args) < 4 || json.Unmarshal([]byte(args[3]), &wire) != nil {
+			t.Errorf("dry run did not carry a builder request: %v", args)
+		} else if err := wire.Validate(jobspec.Kind(args[1])); err != nil {
+			t.Errorf("builder refused the dry-run request for %s: %v", args[1], err)
 		}
 		mu.Lock()
 		commands = append(commands, pod.Containers[0].Args[1])
@@ -70,15 +80,22 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	profiles, err := codegraphsched.ParseDiskProfiles(fixtureDiskProfilesJSON(807, strings.Repeat("8", 64), "example-spot", "example-ondemand",
+		codegraphsched.KindUpdate, codegraphsched.KindFull, codegraphsched.KindList, codegraphsched.KindWithdraw,
+		codegraphsched.KindBucketGC, codegraphsched.KindRetire, codegraphsched.KindFetchProbe))
+	if err != nil {
+		t.Fatal(err)
+	}
 	backend := codegraphBackend{
 		jobs: batch.Jobs("example-builds"),
 		config: codegraphConfig{
 			namespace: "example-builds", image: "example.test/builder:fixture", serviceAccount: "fixture-builder",
 			queue: "example", spotClass: "example-spot", onDemandClass: "example-ondemand",
+			diskProfiles: profiles, brokerURL: "https://broker.example.invalid", brokerProfile: "GITHUB_CODEGRAPH_BASES_READ",
 			production: codegraphbases.BucketPair{"us-west1": "fixture-prod-west", "us-central1": "fixture-prod-central"},
 			test:       codegraphbases.BucketPair{"us-west1": "fixture-test-west", "us-central1": "fixture-test-central"},
 			probeWorkers: map[string]codegraphProbeWorker{
-				"fixture-worker": {Worker: "fixture-worker", Cluster: "fixture-cluster", ComputeClass: "example-ondemand"},
+				"fixture-worker": {Worker: "fixture-worker", Cluster: "fixture-cluster", ComputeClass: "example-spot"},
 			},
 		},
 	}

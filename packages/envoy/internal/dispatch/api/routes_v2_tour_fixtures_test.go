@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -159,6 +160,7 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 		identity:                 principals,
 		admins:                   []string{"alice"},
 		codegraphOwnerProject:    codegraphTourProject,
+		codegraphTestGuard:       func(context.Context) error { return nil },
 		tracer:                   tracer,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,
@@ -375,11 +377,37 @@ func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	handler, ok := g.answers[r.Method+" "+r.URL.Path]
 	g.mu.Unlock()
 	if !ok {
+		if respondCodegraphTourRepository(w, r) {
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		return
 	}
 	handler(w, r)
+}
+
+func codegraphTourRepositoryID(fullName string) int64 {
+	raw, ok := strings.CutPrefix(fullName, "example/codegraph-")
+	if !ok {
+		return 0
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil || id.String() != raw {
+		return 0
+	}
+	return int64(binary.BigEndian.Uint64(id[:8])&(1<<52-1)) + 1
+}
+
+func respondCodegraphTourRepository(w http.ResponseWriter, r *http.Request) bool {
+	fullName, repoPath := strings.CutPrefix(r.URL.Path, "/repos/")
+	id := codegraphTourRepositoryID(fullName)
+	if !repoPath || r.Method != http.MethodGet || id == 0 {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "full_name": fullName, "default_branch": "main"})
+	return true
 }
 
 const tourInstallation = 77

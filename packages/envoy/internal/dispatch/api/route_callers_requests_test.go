@@ -50,6 +50,18 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			return callerSend{method: http.MethodGet, target: codegraphTourProbePath + "/" + seedCodegraphTourProbe(t, w.handler)}
 		})
 	}
+	requests["GET "+codegraphRegistrationPath] = func(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
+		return w.readsBuild(mount, func(t *testing.T) callerSend {
+			engine := seedCodegraphTourEngine(t, w.database)
+			return callerSend{method: http.MethodGet, target: codegraphRegistrationPath + "?hash=" + engine.Hash + "&test=true"}
+		})
+	}
+	requests["GET /api/v2/codegraph-test-hold-status"] = func(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
+		return w.readsBuild(mount, func(t *testing.T) callerSend {
+			query := codegraphTourHoldQuery(seedCodegraphTourHold(t, w.database))
+			return callerSend{method: http.MethodGet, target: "/api/v2/codegraph-test-hold-status?" + query.Encode()}
+		})
+	}
 	for name, drive := range getWriteDrives {
 		add(name, callerGET(drive))
 	}

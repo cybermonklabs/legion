@@ -40,12 +40,14 @@ const (
 )
 
 func bundleFixtureRequest() codegraphsched.JobRequest {
+	source := codegraphsched.Source{Repo: bundleFixtureRepo, RepositoryID: bundleFixtureID, DefaultBranch: "main", Enabled: true, Test: true}
 	return codegraphsched.JobRequest{
 		Kind: codegraphsched.KindFetchProbe, Name: "cgb-fetch-probe-337fa45b1e6b4f13bff3797125a40002-2",
 		RunID: bundleFixtureRun, ChainID: "fixture-chain", Attempt: 2, Test: true,
-		Source: codegraphsched.Source{Repo: bundleFixtureRepo, RepositoryID: bundleFixtureID, DefaultBranch: "main", Enabled: true, Test: true},
+		Source: source,
 		Target: strings.Repeat("a", 40), Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64), Test: true},
-		Worker: "fixture-worker", ExpectedCluster: "fixture-cluster", ComputeClass: "fixture-full",
+		Worker: "fixture-worker", ExpectedCluster: "fixture-cluster", ComputeClass: "fixture-spot",
+		List: codegraphsched.SourceList{Sources: []codegraphsched.Source{source}},
 	}
 }
 
@@ -56,7 +58,9 @@ func bundleFixtureSettings() map[string]string {
 		"BUCKETS": "us-west1=fixture-west,us-central1=fixture-central", "TEST_BUCKETS": "us-west1=fixture-test-west,us-central1=fixture-test-central",
 		"MANAGER_PROJECT": "fixture-manager", "MANAGER_LOCATION": "fixture-location", "MANAGER_CLUSTER": "fixture-cluster",
 		"PRIVATE_SOURCES": bundleFixtureRepo, "BROKER_URL": "https://broker.example.invalid", "BROKER_PROFILE": "GITHUB_CODEGRAPH_BASES_READ",
-		"PROBE_WORKERS": `[{"worker":"fixture-worker","cluster":"fixture-cluster","computeClass":"fixture-full"}]`,
+		"PROBE_WORKERS": `[{"worker":"fixture-worker","cluster":"fixture-cluster","computeClass":"fixture-spot"}]`,
+		"DISK_PROFILES": fixtureDiskProfilesJSON(bundleFixtureID, strings.Repeat("1", 64), "fixture-spot", "fixture-full",
+			codegraphsched.KindFetchProbe, codegraphsched.KindFull),
 	}
 }
 
@@ -133,7 +137,7 @@ func TestCodegraphSourceBundleKeepsBrokerProbeAndPinsTheBundleProbe(t *testing.T
 			t.Fatal(err)
 		}
 		pod := job.Spec.Template
-		if pod.Annotations["theorem.dev/cluster"] != "fixture-cluster" || pod.Spec.NodeSelector["cloud.google.com/compute-class"] != "fixture-full" || pod.Spec.RuntimeClassName != nil {
+		if pod.Annotations["theorem.dev/cluster"] != "fixture-cluster" || pod.Spec.NodeSelector["cloud.google.com/compute-class"] != "fixture-spot" || pod.Spec.RuntimeClassName != nil {
 			t.Fatalf("probe lost its worker pin: %+v", pod)
 		}
 		var wire builder.Request
@@ -146,7 +150,7 @@ func TestCodegraphSourceBundleKeepsBrokerProbeAndPinsTheBundleProbe(t *testing.T
 		if staged {
 			if wire.Bundle == nil || wire.Bundle.Bucket != bundleFixtureBucket || wire.Bundle.Object != bundleFixtureObject ||
 				wire.Bundle.Generation != 17 || wire.Bundle.Size != 9 || wire.Bundle.CRC32C != 3808858755 ||
-				wire.RepositoryID != bundleFixtureID || wire.BrokerURL != "" || wire.BrokerProfile != "" {
+				wire.Bundle.RepositoryID != bundleFixtureID || wire.RepositoryID != bundleFixtureID || wire.BrokerURL != "" || wire.BrokerProfile != "" {
 				t.Fatalf("bundle probe carries wrong source transport: %+v", wire)
 			}
 			both, neither := wire, wire
