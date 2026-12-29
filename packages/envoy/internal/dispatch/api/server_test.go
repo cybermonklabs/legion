@@ -492,7 +492,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(routeCounting{mux, options.routeRequests}, lifetime, registered)
+	served, _ := mountComposed(t, routeCounting{mux, options.routeRequests}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	issuesTestServed(options.issuesTestOptions, served)
 	graphTestServed(options.graphTestOptions, served)

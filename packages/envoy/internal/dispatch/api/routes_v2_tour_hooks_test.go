@@ -87,11 +87,13 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		contract := newTourContract(t)
+		visits := visitsOf(t, true, apiRoute.v2Bound)
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
 				tour, request := step.setup(t, tour)
 				response := tour.send(t, route, request, "")
+				visits.add(route)
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
@@ -126,7 +128,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 				}
 				response := tour.serve(sending)
 				refusal := decodeBody[QueryKeyUnknownBody](t, response)
-				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+				if want := declaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 				}

@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -287,7 +288,8 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	moveRegistrations := &sync.Map{}
+	listenerURL := tourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := callerWritesGitHub(t, github)
 	secrets := newTourSecretsBroker(t)
@@ -335,14 +337,14 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		callerHookedDocuments(t, served, &deps, database)
 	}
 	routes := map[string]apiRoute{}
-	for _, route := range served.routes() {
+	for _, route := range composedOf(served) {
 		if route.v2Bound() {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
 	tour := &routeTour{
 		handler: handler, database: traced, served: served, routes: routes,
-		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		listener: listener, moveRegistrations: moveRegistrations, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  service,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, traced, "alice", model.ScopePerson),
@@ -379,14 +381,14 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 			deps.Identity = identities.iap
 		}
 		mux := http.NewServeMux()
-		served := register(mux, w.served.lifetime, deps)
+		served, _ := mountComposed(t, mux, w.served.lifetime, deps)
 		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		copy := *w
 		copy.handler, copy.served, copy.deps = mux, served, deps
 		selected = &copy
 		w.signIns[name] = selected
 	}
-	for _, route := range selected.served.routes() {
+	for _, route := range composedOf(selected.served) {
 		if route.Method == mount.method && route.Pattern == mount.pattern {
 			mount.route = route
 			return selected, mount

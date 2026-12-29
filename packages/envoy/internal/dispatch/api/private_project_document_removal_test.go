@@ -46,7 +46,7 @@ func shortDocumentID(id string) string {
 
 func tableRoute(t *testing.T, name string) apiRoute {
 	t.Helper()
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method+" "+route.Pattern == name {
 			return route
 		}

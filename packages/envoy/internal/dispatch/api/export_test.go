@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -12,6 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
+
+func SetComposition(mount func(RouteMux, context.Context, Deps) Background, routes func(Deps) []Route) {
+	composedByApp = composition{Mount: mount, Routes: routes}
+}
 
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
 // it, empty where it states none.
@@ -104,11 +109,6 @@ func declarationsOf(routes []apiRoute) []routeDecl {
 		declared = append(declared, packageRegistries().of(route.ref.module).declarations()[route.ref.index])
 	}
 	return declared
-}
-
-// EveryCreateStoresItsNode is TestEveryCreateStoresItsNode's walk.
-func EveryCreateStoresItsNode(t *testing.T, hooked []Route) {
-	everyCreateStoresItsNode(t, composedRoutes(hooked, nil))
 }
 
 // EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
