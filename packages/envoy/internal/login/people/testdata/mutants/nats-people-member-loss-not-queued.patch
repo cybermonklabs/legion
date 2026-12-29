@@ -1,0 +1,14 @@
+# nats-people-member-loss-not-queued: newly limited members get no semantic loss event.
+# package: ./internal/login/people/
+# must fail: TestApplyQueuesSemanticLossesWithoutScanningCommittedSessions
+--- a/packages/envoy/internal/login/people/apply.go
++++ b/packages/envoy/internal/login/people/apply.go
+@@ -35,7 +35,7 @@
+ 		}
+ 	}
+ 	for _, person := range after.Limited {
+-		if !slices.Contains(before.Limited, person) {
++		if false && !slices.Contains(before.Limited, person) {
+ 			events = append(events, event{KindMember, person, causeMember})
+ 		}
+ 	}

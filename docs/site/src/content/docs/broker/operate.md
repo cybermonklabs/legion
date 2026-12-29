@@ -409,6 +409,18 @@ stack runs with both settings. An end that was stored before that is not lost: t
   `broker: the looks for sessions that ask for another list of projects failed, …`, and one that they
   work again; meanwhile each such session waits for that end.
 
+The list also keeps which projects the program asked for, apart from those that the session may see. So a
+person who loses a project, or gets it back, still asks for the same: the session keeps its place, and the
+list gets a new id. A login at an auth process of an older release is kept without that part.
+
+**Before a broker leaves projects out of a token and says so in it,** each auth process has to run this
+release or a later one, and none may go back below it while such tokens are in use. No broker does that
+yet.
+
+The login's database has a place for Dispatch's signed list of who may see which project
+(`dispatch_access_state`). Nothing fills it or reads it in this release, so a change in Dispatch ends no
+connection by it.
+
 **To end one pod of a service, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
 
