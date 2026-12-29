@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The project controller and local operator can move a production check's next wake earlier while it waits between looks.
+  The operator can use `legion project reschedule-check`.
+  Rescheduling leaves the merged task, completed looks, evidence and final bound intact.
+  Overrides respect the earliest retry time after a failed look. Held retries keep their schedule. Each check accepts one override every two hours.
+  Daemon API entry `20261225213308`.
+time: 2026-12-25T21:33:08Z
+custom:
+  Issue: INFRA-3570

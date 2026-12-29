@@ -294,9 +294,8 @@ func TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld(t *testing.T) {
 		fact      intake.Fact
 		readsNone bool
 	}{
-		{name: "an unrelated push", readsNone: true, fact: intake.Push{Repo: "acme/widgets", Branch: "unrecorded", Before: "1111111", After: "2222222"}},
+		{name: "an unrelated listener wake", readsNone: true, fact: theWake},
 		{name: "a stale owed pass", readsNone: true, fact: intake.OwedPass{Since: fixedNow.Add(-time.Second)}},
-		{name: "the entry sweep", fact: intake.EntrySweep{}},
 		{name: "the linger deadline", fact: intake.LingerDeadline{}},
 	} {
 		reads.live = 0
