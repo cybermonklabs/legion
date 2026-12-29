@@ -14,7 +14,7 @@ func TestEventAnswersCutServerFieldsAfterTheStoredEventIsRead(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	issue := createPlainIssue(t, rig.handler, "PUB")
-	document := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "proof.md", "Visible document").Artifact
+	document := uploadDocument(t, rig.handler, "/api/v1/projects/PUB", "proof.md", "Visible document").Artifact
 	since := eventHead(t, rig.database)
 	live := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, live, "live", &since)
