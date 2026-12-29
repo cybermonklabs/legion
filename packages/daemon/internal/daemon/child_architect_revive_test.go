@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Role) bool {
@@ -26,6 +27,8 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+	startFirstPhaseOf(t, rig.pool, rig.handlers[1].(*workflow.Engine), doorChild)
+	rig.drain()
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	booted := machine.Claim()
