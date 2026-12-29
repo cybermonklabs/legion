@@ -54,6 +54,9 @@ type zSent struct {
 	PID   uint32  `json:"pid"`
 	MS    float64 `json:"ms"`
 	SQL   string  `json:"sql"`
+	From  float64 `json:"from"`
+	Plan  string  `json:"plan,omitempty"`
+	Whole string  `json:"whole,omitempty"`
 	at    time.Time
 	whole *zKept
 }
@@ -103,6 +106,7 @@ func (z *zTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 func (z *zTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if sent, ok := ctx.Value(zSent{}).(zSent); ok {
 		sent.MS = float64(time.Since(sent.at).Microseconds()) / 1000
+		sent.From = float64(sent.at.UnixMicro()) / 1000
 		z.mu.Lock()
 		z.sent = append(z.sent, sent)
 		if sent.MS > z.longest && !strings.HasPrefix(sent.whole.sql, "explain") {
@@ -111,6 +115,28 @@ func (z *zTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQuer
 		z.mu.Unlock()
 	}
 }
+
+type zBatch struct {
+	at  time.Time
+	pid uint32
+}
+
+func (z *zTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	return context.WithValue(ctx, zBatch{}, &zBatch{at: time.Now(), pid: conn.PgConn().PID()})
+}
+
+func (z *zTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	batch, ok := ctx.Value(zBatch{}).(*zBatch)
+	if !ok {
+		return
+	}
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	z.sent = append(z.sent, zSent{PID: batch.pid, SQL: "in a batch: " + data.SQL[:min(len(data.SQL), 60)], MS: float64(time.Since(batch.at).Microseconds()) / 1000, From: float64(batch.at.UnixMicro()) / 1000, whole: &zKept{data.SQL, data.Args}})
+	batch.at = time.Now()
+}
+
+func (z *zTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 type zWay struct {
 	way   string
@@ -438,11 +464,32 @@ func TestTesterServe(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(rows)
 	})
-	mux.HandleFunc("GET /_sent", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /_sent", func(w http.ResponseWriter, r *http.Request) {
 		trace.mu.Lock()
 		sent := trace.sent
 		trace.sent = nil
 		trace.mu.Unlock()
+		for i := range sent {
+			start := strings.ToLower(strings.TrimSpace(sent[i].whole.sql))
+			if r.URL.Query().Get("plans") == "" || !strings.HasPrefix(start, "select") && !strings.HasPrefix(start, "with") {
+				continue
+			}
+			sent[i].Whole = sent[i].whole.sql + "\n-- arguments: " + fmt.Sprintf("%+v", sent[i].whole.args)
+			rows, err := database.Pool.Query(r.Context(), "explain (analyze, buffers) "+sent[i].whole.sql, sent[i].whole.args...)
+			if err == nil {
+				var lines []string
+				lines, err = pgx.CollectRows(rows, pgx.RowTo[string])
+				sent[i].Plan = strings.Join(lines, "\n")
+			}
+			if err != nil {
+				sent[i].Plan = "no plan: " + err.Error()
+			}
+		}
+		if r.URL.Query().Get("plans") != "" {
+			trace.mu.Lock()
+			trace.sent = nil
+			trace.mu.Unlock()
+		}
 		_ = json.NewEncoder(w).Encode(sent)
 	})
 	mux.HandleFunc("GET /_elapsed", func(w http.ResponseWriter, r *http.Request) {

@@ -25,4 +25,4 @@ out.close()
 if len(sys.argv) > 5:
     limit, wanted, middle = float(sys.argv[5]), int(sys.argv[6]), half(list(head.values()))
     if len(head) != wanted: stop(f'{len(head)} lists, not {wanted}')
-    print(f"PAIRED VERDICT the median list of the head, {middle:.1f} ms, is {'above' if middle > limit else 'not above'} {limit:.0f}: {'the numbers go to the parent, and nothing more is measured' if middle > limit else 'the lookups stay as they are'}", flush=True); sys.exit(4 if middle > limit else 0)
+    print(f"PAIRED VERDICT the median list of the head, {middle:.1f} ms, is {'above' if middle > limit else 'not above'} {limit:.0f}: {'the lists miss the gate, which ends nothing' if middle > limit else 'the lists hold the gate'}", flush=True); sys.exit(4 if middle > limit else 0)
