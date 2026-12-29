@@ -33,7 +33,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - A person's Send that Dispatch accepted with a write receipt pending is reported written only once the session's own record holds its user row: Codex's rollout, as the rollout follower reads it, or the conversation in Claude Code's transcript.
   A take, a queue run or a hook's take is no receipt, since the host can hold a message it never writes.
-  `src/write-receipts.ts` keeps each promise under `turns/<session>.promised/` until Dispatch has the receipt or refuses it, so a restart sends the receipt of a row written while the session was down.
+  Each router asks for a receipt with the same test that picks its command branch, so a Send whose body starts with `/` runs as a command, asks for no receipt and is written nowhere.
+  `src/write-receipts.ts` keeps each promise under `turns/<session>.promised/` from the accept until Dispatch has the receipt or refuses it for good, so a restart sends the receipt of a row written while the session was down.
+  Only the four refusals that end an attempt's receipt drop a promise; any other failure keeps it and sends it again on its own, and only the session being served sends its own receipts.
   An accept answered without a write receipt, as a Dispatch older than receipts answers, keeps no promise.
 
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.

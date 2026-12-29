@@ -46,11 +46,15 @@ export interface CodexUserTurnOptions {
 export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
 
+function runsAsCommand(body: string): boolean {
+  return body.startsWith("/")
+}
+
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { receipts, state, warn } = options
   const writes = routerWrites(options.taken, state, warn)
   const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
-  void receipts?.serve(options.sessionId(), options.dispatch)
+  void receipts?.serve(options.sessionId, options.dispatch)
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
@@ -86,7 +90,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         handled: state.handled,
         rendered,
         retained,
-        ...(receipts === undefined ? {} : { writeReceipt: "required" as const }),
+        ...(receipts === undefined ||
+        rendered.delivery === undefined ||
+        runsAsCommand(rendered.delivery.body)
+          ? {}
+          : { writeReceipt: "required" as const }),
         warn: (refusal) => {
           if (refusal.reason === "landed") {
             warn(acceptLanded(refusal.delivery.id, refusal.error))
@@ -104,7 +112,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (accepted === undefined) return undefined
       if (accepted === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn, writeReceipt } = accepted
-      if (turn.body.startsWith("/")) {
+      if (runsAsCommand(turn.body)) {
         return {
           acceptedKind: "command",
           handoff: () => {
@@ -127,6 +135,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           },
         }
       }
+      if (writeReceipt === "pending") {
+        await receipts?.promise({
+          sessionId: acceptingSessionId,
+          messageId: turn.messageId,
+          attempt: delivery.attempt,
+        })
+      }
       const item = {
         content: turn.body,
         dispatchMessageId: turn.messageId,
@@ -140,13 +155,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         acceptedKind: "plain",
         handoff: async (): Promise<void> => {
           startHandoff()
-          if (writeReceipt === "pending") {
-            await receipts?.promise({
-              sessionId: acceptingSessionId,
-              messageId: turn.messageId,
-              attempt: delivery.attempt,
-            })
-          }
           if (retained !== undefined) {
             await retained.handoff(delivery, item)
             checkRecipient()

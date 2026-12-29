@@ -206,6 +206,7 @@ export interface ReopenServer {
   readonly requests: readonly string[]
   readonly sessions: readonly string[]
   readonly deliveries: readonly DeliveryRequest[]
+  readonly advertised: readonly unknown[]
   stderr(): string
   readonly stderrEnded: Promise<void>
   relaySubscriptions(): number
@@ -256,6 +257,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
   const requests: string[] = []
   const sessions: string[] = []
   const deliveries: DeliveryRequest[] = []
+  const advertised: unknown[] = []
   const listener = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
@@ -271,9 +273,11 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
           session_id: string
           topics: string[]
           delivery: DeliveryRequest
+          capabilities?: unknown
         }
         sessions.push(body.session_id)
         deliveries.push(body.delivery)
+        advertised.push(body.capabilities)
         return Response.json({
           session_id: body.session_id,
           machine_id: "test",
@@ -360,6 +364,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     requests,
     sessions,
     deliveries,
+    advertised,
     stderr: stderr.text,
     stderrEnded,
     relaySubscriptions,

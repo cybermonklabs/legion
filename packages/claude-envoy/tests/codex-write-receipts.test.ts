@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { appendFile, writeFile } from "node:fs/promises"
+import { appendFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
@@ -73,7 +73,7 @@ interface StandInDispatch {
   readonly dispatch: () => Promise<DispatchClient>
 }
 
-function standInDispatch(promises: boolean): StandInDispatch {
+function standInDispatch(promises: boolean, body = BODY): StandInDispatch {
   const accepts: StandInDispatch["accepts"] = []
   const receipts: StandInDispatch["receipts"] = []
   const failures: Error[] = []
@@ -81,7 +81,7 @@ function standInDispatch(promises: boolean): StandInDispatch {
     acceptMessageDelivery: async (id: string, attempt: number, input: Record<string, unknown>) => {
       accepts.push({ resource: "message", input })
       return {
-        body: BODY,
+        body,
         delivery: "steer",
         message_id: id,
         attempt,
@@ -124,6 +124,7 @@ async function codexHost(
   })
   const stateFile = userTurnStateFile(directory, SESSION)
   const state = userTurnState(stateFile, await readUserTurnState(stateFile))
+  const delivered: string[] = []
   let router: UserTurnRouter | undefined
   const start = (): UserTurnRouter => {
     router ??= createCodexUserTurnRouter({
@@ -131,6 +132,7 @@ async function codexHost(
         throw new Error("the host received a side question")
       },
       deliver: async (item) => {
+        delivered.push(item.content)
         if (deliver === "queue") recordQueued(inbox, item.content, item)
         else await putInbox(inbox, item)
       },
@@ -145,6 +147,7 @@ async function codexHost(
     return router
   }
   return {
+    delivered,
     inbox,
     warnings,
     start,
@@ -161,6 +164,10 @@ async function codexHost(
       await turn.handoff()
     },
   }
+}
+
+async function promisedReceipts(directory: string): Promise<string[]> {
+  return await readdir(join(directory, "turns", `${SESSION}.promised`)).catch(() => [])
 }
 
 async function rollout(directory: string): Promise<(row: string) => Promise<void>> {
@@ -342,7 +349,7 @@ test("a Send the hook handed Codex mid-turn is receipted at its context row, not
   }
 })
 
-test("a receipt that fails is kept and sent again at the next turn's end, and not after it lands", async () => {
+test("a receipt that fails is kept and sent again with no turn to end, and not after it lands", async () => {
   const directory = scratch()
   const write = await rollout(directory)
   const dispatch = standInDispatch(true)
@@ -352,15 +359,12 @@ test("a receipt that fails is kept and sent again at the next turn's end, and no
     await host.route(sendFrame())
     await write(queuedRow("send-row", BODY))
     await host.read()
-    await until("the failed receipt", () => dispatch.receipts.length === 1)
+    await until("the receipt sent again", () => dispatch.receipts.length === 2)
     await host.idle()
     expect(host.warnings).toEqual([
       expect.stringContaining(`the write receipt of Dispatch message ${MESSAGE}`),
     ])
     await write(turnEndedRow("turn-1"))
-    await host.read()
-    await until("the receipt sent again", () => dispatch.receipts.length === 2)
-    await write(turnEndedRow("turn-2"))
     await host.read()
     await host.idle()
     expect(dispatch.receipts).toEqual([RECEIPT, RECEIPT])
@@ -374,7 +378,7 @@ test("a receipt Dispatch refuses is dropped and not sent again, nor after a rest
   const write = await rollout(directory)
   const dispatch = standInDispatch(true)
   dispatch.failures.push(
-    new DispatchServiceError("STATE_INVALID", 400, "state is not one this route takes"),
+    new DispatchServiceError("WRITE_RECEIPT_UNACCEPTED", 409, "no session accepted attempt 1"),
   )
   const host = await codexHost(directory, dispatch)
   try {
@@ -397,5 +401,48 @@ test("a receipt Dispatch refuses is dropped and not sent again, nor after a rest
     expect(dispatch.receipts).toEqual([RECEIPT])
   } finally {
     restarted.stop()
+  }
+})
+
+test("a Send whose body starts with / runs as a command: its accept asks no receipt, it keeps no promise, and nothing is written", async () => {
+  const directory = scratch()
+  await rollout(directory)
+  const words = "/work/src/foo.ts is broken"
+  const dispatch = standInDispatch(true, words)
+  const host = await codexHost(directory, dispatch)
+  try {
+    await host.route(
+      personSendFrame({ session: SESSION, eventId: "evt-send", messageId: MESSAGE, body: words }),
+    )
+    await host.idle()
+    expect(dispatch.accepts).toEqual([
+      { resource: "message", input: expect.not.objectContaining({ writeReceipt: "required" }) },
+    ])
+    expect(host.delivered).toEqual([])
+    expect(await promisedReceipts(directory)).toEqual([])
+    expect(dispatch.receipts).toEqual([])
+  } finally {
+    host.stop()
+  }
+})
+
+test("a Send's promise is kept at its accept, before its handoff runs", async () => {
+  const directory = scratch()
+  await rollout(directory)
+  const dispatch = standInDispatch(true)
+  const host = await codexHost(directory, dispatch)
+  try {
+    const turn = await host.start().prepare(
+      renderInbound(sendFrame(), SESSION),
+      () => undefined,
+      () => undefined,
+    )
+    expect(turn?.acceptedKind).toBe("plain")
+    expect(host.delivered).toEqual([])
+    expect(await promisedReceipts(directory)).toEqual([
+      `${encodeURIComponent(`${MESSAGE}#1`)}.json`,
+    ])
+  } finally {
+    host.stop()
   }
 })

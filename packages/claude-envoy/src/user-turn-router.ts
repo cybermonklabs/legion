@@ -351,6 +351,10 @@ function pickedEffort(value: string): ModEffort | undefined {
   return value !== "" && Number.isFinite(number) ? number : undefined
 }
 
+function runsAsCommand(body: string): boolean {
+  return body.startsWith("/")
+}
+
 export function createModUserTurnRouter<Effort>(
   options: UserTurnRouterOptions,
   mod: UserTurnMod<Effort>,
@@ -382,35 +386,42 @@ export function createModUserTurnRouter<Effort>(
   }
 
   const writes = routerWrites(options.taken, state, warn)
-  const receiptRows = (messageIds: readonly string[]): void => {
+  const receiptRows = (messageIds: readonly string[], untilOnDisk = false): void => {
     if (receipts === undefined) return
     const awaiting = new Set(receipts.awaiting())
     for (const messageId of messageIds) {
       const rows = state.rowsOf(messageId)
       if (!awaiting.has(messageId) || rows.length === 0) continue
+      const receipted = async (): Promise<boolean> => {
+        const held = await mod.holdsRow(rowRecipient, rows)
+        if (held) receipts.written(messageId)
+        return held
+      }
+      const unreadable = (error: unknown): void =>
+        warn(
+          `could not read whether the transcript holds Dispatch message ${messageId}, whose write receipt waits for it — ${messageFor(error)}`,
+        )
       void writes.track(
-        mod.holdsRow(rowRecipient, rows).then(
-          (holds) => {
-            if (holds) receipts.written(messageId)
-          },
-          (error: unknown) =>
-            warn(
-              `could not read whether the transcript holds Dispatch message ${messageId}, whose write receipt waits for it — ${messageFor(error)}`,
-            ),
-        ),
+        receipted().then((held) => {
+          if (!held && untilOnDisk) {
+            void mod.rowOnDisk(rowRecipient, rows).then(receipted).catch(unreadable)
+          }
+        }, unreadable),
       )
     }
   }
   if (receipts !== undefined) {
     void writes.track(
-      receipts.serve(rowRecipient, options.dispatch).then(() => receiptRows(receipts.awaiting())),
+      receipts
+        .serve(options.sessionId, options.dispatch)
+        .then(() => receiptRows(receipts.awaiting())),
     )
   }
   const record = (row: string, messageId: string): void => {
     void writes.track(
       state.delivered(row, messageId).then(
         () => {
-          receiptRows([messageId])
+          receiptRows([messageId], inPane)
           return writes.take({ sessionId: rowRecipient, messageId })
         },
         (error: unknown) =>
@@ -468,7 +479,11 @@ export function createModUserTurnRouter<Effort>(
       handle: state.handle,
       handled: state.handled,
       rendered,
-      ...(receipts === undefined ? {} : { writeReceipt: "required" as const }),
+      ...(receipts === undefined ||
+      rendered.delivery === undefined ||
+      runsAsCommand(rendered.delivery.body)
+        ? {}
+        : { writeReceipt: "required" as const }),
       warn: (refusal) => {
         const { delivery } = refusal
         if (refusal.reason === "handled") {
@@ -734,7 +749,7 @@ export function createModUserTurnRouter<Effort>(
       if (accept === undefined) return undefined
       if (accept === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accept
-      if (turn.body.startsWith("/")) {
+      if (runsAsCommand(turn.body)) {
         return {
           acceptedKind: "command",
           handoff: () => {
@@ -744,16 +759,16 @@ export function createModUserTurnRouter<Effort>(
           },
         }
       }
+      if (accept.writeReceipt === "pending") {
+        await receipts?.promise({
+          sessionId: acceptingSessionId,
+          messageId: turn.messageId,
+          attempt: delivery.attempt,
+        })
+      }
       return {
         acceptedKind: "plain",
         handoff: async () => {
-          if (accept.writeReceipt === "pending") {
-            await receipts?.promise({
-              sessionId: acceptingSessionId,
-              messageId: turn.messageId,
-              attempt: delivery.attempt,
-            })
-          }
           if (comesAgain) {
             const holds = await mod.holdsRow(acceptingSessionId, state.rowsOf(turn.messageId))
             checkRecipient()

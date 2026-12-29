@@ -15,10 +15,16 @@ import {
 } from "./session-state"
 import { readStateFile } from "./state-file"
 import { QUEUED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
+import { PROMISED_SUFFIX } from "./write-receipts"
 
 const TURNS_DIRECTORY = "turns"
 const TURNS_FILE_SUFFIX = ".json"
-const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] as const
+const SESSION_ENTRY_SUFFIXES = [
+  TURNS_FILE_SUFFIX,
+  TAKEN_SUFFIX,
+  QUEUED_SUFFIX,
+  PROMISED_SUFFIX,
+] as const
 
 const HANDLED_ATTEMPTS_MAX = 1_000
 

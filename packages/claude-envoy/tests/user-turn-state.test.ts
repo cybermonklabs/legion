@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -127,4 +127,26 @@ test("a record nothing has touched for a month is swept, and a current one is ke
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("a session's kept write receipts are swept with its record, not by their own age", async () => {
+  const directory = await commandState()
+  const live = userTurnStateFile(directory, "ses_live")
+  await userTurnState(live, { handled: [], commands: [], rows: [] }).handle("m1#1")
+  const promised = join(directory, "turns", "ses_live.promised")
+  await mkdir(promised)
+  await writeFile(join(promised, "m1%231.json"), '{"message_id":"m1","attempt":1}\n')
+  const longAgo = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
+  await utimes(promised, longAgo, longAgo)
+
+  await pruneStaleSessionTurns(directory)
+  expect((await readdir(join(directory, "turns"))).sort()).toEqual([
+    "ses_live.json",
+    "ses_live.promised",
+  ])
+
+  await utimes(live, longAgo, longAgo)
+  await utimes(join(promised, "m1%231.json"), longAgo, longAgo)
+  await pruneStaleSessionTurns(directory)
+  expect(await readdir(join(directory, "turns"))).toEqual([])
 })

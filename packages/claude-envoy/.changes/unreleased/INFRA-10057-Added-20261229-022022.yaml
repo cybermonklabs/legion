@@ -4,9 +4,10 @@ body: |-
   session's own record. Each Send's accept asks Dispatch for a write receipt, and when Dispatch
   answers that one is pending, the session keeps the promise in its state directory and sends the
   receipt only once Codex's rollout or Claude Code's transcript holds that Send's user row; the
-  take, or a turn that started, is not enough. A receipt that fails is kept and sent again when a
-  turn ends, and a restart sends the receipts of the rows written while the session was down. A
-  Dispatch that answers the accept without a write receipt gets none, as before.
+  take, or a turn that started, is not enough. A receipt that fails is kept and sent again with a
+  growing wait, unless Dispatch refuses it for good, and a restart sends the receipts of the rows
+  written while the session was down. A Send whose body starts with "/" runs as a command and asks
+  for no receipt. A Dispatch that answers the accept without a write receipt gets none, as before.
 time: 2026-12-29T02:20:22Z
 custom:
   Issue: INFRA-10057

@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
-import { claudeConversationHolds } from "../src/envoy-channel-server"
+import { claudeConversationHolds, claudeRowOnDisk } from "../src/envoy-channel-server"
 import { modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
@@ -28,14 +28,14 @@ interface StandInDispatch {
   readonly dispatch: () => Promise<DispatchClient>
 }
 
-function standInDispatch(promises: boolean): StandInDispatch {
+function standInDispatch(promises: boolean, body = BODY): StandInDispatch {
   const accepts: StandInDispatch["accepts"] = []
   const receipts: StandInDispatch["receipts"] = []
   const client = {
     acceptMessageDelivery: async (id: string, attempt: number, input: Record<string, unknown>) => {
       accepts.push({ resource: "message", input })
       return {
-        body: BODY,
+        body,
         delivery: "steer",
         message_id: id,
         attempt,
@@ -62,9 +62,13 @@ async function claudeHost(
   directory: string,
   dispatch: StandInDispatch,
   written: ModCallResults["session.message"],
+  pane = false,
 ) {
   const configDir = join(directory, "claude")
   const warnings: string[] = []
+  const modCalls: ModCallName[] = []
+  const inbox: string[] = []
+  let transcriptReads = 0
   const warn = (text: string): void => {
     warnings.push(text)
   }
@@ -72,6 +76,7 @@ async function claudeHost(
     link: {
       connected: () => true,
       request<N extends ModCallName>(call: N, _args: ModCallArguments[N]) {
+        modCalls.push(call)
         if (call !== "session.message") return Promise.reject(new Error(`no answer for ${call}`))
         return Promise.resolve(written as ModCallResults[N])
       },
@@ -82,11 +87,25 @@ async function claudeHost(
   const router = createUserTurnRouter({
     dispatch: dispatch.dispatch,
     effortPicked: () => undefined,
-    holdsRow: (sessionId, rows) => claudeConversationHolds(configDir, sessionId, rows),
+    holdsRow: async (sessionId, rows) => {
+      const holds = await claudeConversationHolds(configDir, sessionId, rows)
+      transcriptReads += 1
+      return holds
+    },
+    ...(pane
+      ? {
+          inbox: async ({ content }: { readonly content: string }) => {
+            inbox.push(content)
+            return "taken" as const
+          },
+        }
+      : {}),
     receipts: writeReceipts(directory, warn),
     refreshSettings: () => undefined,
     reply: async () => undefined,
-    rowOnDisk: async () => undefined,
+    rowOnDisk: pane
+      ? (sessionId, rows) => claudeRowOnDisk(configDir, sessionId, rows)
+      : async () => undefined,
     session,
     sessionId: () => SESSION,
     state: userTurnState(stateFile, await readUserTurnState(stateFile)),
@@ -94,8 +113,17 @@ async function claudeHost(
     warn,
   })
   return {
+    inbox,
+    modCalls,
+    transcriptReads: () => transcriptReads,
     warnings,
     idle: () => router.idle(),
+    prepare: (raw: string) =>
+      router.prepare(
+        renderInbound(raw, SESSION),
+        () => undefined,
+        () => undefined,
+      ),
     observe(event: ModEvent): void {
       session.observe(event)
       router.observe(event)
@@ -117,6 +145,10 @@ async function claudeHost(
       return await turn.handoff()
     },
   }
+}
+
+async function promisedReceipts(directory: string): Promise<string[]> {
+  return await readdir(join(directory, "turns", `${SESSION}.promised`)).catch(() => [])
 }
 
 function sendFrame(): string {
@@ -218,5 +250,53 @@ test("a Send that waits for the running turn is receipted once a request carried
   host.observe({ kind: "rows-read", uuids: ["row-1"] })
   await until("the carried Send's receipt", () => dispatch.receipts.length === 1)
   expect(await outcome.settlement).toBe("taken")
+  expect(dispatch.receipts).toEqual([RECEIPT])
+})
+
+test("a Claude Code Send whose body starts with / runs as a command: its accept asks no receipt, it keeps no promise, and no row is written", async () => {
+  const directory = scratch()
+  const words = "/work/src/foo.ts is broken"
+  const dispatch = standInDispatch(true, words)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  await host.route(
+    personSendFrame({ session: SESSION, eventId: "evt-send", messageId: MESSAGE, body: words }),
+  )
+  await host.idle()
+  expect(dispatch.accepts).toEqual([
+    { resource: "message", input: expect.not.objectContaining({ writeReceipt: "required" }) },
+  ])
+  expect(host.modCalls).not.toContain("session.message")
+  expect(await promisedReceipts(directory)).toEqual([])
+  expect(dispatch.receipts).toEqual([])
+})
+
+test("a Claude Code Send's promise is kept at its accept, before its handoff runs", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" })
+  const turn = await host.prepare(sendFrame())
+  expect(turn?.acceptedKind).toBe("plain")
+  expect(host.modCalls).toEqual([])
+  expect(await promisedReceipts(directory)).toEqual([`${encodeURIComponent(`${MESSAGE}#1`)}.json`])
+})
+
+test("in a Legion pane, a Send whose row reaches the transcript after its append is receipted with no turn to end", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch(true)
+  const host = await claudeHost(directory, dispatch, { as: "row", uuid: "row-1" }, true)
+  await host.route(sendFrame())
+  expect(host.inbox).toEqual([BODY])
+  host.observe({
+    door: "delivery",
+    kind: "append",
+    message: { content: [{ text: BODY, type: "text" }], role: "user", type: "user" },
+    origin: { kind: "unclassified" },
+    uuid: "row-1",
+    dispatchMessageId: MESSAGE,
+  })
+  await until("the transcript read at the row's append", () => host.transcriptReads() >= 1)
+  expect(dispatch.receipts).toEqual([])
+  await host.transcript(transcriptRow("row-1", null))
+  await until("the Send's receipt", () => dispatch.receipts.length === 1)
   expect(dispatch.receipts).toEqual([RECEIPT])
 })

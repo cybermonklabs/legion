@@ -1,10 +1,6 @@
 import { readdir, readFile, rm } from "node:fs/promises"
 import { join } from "node:path"
-import {
-  type DispatchClient,
-  DispatchNoRouteError,
-  DispatchServiceError,
-} from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
@@ -21,7 +17,7 @@ export interface PromisedReceipt {
 export type ReceiptDispatch = (timeoutMs: number) => Promise<DispatchClient | undefined>
 
 export interface WriteReceipts {
-  serve(sessionId: string, dispatch: ReceiptDispatch): Promise<void>
+  serve(sessionId: () => string, dispatch: ReceiptDispatch): Promise<void>
   promise(promised: PromisedReceipt): Promise<void>
   awaiting(): readonly string[]
   written(messageId: string): void
@@ -33,14 +29,30 @@ const RECEIPT_TIMEOUT_MS = USER_TURN_ACCEPT_TIMEOUT_MS.message
 
 const WRITTEN_MESSAGES_MAX = 1_000
 
+const RETRY_FIRST_MS = 1_000
+
+const RETRY_LAST_MS = 60_000
+
+const FINAL_REFUSALS: ReadonlySet<string> = new Set([
+  "WRITE_RECEIPT_UNACCEPTED",
+  "ACCEPT_FORBIDDEN",
+  "DELIVERY_NOT_FOUND",
+  "MESSAGE_NOT_FOUND",
+])
+
 const RECORD_SUFFIX = ".json"
 
-const PROMISED_SUFFIX = ".promised"
+export const PROMISED_SUFFIX = ".promised"
 
 const PromisedRecordSchema = z.object({
   message_id: z.string().min(1),
   attempt: z.number().int().positive(),
 })
+
+interface OpenReceipt {
+  readonly promised: PromisedReceipt
+  seen: boolean
+}
 
 function promisedReceiptsDirectory(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}${PROMISED_SUFFIX}`)
@@ -56,22 +68,18 @@ function recordFile(stateDirectory: string, promised: PromisedReceipt): string {
 
 function refusedForGood(error: unknown): boolean {
   return (
-    error instanceof DispatchServiceError &&
-    error.fromDispatch &&
-    !(error instanceof DispatchNoRouteError) &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 408 &&
-    error.status !== 429
+    error instanceof DispatchServiceError && error.fromDispatch && FINAL_REFUSALS.has(error.code)
   )
 }
 
 export function writeReceipts(stateDirectory: string, warn: (text: string) => void): WriteReceipts {
-  const open = new Map<string, PromisedReceipt>()
+  const open = new Map<string, OpenReceipt>()
   const rows = new Set<string>()
   const sending = new Set<string>()
   const pending = new Set<Promise<void>>()
-  let dispatch: ReceiptDispatch | undefined
+  let serving: { readonly sessionId: () => string; readonly dispatch: ReceiptDispatch } | undefined
+  let retryMs = RETRY_FIRST_MS
+  let later: ReturnType<typeof setTimeout> | undefined
 
   const track = (work: Promise<void>): Promise<void> => {
     pending.add(work)
@@ -84,7 +92,17 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
 
   const keep = (promised: PromisedReceipt): void => {
     const key = JSON.stringify([promised.sessionId, promised.messageId, promised.attempt])
-    if (!open.has(key)) open.set(key, promised)
+    if (!open.has(key)) open.set(key, { promised, seen: rows.has(promised.messageId) })
+  }
+
+  const retryLater = (): void => {
+    if (later !== undefined) return
+    later = setTimeout(() => {
+      later = undefined
+      retry()
+    }, retryMs)
+    later.unref()
+    retryMs = Math.min(retryMs * 2, RETRY_LAST_MS)
   }
 
   const send = async (
@@ -99,11 +117,13 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
       await dispatcher.recordMessageWritten(messageId, attempt, {
         actor: { id: sessionId, kind: "session" },
       })
+      retryMs = RETRY_FIRST_MS
     } catch (error) {
       if (!refusedForGood(error)) {
         warn(
-          `could not send the write receipt of Dispatch message ${messageId}, attempt ${attempt}; it is kept and sent again when a turn ends — ${messageFor(error)}`,
+          `could not send the write receipt of Dispatch message ${messageId}, attempt ${attempt}; it is kept and sent again — ${messageFor(error)}`,
         )
+        retryLater()
         return
       }
       warn(
@@ -118,14 +138,15 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
     })
   }
 
-  const retry = (): void => {
-    const client = dispatch
-    if (client === undefined) return
-    for (const [key, promised] of open) {
-      if (!rows.has(promised.messageId) || sending.has(key)) continue
+  const retry = (messageId?: string): void => {
+    if (serving === undefined) return
+    const sessionId = serving.sessionId()
+    for (const [key, { promised, seen }] of open) {
+      if (!seen || promised.sessionId !== sessionId || sending.has(key)) continue
+      if (messageId !== undefined && promised.messageId !== messageId) continue
       sending.add(key)
       void track(
-        send(key, promised, client).finally(() => {
+        send(key, promised, serving.dispatch).finally(() => {
           sending.delete(key)
         }),
       )
@@ -157,13 +178,16 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
   }
 
   return {
-    serve(sessionId, client) {
-      dispatch = client
+    serve(sessionId, dispatch) {
+      serving = { sessionId, dispatch }
       return track(
-        restore(sessionId).then(retry, (error: unknown) => {
-          warn(`could not read this session's kept write receipts — ${messageFor(error)}`)
-          retry()
-        }),
+        restore(sessionId()).then(
+          () => retry(),
+          (error: unknown) => {
+            warn(`could not read this session's kept write receipts — ${messageFor(error)}`)
+            retry()
+          },
+        ),
       )
     },
     async promise(promised) {
@@ -178,20 +202,23 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
         }),
       )
       keep(promised)
-      retry()
+      retry(promised.messageId)
     },
     awaiting() {
       const messages = new Set<string>()
-      for (const { messageId } of open.values()) {
-        if (!rows.has(messageId)) messages.add(messageId)
+      for (const { promised, seen } of open.values()) {
+        if (!seen) messages.add(promised.messageId)
       }
       return [...messages]
     },
     written(messageId) {
       rememberBounded(rows, messageId, WRITTEN_MESSAGES_MAX)
-      retry()
+      for (const receipt of open.values()) {
+        if (receipt.promised.messageId === messageId) receipt.seen = true
+      }
+      retry(messageId)
     },
-    retry,
+    retry: () => retry(),
     async idle() {
       while (pending.size > 0) await Promise.allSettled(pending)
     },

@@ -7,6 +7,7 @@ import {
   codexPhaseNewsDirectory,
   prepareManagedCodexHandoff,
   readManagedCodexHandoffOfEvent,
+  retainManagedCodexAcceptance,
 } from "../src/legion/codex-phase-news"
 
 const makeHome = temporaryDirectories("codex-phase-news")
@@ -114,4 +115,18 @@ test("a queue that closes while the attempt waits for the lock leaves the messag
   await expect(attempt).rejects.toThrow("the queue closed")
   expect(place).not.toHaveBeenCalled()
   expect(await admission()).toBe("prepared")
+})
+
+test("a kept acceptance keeps whether it asked for a write receipt, and one kept without it reads back without it", async () => {
+  const { source } = await preparedHandoff()
+  const asking = { key: crypto.randomUUID(), writeReceipt: "required" as const }
+  const before = { key: crypto.randomUUID() }
+  const asked = crypto.randomUUID()
+  const kept = crypto.randomUUID()
+
+  await retainManagedCodexAcceptance(source, asked, 1, () => asking)
+  await retainManagedCodexAcceptance(source, kept, 1, () => before)
+
+  expect(await retainManagedCodexAcceptance(source, asked, 1)).toEqual(asking)
+  expect(await retainManagedCodexAcceptance(source, kept, 1)).toEqual(before)
 })

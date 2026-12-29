@@ -472,6 +472,7 @@ const RetainedAcceptRequest = z.strictObject({
       plugin_receipt_to_accept_ms: z.number().nonnegative(),
     })
     .optional(),
+  writeReceipt: z.literal("required").optional(),
 })
 
 function readPublishedWait(
