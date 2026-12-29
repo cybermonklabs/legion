@@ -125,7 +125,7 @@ func appendTaskReconciliation(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return model.Event{}, err
 	}
-	if plan.mode == taskWakeMapped || plan.mode == taskWakeComplete && plan.recorded {
+	if plan.mode == taskWakeMapped || plan.mode == taskWakeComplete {
 		return model.Event{}, nil
 	}
 	var pair taskWakePair
