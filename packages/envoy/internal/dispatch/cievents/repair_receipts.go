@@ -236,6 +236,22 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	return true, nil
 }
 
+// lockReceiptObject takes the advisory lock of key until tx ends: a receipt object's, which
+// claimExpiredReceipt keys by its copy stream, epoch and object, or the CI gap rows'
+// (LockCIGapRows).
 func lockReceiptObject(ctx context.Context, tx pgx.Tx, key string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, key)
+}
+
+// ciGapRowsLock is the key of the advisory lock of the rows of ci_event_gaps.
+const ciGapRowsLock = "ci_event_gaps"
+
+// LockCIGapRows takes the advisory lock of the rows of ci_event_gaps until tx ends. Each
+// transaction that writes those rows takes it before it reads or writes one: the CI intake's check
+// (delivery's watchCIPosition) and the two transactions of `envoy-dispatch ci-purge`, the one that
+// writes its rows before its purge and the one that marks them after it (delivery's MarkCIPurged).
+// So they write one after the other, also before the intake has stored a position, and each reads
+// the rows the one before it committed.
+func LockCIGapRows(ctx context.Context, tx pgx.Tx) error {
+	return lockReceiptObject(ctx, tx, ciGapRowsLock)
 }
