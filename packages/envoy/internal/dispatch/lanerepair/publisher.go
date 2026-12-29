@@ -64,10 +64,9 @@ var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second
 // mints o's repository's installation token, reads the selected stream's last sequence and epoch
 // as the read's boundary (the notification stream if RawStream is unset), and reads o with
 // Readers[o.Kind]. It publishes nothing and keeps each answer as GitHub gave it: Publish removes a
-// check run's output.text when it publishes it. A
-// token GitHub refused to mint answers one Answer of phase contracts.RepairPhaseToken with
-// GitHub's status and no body. An error is a read with no answer to publish: no reader for o's
-// kind, the stream's info unread, or no answer from GitHub.
+// check run's output.text when it publishes it. A complete refusal to mint an installation
+// token answers one Answer of phase contracts.RepairPhaseToken with GitHub's status and no
+// body. An error is a read with no answer to publish, including a cut-off token refusal.
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
 	stream := p.RawStream
 	if stream == "" {
@@ -152,7 +151,7 @@ func mintStatus(err error) (int, bool) {
 	if errors.As(err, &status) {
 		return status.Status, true
 	}
-	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && limited.Status != 0 {
+	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && !limited.Incomplete && limited.Status != 0 {
 		return limited.Status, true
 	}
 	if errors.Is(err, githubapp.ErrNoInstallation) {
