@@ -100,6 +100,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"project and the experiment ID, unchanged, read over the window's pieces and over the pieces of the " +
 			countInWords(experimentGradesBeforeDays, "day") + " before it, keeping a run by its exact push time; Dispatch reads " +
 			"no gate view and filters no branch. " +
+			"Ordinary grades use the authorized grading job's saved result. A publication-only retry that reuses the " +
+			"verified result keeps the grading job's original attempt and score. " +
 			member("Grades", "Measures") + " has one item per measure, and no number is summed across measures. A measure's " +
 			member("Grades", "Measures", "Coverage") + " lists its listing rows, and its " + member("Grades", "Measures", "Runs") +
 			" each graded run of the window, ordered by push time, then grading time, workflow run and attempt. A run's fields " +
@@ -133,10 +135,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"is not a finite number or one key has two values at one pair, or when no reading is in the window. It is null beside " +
 			member("Sources", "Record", "Reason") + " while Dispatch's MLflow access (DISPATCH_MLFLOW_URL, DISPATCH_MLFLOW_AUDIENCE " +
 			"and DISPATCH_MLFLOW_ACCOUNT) is not configured. " +
-			member("Total") + ", " + member("Roles") + " and " + member("Cost") + " come from the store's two experiment views, which " +
-			"Legion does not define: " + experimentTiesSource + " gives the sessions, their roles and their periods, and " +
-			experimentHoursSource + " gives each hour's open time, its R6 states, its tool classes and its model cost, which " +
-			"Dispatch has the store sum session by session. Dispatch groups the raw state names (" + strings.Join(grouping, "; ") +
+			member("Total") + ", " + member("Roles") + " and " + member("Cost") + " come from the transcript store. By default " +
+			experimentTiesSource + " supplies session ties, roles and periods. " + experimentHoursSource +
+			" supplies open time, activity states, tool classes and model cost, summed by the store for each session. " +
+			"Dispatch groups the raw state names (" + strings.Join(grouping, "; ") +
 			") and a state name the grouping does not know lands in " + experimentMember(experimentPartsRead{}, experimentUnknownPart) +
 			" and is folded into no other part. A part the store measures no fact of (" + strings.Join(noFact, ", ") + ") is null " +
 			"and named in " + member("Total", "PartsUnknown") + " beside the fact it waits on. " +
@@ -156,25 +158,28 @@ var _ = declareRow(func(s *server) routeRow {
 			"first, a session whose work is unknown last, and the lower session id then host first between equals, each " +
 			"in the shape of a row of " + member("Sessions") + ". The total, role and session " + role("Hours") +
 			" fields count confirmed published hour rows for exact ties in the window, independently of measured work. " +
-			"The session-hour view takes millisecond bounds and returns millisecond measurements. Dispatch uses exact " +
-			"clipped values when the source establishes them and sends durations as decimal milliseconds. When a " +
-			"publication cut can hide an hour or a rounded bound can change a duration, the affected field is unknown " +
-			"with reason source_precision. Independently known call counts and cost remain available. " +
+			"With DISPATCH_EXPERIMENT_EXACT_HOURS=on, the exact public tie and hour views establish membership, " +
+			"published hours and session publication with nanosecond bounds. The legacy hours view supplies measured " +
+			"values at millisecond precision. When those measurements cover an aligned slice, the Store clips them to " +
+			"the requested slice and the publication cutoff. A committed hour counts even if the slice contains no observations. " +
+			"The route checks the exact tie bindings again after reading measurements. " +
+			"When the measurement window cannot establish a duration, the field is null with source_precision. " +
+			"Independently known call counts and cost remain available. " +
 			"A session with no hour in the window, with a model call the store has no price " +
 			"for, or with tool calls and no model call in the window or the hour before it has no known cost, and makes its " +
 			"group's cost unknown, not lower: " + role("USD") + " is null, " + role("USDUnknown") + " says why, and " +
-			member("Cost", "Uncosted") + " counts those sessions when their call counts are known. Missing hours leave " +
-			"the cost counts null with calls_unknown. In each role and session row, calls_unknown gives the reason " +
-			"when model_calls and unpriced are null. A published zero is a known count. Every amount in US dollars " +
+			member("Cost", "Uncosted") + " counts those sessions. Missing measurements or uncertainty about uncosted sessions " +
+			"leaves all three aggregate counts null with calls_unknown. Role and session call counts have their own reasons. " +
+			"A published zero is a known count. Every amount in US dollars " +
 			"is rounded to six decimal places, half away from zero, before it is sent. " + member("Others") +
 			" reads the project's other visible issues separately for each known experiment host and excludes sessions " +
 			"already counted in the experiment. A missing host or incomplete experiment read leaves the summary unknown. " +
 			"include=" + experimentIncludeSessions + " adds " + member("Sessions") + ", one row per tied session with its own split, " +
 			"tools and cost. " + member("Sources") + " gives each source's " + source("ObservedAt") + ", the time of " +
 			"Dispatch's read of it (the record: when Dispatch began its MLflow read), its " +
-			source("Version") + ", the newest publication read (the sessions and the calls: the newest publication of the hour " +
-			"rows read; the merges: the newest publication the answers of the merge facts name; the grades: the newest " +
-			"listing time of the window's grade read; the record: the time of the window's newest " +
+			source("Version") + ", the newest publication read (sessions: the newest hour publication; calls: the newest " +
+			"publication of the measured rows in exact mode; merges: the newest publication the merge facts name; " +
+			"grades: the newest listing time of the window's grade read; record: the time of the window's newest " +
 			"reading), its " + source("PublishedAt") + ", the instant of that publication, from which a page ages the source " +
 			"(the merges: the oldest run_at the answers name, so a page ages the merges by their oldest part; every other " +
 			"source: the same instant as its " +
@@ -191,13 +196,17 @@ var _ = declareRow(func(s *server) routeRow {
 			role("SessionsUnknown") + " with a reason and detail. A known role count has a null reason. " +
 			member("Pages") + " counts successful tie page reads. It gives the empty " +
 			"first marker and only starts the authorized page actually returned. On a store read-limit refusal, " +
-			"Dispatch retries each half of the page. It fails the read if there is no interior split or a one-session page " +
-			"still fails. Every store read uses a constant statement with bound parameters. " +
+			"Dispatch retries each half after reauthorizing the page. If the prior-hour cost lookup or exact scope check " +
+			"still fails on a page that cannot be split, confirmed hour identities stay available under the rechecked access. " +
+			"The affected figures carry the refusal reason. Every store read uses a constant statement with bound parameters. " +
 			member("Telemetry", "State") + " is " + telemetryConfigured + " when the store answered, " + telemetryNotConfigured +
 			" when the deployment sets no telemetry reader, and " + telemetryFailed + " when a read failed, with the error in " +
 			member("Telemetry", "Note") + ". These replies have status 200. A failed tie page leaves membership counts " +
-			"null and keeps other authorized rows. A failed hours page keeps the known ties and leaves the affected hours, " +
-			"durations and cost unknown. A failure of the other-issue read leaves its affected figures unknown. " +
+			"null and keeps other authorized rows. If a held-mode query for the experiment's current hours returns ClickHouse " +
+			"exception 307 and the refused page cannot split, the response marks telemetry failed and omits the window's " +
+			"session and role rows. This applies to a one-session page and to a terminal refusal of an upper half after its lower half completed. " +
+			"Other hours-page failures keep the known ties and leave the affected hours, durations and cost unknown. " +
+			"A failure of the other-issue read leaves its affected figures unknown. " +
 			"It writes nothing, and a read-only token may call it. 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see, and 404 NOT_FOUND for a " +
 			"label that no issue of the project the caller may read carries.",

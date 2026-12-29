@@ -461,6 +461,9 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 	check := func(t *testing.T, answer experimentLabelsRead, sessions [2]int64, alphaIssues int, finalPages ...string) {
 		t.Helper()
 		requireConfigured(t, "authorized collection", answer.Telemetry)
+		if experimentN(answer.Total) != 2 || answer.TotalUnknown != nil {
+			t.Errorf("authorized collection = %s, want known total 2", experimentJSON(t, answer))
+		}
 		checkExperimentPageIDs(t, answer.Pages, slices.Concat(prefix, finalPages))
 		a, b := answer.Items[0], answer.Items[1]
 		got := [2]int64{experimentN(a.Sessions), experimentN(b.Sessions)}
@@ -613,6 +616,10 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		checkExperimentPageIDs(t, answer.Pages, prefix)
 		checkExperimentNoID(t, body, "t-first", "t-second")
 		wire := experimentWireAs[experimentWire](t, body)
+		requireExperimentFields(t, "partial collection", wire, map[string]string{"total": "null"})
+		requireExperimentFields(t, "partial collection total_unknown", experimentWireAs[experimentWire](t, wire["total_unknown"]), map[string]string{
+			"reason": `"membership_refused"`, "detail": `"1 page was withheld because the caller could no longer read the project"`,
+		})
 		items := experimentWireAs[[]experimentWire](t, wire["items"])
 		if len(items) != 2 {
 			t.Fatalf("expected both labels on the wire, got %s", wire["items"])
@@ -651,6 +658,10 @@ func TestTheExperimentCollectionUsesTheLabelsOfEachPage(t *testing.T) {
 		checkExperimentActivityStatementCount(t, sent, 8)
 		checkExperimentNoID(t, body, "t-second")
 		checkExperimentPageIDs(t, answer.Pages, slices.Concat(prefix, []string{"t-first"}))
+		if answer.Total != nil || answer.TotalUnknown == nil || answer.TotalUnknown.Reason != "membership_refused" ||
+			answer.TotalUnknown.Detail != "1 page was withheld because the caller could no longer read the project" {
+			t.Errorf("split collection = %s, want null total with a withheld-page detail", experimentJSON(t, answer))
+		}
 		a, b := answer.Items[0], answer.Items[1]
 		if a.Issues != 2 || b.Issues != 1 {
 			t.Errorf("issues per label = [%d, %d], want the initial selection [2, 1]", a.Issues, b.Issues)

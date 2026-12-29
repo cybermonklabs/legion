@@ -806,7 +806,7 @@ func experimentMergesOf(project, id string, answers []experimentMergeAnswer, fro
 		}
 		reason := fmt.Sprintf("%d %s more than one merge commit in the merge facts (%s), so when %s merged is not known and the merges of the window cannot be counted",
 			len(ambiguous), subject, strings.Join(ambiguous, ", "), pronoun)
-		return experimentDeliveredGap(repositories, reason), source
+		return experimentDeliveredGap(repositories, reason), experimentMergesSourceWith(source, reason)
 	}
 	gaps := map[experimentMergeGap]int{}
 	delivered := experimentDeliveredRead{

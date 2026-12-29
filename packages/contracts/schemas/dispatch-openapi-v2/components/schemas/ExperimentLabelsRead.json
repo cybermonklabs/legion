@@ -23,7 +23,20 @@
       "$ref": "#/components/schemas/TelemetryStatus"
     },
     "total": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "total_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ExperimentSessionCountUnknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "window": {
       "$ref": "#/components/schemas/ExperimentWindowRead"
@@ -34,6 +47,7 @@
     "total",
     "limit",
     "offset",
+    "total_unknown",
     "window",
     "telemetry",
     "pages"

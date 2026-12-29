@@ -196,8 +196,7 @@ func experimentGradeListing(read experimentGradeRead, measure string, from, to t
 				if !row.PushedAt.Before(from) && row.PushedAt.Before(to) {
 					runs = append(runs, experimentGradeRunOf(row))
 				}
-			case row.CoveredFrom != nil && row.CoveredUntil != nil && row.CoveredFrom.Before(*row.CoveredUntil) &&
-				(!row.CoveredUntil.After(from) || !row.CoveredFrom.Before(to)):
+			case experimentGradeListingOutside(row, from, to):
 			default:
 				listed = true
 				listing := experimentGradeCoverageRead{
@@ -222,6 +221,14 @@ func experimentGradeListing(read experimentGradeRead, measure string, from, to t
 	})
 	slices.SortStableFunc(runs, experimentGradeRunCompare)
 	return coverage, runs, strings.Join(reasons, "; ")
+}
+
+func experimentGradeListingOutside(row telemetry.ExperimentGradeFact, from, to time.Time) bool {
+	lower, upper := row.CoveredFrom, row.CoveredUntil
+	if lower != nil && upper != nil && !lower.Before(*upper) {
+		return false
+	}
+	return (upper != nil && !upper.After(from)) || (lower != nil && !lower.Before(to))
 }
 
 // experimentSameListing tells whether two coverage rows are one listing, which two pieces of a read
@@ -251,8 +258,7 @@ type experimentGradeAnswer struct {
 	facts        []telemetry.ExperimentGradeFact
 }
 
-// experimentGradeRead is one grade read's answers, one for each piece of the whole hours that cover
-// its interval, or why the read gives none: the store refused a piece.
+// experimentGradeRead holds the pieces the store answered and the reason it stopped if it refused a piece.
 type experimentGradeRead struct {
 	answers []experimentGradeAnswer
 	reason  string
@@ -447,6 +453,20 @@ func experimentGradesListedAt(grades experimentGradesRead) time.Time {
 	return newest
 }
 
+func experimentGradeReadListedAt(project, id string, read experimentGradeRead, from, to time.Time) time.Time {
+	if _, reason := experimentGradeAttribution(project, id, read); reason != "" {
+		return time.Time{}
+	}
+	var newest time.Time
+	for _, row := range read.facts() {
+		if row.Kind == "coverage" && row.ListedAt != nil && row.ListedAt.After(newest) &&
+			!experimentGradeListingOutside(row, from, to) {
+			newest = *row.ListedAt
+		}
+	}
+	return newest
+}
+
 func (s *server) experimentGradesRead(ctx context.Context, project, id string, from, to time.Time) (experimentGradesRead, experimentSourceRead) {
 	if s.telemetry == nil {
 		note := telemetryStatusOf(nil, nil).Note
@@ -458,7 +478,7 @@ func (s *server) experimentGradesRead(ctx context.Context, project, id string, f
 		for _, piece := range experimentCoveringPieces(from, to) {
 			facts, err := s.telemetry.ExperimentGradeFacts(ctx, project, id, piece.since, piece.until)
 			if err != nil {
-				return experimentGradeRead{reason: experimentGradeReadReason(err)}
+				return experimentGradeRead{answers: answers, reason: experimentGradeReadReason(err)}
 			}
 			answers = append(answers, experimentGradeAnswer{since: piece.since, until: piece.until, facts: facts})
 		}
@@ -468,6 +488,9 @@ func (s *server) experimentGradesRead(ctx context.Context, project, id string, f
 	before := read(from.Add(-experimentGradesBeforeDays*24*time.Hour), from)
 	grades := experimentGradesOf(project, id, window, before, from, to)
 	listed := experimentGradesListedAt(grades)
+	if window.reason != "" {
+		listed = experimentGradeReadListedAt(project, id, window, from, to)
+	}
 	source := experimentSourceRead{
 		ObservedAt: &observed, Version: experimentPublication(listed), PublishedAt: experimentPublishedAt(listed), Reason: grades.Reason,
 	}

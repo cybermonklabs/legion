@@ -368,6 +368,9 @@ func podViewConfig(env settingValues, problems *settingProblems) podview.Config 
 }
 
 func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *settingProblems) telemetry.Config {
+	const exactHoursSetting = "DISPATCH_EXPERIMENT_EXACT_HOURS"
+	exactHours, exactHoursErr := strictOnOffSetting(env, exactHoursSetting)
+	problems.invalid(exactHoursSetting, exactHoursErr)
 	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
 	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
 	reader, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
@@ -404,7 +407,7 @@ func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *sett
 	if urlErr != nil || userErr != nil || passwordErr != nil || readerErr != nil || readPasswordErr != nil {
 		return telemetry.Config{}
 	}
-	config := telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}
+	config := telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}, ExactExperimentHours: exactHours}
 	if reader != "" {
 		config.Read = telemetry.Login{User: reader, Password: readPassword}
 	}

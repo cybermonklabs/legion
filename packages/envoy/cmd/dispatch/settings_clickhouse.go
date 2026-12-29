@@ -15,5 +15,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "The ClickHouse user Dispatch uses to read the store's views for the Legion board's numbers, served by `api`. Its role is `legion_dispatch_reader`, whose limits each read stays within; it needs no other grant. It is read only beside `DISPATCH_CLICKHOUSE_URL`, and a user set without the URL refuses the start for every role. An `api` process needs only the URL and this read login, not the schema login. Unset beside the URL, a process whose roles include `worker` still applies the migrations, and the board says `telemetry not configured` and shows the rest as it stands. `DISPATCH_CLICKHOUSE_READ_USER_FILE` names a file holding it instead."},
 		{Name: "DISPATCH_CLICKHOUSE_READ_PASSWORD", File: true, Required: "when DISPATCH_CLICKHOUSE_READ_USER is set and the read user has a password",
 			Description: "The password of `DISPATCH_CLICKHOUSE_READ_USER`; `DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE` names a file holding it instead."},
+		{Name: "DISPATCH_EXPERIMENT_EXACT_HOURS", Default: "off", Required: "no",
+			Description: "`on` reads the exact experiment tie and published-hour views. Enable after the views and their reader grants are qualified. Measured duration and model cost still come from the legacy hours view. Accepts `on`, `off`, or unset."},
 	},
 })

@@ -396,13 +396,14 @@ func TestExperimentRevisionAttributionUsesEveryEvidenceRow(t *testing.T) {
 		fact.RepositoryID = new(uint64(8309))
 		return fact
 	}
-	checkOrders := func(t *testing.T, facts []telemetry.ExperimentMergeFact, check func(*testing.T, experimentDeliveredRead)) {
+	checkOrdersWithReason := func(t *testing.T, facts []telemetry.ExperimentMergeFact, reason string, check func(*testing.T, experimentDeliveredRead)) {
 		t.Helper()
 		run := func(t *testing.T, rows []telemetry.ExperimentMergeFact) {
 			t.Helper()
 			delivered, source := experimentMergesOfOne(experimentTestProject, experimentTestID, rows, from, to)
-			if source.Reason != nil {
-				t.Fatalf("source = %s, want complete coverage in one publication", experimentJSON(t, source))
+			if deref(source.Reason) != reason || (source.Reason == nil) != (reason == "") ||
+				deref(source.Version) != "v-1" || source.PublishedAt == nil || !source.PublishedAt.Equal(experimentFactsAt) {
+				t.Errorf("source = %s, want publication v-1 at %s with reason %q", experimentJSON(t, source), experimentFactsAt, reason)
 			}
 			check(t, delivered)
 		}
@@ -412,6 +413,10 @@ func TestExperimentRevisionAttributionUsesEveryEvidenceRow(t *testing.T) {
 			slices.Reverse(reverse)
 			run(t, reverse)
 		})
+	}
+	checkOrders := func(t *testing.T, facts []telemetry.ExperimentMergeFact, check func(*testing.T, experimentDeliveredRead)) {
+		t.Helper()
+		checkOrdersWithReason(t, facts, "", check)
 	}
 	row := func(evidence string, files ...telemetry.ExperimentMergeFile) telemetry.ExperimentMergeFact {
 		return experimentMergeFact("merge-a", 31, at, evidence, files...)
@@ -669,9 +674,10 @@ func TestExperimentRevisionAttributionUsesEveryEvidenceRow(t *testing.T) {
 				`["example/exp-xb"]`, "example/exp-xb#31"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				checkOrders(t, tc.facts, func(t *testing.T, got experimentDeliveredRead) {
+				reason := "1 pull request has more than one merge commit in the merge facts (" + tc.pull + "), so when it merged is not known and the merges of the window cannot be counted"
+				checkOrdersWithReason(t, tc.facts, reason, func(t *testing.T, got experimentDeliveredRead) {
 					want := `{"repositories":` + tc.repositories + `,"merges":null,"proofs":null,"proof_changes":null,"unknown":null,` +
-						`"reason":"1 pull request has more than one merge commit in the merge facts (` + tc.pull + `), so when it merged is not known and the merges of the window cannot be counted",` +
+						`"reason":"` + reason + `",` +
 						`"days":[],"pulls":[],"commits":[]}`
 					if wire := experimentDeliveredJSON(t, got); wire != want {
 						t.Errorf("delivered = %s;\nwant %s", wire, want)

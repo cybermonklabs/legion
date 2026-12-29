@@ -136,6 +136,11 @@ test("parity rejects two answers that agree on a rounded window", async () => {
 test("parity reads offset timestamps as the requested instants", async () => {
   const dispatch = answer(window);
   const prototype = answer({ from: "2026-06-01T14:09:00-05:00", to: "2026-06-02T02:09:00+01:00" });
+  prototype.sources.calls = {
+    ...prototype.sources.calls,
+    version: "2026-06-01t21:00:00.0000000000-05:00",
+    published_at: "2026-06-02t02:00:00z",
+  };
   const result = await compare(dispatch, prototype);
   expect(result.exitCode).toBe(0);
   expect(result.stderr).toBe("");
@@ -263,6 +268,41 @@ test("parity compares zero values and empty lists in populated payloads", async 
   const result = await compare(zeroAnswer(), zeroAnswer());
   expect(result.exitCode).toBe(0);
   expect(result.stdout).toContain("PASS experiment-parity: 7 verdicts EQUAL");
+});
+
+test.each([
+  ["missing publication", "calls", { published_at: undefined }, "published_at"],
+  ["invalid publication", "calls", { published_at: "not-a-time" }, "published_at"],
+  ["contradictory publication", "calls", { published_at: window.to }, "published_at"],
+  ["invalid timed version", "sessions", { version: "not-a-time" }, "version"],
+  ["lossy timed version", "sessions", { version: "2026-06-02T02:00:00.0000000001Z" }, "version"],
+  [
+    "normalized invalid clock",
+    "calls",
+    { version: "2026-06-01T24:00:00Z", published_at: "2026-06-02T00:00:00Z" },
+    "version",
+  ],
+  [
+    "normalized invalid calendar date",
+    "calls",
+    { version: "2026-02-30T02:00:00Z", published_at: "2026-03-02T02:00:00Z" },
+    "version",
+  ],
+  ["empty opaque version", "merges", { version: "" }, "version"],
+] as const)("parity withholds %s even when both payloads agree", async (_, name, bad, member) => {
+  const base = answer(window);
+  const malformed = {
+    ...base,
+    sources: { ...base.sources, [name]: { ...base.sources[name], ...bad } },
+  };
+  const result = await compare(malformed, malformed);
+  expect(result.exitCode).toBe(2);
+  expect(result.stdout).toContain(`verdict ${name} UNKNOWN:`);
+  expect(result.stdout).toContain(`sources.${name}.${member}`);
+  expect(result.stdout).toContain("verdict per_proof UNKNOWN: needs sessions, calls and merges");
+  for (const other of ["sessions", "calls", "merges"].filter((source) => source !== name)) {
+    expect(result.stdout).toContain(`verdict ${other} EQUAL:`);
+  }
 });
 
 test("parity keeps mismatched cutoffs unknown with both payloads populated", async () => {

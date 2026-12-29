@@ -4371,6 +4371,26 @@ usage_batch   Int32                                                  the newest 
 published_at  DateTime64(6, 'UTC')                                   when the store built the session's hours
 ```
 
+### Exact experiment membership and published hours
+
+With `DISPATCH_EXPERIMENT_EXACT_HOURS=on`, Dispatch reads `events.experiment_session_ties_exact_public` for membership, rank discovery and midpoint reads.
+It reads `events.experiment_session_hours_exact_public` for committed hour identities and their publication.
+Enable the setting after qualifying both views and their grants for the Dispatch reader.
+
+Both views take `issues Array(String)`, `since DateTime64(9, 'UTC')`, `until DateTime64(9, 'UTC')`, `first_id String`, `end_id String` and `host_filter String`.
+The time and session ID intervals include their start and exclude their end.
+An empty session ID bound or host filter leaves that side or filter open.
+The exact ties view exposes the same columns as the held ties view and adds `scope_binding String`.
+The hour read uses `issue_key String`, `host String`, `session_id String`, `scope_binding String`, `hour_utc DateTime('UTC')`, `coverage String` and `published_at DateTime64(6, 'UTC')`.
+The Store groups by issue, host, session and binding, and returns the distinct hour count, the observed hour count and the newest publication.
+A row with `coverage = 'none'` still establishes a committed hour and its publication.
+
+Dispatch uses identical scope arguments for the two exact views.
+It matches the exact hour identity to the admitted tie and rechecks the tie bindings after reading the millisecond measurements from `events.experiment_session_hours_public`.
+An exact hour read or binding failure before measurements withholds the page's hour and measurement fields.
+A legacy read failure or a binding change during the measurement read withholds measurements while preserving the exact hours already confirmed.
+The collection reads membership alone and reports `total: null` with `total_unknown` if it cannot confirm the complete list.
+
 ## The store's merge facts read
 
 Legion does not define `events.experiment_merge_facts_scoped`.
@@ -4461,7 +4481,11 @@ The read takes the same four parameters as the merge facts read: `project`, `exp
 
 The store binds the project's experiment ID to one saved attempt and its run key, as the merge facts read does, and resolves the attempt's measures and registered sources.
 For each measure it answers its listings, one `coverage` row each, and one `grade` row for each graded run whose exact push time is in the period, in every state, with a safe reason.
-Only the standing result of a run supplies counts; every other state keeps its reason and has null counts.
+For ordinary grades, the store selects the authorized grading job for the current workflow attempt before filtering by time.
+Counts come from that job's saved result or its unchanged retained copy.
+When a retry only publishes a verified existing result, the store preserves the original grading attempt and score.
+A new grading job supersedes the previous one. Missing or ambiguous output gives null counts with the reason.
+Historical signed records keep their accepted decisions.
 An experiment ID bound to no saved attempt of the project has no row.
 A missing or ambiguous binding reads unknown.
 

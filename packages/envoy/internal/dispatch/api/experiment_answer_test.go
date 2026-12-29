@@ -138,7 +138,7 @@ func TestTheExperimentAnswersHaveTheAgreedMembers(t *testing.T) {
 	slices.Sort(list)
 	wantList := []string{
 		"items.experiment", "items.issues", "items.label", "items.sessions", "items.sessions_unknown", "limit", "offset",
-		"pages", "telemetry", "total", "window.from", "window.to",
+		"pages", "telemetry", "total", "total_unknown.detail", "total_unknown.reason", "window.from", "window.to",
 	}
 	if missing, extra := experimentDifference(wantList, list), experimentDifference(list, wantList); len(missing)+len(extra) > 0 {
 		t.Errorf("the collection answer lacks %q and has members the contract does not list: %q", missing, extra)
@@ -311,9 +311,10 @@ func TestNoToolHasWorkByClassAndNoPartMayIncludeMore(t *testing.T) {
 	}
 	sums := experimentSumsOf(read)
 	sessions := sums.sessionReads(sums.order)
+	others, _ := experimentOthersOf([]string{"h1"}, read, nil)
 	var answer map[string]any
 	if err := json.Unmarshal([]byte(experimentJSON(t, map[string]any{
-		"sessions": sessions, "roles": sums.roleReads(nil, false), "others": experimentOthersOf([]string{"h1"}, read, nil),
+		"sessions": sessions, "roles": sums.roleReads(nil, false), "others": others,
 	})), &answer); err != nil {
 		t.Fatal(err)
 	}

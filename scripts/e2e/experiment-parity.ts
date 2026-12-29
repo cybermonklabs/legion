@@ -152,10 +152,14 @@ function usage(message: string): never {
 /** The instant of an RFC 3339 time in nanoseconds since the epoch, or null for any other text. */
 function instant(text: unknown): bigint | null {
   if (typeof text !== "string") return null;
-  const parts = rfc3339.exec(text);
+  const parts = rfc3339.exec(text.toUpperCase());
   if (parts === null) return null;
   const [, seconds, fraction = "", zone] = parts;
-  const ms = Date.parse(`${seconds}${zone}`);
+  if (/[1-9]/.test(fraction.slice(9))) return null;
+  const wallClock = Date.parse(`${seconds}Z`);
+  if (Number.isNaN(wallClock) || new Date(wallClock).toISOString().slice(0, 19) !== seconds)
+    return null;
+  const ms = zone === "Z" ? wallClock : Date.parse(`${seconds}${zone}`);
   if (Number.isNaN(ms)) return null;
   return BigInt(ms) * 1_000_000n + BigInt(fraction.padEnd(9, "0").slice(0, 9));
 }
@@ -514,12 +518,12 @@ function observedFault(side: string, source: string, read: unknown, options: Opt
  */
 function cutoffCauses(source: GatedSource, answers: [string, unknown][], options: Options) {
   const causes: string[] = [];
-  const versions: unknown[] = [];
+  const versions: { value: unknown; cutoff: string | bigint | null }[] = [];
   for (const [side, answer] of answers) {
     const read = member(answer, "sources", source);
     if (read === null || typeof read !== "object") {
       causes.push(`${side} sends no sources.${source}`);
-      versions.push(undefined);
+      versions.push({ value: undefined, cutoff: null });
       continue;
     }
     const fault = observedFault(side, source, read, options);
@@ -527,21 +531,26 @@ function cutoffCauses(source: GatedSource, answers: [string, unknown][], options
     const reason = member(read, "reason");
     if (reason !== null)
       causes.push(`${side}'s sources.${source}.reason is ${JSON.stringify(reason ?? "<absent>")}`);
+    const published = member(read, "published_at");
+    const publishedAt = instant(published);
+    if (publishedAt === null)
+      causes.push(`${side}'s sources.${source}.published_at ${described(published)} is no time`);
     const version = member(read, "version");
-    if (version === null || version === undefined)
+    const cutoff = source === "merges" ? (isReason(version) ? version : null) : instant(version);
+    if (version === null || version === undefined) {
       causes.push(`${side}'s sources.${source}.version is null, so the read names no cutoff`);
-    versions.push(version);
+    } else if (cutoff === null) {
+      causes.push(`${side}'s sources.${source}.version ${described(version)} is invalid`);
+    } else if (typeof cutoff === "bigint" && publishedAt !== null && cutoff !== publishedAt) {
+      causes.push(`${side}'s sources.${source}.published_at and version name different instants`);
+    }
+    versions.push({ value: version, cutoff });
   }
   const [a, b] = versions;
-  if (a !== null && a !== undefined && b !== null && b !== undefined) {
-    const same =
-      source === "merges"
-        ? a === b
-        : (instant(a) ?? JSON.stringify(a)) === (instant(b) ?? JSON.stringify(b));
-    if (!same)
-      causes.push(
-        `sources.${source}.version differs: Dispatch ${JSON.stringify(a)}, prototype ${JSON.stringify(b)}`
-      );
+  if (a && b && a.cutoff !== null && b.cutoff !== null && a.cutoff !== b.cutoff) {
+    causes.push(
+      `sources.${source}.version differs: Dispatch ${described(a.value)}, prototype ${described(b.value)}`
+    );
   }
   return causes;
 }

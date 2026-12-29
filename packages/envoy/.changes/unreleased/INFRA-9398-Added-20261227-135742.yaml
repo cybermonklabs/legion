@@ -1,7 +1,8 @@
 kind: Added
 body: |-
   Two read routes give an experiment's activity: `GET /api/v2/projects/{key}/activity/experiments`
-  lists the project's `experiment:` labels with their issue and session counts, and
+  lists the project's experiments confirmed by a session tie, with their issue and session counts.
+  Its total is null with a reason when a candidate is unverified or a membership read is incomplete.
   `GET /api/v2/projects/{key}/activity/experiments/{label}` gives one label's merges, its agents'
   work, waiting and tool time by role and in total, and its model cost, over a window of exact
   RFC 3339 bounds, half-open, of at most seven days (`include=sessions` adds each session); a label
@@ -12,8 +13,12 @@ body: |-
   the caller's projects again before each page. Withheld pages expose no session boundary.
   Earlier authorized rows stay visible, and affected whole-window figures are null with the
   number of withheld pages. Dispatch retries a refused page in two halves when the midpoint is
-  inside its range. The session views cut the edge hours to the requested bounds. Dispatch
-  refuses a fractional time bound that would lose precision below a nanosecond.
+  inside its range. `DISPATCH_EXPERIMENT_EXACT_HOURS=on` reads exact tie bindings and published
+  hour identities after the Store views and reader grants are qualified. The legacy hours view
+  supplies measured durations, tools and cost. For a covered aligned slice, it clips measurements
+  to the slice and the publication cutoff. A committed hour without observations in the slice still
+  counts as a published hour. Measurements the source precision cannot establish are null with a
+  reason. Dispatch refuses a fractional time bound that would lose precision below a nanosecond.
   Every store read uses a constant statement with bound parameters. Other-issue sessions come
   from exact hosts in the experiment's authorized ties and exclude those retained members.
   The merges come from the store's `events.experiment_merge_facts_scoped`

@@ -108,6 +108,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": "legion_dispatch", "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE": filepath.Join(t.TempDir(), "missing")}), "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE")
 	},
+	"DISPATCH_EXPERIMENT_EXACT_HOURS": func(t *testing.T) {
+		const name = "DISPATCH_EXPERIMENT_EXACT_HOURS"
+		for _, value := range []string{"", "off", "on"} {
+			boot := resolveWith(t, withClickHouse(map[string]string{name: value}))
+			if want := value == "on"; boot.ClickHouse.ExactExperimentHours != want {
+				t.Errorf("%s=%q yields ExactExperimentHours=%t, want %t", name, value, boot.ClickHouse.ExactExperimentHours, want)
+			}
+		}
+		refusedWith(t, withClickHouse(map[string]string{name: "true"}), "expected on, off or unset")
+	},
 })
 
 func TestClickHouseSchemaLoginIsRequiredOnlyForWorker(t *testing.T) {

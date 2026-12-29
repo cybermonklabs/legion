@@ -803,11 +803,10 @@ func experimentGradeStored(runKey, measure, runID, branch string, pushed time.Ti
 // grades from the store's scoped grade read alone, by the project and the label's experiment ID
 // unchanged, once for the window and once for the seven days before it: each measure is its own
 // item; a run pushed after the window is not read; a run off main is kept; and the added change
-// runs from the newest graded run before the window to the window's newest. When the store marks a
-// grade conflicted, the next answer drops its counts and its part in the change, while the other
-// measure's grade stays as it was. A read the store refuses Dispatch (code 497), and a read it does
-// not hold (code 46), each leave the grades unknown with no measure beside that reason while the
-// rest is served.
+// runs from the newest graded run before the window to the window's newest. When the store
+// reports ambiguous saved output for the current attempt, the next answer drops that grade's
+// counts and its part in the change. The other measure's grade remains visible. Store refusals
+// and missing views leave grades unknown beside the reason.
 //
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestAnExperimentsGradesComeFromTheScopedGradeRead(t *testing.T) {
@@ -855,15 +854,18 @@ func TestAnExperimentsGradesComeFromTheScopedGradeRead(t *testing.T) {
 	}
 	untouched := experimentJSON(t, grades.Measures[1])
 
-	experimenttest.MarkGradeState(t, rig.events, "w2", "conflicted", "two grades of one commit conflict")
+	const ambiguousAttempt = "the current grading attempt has ambiguous saved output"
+	experimenttest.MarkGradeState(t, rig.events, "w2", "conflicted", ambiguousAttempt)
 	conflicted, _ := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
 	if measure := conflicted.Grades.Measures[0]; deref(measure.Runs[1].State) != "conflicted" || measure.Runs[1].BuildFunctions != nil ||
+		!strings.Contains(deref(measure.Runs[1].Reason), ambiguousAttempt) ||
+		!strings.Contains(deref(measure.Runs[1].Reason), `a run in the state "conflicted" supplies no counts`) ||
 		measure.Added == nil || measure.Added.BuildFunctions == nil || *measure.Added.BuildFunctions != 2 {
-		t.Errorf("after w2's conflict, c-throughput = %s; want w2 with no count and the change from b1 to w1, 2 build functions",
+		t.Errorf("with ambiguous output for w2's current attempt, c-throughput = %s; want w2 with no count and the change from b1 to w1, 2 build functions",
 			experimentJSON(t, measure))
 	}
 	if again := experimentJSON(t, conflicted.Grades.Measures[1]); again != untouched {
-		t.Errorf("after w2's conflict, c-time = %s, want it as it was: %s", again, untouched)
+		t.Errorf("with ambiguous output for w2's current attempt, c-time = %s, want it as it was: %s", again, untouched)
 	}
 
 	admin := rig.events.Client(telemetrytest.Schema)
@@ -1316,11 +1318,11 @@ func TestSessionAndCallSourcesExplainTheSamePublicationGaps(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			read := experimentReading{sums: tc.hours}
-			wantObserved := now
+			var wantObserved *time.Time
 			if !tc.unread {
 				read.pagesRead = 1
-				read.tiesAt = observed
-				wantObserved = observed
+				read.heldHoursAt = observed
+				wantObserved = &observed
 			}
 			for _, id := range tc.ids {
 				read.ties = append(read.ties, telemetry.ExperimentSessionTie{
@@ -1335,8 +1337,10 @@ func TestSessionAndCallSourcesExplainTheSamePublicationGaps(t *testing.T) {
 				source experimentSourceRead
 			}{{"sessions", got.Sessions}, {"calls", got.Calls}} {
 				source := item.source
-				if source.ObservedAt == nil || !source.ObservedAt.Equal(wantObserved) || !experimentSourceHasPublication(source, tc.published) {
-					t.Errorf("%s = %s, want observation %s and publication %v", item.name, experimentJSON(t, source), wantObserved, tc.published)
+				wrongObservation := (source.ObservedAt == nil) != (wantObserved == nil) ||
+					(source.ObservedAt != nil && wantObserved != nil && !source.ObservedAt.Equal(*wantObserved))
+				if wrongObservation || !experimentSourceHasPublication(source, tc.published) {
+					t.Errorf("%s = %s, want observation %v and publication %v", item.name, experimentJSON(t, source), wantObserved, tc.published)
 				}
 				if len(tc.reasonBits) == 0 && source.Reason != nil {
 					t.Errorf("%s = %s, want no reason for current hours", item.name, experimentJSON(t, source))
@@ -1391,7 +1395,7 @@ func TestUnmeasuredClassificationHasItsSourceReason(t *testing.T) {
 			t.Parallel()
 			from := hour.Add(time.Millisecond + tc.fraction)
 			to := hour.Add(2*time.Millisecond + tc.fraction)
-			read := experimentReading{from: from, to: to, pagesRead: 1, tiesAt: publication.Add(time.Minute)}
+			read := experimentReading{from: from, to: to, pagesRead: 1, heldHoursAt: publication.Add(time.Minute)}
 			for _, id := range []string{"edge", "measured"} {
 				read.ties = append(read.ties, telemetry.ExperimentSessionTie{
 					Host: "fixture-host", SessionID: id, IssueKey: "SBX-1", WorkerRole: "worker",
@@ -1421,7 +1425,7 @@ func TestUnmeasuredClassificationHasItsSourceReason(t *testing.T) {
 			}
 			status := telemetryStatus{State: telemetryConfigured}
 			sources := experimentSourceReads(status, read, sums,
-				experimentSourceRead{}, experimentSourceRead{}, experimentSourceRead{}, to, read.tiesAt)
+				experimentSourceRead{}, experimentSourceRead{}, experimentSourceRead{}, to, read.heldHoursAt)
 			if deref(sources.Sessions.Reason) != tc.wantReason || !experimentSourceHasPublication(sources.Sessions, publication) {
 				t.Errorf("sessions source = %s, want the known publication and %q", experimentJSON(t, sources.Sessions), tc.wantReason)
 			}
@@ -1430,6 +1434,247 @@ func TestUnmeasuredClassificationHasItsSourceReason(t *testing.T) {
 			}
 			if !slices.Contains(experimentNotes(status, sums, nil), edgeReason) {
 				t.Error("the item notes omitted the edge-only session explanation")
+			}
+		})
+	}
+}
+
+func TestExperimentExactCallSourceUsesOnlyMeasuredPublication(t *testing.T) {
+	t.Parallel()
+	from, to := experimentDay.Add(time.Nanosecond), experimentDay.Add(2*time.Hour)
+	measuredAt, publishedAt := to.Add(time.Second), to.Add(2*time.Second)
+	read := experimentReading{
+		from: from, to: to, exact: true, pagesRead: 1,
+		exactHoursAt: publishedAt.Add(time.Second), heldHoursAt: publishedAt.Add(time.Second),
+		ties: []telemetry.ExperimentSessionTie{{
+			Host: "h1", SessionID: "one", IssueKey: "SBX-1", WorkerRole: "worker", StartedAt: experimentDay, EndedAt: &to,
+		}},
+		exactHours: []telemetry.ExperimentPublishedHours{{
+			Host: "h1", SessionID: "one", IssueKey: "SBX-1", Hours: 2, ObservedHours: 1, PublishedAt: publishedAt,
+		}},
+		sums: []telemetry.ExperimentSessionSum{{
+			Host: "h1", SessionID: "one", IssueKey: "SBX-1", Hours: 2, EdgeHours: 1, ModelCalls: 1,
+			PublishedAt: publishedAt, MeasuredPublishedAt: measuredAt,
+		}},
+	}
+	sources := experimentSourceReads(telemetryStatus{State: telemetryConfigured}, read, experimentSumsOf(read),
+		experimentSourceRead{}, experimentSourceRead{}, experimentSourceRead{}, to, read.heldHoursAt)
+	if !experimentSourceHasPublication(sources.Sessions, publishedAt) || !experimentSourceHasPublication(sources.Calls, measuredAt) {
+		t.Errorf("sources = %s, want session publication %s and call publication %s", experimentJSON(t, sources), publishedAt, measuredAt)
+	}
+}
+
+func TestExperimentSourceObservationUsesTheEarliestReadOfEachSource(t *testing.T) {
+	t.Parallel()
+	to := experimentDay.Add(time.Hour)
+	sessionAt, callAt := to.Add(-2*time.Second), to.Add(time.Second)
+	read := experimentReading{from: experimentDay, to: to}
+	read.appendPages(experimentReading{exact: true, pagesRead: 1, exactHoursAt: sessionAt, heldHoursAt: to.Add(3 * time.Second)})
+	read.appendPages(experimentReading{exact: true, pagesRead: 1, exactHoursAt: to.Add(-time.Second), heldHoursAt: callAt})
+	read.appendPages(experimentReading{exact: true, withheldPages: 1})
+	status := telemetryStatus{State: telemetryConfigured}
+	sourcesOf := func(read experimentReading) experimentSourcesRead {
+		return experimentSourceReads(status, read, experimentSumsOf(read),
+			experimentSourceRead{}, experimentSourceRead{}, experimentSourceRead{}, to, to.Add(time.Minute))
+	}
+	sources := sourcesOf(read)
+	if sources.Sessions.ObservedAt == nil || !sources.Sessions.ObservedAt.Equal(sessionAt) ||
+		sources.Calls.ObservedAt == nil || !sources.Calls.ObservedAt.Equal(callAt) {
+		t.Errorf("sources = %s, want session observation %s and calls observation %s",
+			experimentJSON(t, sources), sessionAt, callAt)
+	}
+	exactOnly := experimentReading{exact: true, pagesRead: 1, exactHoursAt: sessionAt}
+	sources = sourcesOf(exactOnly)
+	if sources.Sessions.ObservedAt == nil || !sources.Sessions.ObservedAt.Equal(sessionAt) || sources.Calls.ObservedAt != nil {
+		t.Errorf("sources = %s, want session observation %s and a null observation for calls", experimentJSON(t, sources), sessionAt)
+	}
+	noHours := experimentReading{pagesRead: 1}
+	sources = sourcesOf(noHours)
+	if sources.Sessions.ObservedAt != nil || sources.Calls.ObservedAt != nil {
+		t.Errorf("sources = %s, want null observations for both sources", experimentJSON(t, sources))
+	}
+}
+
+func TestExperimentSourcesRetainErrorsFromPagesWithoutTies(t *testing.T) {
+	t.Parallel()
+	from, to := experimentDay, experimentDay.Add(time.Hour)
+	publication := to.Add(time.Second)
+	const bindingChanged = "the exact session hour and tie bindings changed during the read"
+	const heldRefusal = "could not read the session hours: clickhouse answered 403 (exception 497)"
+	healthy := experimentReading{
+		from: from, to: to, exact: true, pagesRead: 1,
+		ties: []telemetry.ExperimentSessionTie{{
+			Host: "h1", SessionID: "upper", IssueKey: "SBX-1", StartedAt: from, EndedAt: &to,
+		}},
+		exactHours: []telemetry.ExperimentPublishedHours{{
+			Host: "h1", SessionID: "upper", IssueKey: "SBX-1", Hours: 1, PublishedAt: publication,
+		}},
+		sums: []telemetry.ExperimentSessionSum{{
+			Host: "h1", SessionID: "upper", IssueKey: "SBX-1", Hours: 1, ModelCalls: 1,
+			PublishedAt: publication, MeasuredPublishedAt: publication,
+		}},
+	}
+	for _, tc := range []struct {
+		name                        string
+		exact, exactFailed, withTie bool
+		sessionsReason, callsReason string
+	}{
+		{name: "healthy empty page", exact: true},
+		{name: "exact binding changed", exact: true, exactFailed: true, sessionsReason: bindingChanged, callsReason: bindingChanged},
+		{name: "held refusal in exact mode", exact: true, callsReason: heldRefusal},
+		{name: "held refusal with flag off", sessionsReason: heldRefusal, callsReason: heldRefusal},
+		{name: "held refusal after admitting a tie", withTie: true, sessionsReason: heldRefusal, callsReason: heldRefusal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			page := experimentReading{exact: tc.exact, pagesRead: 1}
+			wantSessions := 1
+			if tc.withTie {
+				page.ties = []telemetry.ExperimentSessionTie{{
+					Host: "h1", SessionID: "lower", IssueKey: "SBX-1", StartedAt: from, EndedAt: &to,
+				}}
+				wantSessions = 2
+			}
+			switch {
+			case tc.exactFailed:
+				page.failExactHours(fmt.Errorf("the exact session hour and tie bindings changed during the read"))
+			case tc.callsReason != "":
+				page.failMeasurements(fmt.Errorf("could not read the session hours: clickhouse answered 403 (exception 497)"), false)
+			}
+			healthy := healthy
+			healthy.exact = tc.exact
+			if !tc.exact {
+				healthy.exactHours = nil
+			}
+			read := experimentReading{from: from, to: to}
+			read.appendPages(page)
+			read.appendPages(healthy)
+			sums := experimentSumsOf(read)
+			if sums.total.sessions != wantSessions {
+				t.Fatalf("admitted sessions = %d, want %d", sums.total.sessions, wantSessions)
+			}
+			if tc.withTie {
+				_, cost, _ := experimentTotalsOf(&sums.total, nil)
+				if cost.USD != nil || deref(cost.USDUnknown) != heldRefusal {
+					t.Errorf("cost = %s, want null USD with the failed page's reason", experimentJSON(t, cost))
+				}
+			}
+			sources := experimentSourceReads(telemetryStatus{State: telemetryConfigured}, read, sums,
+				experimentSourceRead{}, experimentSourceRead{}, experimentSourceRead{}, to, publication)
+			if !experimentSourceHasPublication(sources.Sessions, publication) || deref(sources.Sessions.Reason) != tc.sessionsReason ||
+				!experimentSourceHasPublication(sources.Calls, publication) || deref(sources.Calls.Reason) != tc.callsReason {
+				t.Errorf("sources = %s, want both healthy publications with session reason %q and call reason %q",
+					experimentJSON(t, sources), tc.sessionsReason, tc.callsReason)
+			}
+		})
+	}
+}
+
+func TestExperimentExactMissingPublicationDoesNotUseALaterMeasurement(t *testing.T) {
+	t.Parallel()
+	from, to := experimentDay, experimentDay.Add(time.Hour)
+	published := to.Add(time.Second)
+	read := experimentReading{
+		from: from, to: to, exact: true, pagesRead: 1, exactHoursAt: to.Add(-time.Second), heldHoursAt: published,
+		ties: []telemetry.ExperimentSessionTie{{
+			Host: "h1", SessionID: "one", IssueKey: "SBX-1", StartedAt: from, EndedAt: &to,
+		}},
+		sums: []telemetry.ExperimentSessionSum{{
+			Host: "h1", SessionID: "one", IssueKey: "SBX-1", Hours: 1, ModelCalls: 1,
+			PublishedAt: published, MeasuredPublishedAt: published,
+		}},
+	}
+	sources := experimentSourceReads(telemetryStatus{State: telemetryConfigured}, read, experimentSumsOf(read),
+		experimentSourceRead{}, experimentSourceRead{}, experimentSourceRead{}, to, published)
+	const missing = "1 of 1 sessions have no hour the store has published in the window"
+	if !experimentSourceHasPublication(sources.Sessions, time.Time{}) || deref(sources.Sessions.Reason) != missing ||
+		!experimentSourceHasPublication(sources.Calls, published) || sources.Calls.Reason != nil {
+		t.Errorf("sources = %s, want missing exact session publication and the held call publication", experimentJSON(t, sources))
+	}
+}
+
+func TestExperimentExactSourceLagUsesItsOwnPublication(t *testing.T) {
+	t.Parallel()
+	from, to := experimentDay.Add(6*time.Minute), experimentDay.Add(7*time.Minute)
+	partial := from.Add(30 * time.Second)
+	const lag = "1 of 1 sessions were last published before the end of their work in the window, so their later work is in none of these numbers"
+	const edgeOnly = "1 of 1 sessions have published hours but no row in the millisecond measurement window"
+	const refused = "could not read the session hours: clickhouse answered 403 (exception 497)"
+	for _, test := range []struct {
+		name                      string
+		exactAt, measuredAt       time.Time
+		measurementError          *string
+		sessionReason, callReason string
+	}{
+		{"held publication advances", partial, to, nil, lag, ""},
+		{"held measurements lag", to, partial, nil, "", lag},
+		{"published without measurements", partial, time.Time{}, nil, lag + "; source_precision", lag + "; " + edgeOnly},
+		{"held read refused", partial, time.Time{}, new(refused), lag, refused},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			read := experimentReading{
+				from: from, to: to, exact: true, pagesRead: 1, exactHoursAt: to.Add(time.Second), heldHoursAt: to.Add(time.Second),
+				ties: []telemetry.ExperimentSessionTie{{
+					Host: "h1", SessionID: "one", IssueKey: "SBX-1", StartedAt: from, EndedAt: &to,
+				}},
+				exactHours: []telemetry.ExperimentPublishedHours{{
+					Host: "h1", SessionID: "one", IssueKey: "SBX-1", Hours: 1, PublishedAt: test.exactAt,
+				}},
+				measurementErrors: map[experimentSessionKey]experimentMeasurementError{
+					{host: "h1", id: "one"}: {hours: test.measurementError},
+				},
+			}
+			if !test.measuredAt.IsZero() {
+				read.sums = []telemetry.ExperimentSessionSum{{
+					Host: "h1", SessionID: "one", IssueKey: "SBX-1", Hours: 1, FirstHour: experimentDay, ModelCalls: 1,
+					PublishedAt: test.measuredAt, MeasuredPublishedAt: test.measuredAt,
+				}}
+			}
+			sources := experimentSourceReads(telemetryStatus{State: telemetryConfigured}, read, experimentSumsOf(read),
+				experimentSourceRead{}, experimentSourceRead{}, experimentSourceRead{}, to, read.heldHoursAt)
+			if !experimentSourceHasPublication(sources.Sessions, test.exactAt) || deref(sources.Sessions.Reason) != test.sessionReason ||
+				!experimentSourceHasPublication(sources.Calls, test.measuredAt) || deref(sources.Calls.Reason) != test.callReason {
+				t.Errorf("sources = %s, want session publication %v with %q and call publication %v with %q",
+					experimentJSON(t, sources), test.exactAt, test.sessionReason, test.measuredAt, test.callReason)
+			}
+		})
+	}
+}
+
+func TestExperimentExactPriceExplainsMissingMeasurements(t *testing.T) {
+	t.Parallel()
+	from, to := experimentDay.Add(6*time.Minute+time.Nanosecond), experimentDay.Add(7*time.Minute)
+	const edgeOnly = "1 of 1 sessions have no known cost (1 with published hours but no row in the millisecond measurement window), so the cost is unknown, not lower"
+	const missing = "1 of 1 sessions have no known cost (1 with no hour in the window), so the cost is unknown, not lower"
+	const edgeCalls = "1 of 1 sessions have published hours but no row in the millisecond measurement window"
+	const missingCalls = "1 of 1 sessions have no hour row in the window, so their call counts are unknown"
+	for _, test := range []struct {
+		name         string
+		hours        []telemetry.ExperimentPublishedHours
+		sums         []telemetry.ExperimentSessionSum
+		price, calls string
+	}{
+		{"identity only", []telemetry.ExperimentPublishedHours{{
+			Host: "h1", SessionID: "one", IssueKey: "SBX-1", Hours: 1, PublishedAt: experimentDay.Add(5 * time.Minute),
+		}}, nil, edgeOnly, edgeCalls},
+		{"no identity", nil, nil, missing, missingCalls},
+		{"rounded held edge outside exact scope", nil, []telemetry.ExperimentSessionSum{{
+			Host: "h1", SessionID: "one", IssueKey: "SBX-1", Hours: 1, EdgeHours: 1, PublishedAt: experimentDay.Add(5 * time.Minute),
+		}}, missing, missingCalls},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			read := experimentReading{
+				from: from, to: to, exact: true, pagesRead: 1, exactHours: test.hours, sums: test.sums,
+				ties: []telemetry.ExperimentSessionTie{{
+					Host: "h1", SessionID: "one", IssueKey: "SBX-1", StartedAt: experimentDay, EndedAt: &to,
+				}},
+			}
+			_, cost, _ := experimentTotalsOf(&experimentSumsOf(read).total, nil)
+			if cost.USD != nil || deref(cost.USDUnknown) != test.price ||
+				cost.ModelCalls != nil || cost.Unpriced != nil || deref(cost.CallsUnknown) != test.calls {
+				t.Errorf("cost = %s, want null USD with %q and null call counts with %q", experimentJSON(t, cost), test.price, test.calls)
 			}
 		})
 	}
@@ -1528,7 +1773,7 @@ func storeUnknownsFixture(t *testing.T, rig *experimentRig) {
 //
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
-	rig := newExperimentRig(t, "SBX", "HOST")
+	rig := newExperimentRig(t, "SBX", "HOST", "BIND")
 	storeUnknownsFixture(t, rig)
 
 	control, controlRaw := experimentRead(t, rig.handler, "alice", "SBX", "experiment:priced", experimentDayWindow())
@@ -1613,6 +1858,9 @@ func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
 
 	t.Run("publication and hosts", func(t *testing.T) {
 		checkMountedExperimentPublication(t, rig)
+	})
+	t.Run("other issue binding warning", func(t *testing.T) {
+		checkExperimentOtherIssueBindingFailure(t, rig)
 	})
 }
 
@@ -1884,14 +2132,15 @@ func checkMountedExperimentPublication(t *testing.T, rig *experimentRig) {
 
 	t.Run("collection", func(t *testing.T) {
 		wire, sent := read(t, "")
-		requireExperimentFields(t, "collection", wire, map[string]string{"total": "5"})
+		requireExperimentFields(t, "collection", wire, map[string]string{"total": "null"})
+		requireExperimentFields(t, "collection.total_unknown", experimentWireAs[experimentWire](t, wire["total_unknown"]), map[string]string{
+			"reason": `"unverified_candidate"`,
+			"detail": `"1 linked experiment candidate has no confirmed session in this window"`,
+		})
 		rows := experimentWireAs[[]experimentWire](t, wire["items"])
-		if len(rows) != 5 {
-			t.Errorf("collection has %d rows, want 5", len(rows))
+		if len(rows) != 4 {
+			t.Errorf("collection has %d rows, want exactly 4 confirmed labels", len(rows))
 		}
-		emptyRow := experimentWireRow(t, rows, "label", "experiment:empty-hours")
-		requireExperimentFields(t, "empty-hours", emptyRow, map[string]string{"experiment": `"empty-hours"`, "issues": "1", "sessions": "null"})
-		requireExperimentReason(t, "empty-hours", emptyRow, "sessions_unknown", "session")
 		for _, check := range []struct{ id, sessions string }{
 			{"unbuilt", "1"}, {"mixed-hours", "3"}, {"fresh-zero", "1"}, {"missing-host", "2"},
 		} {
@@ -1901,6 +2150,72 @@ func checkMountedExperimentPublication(t *testing.T, rig *experimentRig) {
 		requireExperimentFields(t, "telemetry", experimentWireAs[experimentWire](t, wire["telemetry"]), map[string]string{"state": `"configured"`})
 		checkExperimentHostScope(t, sent, []string{empty, unbuilt, mixed, zero, missingHost}, nil, "", false)
 	})
+}
+
+func checkExperimentOtherIssueBindingFailure(t *testing.T, rig *experimentRig) {
+	t.Helper()
+	const project, label = "BIND", "experiment:other-binding"
+	main := experimentIssue(t, rig.handler, project, label)
+	other := experimentIssue(t, rig.handler, project)
+	const host = "h-binding"
+	otherTie := experimentTie(other, host, "outside", "tester")
+	experimenttest.WriteTies(t, rig.events, experimentTie(main, host, "inside", "tester"), otherTie)
+	experimenttest.WriteHours(t, rig.events,
+		experimentHour(host, "inside", 4, experimentHourShape{usd: new(1.0), calls: 1}),
+		experimentHour(host, "outside", 4, experimentHourShape{usd: new(2.0), calls: 1}),
+	)
+	for _, changed := range []bool{false, true} {
+		name := "steady"
+		if changed {
+			name = "other tie replaced before hours"
+		}
+		t.Run(name, func(t *testing.T) {
+			var replaced atomic.Bool
+			var mutationErr error
+			if changed {
+				rig.proxy.refuseWhere(func(statement string, params url.Values) bool {
+					if params.Get("param_host_filter") == host &&
+						strings.Contains(statement, "events.experiment_session_hours_public(") &&
+						replaced.CompareAndSwap(false, true) {
+						mutationErr = rig.events.Client(telemetrytest.Admin).Exec(t.Context(),
+							"ALTER TABLE "+experimenttest.TiesTable+" UPDATE version = 2 WHERE session_id = 'outside' SETTINGS mutations_sync = 1")
+					}
+					return false
+				})
+				t.Cleanup(func() { rig.proxy.refuseWhere(nil) })
+			}
+			before := len(rig.proxy.statements())
+			answer, _ := experimentRead(t, rig.handler, "alice", project, label, experimentDayWindow())
+			checkExperimentHostScope(t, rig.proxy.statements()[before:], []string{main}, []string{other}, host, false)
+			if mutationErr != nil {
+				t.Fatalf("change the one other-issue tie: %v", mutationErr)
+			}
+			if replaced.Load() != changed {
+				t.Fatal("the other-issue tie replacement did not run as selected")
+			}
+			if experimentN(answer.Others.Sessions) != 1 || answer.Others.SessionsUnknown != nil ||
+				answer.Cost.USD == nil || *answer.Cost.USD != 1 {
+				t.Errorf("others = %s, main cost = %s, want one known other session and the main label's $1",
+					experimentJSON(t, answer.Others), experimentJSON(t, answer.Cost))
+			}
+			var wantReason string
+			if changed {
+				wantReason = "the session hour and tie bindings changed during the read"
+				if answer.Others.USD != nil || deref(answer.Others.USDUnknown) != wantReason ||
+					deref(answer.Others.ToolsUnknown) != wantReason {
+					t.Errorf("others = %s, want withheld USD and tools with the binding reason", experimentJSON(t, answer.Others))
+				}
+			} else if answer.Others.USD == nil || *answer.Others.USD != 2 || answer.Others.USDUnknown != nil {
+				t.Errorf("others = %s, want the steady $2", experimentJSON(t, answer.Others))
+			}
+			for _, source := range []experimentSourceRead{answer.Sources.Sessions, answer.Sources.Calls} {
+				if !experimentSourceHasPublication(source, experimentPublished) || deref(source.Reason) != wantReason {
+					t.Errorf("source = %s, want the main publication at %s with reason %q",
+						experimentJSON(t, source), experimentPublished, wantReason)
+				}
+			}
+		})
+	}
 }
 
 func checkExperimentHostScope(t *testing.T, sent []experimentSent, experimentKeys, otherKeys []string, host string, wantPrior bool) {
@@ -1997,10 +2312,8 @@ func TestIncludeSessionsAddsTheExperimentsSessions(t *testing.T) {
 	requireUnknownParts(t, "e1", ids["e1"].Parts)
 }
 
-// The collection lists the project's labels that begin experiment:, each with the issues the
-// caller may read that carry it and the sessions of those issues in the window, as a page. The
-// project's other label and the session of its issue count nowhere, and the page's limit and
-// offset cut the list while total keeps counting every label.
+// The collection lists experiment labels confirmed by session ties, with the caller's readable
+// issue counts. Its total counts the confirmed labels before pagination.
 //
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestTheExperimentsCollectionListsTheProjectsLabels(t *testing.T) {
@@ -2018,7 +2331,7 @@ func TestTheExperimentsCollectionListsTheProjectsLabels(t *testing.T) {
 	)
 	listed := experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
 	requireConfigured(t, "the list", listed.Telemetry)
-	if listed.Total == 0 {
+	if len(listed.Items) == 0 {
 		t.Fatal("UNKNOWN: the list holds no label, so it enumerated nothing")
 	}
 	want := []experimentLabelRead{{Label: "experiment:a", Issues: 2, Sessions: new(3)}, {Label: "experiment:b", Issues: 1, Sessions: new(1)}}
@@ -2026,14 +2339,14 @@ func TestTheExperimentsCollectionListsTheProjectsLabels(t *testing.T) {
 		return left.Label == right.Label && left.Issues == right.Issues && left.Sessions != nil && right.Sessions != nil &&
 			*left.Sessions == *right.Sessions && left.SessionsUnknown == nil
 	}
-	if !slices.EqualFunc(listed.Items, want, same) || listed.Total != 2 || listed.Limit != 50 || listed.Offset != 0 {
+	if !slices.EqualFunc(listed.Items, want, same) || experimentN(listed.Total) != 2 || listed.TotalUnknown != nil || listed.Limit != 50 || listed.Offset != 0 {
 		t.Errorf("list = %s, want items %+v, total 2, limit 50, offset 0", experimentJSON(t, listed), want)
 	}
 	query := experimentDayWindow()
 	query.Set("limit", "1")
 	query.Set("offset", "1")
 	paged := experimentList(t, rig.handler, "alice", "SBX", query)
-	if !slices.EqualFunc(paged.Items, want[1:], same) || paged.Total != 2 || paged.Limit != 1 || paged.Offset != 1 {
+	if !slices.EqualFunc(paged.Items, want[1:], same) || experimentN(paged.Total) != 2 || paged.TotalUnknown != nil || paged.Limit != 1 || paged.Offset != 1 {
 		t.Errorf("second page = %s, want items %+v, total 2, limit 1, offset 1", experimentJSON(t, paged), want[1:])
 	}
 }
@@ -2341,21 +2654,23 @@ func TestASessionViewIsReadFromTheFirstMillisecondInTheWindow(t *testing.T) {
 	}
 }
 
-// A store that is not configured and a store whose read fails each give telemetry.state and its
-// note, with the issues, the experiment and the labels still served and every number the store
-// feeds, the merges' included, null beside a reason, never a 500 and never zero. The failing store answers ClickHouse's own
-// error, and it counts the reads that reached it, so the failure is the read's and not a read
-// skipped.
+// A missing or failing store leaves telemetry-backed figures unknown beside their reason.
+// The item still reports its issues and experiment. The collection withholds unconfirmed
+// labels and its total. The failing store counts the reads it receives and returns a
+// ClickHouse refusal.
 func TestAnExperimentReadServesTheRestWhenTheStoreIsMissingOrFails(t *testing.T) {
 	t.Parallel()
 	failing := newFailingEventStore(t)
 	for _, store := range []struct {
-		name   string
-		reader *telemetry.Reader
-		state  string
+		name             string
+		reader           *telemetry.Reader
+		state            string
+		collectionReason string
+		collectionDetail string
 	}{
-		{"not configured", nil, telemetryNotConfigured},
-		{"failing", telemetry.NewReader(telemetry.Config{URL: failing.server.URL, Read: telemetrytest.DispatchReader}), telemetryFailed},
+		{"not configured", nil, telemetryNotConfigured, "unverified_candidate", "telemetry not configured"},
+		{"failing", telemetry.NewReader(telemetry.Config{URL: failing.server.URL, Read: telemetrytest.DispatchReader}), telemetryFailed,
+			"membership_refused", "telemetry read failed: could not read the session page bounds: clickhouse answered 500 (exception 241)"},
 	} {
 		t.Run(store.name, func(t *testing.T) {
 			t.Parallel()
@@ -2384,9 +2699,11 @@ func TestAnExperimentReadServesTheRestWhenTheStoreIsMissingOrFails(t *testing.T)
 				t.Errorf("notes %q do not carry the store's note", answer.Notes)
 			}
 			listed := experimentList(t, handler, "alice", "SBX", experimentDayWindow())
-			if listed.Telemetry.State != store.state || len(listed.Items) != 1 || listed.Items[0].Issues != 1 ||
-				listed.Items[0].Sessions != nil || listed.Items[0].SessionsUnknown == nil {
-				t.Errorf("list = %s, want experiment:exp-xi with one issue and its sessions null beside the note", experimentJSON(t, listed))
+			if listed.Telemetry.State != store.state || len(listed.Items) != 0 || listed.Total != nil ||
+				listed.TotalUnknown == nil || listed.TotalUnknown.Reason != store.collectionReason ||
+				listed.TotalUnknown.Detail != store.collectionDetail || deref(listed.Telemetry.Note) != store.collectionDetail {
+				t.Errorf("list = %s, want no confirmed experiments and null total with %s: %q",
+					experimentJSON(t, listed), store.collectionReason, store.collectionDetail)
 			}
 		})
 	}
@@ -2430,7 +2747,7 @@ func TestExperimentPointEvidenceAndIncompleteHours(t *testing.T) {
 		ModelCalls: 1, PricedUSD: 2, PublishedAt: stamp,
 	}
 	reading := experimentReading{from: start, to: end, ties: []telemetry.ExperimentSessionTie{tie},
-		sums: []telemetry.ExperimentSessionSum{hour}, pagesRead: 1, tiesAt: stamp.Add(time.Second)}
+		sums: []telemetry.ExperimentSessionSum{hour}, pagesRead: 1, heldHoursAt: stamp.Add(time.Second)}
 	sums := experimentSumsOf(reading)
 	total, points, _ := experimentTotalsOf(&sums.total, nil)
 	if total.Hours != nil || deref(total.HoursUnknown) != "source_precision" {

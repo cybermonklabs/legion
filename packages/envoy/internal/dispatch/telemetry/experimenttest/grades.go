@@ -236,8 +236,7 @@ func WriteGradeRows(t testing.TB, store *telemetrytest.Store, grades ...GradeRow
 	insert(t, store, "INSERT INTO "+GradeRowsTable+" FORMAT JSONEachRow\n", rows)
 }
 
-// MarkGradeState sets the state and reason of the graded runs of runID in the rows table, as the
-// store does when a grade it listed becomes conflicted, and waits for the change.
+// MarkGradeState sets a scoped grade fixture's state and reason for runID and waits for the change.
 func MarkGradeState(t testing.TB, store *telemetrytest.Store, runID, state, reason string) {
 	t.Helper()
 	exec(t, store, "ALTER TABLE "+GradeRowsTable+" UPDATE state = "+quote(state)+", reason = "+quote(reason)+

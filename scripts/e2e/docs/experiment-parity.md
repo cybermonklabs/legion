@@ -139,7 +139,9 @@ Under a `DIFFERENT` line, up to 20 differing members print as `<pointer>: Dispat
 - `record` — `record`, with `sources.record.version`, `sources.record.published_at` and `sources.record.reason`:
   `run_id`, `run_name`, `repository`, `metrics`, and each reading's `at`, `step` and `values`
 
-`sessions`, `calls` and `merges` compare only when, in both answers, the window ends before that source's `observed_at`, its `reason` is null, and its `version` is not null and is the same.
+`sessions`, `calls` and `merges` compare only when, in both answers, the window ends before that source's `observed_at`, its `reason` is null, and it names the same valid publication version with a parseable `published_at`.
+A session or call's `version` and `published_at` must name the same instant at nanosecond precision.
+A merge version must be a nonempty identifier.
 Otherwise the verdict is `UNKNOWN`, with each cause, and the script still compares the other sources.
 So it does not compare two reads on the two sides of a correction:
 two different publications leave only that source `UNKNOWN`, and its `published_at` compares only when its cutoff holds.

@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	experimentTiesView  = "events.experiment_session_ties_public"
-	experimentHoursView = "events.experiment_session_hours_public"
+	experimentTiesView       = "events.experiment_session_ties_public"
+	experimentHoursView      = "events.experiment_session_hours_public"
+	experimentExactTiesView  = "events.experiment_session_ties_exact_public"
+	experimentExactHoursView = "events.experiment_session_hours_exact_public"
 )
 
 // ExperimentPageRank is the rank the key-discovery read splits the distinct session ids at: the ids
@@ -45,18 +47,34 @@ const experimentScoped = ")\nWHERE project = {project:String} AND has({visible:A
 
 const experimentScopedTies = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentTiesView + experimentTieArguments + experimentScoped
 
+const experimentScopedExactTies = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentExactTiesView + experimentTieArguments + experimentScoped
+
+const experimentScopedExactHours = "(SELECT issue_key, host, session_id, scope_binding, hour_utc, coverage, published_at, " +
+	"splitByChar('-', issue_key)[1] AS project\nFROM " + experimentExactHoursView + experimentTieArguments + experimentScoped
+
 const experimentScopedHours = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentHoursView + experimentHoursArguments + experimentScoped
 
 const experimentDistinctIDs = "(SELECT DISTINCT session_id\nFROM " + experimentScopedTies + ")"
+const experimentDistinctExactIDs = "(SELECT DISTINCT session_id\nFROM " + experimentScopedExactTies + ")"
 
-const experimentBoundsStatement = "SELECT session_id\nFROM (SELECT session_id, row_number() OVER (ORDER BY session_id) AS rank\nFROM " +
-	experimentDistinctIDs + ")\nWHERE rank > 1 AND (rank - 1) % {rank:UInt64} = 0\nORDER BY session_id"
+const experimentBoundsStart = "SELECT session_id\nFROM (SELECT session_id, row_number() OVER (ORDER BY session_id) AS rank\nFROM "
+const experimentBoundsEnd = ")\nWHERE rank > 1 AND (rank - 1) % {rank:UInt64} = 0\nORDER BY session_id"
+const experimentBoundsStatement = experimentBoundsStart + experimentDistinctIDs + experimentBoundsEnd
+const experimentExactBoundsStatement = experimentBoundsStart + experimentDistinctExactIDs + experimentBoundsEnd
 
-const experimentMidpointStatement = "SELECT ids, session_id\nFROM (SELECT session_id, row_number() OVER (ORDER BY session_id) AS rank, count() OVER () AS ids\nFROM " +
-	experimentDistinctIDs + ")\nWHERE rank = intDiv(ids, 2) + 1"
+const experimentMidpointStart = "SELECT ids, session_id\nFROM (SELECT session_id, row_number() OVER (ORDER BY session_id) AS rank, count() OVER () AS ids\nFROM "
+const experimentMidpointEnd = ")\nWHERE rank = intDiv(ids, 2) + 1"
+const experimentMidpointStatement = experimentMidpointStart + experimentDistinctIDs + experimentMidpointEnd
+const experimentExactMidpointStatement = experimentMidpointStart + experimentDistinctExactIDs + experimentMidpointEnd
 
-const experimentTiesStatement = "SELECT session_id, host, issue_key, version, worker_role, found_by, started_at, ended_at, periods\nFROM " +
-	experimentScopedTies + "\nORDER BY session_id, host"
+const experimentTieFields = "SELECT session_id, host, issue_key, version, worker_role, found_by, started_at, ended_at, periods"
+const experimentTieOrder = "\nORDER BY session_id, host"
+const experimentTiesStatement = experimentTieFields + "\nFROM " + experimentScopedTies + experimentTieOrder
+const experimentExactTiesStatement = experimentTieFields + ", scope_binding\nFROM " + experimentScopedExactTies + experimentTieOrder
+
+const experimentExactHoursStatement = "SELECT issue_key, host, session_id, scope_binding, " +
+	"uniqExact(hour_utc) AS hours, uniqExactIf(hour_utc, coverage != 'none') AS observed_hours, max(published_at) AS published_at\n" +
+	"FROM " + experimentScopedExactHours + "\nGROUP BY issue_key, host, session_id, scope_binding"
 
 const experimentSumsHeader = "SELECT host, session_id, issue_key, tie_version, hours, first_hour, last_hour, unmeasured, open_ms,\n" +
 	"tupleElement(state_sums, 1) AS state_names, tupleElement(state_sums, 2) AS state_ms,\n" +
@@ -69,25 +87,32 @@ const experimentSumsGroup = "\nFROM (SELECT host, session_id, issue_key, tie_ver
 const experimentMetricSums = "sum(open_ms) AS open_ms,\n" +
 	"sumMap(arrayMap(s -> tupleElement(s, 1), states), arrayMap(s -> tupleElement(s, 2), states)) AS state_sums,\n" +
 	"sumMap(arrayMap(c -> tupleElement(c, 1), tools), arrayMap(c -> tupleElement(c, 2), tools), arrayMap(c -> tupleElement(c, 3), tools)) AS tool_sums,\n" +
-	"sum(ifNull(priced_usd, 0)) AS priced_usd, sum(model_calls) AS model_calls, sum(unpriced) AS unpriced, max(published_at) AS published_at\n"
+	"sum(ifNull(priced_usd, 0)) AS priced_usd, sum(model_calls) AS model_calls, sum(unpriced) AS unpriced, max(published_at) AS published_at"
 
 const experimentSumsOrder = "\nGROUP BY host, session_id, issue_key, tie_version)\nORDER BY session_id, host, issue_key, tie_version"
 
 const experimentSumsStatement = experimentSumsHeader + experimentSumsGroup +
-	"count() AS hours,\ncountIf(empty(states)) AS unmeasured, " + experimentMetricSums +
+	"count() AS hours,\ncountIf(empty(states)) AS unmeasured, " + experimentMetricSums + "\n" +
 	"FROM " + experimentScopedHours + experimentSumsOrder
 
-const experimentEdgeSumsStatement = experimentSumsHeader + ", edge_hours" + experimentSumsGroup +
-	"uniqExact(hour_utc) AS hours, countIf(in_metrics AND empty(states)) AS unmeasured,\n" +
-	"hours - countIf(in_metrics) AS edge_hours, " + experimentMetricSums +
-	"FROM (SELECT host, session_id, hour_utc, issue_key, tie_version, published_at,\n" +
+const experimentEdgeCounts = "uniqExact(hour_utc) AS hours, countIf(in_metrics AND empty(states)) AS unmeasured,\n" +
+	"hours - countIf(in_metrics) AS edge_hours, "
+
+const experimentEdgeRows = "\nFROM (SELECT host, session_id, hour_utc, issue_key, tie_version, published_at,\n" +
 	"open_ms, states, tools, priced_usd, model_calls, unpriced, 1 AS in_metrics\n" +
 	"FROM " + experimentScopedHours + " AND " + experimentSince + " < " + experimentUntil + "\n" +
 	"UNION ALL\n" +
 	"SELECT host, session_id, hour_utc, issue_key, tie_version, published_at,\n" +
 	"0 AS open_ms, [] AS states, [] AS tools, NULL AS priced_usd, 0 AS model_calls, 0 AS unpriced, 0 AS in_metrics\n" +
 	"FROM (SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " +
-	experimentHoursView + experimentEdgeArguments + experimentScoped + ")" + experimentSumsOrder
+	experimentHoursView + experimentEdgeArguments + experimentScoped + ")"
+
+const experimentEdgeSumsStatement = experimentSumsHeader + ", edge_hours" + experimentSumsGroup +
+	experimentEdgeCounts + experimentMetricSums + experimentEdgeRows + experimentSumsOrder
+
+const experimentExactEdgeSumsStatement = experimentSumsHeader + ", edge_hours, measured_published_at" + experimentSumsGroup +
+	experimentEdgeCounts + experimentMetricSums + ", maxIf(held_rows.published_at, in_metrics) AS measured_published_at" +
+	experimentEdgeRows + " AS held_rows" + experimentSumsOrder
 
 // ExperimentPeriod is one period of a session's tie: a half-open window in UTC milliseconds, within
 // which the session's work counts towards the issue.
@@ -127,21 +152,23 @@ type ExperimentToolTime struct {
 // out a session with a second live tie, so a session the answer does not name is not a session
 // without work.
 type ExperimentSessionTie struct {
-	IssueKey   string             `json:"issue_key"`
-	Host       string             `json:"host"`
-	SessionID  string             `json:"session_id"`
-	WorkerRole string             `json:"worker_role"`
-	FoundBy    string             `json:"found_by"`
-	StartedAt  time.Time          `json:"started_at"`
-	EndedAt    *time.Time         `json:"ended_at"`
-	Version    uint64             `json:"version"`
-	Periods    []ExperimentPeriod `json:"periods"`
+	IssueKey     string             `json:"issue_key"`
+	Host         string             `json:"host"`
+	SessionID    string             `json:"session_id"`
+	WorkerRole   string             `json:"worker_role"`
+	FoundBy      string             `json:"found_by"`
+	StartedAt    time.Time          `json:"started_at"`
+	EndedAt      *time.Time         `json:"ended_at"`
+	Version      uint64             `json:"version"`
+	Periods      []ExperimentPeriod `json:"periods"`
+	ScopeBinding string             `json:"scope_binding"`
 }
 
 // ExperimentSessionSum is one tie's hours of events.experiment_session_hours_public in a window,
 // summed for its host, session, issue and tie version. FirstHour and LastHour are the earliest and
 // latest returned UTC hour identities, including EdgeHours, which have no row in the millisecond
 // metrics read. Unmeasured counts metric rows with an empty state list.
+// In exact mode, MeasuredPublishedAt gives the newest publication among metric rows.
 type ExperimentSessionSum struct {
 	Host, SessionID, IssueKey string
 	TieVersion                uint64
@@ -154,6 +181,7 @@ type ExperimentSessionSum struct {
 	PricedUSD                 float64
 	ModelCalls, Unpriced      uint64
 	PublishedAt               time.Time
+	MeasuredPublishedAt       time.Time
 }
 
 // ExperimentPage is a half-open session-id range [FirstID, EndID) of one read: an empty FirstID is
@@ -176,7 +204,11 @@ func (r *Reader) ExperimentPageBounds(ctx context.Context, scope Scope, issues [
 	type row struct {
 		SessionID string `json:"session_id"`
 	}
-	bounds, err := queryWith[row](ctx, r, experimentTiesView, experimentBoundsStatement, params)
+	view, statement := experimentTiesView, experimentBoundsStatement
+	if r.exactExperimentHours {
+		view, statement = experimentExactTiesView, experimentExactBoundsStatement
+	}
+	bounds, err := queryWith[row](ctx, r, view, statement, params)
 	if err != nil {
 		return nil, err
 	}
@@ -205,16 +237,20 @@ func (r *Reader) ExperimentPageMidpoint(ctx context.Context, scope Scope, issues
 		IDs       uint64 `json:"ids"`
 		SessionID string `json:"session_id"`
 	}
-	rows, err := queryWith[row](ctx, r, experimentTiesView, experimentMidpointStatement, params)
+	view, statement := experimentTiesView, experimentMidpointStatement
+	if r.exactExperimentHours {
+		view, statement = experimentExactTiesView, experimentExactMidpointStatement
+	}
+	rows, err := queryWith[row](ctx, r, view, statement, params)
 	if err != nil || len(rows) == 0 {
 		return "", 0, err
 	}
 	return rows[0].SessionID, rows[0].IDs, nil
 }
 
-// ExperimentSessionTies reads events.experiment_session_ties_public for issues, each an issue key
-// of the scope's project, over [since, until) and the page, ordered by (session_id, host). An empty
-// hostFilter reads across hosts. No issue is no read.
+// ExperimentSessionTies reads the selected public tie view for issues of the scope's project
+// over [since, until) and the page, ordered by (session_id, host). Exact mode includes the scope
+// binding. An empty hostFilter reads across hosts. No issue yields no read.
 func (r *Reader) ExperimentSessionTies(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) ([]ExperimentSessionTie, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -228,7 +264,11 @@ func (r *Reader) ExperimentSessionTies(ctx context.Context, scope Scope, issues 
 		StartedAt storedTime `json:"started_at"`
 		EndedAt   storedTime `json:"ended_at"`
 	}
-	rows, err := queryWith[row](ctx, r, experimentTiesView, experimentTiesStatement, params)
+	view, statement := experimentTiesView, experimentTiesStatement
+	if r.exactExperimentHours {
+		view, statement = experimentExactTiesView, experimentExactTiesStatement
+	}
+	rows, err := queryWith[row](ctx, r, view, statement, params)
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +279,44 @@ func (r *Reader) ExperimentSessionTies(ctx context.Context, scope Scope, issues 
 		ties[i].EndedAt = row.EndedAt.at
 	}
 	return ties, nil
+}
+
+// ExperimentPublishedHours contains the distinct published and observed hours for one exact tie
+// binding. A published hour counts even when no part of it was observed in the window.
+type ExperimentPublishedHours struct {
+	IssueKey      string `json:"issue_key"`
+	Host          string `json:"host"`
+	SessionID     string `json:"session_id"`
+	ScopeBinding  string `json:"scope_binding"`
+	Hours         uint64 `json:"hours"`
+	ObservedHours uint64 `json:"observed_hours"`
+	PublishedAt   time.Time
+}
+
+// ExperimentExactHours reports committed hour identities and their newest publication under the
+// same scope as ExperimentSessionTies, using the exact window and half-open session ID bounds.
+func (r *Reader) ExperimentExactHours(ctx context.Context, scope Scope, issues []string, since, until time.Time, page ExperimentPage, hostFilter string) ([]ExperimentPublishedHours, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	params, err := experimentTieParams(scope, issues, since, until, page, hostFilter)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		ExperimentPublishedHours
+		PublishedAt storedTime `json:"published_at"`
+	}
+	rows, err := queryWith[row](ctx, r, experimentExactHoursView, experimentExactHoursStatement, params)
+	if err != nil {
+		return nil, err
+	}
+	hours := make([]ExperimentPublishedHours, len(rows))
+	for i, row := range rows {
+		hours[i] = row.ExperimentPublishedHours
+		hours[i].PublishedAt = row.PublishedAt.value()
+	}
+	return hours, nil
 }
 
 // ExperimentSessionSums reads events.experiment_session_hours_public for issues, each an issue key
@@ -257,30 +335,35 @@ func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues 
 		return nil, err
 	}
 	statement := experimentSumsStatement
+	exactEdges := r.exactExperimentHours && floor.Before(since)
 	if floor.Before(since) {
 		statement = experimentEdgeSumsStatement
+		if exactEdges {
+			statement = experimentExactEdgeSumsStatement
+		}
 		params["edge_since"] = storeTime(floor)
 	}
 	type row struct {
-		Host        string     `json:"host"`
-		SessionID   string     `json:"session_id"`
-		IssueKey    string     `json:"issue_key"`
-		TieVersion  uint64     `json:"tie_version"`
-		Hours       uint64     `json:"hours"`
-		EdgeHours   uint64     `json:"edge_hours"`
-		FirstHour   storedTime `json:"first_hour"`
-		LastHour    storedTime `json:"last_hour"`
-		Unmeasured  uint64     `json:"unmeasured"`
-		OpenMS      uint64     `json:"open_ms"`
-		StateNames  []string   `json:"state_names"`
-		StateMS     []uint64   `json:"state_ms"`
-		ToolNames   []string   `json:"tool_names"`
-		ToolMS      []uint64   `json:"tool_ms"`
-		ToolStarts  []uint64   `json:"tool_starts"`
-		PricedUSD   float64    `json:"priced_usd"`
-		ModelCalls  uint64     `json:"model_calls"`
-		Unpriced    uint64     `json:"unpriced"`
-		PublishedAt storedTime `json:"published_at"`
+		Host                string     `json:"host"`
+		SessionID           string     `json:"session_id"`
+		IssueKey            string     `json:"issue_key"`
+		TieVersion          uint64     `json:"tie_version"`
+		Hours               uint64     `json:"hours"`
+		EdgeHours           uint64     `json:"edge_hours"`
+		FirstHour           storedTime `json:"first_hour"`
+		LastHour            storedTime `json:"last_hour"`
+		Unmeasured          uint64     `json:"unmeasured"`
+		OpenMS              uint64     `json:"open_ms"`
+		StateNames          []string   `json:"state_names"`
+		StateMS             []uint64   `json:"state_ms"`
+		ToolNames           []string   `json:"tool_names"`
+		ToolMS              []uint64   `json:"tool_ms"`
+		ToolStarts          []uint64   `json:"tool_starts"`
+		PricedUSD           float64    `json:"priced_usd"`
+		ModelCalls          uint64     `json:"model_calls"`
+		Unpriced            uint64     `json:"unpriced"`
+		PublishedAt         storedTime `json:"published_at"`
+		MeasuredPublishedAt storedTime `json:"measured_published_at"`
 	}
 	rows, err := queryWith[row](ctx, r, experimentHoursView, statement, params)
 	if err != nil {
@@ -297,6 +380,12 @@ func (r *Reader) ExperimentSessionSums(ctx context.Context, scope Scope, issues 
 			Unmeasured: row.Unmeasured, OpenMS: row.OpenMS,
 			States: make([]ExperimentStateTime, len(row.StateNames)), Tools: make([]ExperimentToolTime, len(row.ToolNames)),
 			PricedUSD: row.PricedUSD, ModelCalls: row.ModelCalls, Unpriced: row.Unpriced, PublishedAt: row.PublishedAt.value(),
+		}
+		if r.exactExperimentHours && sum.Hours > sum.EdgeHours {
+			sum.MeasuredPublishedAt = sum.PublishedAt
+			if exactEdges {
+				sum.MeasuredPublishedAt = row.MeasuredPublishedAt.value()
+			}
 		}
 		for at, state := range row.StateNames {
 			sum.States[at] = ExperimentStateTime{State: state, MS: row.StateMS[at]}

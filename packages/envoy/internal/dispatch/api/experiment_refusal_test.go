@@ -160,14 +160,20 @@ func TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero(t *testing.T) {
 		tieRefused.Sessions == nil || len(*tieRefused.Sessions) != 0 || len(tieRefused.Roles) != 0 {
 		t.Fatalf("ties refusal = %s, want unknown membership and no rows", body)
 	}
-	listed := experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
-	if listed.Telemetry.State != telemetryFailed || listed.Telemetry.Note == nil ||
-		!strings.Contains(*listed.Telemetry.Note, "497") || len(listed.Items) != 1 || listed.Items[0].Label != "experiment:exp-xb" {
-		t.Fatalf("collection = %s, want experiment:exp-xb beside the store's code 497", experimentJSON(t, listed))
+	if err := rig.events.Client(telemetrytest.Schema).Exec(t.Context(),
+		"GRANT ON CLUSTER events SELECT ON "+experimenttest.TiesView+" TO "+telemetry.RoleDispatchReader); err != nil {
+		t.Fatal(err)
 	}
-	for _, item := range listed.Items {
-		if item.Sessions != nil || item.SessionsUnknown == nil || *item.SessionsUnknown != *listed.Telemetry.Note {
-			t.Errorf("the item %s = %s, want sessions null beside the store's note", item.Label, experimentJSON(t, item))
-		}
+	collectionTies := rig.proxy.holdPages("ties", 1, nil, func(ctx context.Context) error {
+		return revoke(ctx, experimenttest.TiesView)
+	})
+	start = len(rig.proxy.statements())
+	listed := experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
+	collectionTies.requireMade(t, "collection ties grant revoked after rank discovery")
+	requireStoreRefusal(rig.proxy.statements()[start:], "ties")
+	if listed.Telemetry.State != telemetryFailed || deref(listed.Telemetry.Note) != "telemetry read failed: "+tieReason ||
+		len(listed.Items) != 0 || listed.Total != nil || listed.TotalUnknown == nil ||
+		listed.TotalUnknown.Reason != "membership_refused" || listed.TotalUnknown.Detail != tieReason {
+		t.Fatalf("collection = %s, want no confirmed experiments and null total beside the tie-page refusal", experimentJSON(t, listed))
 	}
 }

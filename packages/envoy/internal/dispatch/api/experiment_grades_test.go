@@ -353,11 +353,12 @@ func TestEachMeasureIsItsOwnItemNeverSummed(t *testing.T) {
 	}
 }
 
-// TestANewlyConflictedGradeLeavesTheOtherMeasures holds a grade the store marks conflicted after
-// it was graded to lose its counts and its part in the added change, while a grade of another
-// measure stays as it was: the read keeps nothing between two answers.
+// TestANewlyConflictedGradeLeavesTheOtherMeasures checks ambiguous saved output for a
+// current attempt. Its counts and contribution become unknown, while the separate
+// measure keeps its grade.
 func TestANewlyConflictedGradeLeavesTheOtherMeasures(t *testing.T) {
 	t.Parallel()
+	const ambiguousAttempt = "the current grading attempt has ambiguous saved output"
 	from, to := experimentDay, experimentDay.Add(24*time.Hour)
 	before := experimentGradeOne(from.Add(-7*24*time.Hour), from, append(
 		experimentGradesBefore("c-throughput", experimentGradedRun("c-throughput", "a0", from.Add(-time.Hour), 10, 5)).facts(),
@@ -365,7 +366,7 @@ func TestANewlyConflictedGradeLeavesTheOtherMeasures(t *testing.T) {
 	read := func(conflicted bool) experimentGradesRead {
 		graded := experimentGradedRun("c-throughput", "a1", from.Add(time.Hour), 12, 7)
 		if conflicted {
-			graded.State, graded.Reason = new("conflicted"), new("two grades of one commit conflict")
+			graded.State, graded.Reason = new("conflicted"), new(ambiguousAttempt)
 			graded.Checked, graded.Totals = nil, nil
 		}
 		return experimentGradesOf(experimentTestProject, experimentTestID, experimentGradesWindow(
@@ -385,7 +386,7 @@ func TestANewlyConflictedGradeLeavesTheOtherMeasures(t *testing.T) {
 	}
 	if run := conflicted.Measures[0].Runs[0]; deref(run.State) != "conflicted" || run.BuildFunctions != nil || run.Points != nil ||
 		run.Totals.Functions != nil || conflicted.Measures[0].Added != nil ||
-		!strings.Contains(deref(run.Reason), "two grades of one commit conflict") {
+		!strings.Contains(deref(run.Reason), ambiguousAttempt) {
 		t.Errorf("after the conflict, c-throughput = %s; want a1 conflicted with no count beside its reason, and no added change",
 			experimentGradeJSON(t, conflicted.Measures[0]))
 	}
@@ -478,6 +479,44 @@ func TestEachGradeReadIsAskedInCoveringPiecesAndKeptByPushTime(t *testing.T) {
 		len(got.Coverage) != 1 || !experimentGradesListedAt(clipped).Equal(*listing.ListedAt) {
 		t.Errorf("grade read with disjoint listings = %s; want w1 and w2, their signed change, and only the in-window listing", experimentGradeJSON(t, clipped))
 	}
+
+	t.Run("one bound proves a newer incomplete listing is disjoint", func(t *testing.T) {
+		earlier, later := prior, future
+		earlier.CoveredFrom, later.CoveredUntil = nil, nil
+		earlier.State, later.State = new("incomplete"), new("incomplete")
+		for _, tc := range []struct {
+			name string
+			row  telemetry.ExperimentGradeFact
+		}{{"ends at the window start", earlier}, {"starts at the window end", later}} {
+			t.Run(tc.name, func(t *testing.T) {
+				reads := window(listing, listing)
+				for i := range reads.answers {
+					reads.answers[i].facts = append(reads.answers[i].facts, tc.row)
+				}
+				clipped := experimentGradesOf(experimentTestProject, experimentTestID, reads, before, from, to)
+				got := clipped.Measures[0]
+				if !slices.Equal(runIDs(got), []string{"w1", "w2"}) || got.Reason != nil || got.Added == nil ||
+					got.Added.BuildFunctions == nil || *got.Added.BuildFunctions != 5 ||
+					len(got.Coverage) != 1 || !experimentGradesListedAt(clipped).Equal(*listing.ListedAt) {
+					t.Errorf("disjoint listing poisoned the grade window: %s", experimentGradeJSON(t, clipped))
+				}
+			})
+		}
+	})
+
+	t.Run("one bound leaves overlap possible", func(t *testing.T) {
+		overlap := prior
+		overlap.CoveredFrom, overlap.CoveredUntil = nil, new(from.Add(time.Millisecond))
+		overlap.State, overlap.Reason = new("incomplete"), new("the listing was interrupted")
+		reads := window(listing, listing)
+		reads.answers[0].facts = append(reads.answers[0].facts, overlap)
+		clipped := experimentGradesOf(experimentTestProject, experimentTestID, reads, before, from, to)
+		got := clipped.Measures[0]
+		if got.Runs != nil || got.Added != nil || deref(got.Reason) != "runs and added are unknown: the listing was interrupted" ||
+			!experimentGradesListedAt(clipped).Equal(*overlap.ListedAt) {
+			t.Errorf("possibly overlapping listing = %s, want its publication and its unknown reason", experimentGradeJSON(t, clipped))
+		}
+	})
 
 	uncovered := experimentGradesOf(experimentTestProject, experimentTestID, window(prior, future), before, from, to)
 	if len(uncovered.Measures) != 1 || uncovered.Measures[0].Runs != nil || uncovered.Measures[0].Added != nil ||
