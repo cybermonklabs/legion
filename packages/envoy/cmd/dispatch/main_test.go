@@ -497,7 +497,7 @@ func TestResolveBootConfigRejectsAgentSecretsURLWithPathOrBadScheme(t *testing.T
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/broker/token",
 	}
-	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1"} {
+	for _, badURL := range []string{"broker.internal:9090", "https://broker.internal/v1", "http://LOCALHOST:9090"} {
 		env := map[string]string{}
 		for key, value := range base {
 			env[key] = value
