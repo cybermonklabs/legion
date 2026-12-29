@@ -236,6 +236,16 @@ func TestTheStartReadWaitsOnTheDaemonsOwnGitHubConsumer(t *testing.T) {
 
 func TestTheStartReadReusesItsGitHubProbeAfterAcknowledgement(t *testing.T) {
 	t.Parallel()
+	t.Run("the stream keeps the captured end", func(t *testing.T) {
+		testStartReadReusesGitHubProbe(t, false)
+	})
+	t.Run("a matching event arrives after the cut", func(t *testing.T) {
+		testStartReadReusesGitHubProbe(t, true)
+	})
+}
+
+func testStartReadReusesGitHubProbe(t *testing.T, publishAfterCut bool) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	js := workflowJetStream(t, workflowNATS(t))
 	masked := &startupConsumerInfo{JetStream: js}
@@ -276,11 +286,23 @@ func TestTheStartReadReusesItsGitHubProbeAfterAcknowledgement(t *testing.T) {
 		t.Fatal(err)
 	}
 	polls := 0
+	var pendingAfterAck uint64
 	masked.consumer = func(read context.Context, stream jetstream.Stream, name string) (jetstream.Consumer, error) {
 		if name != durable {
 			return stream.Consumer(read, name)
 		}
 		polls++
+		if polls == 1 && publishAfterCut {
+			late, err := js.Publish(read, intake.GitHubRepositoryPrefix(repo)+".pr.87.synchronize", nil)
+			if err != nil || late.Sequence != cut.Sequence+1 {
+				t.Fatalf("publish the GitHub event after the captured cut: %+v, %v", late, err)
+			}
+			testwait.Eventually(t, "the live consumer to count the post-cut event", func() bool {
+				info, err := consumer.Info(read)
+				return err == nil && info.NumPending == 2
+			})
+			pendingAfterAck = 1
+		}
 		if polls == 2 {
 			message, err := consumer.Next(jetstream.FetchContext(read))
 			if err != nil {
@@ -301,14 +323,15 @@ func TestTheStartReadReusesItsGitHubProbeAfterAcknowledgement(t *testing.T) {
 		info := *real.CachedInfo()
 		switch polls {
 		case 1:
-			if info.NumPending != 1 || info.NumAckPending != 0 || info.Delivered.Stream >= matching.Sequence {
+			if info.NumPending != 1+pendingAfterAck || info.NumAckPending != 0 || info.Delivered.Stream >= matching.Sequence {
 				t.Fatalf("first GitHub poll = %+v, want the matching event pending before delivery", info)
 			}
 			info.NumPending = 0
 			return startupMaskedConsumer{Consumer: real, info: info}, nil
 		case 2:
-			if info.NumPending != 0 || info.NumAckPending != 0 || info.AckFloor.Stream != matching.Sequence || info.Delivered.Stream >= cut.Sequence {
-				t.Fatalf("GitHub poll after acknowledgement = %+v, want quiet at %d below the cut %d", info, matching.Sequence, cut.Sequence)
+			if info.NumPending != pendingAfterAck || info.NumAckPending != 0 || info.AckFloor.Stream != matching.Sequence || info.Delivered.Stream >= cut.Sequence {
+				t.Fatalf("GitHub poll after acknowledgement = %+v, want %d pending after the cut and acknowledgement at %d below the cut %d",
+					info, pendingAfterAck, matching.Sequence, cut.Sequence)
 			}
 		}
 		return real, nil

@@ -20,6 +20,8 @@ const scopedProbeIdle = 200 * time.Millisecond
 
 const scopedProbeReadBound = 2 * time.Second
 
+const cutoffProbeBatch = 64
+
 type scopedReads struct {
 	mu    sync.Mutex
 	slots map[string]chan struct{}
@@ -62,39 +64,12 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 
 	conn := js.Conn()
 	inbox := conn.NewInbox()
-	cfg := jetstream.ConsumerConfig{
-		Name:              name,
-		Description:       "scoped read " + inbox,
-		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
-		OptStartSeq:       after + 1,
-		AckPolicy:         jetstream.AckNonePolicy,
-		FilterSubject:     info.Config.FilterSubject,
-		HeadersOnly:       true,
-		Replicas:          1,
-		MemoryStorage:     true,
-		InactiveThreshold: scopedProbeIdle,
-	}
-	var probe jetstream.Consumer
-	for {
-		var err error
-		probe, err = js.CreateConsumer(ctx, info.Stream, cfg)
+	if err := createReadProbe(ctx, info, name, inbox, after, func(cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+		probe, err := js.CreateConsumer(ctx, info.Stream, cfg)
 		eventline.APIError("scopedReads.firstStoredAfter", "CONSUMER.CREATE", err)
-		if err == nil {
-			break
-		}
-		var api *jetstream.APIError
-		if !errors.As(err, &api) || api.ErrorCode != jetstream.JSErrCodeConsumerExists {
-			return nil, fmt.Errorf("create read probe %s: %w", name, err)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for probe %s to expire: %w", name, ctx.Err())
-		case <-time.After(scopedProbeIdle / 2):
-		}
-	}
-	made := probe.CachedInfo()
-	if made == nil || made.Name != name || made.Config.Description != cfg.Description {
-		return nil, fmt.Errorf("create of read probe %s did not confirm its own consumer", name)
+		return probe, err
+	}); err != nil {
+		return nil, err
 	}
 
 	replies := make(chan *nats.Msg, 1)
@@ -132,6 +107,41 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	return &jetstream.RawStreamMsg{Sequence: meta.Sequence.Stream}, nil
 }
 
+func createReadProbe(ctx context.Context, info *jetstream.ConsumerInfo, name, inbox string, after uint64, create func(jetstream.ConsumerConfig) (jetstream.Consumer, error)) error {
+	cfg := jetstream.ConsumerConfig{
+		Name:              name,
+		Description:       "scoped read " + inbox,
+		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq:       after + 1,
+		AckPolicy:         jetstream.AckNonePolicy,
+		FilterSubject:     info.Config.FilterSubject,
+		FilterSubjects:    info.Config.FilterSubjects,
+		HeadersOnly:       true,
+		Replicas:          1,
+		MemoryStorage:     true,
+		InactiveThreshold: scopedProbeIdle,
+	}
+	for {
+		probe, err := create(cfg)
+		if err == nil {
+			made := probe.CachedInfo()
+			if made == nil || made.Name != name || made.Stream != info.Stream || made.Config.Description != cfg.Description {
+				return fmt.Errorf("create of read probe %s did not confirm its own consumer", name)
+			}
+			return nil
+		}
+		var api *jetstream.APIError
+		if !errors.As(err, &api) || api.ErrorCode != jetstream.JSErrCodeConsumerExists {
+			return fmt.Errorf("create read probe %s: %w", name, err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for probe %s to expire: %w", name, ctx.Err())
+		case <-time.After(scopedProbeIdle / 2):
+		}
+	}
+}
+
 func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
 	if info == nil || info.Name == "" || info.Stream == "" {
 		return 0, errors.New("a last-message read needs a named consumer")
@@ -149,6 +159,10 @@ func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, in
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
+	return lastStoredAtLeader(ctx, js, info, name)
+}
+
+func lastStoredAtLeader(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, name string) (uint64, error) {
 	answer, err := leaderProbe(ctx, js, info, name+"-leader", jetstream.DeliverLastPolicy, 0)
 	if err != nil {
 		return 0, fmt.Errorf("read the last message for %s with the stream leader: %w", info.Name, err)
@@ -157,6 +171,69 @@ func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, in
 		return 0, nil
 	}
 	return answer.Delivered.Stream + 1, nil
+}
+
+func (p *scopedReads) lastStoredThrough(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, after, through uint64) (uint64, error) {
+	name := consumernames.LogicalOf(info.Name) + "-probe"
+	slot := p.slot(name)
+	select {
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	last, err := lastStoredAtLeader(ctx, js, info, name)
+	if err != nil {
+		return 0, err
+	}
+	if last <= through {
+		return max(after, last), nil
+	}
+
+	conn := js.Conn()
+	inbox := conn.NewInbox()
+	if err := createReadProbe(ctx, info, name, inbox, after, func(cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+		probe, err := js.CreateConsumer(ctx, info.Stream, cfg)
+		eventline.APIError("scopedReads.lastStoredThrough", "CONSUMER.CREATE", err)
+		return probe, err
+	}); err != nil {
+		return 0, err
+	}
+	replies, err := conn.SubscribeSync(inbox)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = replies.Unsubscribe() }()
+	subject := "$JS.API.CONSUMER.MSG.NEXT." + info.Stream + "." + name
+	request := fmt.Appendf(nil, `{"batch":%d,"no_wait":true}`, cutoffProbeBatch)
+	if err := conn.PublishRequest(subject, inbox, request); err != nil {
+		return 0, fmt.Errorf("send pull for cutoff probe %s: %w", name, err)
+	}
+	latest := after
+	for ordinal := uint64(1); ordinal <= cutoffProbeBatch; ordinal++ {
+		msg, err := replies.NextMsgWithContext(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if msg.Reply == "" {
+			return 0, fmt.Errorf("cutoff probe %s returned status %q before confirming sequence %d", name, msg.Header.Get("Status"), through)
+		}
+		meta, err := msg.Metadata()
+		if err != nil {
+			return 0, err
+		}
+		if meta.Stream != info.Stream || meta.Consumer != name || meta.Sequence.Consumer != ordinal || meta.Sequence.Stream <= latest {
+			return 0, fmt.Errorf("cutoff probe %s delivered unexpected metadata: %+v", name, meta)
+		}
+		if meta.Sequence.Stream > through {
+			return latest, nil
+		}
+		latest = meta.Sequence.Stream
+		if latest == through {
+			return latest, nil
+		}
+	}
+	return 0, fmt.Errorf("cutoff probe %s reached %d replies without confirming sequence %d", name, cutoffProbeBatch, through)
 }
 
 func confirmScopedEmpty(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, name string, after uint64) error {
@@ -220,8 +297,10 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 				continue
 			}
 		}
-		if answer.Name != name || answer.Config.Description != inbox || answer.Config.FilterSubject != cfg.FilterSubject ||
-			!slices.Equal(answer.Config.FilterSubjects, cfg.FilterSubjects) || answer.Config.DeliverPolicy != policy || answer.Delivered.Consumer != 0 {
+		if answer.Stream != info.Stream || answer.Name != name || answer.Config.Description != inbox ||
+			answer.Config.DeliverSubject != inbox || answer.Config.FilterSubject != cfg.FilterSubject ||
+			!slices.Equal(answer.Config.FilterSubjects, cfg.FilterSubjects) || answer.Config.DeliverPolicy != policy ||
+			answer.Config.OptStartSeq != start || answer.Delivered.Consumer != 0 {
 			return nil, fmt.Errorf("the stream leader's answer is not the probe %s this call made", name)
 		}
 		return &answer.ConsumerInfo, nil

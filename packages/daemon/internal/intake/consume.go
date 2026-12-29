@@ -827,32 +827,51 @@ func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64, probe *Gi
 	}
 	position := positionFromConsumerInfo(info)
 	result := GitHubCatchUp{CaughtUp: position.Reached(through), Waiting: info.NumPending + uint64(info.NumAckPending)}
-	if probe == nil {
+	if probe == nil || result.CaughtUp {
 		return result, nil
 	}
-	if proof := probe.proof; proof != nil && (proof.through != through || proof.stream != info.Stream ||
-		proof.name != info.Name || !proof.created.Equal(info.Created) || !slices.Equal(proof.filters, consumerFilters(info))) {
+	known := uint64(max(position.AckFloorStream, position.CoveredThrough))
+	if proof := probe.proof; proof != nil {
+		if proof.through == through && proof.stream == info.Stream && proof.name == info.Name &&
+			proof.created.Equal(info.Created) && slices.Equal(proof.filters, consumerFilters(info)) {
+			result.CaughtUp = proof.latest <= known
+			return result, nil
+		}
 		probe.proof = nil
 	}
-	if result.CaughtUp || info.NumPending != 0 || info.NumAckPending != 0 {
+	if probe.attempted {
 		return result, nil
 	}
-	if !probe.attempted {
-		probe.attempted = true
-		result.Probed = true
-		read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
-		defer cancel()
-		latest, err := c.scopedReads.lastStored(read, c.js, info)
+	cut := uint64(through)
+	behindCut := info.Delivered.Stream <= cut
+	if behindCut && info.NumAckPending != 0 {
+		return result, nil
+	}
+	read, cancel := c.spec.Clock.WithTimeout(ctx, scopedProbeReadBound)
+	defer cancel()
+	if behindCut && info.NumPending != 0 {
+		point, err := c.StreamPoint(read)
 		if err != nil {
-			return result, fmt.Errorf("read the GitHub consumer's last stored message: %w", err)
+			return result, err
 		}
-		probe.proof = &githubCatchUpProof{
-			through: through, stream: info.Stream, name: info.Name, created: info.Created,
-			filters: consumerFilters(info), latest: latest,
+		if !point.Created.Equal(c.created) {
+			return result, errors.New("the notification stream changed since intake opened")
+		}
+		if point.Seq <= cut {
+			return result, nil
 		}
 	}
-	known := max(position.AckFloorStream, position.CoveredThrough)
-	result.CaughtUp = probe.proof != nil && probe.proof.latest <= uint64(known)
+	probe.attempted = true
+	result.Probed = true
+	latest, err := c.scopedReads.lastStoredThrough(read, c.js, info, known, cut)
+	if err != nil {
+		return result, fmt.Errorf("prove the GitHub consumer's coverage through %d: %w", through, err)
+	}
+	probe.proof = &githubCatchUpProof{
+		through: through, stream: info.Stream, name: info.Name, created: info.Created,
+		filters: consumerFilters(info), latest: latest,
+	}
+	result.CaughtUp = latest <= known
 	return result, nil
 }
 

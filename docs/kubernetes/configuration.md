@@ -614,7 +614,8 @@ When a Dispatch consumer reports no pending or unacknowledged messages and its p
 The probe reads the latest stored message that matches the durable's filters, including a matching message JetStream has stored but has yet to count as pending.
 NATS leaves a refused create request unanswered and the daemon logs the refused subject.
 If the probe times out or fails, the daemon warns and keeps the roots held until the consumer's reported position or a later successful probe confirms coverage.
-During startup, the daemon can use one such probe for a quiet GitHub consumer and waits up to 30 seconds for coverage before reading GitHub.
+During startup, the daemon waits up to 30 seconds for the GitHub consumer to reach the captured stream sequence.
+If consumer metadata leaves coverage uncertain, the daemon can make one bounded check for matching events through that sequence.
 With `scoped_nats_intake`, the daemon reports the age of the oldest waiting message only when it holds the message in memory.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.

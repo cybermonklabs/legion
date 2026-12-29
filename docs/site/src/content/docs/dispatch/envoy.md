@@ -1201,8 +1201,9 @@ message stored on the Dispatch consumers' configured filters. If a daemon withou
 `scoped_nats_intake` cannot confirm that target, it uses the stream's last sequence.
 When a quiet Dispatch lane reports a position short of the target, admission can use a leader
 probe to confirm coverage and reuse the result on later checks.
-Both intake modes can also use one short-lived probe for the GitHub consumer at startup when its
-counts are zero and its reported position falls short.
+At startup, either intake mode can check the stream leader's newest event on the GitHub consumer's filters once when consumer metadata leaves the captured position uncertain.
+If that event is past the captured position, the daemon uses JetStream's pull service to read one bounded batch of headers and find the last event at or before the position.
+The batch confirms coverage only if its ordered replies reach or cross that position.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today

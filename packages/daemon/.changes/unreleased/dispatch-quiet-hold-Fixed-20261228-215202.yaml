@@ -2,8 +2,8 @@ kind: Fixed
 body: >-
   Daemon startup gives the GitHub consumer up to 30 seconds to catch up before
   the first pull request read, which it marks with `boot_read_started`. It can make
-  one bounded probe of a quiet GitHub backlog and reuse its result as
-  acknowledgements advance.
+  one bounded check when consumer metadata leaves coverage uncertain and reuse
+  its result as acknowledgements advance.
   Dispatch admission uses a short-lived stream-leader probe and reuses its
   result through the captured stream sequence while a root waits. If a probe
   fails, admission keeps the root held until it can confirm coverage.

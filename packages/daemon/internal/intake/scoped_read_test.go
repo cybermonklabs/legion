@@ -1,18 +1,25 @@
 package intake
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/types"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 	"golang.org/x/tools/go/packages"
@@ -150,6 +157,125 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	publish(t, js, "notifications.github.acme.widget.pr.42", []byte("another family's message"))
 	if got, err := reads.lastStored(ctx, js, info); err != nil || got != last.Sequence {
 		t.Fatalf("the filter's last message = %d, %v; want %d: the later messages are on other filters", got, err, last.Sequence)
+	}
+}
+
+func TestGitHubCutoffProbeReadsAcrossContainmentAccounts(t *testing.T) {
+	t.Parallel()
+	legacy := natsgrant.Daemon()
+	scoped, err := natsgrant.WithinProjects(legacy, []string{"CAPTURE"}, daemonGrantAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	permissions := func(grant natsgrant.Permissions) []byte {
+		t.Helper()
+		type permission struct {
+			Allow []string `json:"allow"`
+			Deny  []string `json:"deny,omitempty"`
+		}
+		var data bytes.Buffer
+		encoder := json.NewEncoder(&data)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(map[string]permission{
+			"publish":   {Allow: grant.Publish, Deny: grant.PublishDeny},
+			"subscribe": {Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return bytes.TrimSpace(data.Bytes())
+	}
+	dir := t.TempDir()
+	config := fmt.Sprintf(`
+	listen: "127.0.0.1:-1"
+	jetstream: {store_dir: %q}
+	accounts {
+	  JETSTREAM {
+	    jetstream: enabled
+	    users: [{user: fixture_store, password: fixture}]
+	    exports: [
+	      {accounts: [CLIENTS], service: "$JS.API.INFO"}
+	      {accounts: [CLIENTS], service: "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"}
+	      {accounts: [CLIENTS], service: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*", response_type: stream}
+	      {accounts: [CLIENTS], stream: "_INBOX.notifications.>"}
+	    ]
+	  }
+	  CLIENTS {
+	    users: [
+	      {user: fixture_legacy, password: fixture, permissions: %s}
+	      {user: fixture_scoped, password: fixture, permissions: %s}
+	    ]
+	    imports: [
+	      {service: {account: JETSTREAM, subject: "$JS.API.INFO"}}
+	      {service: {account: JETSTREAM, subject: "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"}}
+	      {service: {account: JETSTREAM, subject: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*"}}
+	      {stream: {account: JETSTREAM, subject: "_INBOX.notifications.>"}}
+	    ]
+	  }
+	}`, dir, permissions(legacy), permissions(scoped))
+	path := filepath.Join(dir, "nats.conf")
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts, err := natsserver.ProcessConfigFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker, err := natsserver.NewServer(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go broker.Start()
+	t.Cleanup(broker.Shutdown)
+	if !broker.ReadyForConnections(10 * time.Second) {
+		t.Fatal("the split-account broker did not start")
+	}
+	connect := func(user, prefix string) jetstream.JetStream {
+		t.Helper()
+		conn, err := nats.Connect(broker.ClientURL(), nats.UserInfo(user, "fixture"), nats.CustomInboxPrefix(prefix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Close)
+		js, err := jetstream.New(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return js
+	}
+	const github = "notifications.github.acme.widgets.pr.86"
+	const other = "notifications.dispatch.issue.OTHER-1.issue.updated"
+	admin := connect("fixture_store", "_INBOX")
+	testnats.CreateStream(t, admin, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+	after := publish(t, admin, github, nil)
+	due := publish(t, admin, github, nil)
+	cut := publish(t, admin, other, nil)
+	later := publish(t, admin, github, nil)
+	if !(after.Sequence < due.Sequence && due.Sequence < cut.Sequence && cut.Sequence < later.Sequence) {
+		t.Fatal("the fixture did not place matching events on both sides of the cutoff")
+	}
+	for _, tc := range []struct {
+		mode   string
+		user   string
+		inbox  string
+		config jetstream.ConsumerConfig
+	}{
+		{"without scoped intake", "fixture_legacy", "_INBOX", jetstream.ConsumerConfig{
+			Name: "legion-go-OTHER-github", FilterSubjects: []string{"notifications.github.acme.>", "notifications.github.peer.>"},
+		}},
+		{"with scoped intake", "fixture_scoped", natsgrant.InboxPrefix(daemonGrantAccount), jetstream.ConsumerConfig{
+			Name: "legion-go-CAPTURE-github", FilterSubject: "notifications.github.>",
+		}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+			defer cancel()
+			info := &jetstream.ConsumerInfo{Stream: notificationStream, Name: tc.config.Name, Config: tc.config}
+			var reads scopedReads
+			got, err := reads.lastStoredThrough(ctx, connect(tc.user, tc.inbox), info, after.Sequence, cut.Sequence)
+			if err != nil || got != due.Sequence {
+				t.Fatalf("cutoff proof across accounts = %d, %v, want sequence %d before the cut", got, err, due.Sequence)
+			}
+		})
 	}
 }
 

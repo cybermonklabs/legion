@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -27,6 +28,29 @@ import (
 )
 
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
+
+var daemonGrantCalls = []daemonGrantCall{
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers and StreamPoint, including the DispatchTarget fallback",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag (GetMsg by sequence)",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "consumer reopen, Lag, DispatchTarget, DispatchPosition, GitHubCaughtUp",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "durable creates and updates, Dispatch leader probes, and GitHub cutoff probes",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>", "Consume and the GitHub cutoff probe's headers-only pull",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.ACK.ENVOY_NOTIFICATIONS.>", "Ack, NakWithDelay, InProgress",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "notifications.envoy.github_rate.>", "the github_rate pass's stored publish (internal/daemon's rateEvents, githubrateevents.JetStreamPublish)",
+		"internal/daemon's TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant"},
+	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "subscribeNoticeExceptions",
+		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
+	{"subscribe", "_INBOX.>", "JetStream API replies and pull deliveries",
+		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+}
+
+type daemonGrantCall struct{ direction, subject, call, test string }
 
 func readDaemonGrantToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 	parts := strings.Split(raw, ".")
@@ -82,6 +106,27 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 
 //nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
+	grant := natsgrant.Daemon()
+	for _, entry := range []struct {
+		direction string
+		subjects  []string
+	}{{"publish", grant.Publish}, {"subscribe", grant.Subscribe}} {
+		for _, subject := range entry.subjects {
+			if !slices.ContainsFunc(daemonGrantCalls, func(row daemonGrantCall) bool {
+				return row.direction == entry.direction && row.subject == subject
+			}) {
+				t.Errorf("natsgrant.Daemon() grants the %s of %s, which daemonGrantCalls does not map: name the call that needs it and the test that makes that call through the auth service",
+					entry.direction, subject)
+			}
+		}
+	}
+	for _, denied := range slices.Concat(grant.PublishDeny, grant.SubscribeDeny) {
+		t.Errorf("natsgrant.Daemon() denies %s, which daemonGrantCalls does not map: a deny is a call the daemon must not make, which no test here holds", denied)
+	}
+	for _, row := range daemonGrantCalls {
+		t.Logf("the grant's %s of %s: %s, made through the auth service by %s", row.direction, row.subject, row.call, row.test)
+	}
+
 	ctx := context.Background()
 	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
 	admin, err := jetstream.New(hub.Admin(t))
@@ -188,6 +233,25 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 	if caught, err := consumers.GitHubCaughtUp(ctx, cut, new(GitHubCatchUpProbe)); err != nil || !caught.CaughtUp || !caught.Probed {
 		t.Errorf("GitHub backlog with a quiet suffix = %+v, %v; want it proved through %d under the daemon grant\n%s", caught, err, cut, refusals())
+	}
+	stop()
+	github, err := stream.Consumer(ctx, names[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := publish(t, admin, "notifications.github.sjawhar.legion.pr.43", capturedGitHubEnvelope(t, "pr-opened.json"))
+	message, err := github.Next(jetstream.FetchContext(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("pull the post-cut GitHub event: %v", err)
+	}
+	if meta, err := message.Metadata(); err != nil || meta.Sequence.Stream != late.Sequence {
+		t.Fatalf("the post-cut delivery = %+v, %v, want sequence %d", meta, err, late.Sequence)
+	}
+	if err := message.NakWithDelay(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if caught, err := consumers.GitHubCaughtUp(ctx, cut, new(GitHubCatchUpProbe)); err != nil || !caught.CaughtUp || !caught.Probed || caught.Waiting != 1 {
+		t.Errorf("GitHub backlog with a postponed delivery after the cut = %+v, %v; want it proved through %d under the daemon grant\n%s", caught, err, cut, refusals())
 	}
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)

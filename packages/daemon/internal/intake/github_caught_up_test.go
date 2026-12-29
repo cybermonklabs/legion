@@ -51,20 +51,20 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 	if err != nil || atStart != 3 {
 		t.Fatalf("UNKNOWN: the stream's last sequence at the start is %d (%v), want 3: the case's premise", atStart, err)
 	}
-	caughtUp := func(through int64, want bool, when string) {
+	caughtUp := func(through int64, want, wantBusyProbe bool, when string) {
 		t.Helper()
 		read, err := consumers.GitHubCaughtUp(ctx, through, new(intake.GitHubCatchUpProbe))
 		if err != nil {
 			t.Fatalf("GitHubCaughtUp(%d) %s: %v", through, when, err)
 		}
-		if read.Waiting != 0 && read.Probed {
-			t.Fatalf("GitHubCaughtUp(%d) %s ran a store probe with %d waiting", through, when, read.Waiting)
+		if read.Waiting != 0 && read.Probed != wantBusyProbe {
+			t.Fatalf("GitHubCaughtUp(%d) %s probed = %t with %d waiting, want %t", through, when, read.Probed, read.Waiting, wantBusyProbe)
 		}
 		if read.CaughtUp != want {
 			t.Fatalf("GitHubCaughtUp(%d) %s = %+v, want caught up %t", through, when, read, want)
 		}
 	}
-	caughtUp(atStart, false, "with three messages of the start waiting")
+	caughtUp(atStart, false, false, "with three messages of the start waiting")
 	consumer, err := stream.Consumer(ctx, "legion-go-"+nulProject+"-github")
 	if err != nil {
 		t.Fatalf("read the GitHub consumer: %v", err)
@@ -80,25 +80,25 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 	if len(held) != 3 {
 		t.Fatalf("UNKNOWN: the GitHub consumer delivered %d messages, want the three of the start: the case's premise", len(held))
 	}
-	caughtUp(atStart, false, "with the three delivered and in their handlers")
+	caughtUp(atStart, false, false, "with the three delivered and in their handlers")
 	for _, message := range held[:2] {
 		if err := message.DoubleAck(ctx); err != nil {
 			t.Fatalf("acknowledge a message: %v", err)
 		}
 	}
-	caughtUp(atStart, false, "with two of the three acknowledged")
+	caughtUp(atStart, false, false, "with two of the three acknowledged")
 	publish(github(4))
 	if err := held[2].DoubleAck(ctx); err != nil {
 		t.Fatalf("acknowledge the third message: %v", err)
 	}
-	caughtUp(atStart, true, "with the three acknowledged and a fourth published since waiting")
+	caughtUp(atStart, true, false, "with the three acknowledged and a fourth published since waiting")
 
 	publish("notifications.dispatch.issue." + nulProject + "." + nulIssue + ".issue.updated")
 	later, err := lastSequence()
 	if err != nil || later != 5 {
 		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 5: the case's premise", later, err)
 	}
-	caughtUp(later, false, "with the fourth waiting")
+	caughtUp(later, false, false, "with the fourth waiting")
 	batch, err = consumer.Fetch(1, jetstream.FetchMaxWait(10*time.Second))
 	if err != nil {
 		t.Fatalf("fetch the fourth message: %v", err)
@@ -108,9 +108,28 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 			t.Fatalf("acknowledge the fourth message: %v", err)
 		}
 	}
-	caughtUp(later, true, "with every GitHub message acknowledged and a Dispatch event last")
+	caughtUp(later, true, false, "with every GitHub message acknowledged and a Dispatch event last")
 
 	publish(github(6))
+	watcher := testnats.Connect(t, js.Conn().ConnectedUrl())
+	gets, err := watcher.SubscribeSync("$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.GetMsg(ctx, 6); err != nil {
+		t.Fatalf("read the post-cut event as the wire counter's control: %v", err)
+	}
+	if _, err := gets.NextMsgWithContext(ctx); err != nil {
+		t.Fatalf("the wire counter did not see the control: %v", err)
+	}
+	testwait.Eventually(t, "the GitHub consumer to count the post-cut event before delivery", func() bool {
+		info, err := consumer.Info(ctx)
+		return err == nil && info.NumPending == 1 && info.NumAckPending == 0 && info.Delivered.Stream < uint64(later)
+	})
+	caughtUp(later, true, true, "with only an undelivered GitHub event after the cutoff")
 	batch, err = consumer.Fetch(1, jetstream.FetchMaxWait(10*time.Second))
 	if err != nil {
 		t.Fatalf("fetch the sixth message: %v", err)
@@ -125,10 +144,27 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 	if naked != 1 {
 		t.Fatalf("UNKNOWN: the GitHub consumer delivered %d messages, want the sixth: the case's premise", naked)
 	}
-	caughtUp(later, false, "with a later unacknowledged delivery and the ack floor short of the cut")
+	caughtUp(later, true, true, "with a GitHub message after the position naked for a retry")
 	latest, err := lastSequence()
 	if err != nil || latest != 6 {
 		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 6: the case's premise", latest, err)
 	}
-	caughtUp(latest, false, "with the GitHub message at the position naked for a retry")
+	caughtUp(latest, false, false, "with the GitHub message at the position naked for a retry")
+
+	publish("notifications.dispatch.issue." + nulProject + "." + nulIssue + ".issue.updated")
+	publish(github(8))
+	last, err := consumer.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatalf("fetch the eighth message: %v", err)
+	}
+	if meta, err := last.Metadata(); err != nil || meta.Sequence.Stream != 8 {
+		t.Fatalf("the later GitHub delivery = %+v, %v, want stream sequence 8", meta, err)
+	}
+	caughtUp(7, false, true, "with one open GitHub delivery on either side of the cut")
+	if err := watcher.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := gets.Pending(); err != nil || n != 0 {
+		t.Fatalf("startup cutoff proofs emitted %d ordinary stored-message GETs, %v, want zero", n, err)
+	}
 }
