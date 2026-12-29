@@ -72,13 +72,18 @@ func TestStoreContract(t *testing.T) {
 		}
 		rig.Pull = func(t *testing.T) string {
 			subject, js := "other."+prefix+"pulled", cluster.JetStream(t)
+			if _, err := js.AddConsumer(other, &nats.ConsumerConfig{Durable: "pull", AckPolicy: nats.AckNonePolicy}); err != nil {
+				t.Fatal(err)
+			}
+			next := "$JS.API.CONSUMER.MSG.NEXT." + other + ".pull"
+			testwait.Until(t, "the asker's server to know the consumer", func() (error, bool) {
+				_, err := asker.Request(next, []byte(`{"batch":1,"no_wait":true}`), time.Second)
+				return err, err == nil
+			})
 			if _, err := js.Publish(subject, []byte("pulled")); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := js.AddConsumer(other, &nats.ConsumerConfig{Durable: "pull", AckPolicy: nats.AckNonePolicy, DeliverPolicy: nats.DeliverLastPolicy}); err != nil {
-				t.Fatal(err)
-			}
-			if err := asker.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+other+".pull", prefix+"a.b.pulled", []byte("1")); err != nil {
+			if err := asker.PublishRequest(next, prefix+"a.b.pulled", []byte("1")); err != nil {
 				t.Fatal(err)
 			}
 			return subject
