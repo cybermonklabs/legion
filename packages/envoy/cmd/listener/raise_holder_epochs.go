@@ -25,7 +25,8 @@ one it carries, each in one write conditional on the claim it read, and prints o
 
   raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>
 
-It exits 0 only when m, k and f are all 0, else 1, and 2 for bad arguments.
+It exits 0 only when m, k and f are all 0, else 1, and 2 for bad arguments. Each of the f raises
+that failed is named on standard error with its error.
 
 Run it while no listener serves the bucket: a restore of the role bucket runs it after the
 restore and before any listener starts on the restored store, so no epoch answered before the
@@ -43,27 +44,27 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 	flags.Usage = func() {}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stdout, raiseHolderEpochsHelp)
+			_, _ = fmt.Fprint(stdout, raiseHolderEpochsHelp)
 			return 0
 		}
-		fmt.Fprint(stderr, raiseHolderEpochsHelp)
+		_, _ = fmt.Fprint(stderr, raiseHolderEpochsHelp)
 		return 2
 	}
 	if flags.NArg() != 0 {
-		fmt.Fprintf(stderr, "envoy-listener %s takes no arguments, and was given %q\n", raiseHolderEpochsCommand, flags.Args())
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s takes no arguments, and was given %q\n", raiseHolderEpochsCommand, flags.Args())
 		return 2
 	}
 	dialOptions := listenerDialOptions()
 	cfg, err := config.Load(9020)
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 		return 1
 	}
 	options := append([]bus.ConnectOption{bus.WithName("envoy-" + raiseHolderEpochsCommand)}, dialOptions...)
 	if len(cfg.EdgeProjects) > 0 {
 		edge, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, metrics.New())
 		if err != nil {
-			fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
+			_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 			return 1
 		}
 		options = append(edge.connectOptions(), options...)
@@ -72,13 +73,13 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	client, err := bus.Connect(cfg.NATSURLs, options...)
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-listener %s: connect to NATS: %v\n", raiseHolderEpochsCommand, err)
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: connect to NATS: %v\n", raiseHolderEpochsCommand, err)
 		return 1
 	}
 	defer client.Close()
 	registry, err := store.OpenRoleClaims(ctx, client.Conn)
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-listener %s: open the role bucket %s: %v\n", raiseHolderEpochsCommand, bus.RoleClaimBucket, err)
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: open the role bucket %s: %v\n", raiseHolderEpochsCommand, bus.RoleClaimBucket, err)
 		return 1
 	}
 	return raiseHolderEpochs(ctx, registry, stdout, stderr)
@@ -87,11 +88,17 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stderr io.Writer) int {
 	raise, err := registry.RaiseHolderEpochs(ctx)
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 		return 1
 	}
-	fmt.Fprintf(out, "raised %d; left %d that a write changed first; left %d unreadable; failed %d\n", raise.Raised, raise.Changed, raise.Unreadable, raise.Failed)
-	if raise.Changed != 0 || raise.Unreadable != 0 || raise.Failed != 0 {
+	if len(raise.Failures) > 0 {
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, errors.Join(raise.Failures...))
+	}
+	if _, err := fmt.Fprintf(out, "raised %d; left %d that a write changed first; left %d unreadable; failed %d\n", raise.Raised, raise.Changed, raise.Unreadable, len(raise.Failures)); err != nil {
+		_, _ = fmt.Fprintf(stderr, "envoy-listener %s: write the result line: %v\n", raiseHolderEpochsCommand, err)
+		return 1
+	}
+	if raise.Changed != 0 || raise.Unreadable != 0 || len(raise.Failures) != 0 {
 		return 1
 	}
 	return 0
