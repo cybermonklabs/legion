@@ -56,6 +56,41 @@ export async function legacyTakeover(scenarios: PiScenarios, dir: string): Promi
   await forgedBefore(scenarios, join(dir, "forged-before"));
 }
 
+/** A session of the base release goes to the head, back to the base release and forward again, and changes its follows on the way. */
+export async function returned(scenarios: PiScenarios, dir: string): Promise<void> {
+  const { relay } = scenarios;
+  if (!scenarios.rig.basePlugin)
+    throw new Refusal(
+      "upgrade/return-and-back needs --base <40-hex commit>, whose pi-envoy host-records-pi-install.sh packs"
+    );
+  const host = scenarios.pi(dir);
+  const rows = async (words: string): Promise<number> => (await scenarios.rows(host, words)).length;
+  await host.start(false, scenarios.rig.basePlugin);
+  await returnAndBack({
+    relay,
+    dir: host.dir,
+    session: () => host.id,
+    handle: async (label, from) => {
+      const words = piTag(label);
+      return { words, delivery: await scenarios.take(host, words, from === "person") };
+    },
+    changeBuild: (build, between) => scenarios.changeBuild(host, build, between),
+    follow: (topic) => scenarios.follow(host, topic),
+    unfollow: async (topic) => {
+      await host.prompt(`HOST-RECORDS-UNFOLLOW:${topic}`);
+      await scenarios.awaitFollow(host.id, topic, false);
+    },
+    interests: () => scenarios.topics(host.id),
+    shown: (words, expected) => scenarios.shown(host, words, expected),
+    rows,
+    again: async ({ words, delivery }, expected) => {
+      await scenarios.again(host, delivery, words, expected);
+      await relay.done(await relay.deliverDirectly(host.id, delivery.data));
+      assert.equal(await rows(words), expected, "A copy handed to the host changed what it shows");
+    },
+  });
+  await host.capture("returned-and-back");
+}
 export async function commandCut(scenarios: PiScenarios, dir: string): Promise<void> {
   if (!scenarios.rig.basePlugin)
     throw new Refusal(

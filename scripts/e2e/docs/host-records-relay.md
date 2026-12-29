@@ -73,7 +73,7 @@ Omitting `--host` runs every applicable host for the selected case and schedule;
 Unknown or inapplicable host, case or schedule combinations exit 2 without starting the stack.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks CLI selection and prints the resolved schedule list as JSON without requiring PostgreSQL or starting services.
 
-`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back`, `upgrade/cut-command`, `upgrade/pasted-card`, `upgrade/waiting-message`, `upgrade/card-in-a-turn`, `stop/released-plugin-stop` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case stop`, `--case lost-record` and `--case all`).
+`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back`, `upgrade/cut-command`, `upgrade/pasted-card`, `upgrade/waiting-message`, `upgrade/card-in-a-turn`, `upgrade/older-bridge`, `stop/released-plugin-stop` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case stop`, `--case lost-record` and `--case all`).
 
 `--claude-version <version>` runs a [locked Claude Code](lib/host-records-claude-version.md) other than the worker's, and requires `--host claude`.
 Schedules that need a newer version are selected only with it, and `report.json` names the version that ran under `hostPins.claude`.
@@ -84,9 +84,10 @@ Schedules that need a newer version are selected only with it, and `report.json`
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `queue-operation-only` (pod also runs `replacement-fence`).
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-not-taken-by-bridge`, `answer-waits`, `answer-waits-by-bridge`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn`, `saved-cards-kill`, `saved-cards-clear`, `saved-cards-resume`, and with a newer Claude Code `held-card` (pod also runs `answer-behind-a-proxy`).
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-not-taken-by-bridge`, `answer-waits`, `answer-waits-by-bridge`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-in-the-other-mode-by-bridge`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn`, `saved-cards-kill`, `saved-cards-clear`, `saved-cards-resume`, and with a newer Claude Code `held-card` (pod also runs `answer-behind-a-proxy`).
   The first four run for a session message and for a person's message.
   The [kill at the row](lib/host-records-kill-at-the-row.md) describes `kill-at-the-row` for all three hosts.
+  The [Retry in the other mode](lib/host-records-retry-in-the-other-mode.md) describes `retry-in-the-other-mode` for all three hosts, and `retry-killed-at-the-row` for Oh My Pi.
   The [cut-off turns](lib/host-records-claude-cut-off.md) describe `cut-off-turn`.
   The [held card](lib/host-records-claude-held-card.md) describes `held-card`, which kills the host while Claude Code keeps a card back.
   The [saved cards](lib/host-records-claude-saved-cards.md) describe `saved-cards-kill`, `saved-cards-clear` and `saved-cards-resume`: ten messages during one tool call, and then a kill, a `/clear` or a `/resume`.
@@ -98,10 +99,11 @@ Schedules that need a newer version are selected only with it, and `report.json`
   The [unanswered records](lib/host-records-unanswered-records.md) describe `records-silent` and `records-damaged`, which run in a terminal for the same reason.
   The [line that stops nothing](lib/host-records-line-stops-nothing.md) describes the last two, one in a terminal and one behind the bridge of a Legion pane.
 
-- `upgrade`: `legacy-takeover`, `return-and-back`, `cut-command`, `pasted-card`, `keeper-blank-line`, and with a newer Claude Code `waiting-message` and `card-in-a-turn`.
+- `upgrade`: `legacy-takeover`, `return-and-back`, `cut-command`, `pasted-card`, `keeper-blank-line`, `older-bridge`, and with a newer Claude Code `waiting-message` and `card-in-a-turn`.
   The [return schedule](lib/host-records-return.md) goes from the base release to the head, back, and forward again.
   The [cut command](lib/host-records-cut-command.md) goes the same way while a command runs.
   The [pasted card](lib/host-records-pasted-cards.md) brings the message of a card that a person had posted before the upgrade.
+  The [older bridge](lib/host-records-older-bridge.md) runs the plugin of the head behind the bridge of the base release.
   The [waiting message](lib/host-records-claude-waiting.md) describes `waiting-message`, whose base release must keep a message that waits for the running turn.
   The [card in a turn](lib/host-records-card-in-a-turn.md) describes `card-in-a-turn`, whose cards the base release handled during a turn.
 
@@ -132,11 +134,11 @@ Schedules that need a newer version are selected only with it, and `report.json`
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-not-taken`, `answer-waits`, `answer-behind-a-proxy`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `outage-line`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-not-taken`, `answer-waits`, `answer-behind-a-proxy`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-killed-at-the-row`, `nats-restore`, `outage-line`.
   The [answer schedules](lib/host-records-answers.md) describe the three that begin with `answer-`.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
 
-- `outage`: `before-admission`, `after-exposure`, `database-stall`, `database-answers-again` (these two with the journal in PostgreSQL), `line-stops-nothing`.
+- `outage`: `before-admission`, `after-exposure`, `records-silent`, `database-stall`, `database-answers-again` (these two with the journal in PostgreSQL), `line-stops-nothing`.
   `database-stall` needs a release that confirms a saved line, and is refused with exit 2 under `HOST_RECORDS_PI_UNCONFIRMED=1`; `database-answers-again` runs on both.
   The [line that stops nothing](lib/host-records-line-stops-nothing.md) describes the last.
 
@@ -162,7 +164,7 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `topic-message`, `hook-context`, `spilled-message`, `shared-server`, `custom-endpoint`, `kill-at-the-row`, `burst-admission`, `nats-restore`, `outage-line`, `later-attempts`, `over-20000-records`, `source-collisions`, `side-question`, `answer-not-taken`, `answer-waits`, `codex-delayed-person`, `codex-first-row-only`, `codex-queue-refused`, `codex-go-back`, `new-thread-interrupted`, `new-thread-unloaded`, `new-thread-unloaded-shared`, `new-thread-unloaded-queued`, `turn-interrupted`, `pod-restart-and-kills`, `pod-new-thread`, `pod-new-thread-interrupted`, `pod-new-thread-queued`, `pod-thread-unloaded`, `pod-thread-unloaded-own-process`, `pod-thread-unloaded-queued`, `pod-thread-deleted`, `pod-thread-archived`, `pod-turn-interrupted`, `pod-thread-unreadable`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `topic-message`, `hook-context`, `spilled-message`, `shared-server`, `custom-endpoint`, `kill-at-the-row`, `burst-admission`, `nats-restore`, `outage-line`, `later-attempts`, `retry-in-the-other-mode`, `over-20000-records`, `source-collisions`, `side-question`, `answer-not-taken`, `answer-waits`, `codex-delayed-person`, `codex-first-row-only`, `codex-queue-refused`, `codex-go-back`, `new-thread-interrupted`, `new-thread-unloaded`, `new-thread-unloaded-shared`, `new-thread-unloaded-queued`, `turn-interrupted`, `pod-restart-and-kills`, `pod-new-thread`, `pod-new-thread-interrupted`, `pod-new-thread-queued`, `pod-thread-unloaded`, `pod-thread-unloaded-own-process`, `pod-thread-unloaded-queued`, `pod-thread-unloaded-queued-shared`, `pod-thread-deleted`, `pod-thread-archived`, `pod-turn-interrupted`, `pod-thread-unreadable`.
   The [answer schedules](lib/host-records-answers.md) describe `answer-not-taken` and `answer-waits`, which put side questions only.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
   The [pod session](lib/host-records-codex-pod.md) describes the `pod-*` rows, in which one session id that a pod gives stands over several threads.
