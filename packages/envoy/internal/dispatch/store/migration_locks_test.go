@@ -371,13 +371,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
 				shippedPosition := name == documentBlockPositionMigration &&
 					m.Checksum == positionColumnChecksum && rel == "document_blocks"
-				// The column rename needs one catalog-only exception. Its two-view NOWAIT lock
-				// releases every lock before retrying. On 29 December, 1,500 samples found the
-				// text table unheld 70.9% of the time, its longest gap 7.5 s and oldest holder
-				// 4.5 s. The version table was unheld 93.1%, its longest gap 18.5 s and oldest
-				// holder 4.3 s. The longest of five saves beside the key migration took 117 ms.
-				// Refresh both samples just before merge because version writers can change the
-				// gaps in which the foreign key's short lock attempt succeeds.
 				blockTextRanges := name == "20261229071434_document_block_text_ranges.up.sql" &&
 					rel == "document_block_texts"
 				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition && !blockTextRanges {
