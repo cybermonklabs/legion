@@ -60,6 +60,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	deps.SendTimes = outboxSendTimes
+	deps.ControllerDeliveryGate = startup.boot.ControllerDeliveryGate
 	if natsClient != nil {
 		deps.UnsentReads = database.Pool
 		deps.Publisher = natsClient

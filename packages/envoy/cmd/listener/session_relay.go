@@ -2489,6 +2489,9 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 	if afterTakeover {
 		verdict = m.edgeWithholds(sessionID, msg)
 	}
+	if verdict.action == framePass {
+		verdict = m.controllerDeliveryFrame(ctx, sessionID, msg)
+	}
 	return verdict, roleFrameResult{}
 }
 
@@ -2625,6 +2628,9 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	msg.Subject = shown
 	header := bus.RelayFrameHeader(shown, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	bus.MarkRelayScope(header, scope)
+	if epoch := stored.Header.Get(bus.ControllerDeliveryEpochHeader); epoch != "" {
+		header.Set(bus.ControllerDeliveryEpochHeader, epoch)
+	}
 	if frame.feed.EventID != 0 {
 		version := "1"
 		if m.cfg.edge != nil {

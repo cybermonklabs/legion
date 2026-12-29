@@ -1043,7 +1043,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 9
+const streamConfigGeneration = 10
 
 const streamGenerationKey = "dispatch.stream-generation"
 

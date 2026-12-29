@@ -695,6 +695,9 @@ export type EnvoyClient = {
   }) => Promise<void>;
   readonly setRole: (input: SetRoleInput) => Promise<SetRoleResult>;
   readonly getRole: (role: string) => Promise<RoleInfo>;
+  readonly controllerDeliveryState?: (
+    sessionID: string
+  ) => Promise<{ epoch: string; controller: boolean; pending: boolean }>;
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
 };
 
@@ -706,6 +709,7 @@ const STOP_GATE: { readonly [Call in EnvoyCall]: "refused" | "sent" } = {
   getInterest: "refused",
   setRole: "refused",
   getRole: "refused",
+  controllerDeliveryState: "refused",
   unregisterSession: "sent",
   handBack: "sent",
   send: "sent",
@@ -1363,6 +1367,18 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           `/v1/roles/${encodeURIComponent(role)}`
         )
       ),
+    controllerDeliveryState: async (sessionID) => {
+      const route = `/v1/registry/${encodeURIComponent(sessionID)}/controller-delivery`;
+      return z
+        .object({ epoch: z.string(), controller: z.boolean(), pending: z.boolean() })
+        .parse(
+          answerJson(
+            await request("controllerDeliveryState", route, { method: "GET" }),
+            "GET",
+            route
+          )
+        );
+    },
     listSessions: async (input = {}) => {
       const search = new URLSearchParams();
       if (input.directory !== undefined) search.set("dir", input.directory);

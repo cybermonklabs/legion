@@ -4401,9 +4401,33 @@ function installDelivery(
     controllerRole: string | undefined
   ): Promise<void> => {
     const session = owner.sessionID;
+    const deliveryEpoch = relayed.controllerDeliveryEpoch;
+    const canHandGuardedFrame =
+      deliveryEpoch === undefined
+        ? undefined
+        : async (): Promise<boolean> => {
+            const state = relayOpen(owner)
+              ? await active?.client.controllerDeliveryState?.(session).catch((error: unknown) => {
+                  logger.warn("envoy: could not verify the recipient's controller delivery epoch", {
+                    session,
+                    eventID: identity?.event_id,
+                    error: messageFor(error),
+                  });
+                  return undefined;
+                })
+              : undefined;
+            const open = relayOpen(owner);
+            if (open && state?.epoch === deliveryEpoch && !state.controller && !state.pending)
+              return true;
+            held.release();
+            relayed.nak(open ? "claim_release" : closedRelayRefusal());
+            return false;
+          };
     let rendered = initial;
     const cardSession = (): string =>
-      controllerRole !== undefined || rendered.delivery !== undefined ? session : hostSessionID();
+      controllerRole !== undefined || deliveryEpoch !== undefined || rendered.delivery !== undefined
+        ? session
+        : hostSessionID();
     const envelope = rendered.envelope;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
@@ -4452,6 +4476,7 @@ function installDelivery(
     };
     const finishCommand = commandFinishFor({ logger, owner, held, claim, rendered, taken });
     return claim.handoff(async () => {
+      if (canHandGuardedFrame !== undefined && !(await canHandGuardedFrame())) return;
       const commandStep = dispatchCommandStep({
         answeringCommands,
         commandAnswerKey,
@@ -4587,6 +4612,7 @@ function installDelivery(
             relayed.nak("shutdown");
             return;
           }
+          if (canHandGuardedFrame !== undefined && !(await canHandGuardedFrame())) return;
           const destination = cardSession();
           const outcome = unwritten.sendCard(
             destination,
@@ -4594,7 +4620,8 @@ function installDelivery(
             rendered.delivery?.mode === "aside" ? "aside" : "card",
             identity,
             claim,
-            rendered.delivery
+            rendered.delivery,
+            canHandGuardedFrame
           );
           if (outcome !== "closed") {
             if (controllerRole !== undefined && envelope !== undefined)
@@ -4607,6 +4634,7 @@ function installDelivery(
           const pictures = personTurnPictures({ relayOpen, owner, turn, session, input });
           const delivery = pictures === undefined ? undefined : await pictures;
           if (inputWithdrawn({ input })) return;
+          if (canHandGuardedFrame !== undefined && !(await canHandGuardedFrame())) return;
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
           const open = relayOpen(owner);

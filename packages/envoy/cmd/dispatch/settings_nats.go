@@ -1,8 +1,10 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-9487
 package main
 
 import (
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -45,5 +47,9 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection." +
 				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
+		{Name: bus.ControllerDeliveryGateEnvVar, Default: "`off`", Required: "no",
+			Description: "Set to `on` to coordinate routine delivery and controller claim changes through the Dispatch worker." +
+				" Before enabling it, fence and drain the old claim writers so the worker can install the initial membership from the authoritative role bucket." +
+				" The worker refuses startup if it cannot establish the projection."},
 	},
 })

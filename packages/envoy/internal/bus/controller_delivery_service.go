@@ -1,0 +1,107 @@
+package bus
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/nats-io/nats.go"
+)
+
+// ControllerDeliveryServicePrefix names the private request subjects for Dispatch delivery permits.
+const ControllerDeliveryServicePrefix = "envoy.dispatch.controller-delivery."
+
+// ControllerDeliveryReplyPrefix is the service's only publishable reply family.
+const ControllerDeliveryReplyPrefix = "envoy.dispatch.controller-delivery-reply."
+
+// ControllerDeliveryGateEnvVar enables the coordinated controller claim and delivery cutover.
+const ControllerDeliveryGateEnvVar = "DISPATCH_CONTROLLER_DELIVERY_GATE"
+
+const ControllerDeliveryServiceQueue = "dispatch-controller-delivery"
+
+// EdgeControllerClaimPrefix is addressed by the edge's granted project and machine.
+const EdgeControllerClaimPrefix = "envoy.dispatch.edge-controller-claim."
+
+// EdgeControllerClaimReplyPrefix carries the result to that edge machine alone.
+const EdgeControllerClaimReplyPrefix = "envoy.dispatch.edge-controller-claim-reply."
+
+const EdgeControllerClaimQueue = "dispatch-edge-controller-claim"
+
+// EdgeControllerStateProject is reserved for reads of sessions admitted by the named edge.
+const EdgeControllerStateProject = "state"
+
+// ControllerDeliveryAnswer carries a decision or an error from the reservation authority.
+type ControllerDeliveryAnswer struct {
+	Value json.RawMessage `json:"value,omitempty"`
+	Code  string          `json:"code,omitempty"`
+	Error string          `json:"error,omitempty"`
+}
+
+// CallControllerDelivery sends a request to the Dispatch reservation authority.
+func (c *Client) CallControllerDelivery(ctx context.Context, operation string, input any) (ControllerDeliveryAnswer, error) {
+	if !ConcreteSubject(operation) || strings.Contains(operation, ".") {
+		return ControllerDeliveryAnswer{}, fmt.Errorf("invalid controller delivery operation %q", operation)
+	}
+	return c.RequestControllerDeliveryRPC(ctx, ControllerDeliveryServicePrefix+operation, ControllerDeliveryReplyPrefix, input)
+}
+
+// RequestControllerDeliveryRPC sends a controller operation on one watched connection.
+func (c *Client) RequestControllerDeliveryRPC(ctx context.Context, subject, replyPrefix string, input any) (ControllerDeliveryAnswer, error) {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return ControllerDeliveryAnswer{}, err
+	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
+		defer cancel()
+	}
+	watch, err := c.watchForSend(ctx)
+	if err != nil {
+		return ControllerDeliveryAnswer{}, err
+	}
+	reply, err := c.requestConfirmedOnReply(ctx, watch, &nats.Msg{Subject: subject, Data: data}, false, 0, replyPrefix+rand.Text())
+	if err != nil {
+		return ControllerDeliveryAnswer{}, fmt.Errorf("controller delivery %s: %w", subject, err)
+	}
+	var answer ControllerDeliveryAnswer
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		return ControllerDeliveryAnswer{}, fmt.Errorf("decode controller delivery %s: %w", subject, err)
+	}
+	if len(answer.Value) == 0 && answer.Error == "" {
+		return ControllerDeliveryAnswer{}, fmt.Errorf("empty controller delivery answer for %s", subject)
+	}
+	return answer, nil
+}
+
+// ServeControllerDelivery registers one member of the reservation authority's request queue.
+func (c *Client) ServeControllerDelivery(ctx context.Context, handle func(context.Context, string, []byte) ControllerDeliveryAnswer) (*nats.Subscription, error) {
+	return c.SubscribeCore(ControllerDeliveryServicePrefix+"*", func(message *nats.Msg) {
+		if ctx.Err() != nil || !ControllerDeliveryReplyMatches(message.Reply, ControllerDeliveryReplyPrefix) {
+			return
+		}
+		operation, found := strings.CutPrefix(message.Subject, ControllerDeliveryServicePrefix)
+		if !found || !ConcreteSubject(operation) || strings.Contains(operation, ".") {
+			return
+		}
+		request, cancel := context.WithTimeout(ctx, PublishBound)
+		defer cancel()
+		answer := handle(request, operation, message.Data)
+		encoded, err := json.Marshal(answer)
+		if err != nil {
+			c.log().Error("encode the controller delivery reply", "operation", operation, "error", err)
+			return
+		}
+		if err := message.Respond(encoded); err != nil {
+			c.log().Warn("send the controller delivery reply", "operation", operation, "error", err)
+		}
+	}, ControllerDeliveryServiceQueue)
+}
+
+// ControllerDeliveryReplyMatches restricts an incoming reply target to one concrete inbox.
+func ControllerDeliveryReplyMatches(subject, prefix string) bool {
+	token, ok := strings.CutPrefix(subject, prefix)
+	return ok && ConcreteSubject(token) && !strings.Contains(token, ".")
+}

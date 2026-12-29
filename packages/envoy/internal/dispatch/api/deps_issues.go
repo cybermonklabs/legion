@@ -19,8 +19,9 @@ type issuesDeps struct {
 	// ControllerHolders reads the sessions that hold a controller role now. The Search intake
 	// route hides such a session from the new-issue settings and refuses to send its automatic
 	// first message there. Nil reads no holder, and the route then sends nothing automatically.
-	ControllerHolders    func(context.Context) (map[string]struct{}, error)
-	ControllerFeedHolder func(context.Context, string) (string, error)
+	ControllerHolders      func(context.Context) (map[string]struct{}, error)
+	ControllerFeedHolder   func(context.Context, string) (string, error)
+	ControllerDeliveryGate bool
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
@@ -54,6 +55,8 @@ type IssuesDepsInput struct {
 	ControllerHolders func(context.Context) (map[string]struct{}, error)
 	// ControllerFeedHolder resolves the current holder of a project's controller role for feed delivery.
 	ControllerFeedHolder func(context.Context, string) (string, error)
+	// ControllerDeliveryGate enables broker-guarded delivery of automatic Search intake messages.
+	ControllerDeliveryGate bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
 	// AllowOmittedArchitectSession is the compatibility phase of outside task takes.
@@ -81,6 +84,7 @@ func newIssuesDeps(input IssuesDepsInput) (issuesDeps, error) {
 		NewIssueSession:              newIssue.Session,
 		ControllerHolders:            input.ControllerHolders,
 		ControllerFeedHolder:         input.ControllerFeedHolder,
+		ControllerDeliveryGate:       input.ControllerDeliveryGate,
 		IssueCreateScope:             input.IssueCreateScope,
 		AllowOmittedArchitectSession: input.AllowOmittedArchitectSession,
 		OutageIssueProjects:          input.OutageIssueProjects,

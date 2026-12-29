@@ -40,6 +40,7 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	built.ParentStatusRule = parentStatusRule
 	built.ControllerFeedWrites = boot.ControllerFeedWrites
+	built.ControllerDeliveryGate = boot.ControllerDeliveryGate
 	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)
 	if reader, ok := recipientDeps.RoleClaims.(*roles.Buckets); ok {

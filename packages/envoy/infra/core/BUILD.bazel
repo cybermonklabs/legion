@@ -79,6 +79,7 @@ go_test(
         "closed_clients_render_test.go",
         "closed_clients_test.go",
         "consumer_names_test.go",
+        "controller_delivery_live_test.go",
         "default_render_test.go",
         "deny_render_test.go",
         "dispatch_permissions_live_test.go",

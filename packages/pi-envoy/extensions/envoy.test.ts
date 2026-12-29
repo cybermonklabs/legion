@@ -9927,6 +9927,59 @@ describe("envoy OMP extension", () => {
     expect(requeued()).toBe(true);
   });
 
+  test("a suspended guarded notice is refused before Pi writes it after a controller claim", async () => {
+    const beforeInput = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let state = { epoch: "1", controller: false, pending: false };
+    let reads = 0;
+    const { agent, sends, fixture } = await bootDirectSession("controller-stale-ordinary-notice", {
+      dispatch: async (url) => {
+        if (url.pathname !== "/v1/registry/ses_delivery/controller-delivery") return undefined;
+        if (++reads === 2) {
+          beforeInput.resolve();
+          await release.promise;
+        }
+        return response(state);
+      },
+    });
+    const rejected = "_INBOX.guarded-before-controller";
+    const guarded = forwardedRoleEnvelope(
+      "legion-acme-reviewer",
+      "routine before the claim",
+      "held-ordinary"
+    );
+    const written = () =>
+      sends.filter(({ content }) => String(content).includes("routine before the claim"));
+    const answered = (subject: string, body: string) =>
+      natsState.published.some(
+        (answer) => answer.subject === subject && new TextDecoder().decode(answer.data) === body
+      );
+    try {
+      agent.push(guarded, rejected, { "Envoy-Controller-Delivery-Epoch": "1" });
+      await settled("the exact ordinary notice reached the final epoch read", beforeInput.promise);
+      expect(written()).toEqual([]);
+      state = { epoch: "2", controller: true, pending: false };
+      release.resolve();
+      await until(
+        "Pi either refused or handed the stale ordinary notice",
+        () => answered(rejected, "nak") || written().length > 0
+      );
+      expect(written()).toEqual([]);
+      expect(
+        fixture.deliveries.some(({ content }) => content.includes("routine before the claim"))
+      ).toBe(false);
+      expect(answered(rejected, "nak")).toBe(true);
+      expect(answered(rejected, "done")).toBe(false);
+      agent.push(directDispatchEnvelope("aside", "held-deliberate"));
+      await until("the deliberate notice still reaches the same host", () =>
+        sends.some(({ content }) => String(content).includes(DIRECT_MESSAGE_BODY))
+      );
+      expect(reads).toBe(2);
+    } finally {
+      release.resolve();
+    }
+  });
+
   test("a replacement controller gets one turn with all 280 changes from a split feed", async () => {
     const id = 9487;
     const role = "legion-acme-controller";

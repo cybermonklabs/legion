@@ -170,6 +170,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	default:
 		problems.invalid("DISPATCH_CONTROLLER_FEED_WRITES", fmt.Errorf("DISPATCH_CONTROLLER_FEED_WRITES=%q (expected on or off)", flag))
 	}
+	boot.ControllerDeliveryGate, err = strictOnOffSetting(env, bus.ControllerDeliveryGateEnvVar)
+	problems.invalid(bus.ControllerDeliveryGateEnvVar, err)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	checkSignInSettings(boot, identityMode, problems)
 	var devSignIn bool

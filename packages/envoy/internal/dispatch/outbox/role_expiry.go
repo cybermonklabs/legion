@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -252,6 +254,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 		forward *roleForward
 		answer  <-chan error
 		standIn bool
+		guarded bool
 	}
 	attrsOf := func(held expiredCopy) []any {
 		return []any{"event_id", held.eventID, "role", held.role, "next_attempt", held.attempt + 1}
@@ -276,11 +279,29 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 		}
 		return false
 	}
+	send := func(keep sentKeep, item contracts.Envelope) <-chan error {
+		if keep.guarded {
+			if check, ok := deps.Publisher.(interface {
+				TooLargeToStore(contracts.Envelope, string) error
+			}); ok {
+				forwarded := item
+				forwarded.DedupeKey = contracts.RoleForwardDedupeKey(item, keep.forward.holder)
+				subject := contracts.LegacyAgentSubject(keep.forward.holder)
+				if err := check.TooLargeToStore(forwarded, bus.ForwardMsgID(forwarded.DedupeKey, subject)); err != nil {
+					return failedAnswer(err)
+				}
+			}
+		}
+		if keep.forward.keptFor != "" {
+			return keep.forward.keep(ctx, deps, sender, item, handed)
+		}
+		return keep.forward.forwardWithin(ctx, deps, sender, item)
+	}
 	sendStandIn := func(keep *sentKeep) bool {
 		if !maySend(*keep) {
 			return false
 		}
-		keep.standIn, keep.answer = true, keep.forward.send(ctx, deps, sender, standInEnvelope(keep.item), handed)
+		keep.standIn, keep.answer = true, send(*keep, standInEnvelope(keep.item))
 		return true
 	}
 	var sent []sentKeep
@@ -317,7 +338,8 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 			fail(held)
 			continue
 		}
-		keep := sentKeep{held: held, item: event.item, forward: forward}
+		keep := sentKeep{held: held, item: event.item, forward: forward,
+			guarded: deps.ControllerDeliveryGate && forward.keptFor == "" && routineRoleDelivery(event.item)}
 		if (forward.skip == "" || held.deferredForOrdinaryHolder) && !maySend(keep) {
 			continue
 		}
@@ -326,7 +348,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 			continue
 		}
 		var refusal error
-		if refusal, keep.answer = refusedAtOnce(forward.send(ctx, deps, sender, keep.item, handed)); refusal != nil {
+		if refusal, keep.answer = refusedAtOnce(send(keep, keep.item)); refusal != nil {
 			judgeSend(ctx, deps, refusal, "expired copy", attrsOf(held)...)
 			// Sent before the next event, so that the role reads its events in order.
 			if !sendStandIn(&keep) {
@@ -337,18 +359,24 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 	}
 	for _, item := range sent {
 		attrs := attrsOf(item.held)
-		err := awaitAnswer(ctx, item.answer)
+		err := awaitExpirySend(ctx, item.answer, item.guarded)
+		if errors.Is(err, bus.ErrAutomaticDeliveryIneligible) || errors.Is(err, bus.ErrDeliveryPermitLost) {
+			release(item.held, keptExpiryReadEvery)
+			continue
+		}
 		var verdict sendVerdict
 		if !item.standIn {
 			if verdict = judgeSend(ctx, deps, err, "expired copy", attrs...); verdict.outcome == sendRefused {
 				if !sendStandIn(&item) {
 					continue
 				}
-				err = awaitAnswer(ctx, item.answer)
+				err = awaitExpirySend(ctx, item.answer, item.guarded)
 			}
 		}
 		switch {
 		case !item.standIn:
+		case errors.Is(err, bus.ErrAutomaticDeliveryIneligible), errors.Is(err, bus.ErrDeliveryPermitLost):
+			verdict = sendVerdict{outcome: sendReleased, delay: keptExpiryReadEvery}
 		case err == nil:
 			slog.Warn("dispatch outbox: the stand-in of an expired copy went out with the payload left out", attrs...)
 			verdict = sendVerdict{outcome: sendReached}
@@ -378,6 +406,15 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 		}
 	}
 	return full, failed
+}
+
+func awaitExpirySend(ctx context.Context, answer <-chan error, guarded bool) error {
+	err := awaitAnswer(ctx, answer)
+	var refused *natsgo.APIError
+	if guarded && errors.As(err, &refused) && refused.ErrorCode == natsgo.ErrorCode(jetstream.JSErrCodeStreamMessageExceedsMaximum) {
+		return errors.Join(bus.ErrTooLarge, err)
+	}
+	return err
 }
 
 type cannotKeep struct {
