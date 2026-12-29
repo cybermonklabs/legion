@@ -1459,6 +1459,22 @@ describe("what a caller broke", () => {
     expect(rules(service)).toEqual(["one_at_a_time", "after_bad_request"]);
   });
 
+  test("the answer to an older call leaves a newer one of its kind under way", async () => {
+    const { service, program, pass } = await opened();
+    service.plan("mail", { answer: { lateBy: 6_000 } }, { answer: "lost" });
+    program.send("mail", program.mailBody());
+    await pass(5_000);
+    program.send("mail", program.mailBody());
+    const answers = program.answers().length;
+    await pass(1_000);
+    expect(program.answers()).toHaveLength(answers + 1);
+    program.send("mail", program.mailBody());
+    expect(rules(service)).toEqual(["one_at_a_time"]);
+    await pass(5_000);
+    program.send("mail", program.mailBody());
+    expect(rules(service)).toEqual(["one_at_a_time"]);
+  });
+
   test("lists: a change before the sign-in, `whole` that nobody asked for, `new_session` after `stored`", async () => {
     const { service, clock, program, list } = await opened();
     await program.list({ whole: true, base: list, new_session: true, add: [A] });

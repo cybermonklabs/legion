@@ -175,7 +175,7 @@ export interface Connection {
   firstPage: boolean;
   reading: bigint;
   refused: bigint[];
-  outstanding: Partial<Record<Verb, number>>;
+  outstanding: Partial<Record<Verb, Record<number, number>>>;
   liveAt: number;
 }
 export interface HostState {

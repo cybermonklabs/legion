@@ -20,7 +20,14 @@ export class Callers {
   program(connection: Connection): ProgramState {
     const { programs } = this.ledger.state;
     const name = `${connection.session}/${connection.program}`;
-    programs[name] ??= { started: false, contexts: [], whole: false, waits: {}, refused: [], bad: [] };
+    programs[name] ??= {
+      started: false,
+      contexts: [],
+      whole: false,
+      waits: {},
+      refused: [],
+      bad: [],
+    };
     return programs[name];
   }
 
@@ -40,14 +47,14 @@ export class Callers {
     const program = this.program(connection);
     const { verb } = call;
     const now = this.ledger.clock.now();
-    const out = connection.outstanding[verb];
+    connection.outstanding[verb] ??= {};
+    const open = connection.outstanding[verb];
     if (
       (verb === "list" || verb === "mail" || verb === "receipt") &&
-      out !== undefined &&
-      now - out < 5_000
+      Object.values(open).some((at) => now - at < 5_000)
     )
       this.break("one_at_a_time", call);
-    connection.outstanding[verb] = now;
+    open[this.ledger.state.asked.length] = now;
     const { pageWait } = program;
     const waitsForPage =
       verb === "mail" &&
@@ -120,8 +127,7 @@ export class Callers {
         const id = entry.copy.message_id;
         if ((entry.lost || this.ledger.expired(entry)) && !host?.open.includes(id)) continue;
         const isRefused = connection.refused.includes(entry.seq) || refused.includes(id);
-        if (!host?.handled.includes(id) && !isRefused)
-          this.break("unfinished", call, entry.seq);
+        if (!host?.handled.includes(id) && !isRefused) this.break("unfinished", call, entry.seq);
       }
       const target = entries.find(({ seq }) => seq === next.seq);
       if (
@@ -170,7 +176,7 @@ export class Callers {
         return;
       }
       if (call === undefined) return;
-      delete connection.outstanding[call.verb];
+      delete connection.outstanding[call.verb]?.[this.ledger.state.asked.indexOf(call)];
       const answer =
         call.verb === "list"
           ? decodeSessionListAnswer(frame.body)
