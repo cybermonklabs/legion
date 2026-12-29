@@ -170,7 +170,7 @@ test("the new page's Details: a press while the refill's read of the second page
   expect(reads.offsets()).toEqual([0, 20, 0, 20]);
 });
 
-test("the new page's Details: a press over held rows while a refresh reads the held pages again draws them and joins that read, whose failure says so with Retry in Show more's place, and Retry reads the pages again", async () => {
+test("the new page's Details: a press over held rows while a refresh reads the held pages again draws them and holds no ask on that read, whose failure keeps the rows and Show more with no line, and the next open reads the pages again", async () => {
   const user = userEvent.setup();
   const reads = stubReads();
   const list = openList(DETAILS, reads);
@@ -197,16 +197,17 @@ test("the new page's Details: a press over held rows while a refresh reads the h
   expect(reads.offsets()).toEqual([...offsets, 0]);
 
   await act(async () => refresh.reject(new Error("the pages are down")));
-  const retry = await within(panel()).findByRole("button", { name: "Retry" });
-  expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
-  expect(control(DETAILS)).toBeNull();
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(within(panel()).queryByText("Referenced by unavailable.")).toBeNull();
+  expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(6));
   expect(rows()).toHaveLength(40);
 
-  await user.click(retry);
-  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(6)));
+  list.close();
+  list.open();
+  await waitFor(() => expect(rowWords()[0]).toBe("Block b0"));
   await waitFor(() => expect(list.client.isFetching()).toBe(0));
   expect(reads.offsets()).toEqual([...offsets, 0, 0, 20, 40]);
-  expect(rowWords()[0]).toBe("Block b0");
   expect(rows()).toHaveLength(40);
   expect(within(panel()).queryByText("Referenced by unavailable.")).toBeNull();
 });
