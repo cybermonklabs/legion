@@ -560,7 +560,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	// them a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || closes || mayReopen || input.CheckAdmission || fold != nil || mayStop || input.Advances != nil
+		input.RefuseOpenForeignChildren || closes || mayReopen || input.CheckAdmission || fold != nil || mayStop ||
+		(s.deps.ControllerFeedWrites && input.Advances != nil)
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights, provenSessions, authorityChain bool
 	var project string

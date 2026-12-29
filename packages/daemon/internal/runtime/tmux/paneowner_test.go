@@ -1,12 +1,11 @@
 package tmux
 
 import (
-	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -108,7 +107,7 @@ func newPaneUserServer(t *testing.T, paneUser bool, procs map[int]paneProc) *pan
 			if p.status != "" {
 				return []byte(p.status), nil
 			}
-			return fmt.Appendf(nil, "Name:\t%s\nUid:\t%d\t%d\t%d\t%d\n", comm, p.uids[0], p.uids[1], p.uids[2], p.uids[3]), nil
+			return fmt.Appendf(nil, "Name:\t%s\nPPid:\t%d\nUid:\t%d\t%d\t%d\t%d\n", comm, p.parent, p.uids[0], p.uids[1], p.uids[2], p.uids[3]), nil
 		case fmt.Sprintf("task/%d/children", pid):
 			if p.childrenErr != nil {
 				return nil, p.childrenErr
@@ -243,77 +242,51 @@ func TestPaneUserCutoverKeepsAPaneBehindRootSudo(t *testing.T) {
 	}
 }
 
-func TestPaneShimCallersFindTheRealChild(t *testing.T) {
+func TestPaneShimCallersFindTheChildWithoutKernelLists(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "worker-shim"), []byte("echo $$\nread _\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pane := exec.Command("/bin/sh", "-c", "/bin/sh worker-shim; :", "omp")
-	pane.Dir = dir
-	hold, err := pane.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	said, err := pane.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pane.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = hold.Close()
-		_ = pane.Wait()
-	})
-	line, err := bufio.NewReader(said).ReadString('\n')
-	if err != nil {
-		t.Fatalf("read the shim PID below pane PID %d: %v", pane.Process.Pid, err)
-	}
-	shim, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil {
-		t.Fatal(err)
-	}
-	panePID := pane.Process.Pid
-	_, err = os.Stat(fmt.Sprintf("/proc/%d/task/%d/children", panePID, panePID))
-	t.Logf("pane PID %d, shim PID %d, kernel children file: %v", panePID, shim, err)
-
-	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: "/var/lib/legion-pane"}
-	f := newFakeServerRuntimeWith(t, nil, quietLog(), func(o *Options) {
-		o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, "/usr/bin/sudo")
-	})
-	f.run = func(_ context.Context, argv []string) (result, error) {
-		if verb(argv) == "list-panes" && slices.Contains(argv, "-t") {
-			return result{stdout: fmt.Sprintf("%%1 %d\n", panePID)}, nil
+	const wrapper, shim = 4242, 4243
+	paneUID := paneUserAccount().UID
+	fixture := func(t *testing.T) *paneUserServer {
+		t.Helper()
+		s := newPaneUserServer(t, true, map[int]paneProc{
+			wrapper: {uids: same(os.Getuid()), argv: sudoArgv(), parent: 1, ticks: paneTicks, childrenErr: fs.ErrNotExist},
+			shim:    {uids: same(paneUID), argv: shimArgv(), parent: wrapper, ticks: paneTicks + 1},
+		})
+		listThreads := s.listProc
+		s.listProc = func(dir string) ([]string, error) {
+			if dir == "/proc" {
+				return []string{strconv.Itoa(shim), strconv.Itoa(wrapper), strconv.Itoa(shim)}, nil
+			}
+			return listThreads(dir)
 		}
-		return result{exitCode: 1, stderr: "no server running on /tmp/tmux/legion-omp"}, nil
+		children := fmt.Sprintf("/proc/%d/task/%d/children", wrapper, wrapper)
+		if _, err := s.readProc(children); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("fixture thread children file %s must be absent: %v", children, err)
+		}
+		return s
 	}
-	f.readProc = os.ReadFile
-	ticks, alive, err := f.startTicks(panePID)
-	if err != nil || !alive {
-		t.Fatalf("read start time of pane PID %d: alive=%t, %v", panePID, alive, err)
-	}
-	loc := paneLocator()
-	loc.Incarnation = fmt.Sprintf("%d:%d", panePID, ticks)
-	ctx := context.Background()
 
 	t.Run("retained pane", func(t *testing.T) {
-		if err := f.ReconcileOrphans(ctx, []runtime.Known{{Claim: paneToken, Locator: &loc}}, 0); err != nil {
-			t.Fatalf("reconcile pane with shim PID %d and UID %d: %v", shim, account.UID, err)
+		s := fixture(t)
+		if err := s.reconcile(t); err != nil {
+			t.Fatalf("reconcile pane with wrapper UID %d and shim UID %d: %v", os.Getuid(), paneUID, err)
 		}
-		if err := f.CheckPaneUserHello(paneToken); err != nil {
-			t.Fatalf("confirmed pane refused its hello: %v", err)
+		if err := s.CheckPaneUserHello(paneToken); err != nil {
+			t.Errorf("pane under the shim's UID refused its hello: %v", err)
 		}
-		if got := (&paneUserServer{fakeServerRuntime: f}).swept(t); len(got) != 1 || got[0].Kind != runtime.Alive || got[0].Displaced {
-			t.Errorf("sweep after reconciliation = %+v, want one alive pane", got)
+		if got := s.killed(); got != 0 {
+			t.Errorf("reconciliation attempted %d kills despite the shim running as the pane user", got)
 		}
 	})
 	t.Run("task scope peer", func(t *testing.T) {
-		if err := f.VerifyTaskScopePeer(ctx, loc, shim); err != nil {
-			t.Errorf("verify peer PID %d: %v", shim, err)
+		s := fixture(t)
+		ctx := context.Background()
+		loc := paneLocator()
+		if err := s.VerifyTaskScopePeer(ctx, loc, shim); err != nil {
+			t.Errorf("verify shim peer PID %d: %v", shim, err)
 		}
-		if err := f.VerifyTaskScopePeer(ctx, loc, panePID); err == nil || !strings.Contains(err.Error(), "another process") {
-			t.Errorf("verify wrapper PID %d = %v, want a different-process refusal", panePID, err)
+		if err := s.VerifyTaskScopePeer(ctx, loc, wrapper); err == nil || !strings.Contains(err.Error(), "another process") {
+			t.Errorf("verify wrapper PID %d = %v, want a different-process refusal", wrapper, err)
 		}
 	})
 }

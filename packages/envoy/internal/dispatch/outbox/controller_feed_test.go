@@ -67,23 +67,14 @@ func TestAFeedSummaryNormalizesAndBoundsTheFirstLineWithoutChangingThePayload(t 
 	}
 }
 
-func requireFeedRecipient(t *testing.T, rig *roleRig, event model.Event, state, holder string) {
+func requireFeedAbsentFromWriteRecipients(t *testing.T, rig *roleRig, event model.Event) {
 	t.Helper()
 	answer, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
 	if err != nil {
 		t.Fatalf("select the feed's write recipients: %v", err)
 	}
-	if len(answer) != 1 || len(answer[0].Subjects) != 0 || len(answer[0].Items) != 1 {
-		t.Fatalf("write destinations = %+v, want one role and no owner subject", answer)
-	}
-	recipient := answer[0].Items[0]
-	var sessionID string
-	if recipient.SessionID != nil {
-		sessionID = *recipient.SessionID
-	}
-	if recipient.Kind != "role" || recipient.ID != feedRole || recipient.State != state || sessionID != holder {
-		t.Fatalf("write recipient = %s %s (%s) at %q, want role %s (%s) at %q",
-			recipient.Kind, recipient.ID, recipient.State, sessionID, feedRole, state, holder)
+	if len(answer) != 1 || answer[0].Event.ID != event.ID || len(answer[0].Subjects) != 0 || len(answer[0].Items) != 0 {
+		t.Fatalf("write destinations = %+v, want the entry for event %d without a recipient or owner subject", answer, event.ID)
 	}
 }
 
@@ -167,7 +158,7 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	if got := storedCopies(t, rig.client, other.subject); got != 0 {
 		t.Errorf("the other project's controller received %d copies, want none", got)
 	}
-	requireFeedRecipient(t, rig, event, "routed", feedHolder)
+	requireFeedAbsentFromWriteRecipients(t, rig, event)
 
 	item := requireOneFeedForward(t, rig, recv, event)
 	requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
@@ -194,12 +185,15 @@ func TestAFeedCopyWaitsInDispatchWhileNoSessionHoldsTheRole(t *testing.T) {
 	rig.silent(t, feedTopic)
 	recv := rig.receiver(t, feedHolder)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
-	requireFeedRecipient(t, rig, event, "pending", "")
 
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})
-	if publishedAt(t, rig.database, event.ID) != nil || len(keptCopies(t, rig.client, feedRole)) != 0 {
-		t.Fatal("the vacant role's feed should remain unpublished in Dispatch, not in the kept lane")
+	attempts, failure, destinations := eventState(t, rig.database, event.ID)
+	if publishedAt(t, rig.database, event.ID) != nil || attempts != 1 ||
+		!strings.Contains(publishFailure(failure), errControllerVacant.Error()) || len(destinations) != 0 ||
+		len(keptCopies(t, rig.client, feedRole)) != 0 {
+		t.Fatalf("vacant feed attempts = %d, error = %s, destinations = %v, want one pending attempt without a kept copy",
+			attempts, publishFailure(failure), destinations)
 	}
 	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	dueNow(t, rig.database, event.ID)
@@ -240,7 +234,6 @@ func TestAFeedCopyWaitsForAnUnresponsiveHolder(t *testing.T) {
 	claim := rig.roleClaim(t, feedRole)
 	recv := rig.receiver(t, feedHolder)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
-	requireFeedRecipient(t, rig, event, "pending", feedHolder)
 
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})

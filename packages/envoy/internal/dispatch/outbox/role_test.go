@@ -623,6 +623,32 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 	}
 }
 
+func TestAnOutboxHandoverSkipsARoutineCopyWhenAControllerClaimsTheRole(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const role = "reviewer"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	recv := rig.receiver(t, feedHolder)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	claimed := make(chan error, 1)
+	publisher := claimedUnderTheKeep(rig.client, func() {
+		claimed <- rig.claimUnder(role, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	})
+	holding(t, rig.publisherOn(publisher)).scan(t.Context(), unfenced{})
+
+	if err := testwait.Receive(t, "the controller's claim made under the keep", claimed); err != nil {
+		t.Fatal(err)
+	}
+	kept := keptCopies(t, rig.client, role)
+	if len(kept) != 1 || kept[0].EventID != envelopeKey(event.ID) || publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatalf("role received %v in its kept lane, want the routine copy of event %d", kept, event.ID)
+	}
+	if got := recv.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("Dispatch handed the controller %v, want no routine copy", got)
+	}
+}
+
 // A holder whose own record is past the gone horizon is gone, and the role route counts as
 // reached: the event is published with nothing sent to that holder, its copy kept for the role's
 // next holder as an unclaimed role's is, rather than being retried for a session that will not

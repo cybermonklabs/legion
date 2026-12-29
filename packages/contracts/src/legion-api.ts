@@ -966,8 +966,17 @@ const legionReleasedAsk = /* @__PURE__ */ lazySchema("legionReleasedAsk", () =>
   })
 );
 
+const releaseReadOutcomes = [
+  "deleted_clean",
+  "deleted_unread",
+  "deleted_lost",
+  "deleted_read_refused",
+] as const;
+const historicalReleaseOutcomes = new Set<string>(releaseReadOutcomes);
+
 export const LEGION_RELEASE_OUTCOMES = [
   "waiting",
+  ...releaseReadOutcomes,
   "deleted",
   "left",
 ] as const;
@@ -995,23 +1004,19 @@ export const LEGION_RELEASED_CLAIM_ENDS = [
   "unrecorded",
 ] as const;
 
-const historicalReleaseOutcomes = new Set([
-  "deleted_clean",
-  "deleted_unread",
-  "deleted_lost",
-  "deleted_read_refused",
-]);
-
 const legionReleasedSandbox = /* @__PURE__ */ lazySchema("legionReleasedSandbox", () =>
   z.object({
     name: nonEmptyString.optional(),
     kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
     issue: issueKey.optional(),
-    outcome: z.preprocess(
-      (value) => (typeof value === "string" && historicalReleaseOutcomes.has(value) ? "deleted" : value),
-      z.enum(LEGION_RELEASE_OUTCOMES).optional()
-    ),
+    outcome: z
+      .enum(LEGION_RELEASE_OUTCOMES)
+      .overwrite((value) => (historicalReleaseOutcomes.has(value) ? "deleted" : value))
+      .optional(),
     reason: nonEmptyString.optional(),
+    commits: z.number().int().nonnegative().optional(),
+    workingCopyChanged: z.boolean().optional(),
+    refusal: nonEmptyString.optional(),
     otherImage: z.boolean().optional(),
     asked: z.array(legionReleasedAsk).optional(),
   })

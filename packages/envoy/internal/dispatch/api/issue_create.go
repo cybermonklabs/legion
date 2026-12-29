@@ -227,7 +227,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if len(blockers) > 0 || parentKey != "" || len(advances) > 0 {
+	if len(blockers) > 0 || parentKey != "" || (s.deps.ControllerFeedWrites && len(advances) > 0) {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

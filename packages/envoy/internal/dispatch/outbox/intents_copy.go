@@ -197,6 +197,11 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		send.intentDecided = true
 		return unsent, nil
 	}
+	if send.dest.messageReplyID != "" {
+		decision, err := decideMessageReplyCopy(ctx, deps, send.event.event.ID, send.dest.messageReplyID, sessionID)
+		send.intentDecided = err == nil && decision == unsent
+		return decision, err
+	}
 	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
 	switch {
 	case errors.Is(err, errIntentCopyWaits):
@@ -209,6 +214,41 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	send.intentKey = key
 	send.intentDecided = true
 	return unsent, nil
+}
+
+func decideMessageReplyCopy(ctx context.Context, deps Deps, eventID int64, messageID, sessionID string) (sendState, error) {
+	var received, pending bool
+	err := deps.lanes.statement(func() error {
+		return deps.Store.Pool.QueryRow(ctx, `
+			select exists (
+				select from message_deliveries
+				where message_id = $2::uuid and session_id = $3
+				  and state in `+model.DeliveryTakenStatesSQL+` and envelope_id is not null
+			), exists (
+				select from delivery_intents
+				where event_id = $1 and post_kind = 'message' and state = 'pending'
+			) or exists (
+				select from message_deliveries d
+				where d.message_id = $2::uuid and d.state = 'pending'
+				  and (not `+model.DeliveryClaimFreeRowSQL("d")+` or d.created_at > now() - make_interval(secs => $4))
+				  and d.attempt = (select max(latest.attempt) from message_deliveries latest where latest.message_id = d.message_id)
+				  and not exists (
+					select from delivery_intents i where i.post_id = d.message_id and i.attempt = d.attempt
+					  and i.post_kind in ('message', 'broadcast')
+				  )
+			)
+		`, eventID, messageID, sessionID, contracts.DeliveryDuplicateWindow.Seconds()).Scan(&received, &pending)
+	})
+	switch {
+	case err != nil:
+		return unsent, err
+	case received:
+		return skipped, nil
+	case pending:
+		return waiting, nil
+	default:
+		return unsent, nil
+	}
 }
 
 // decideKeptIntentCopy decides the copy of a comment that a role route keeps for role, which no

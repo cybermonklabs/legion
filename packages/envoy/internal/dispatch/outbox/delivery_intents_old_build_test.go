@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -378,6 +379,54 @@ func seedMessageAttempt(t *testing.T, database *store.Store, session string, age
 		t.Fatalf("seed the message's pending attempt: %v", err)
 	}
 	return message
+}
+
+func TestLegacyMessageAdoptionKeepsTheOriginalDeliveryWindow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		left time.Duration
+	}{
+		{name: "expired since selection", left: -time.Minute},
+		{name: "still inside the window", left: time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRoleRig(t)
+			ctx := t.Context()
+			seedIssue(t, rig.database, relayIssue, nil)
+			message := seedMessageAttempt(t, rig.database, "legacy-recipient", 2*model.DeliveryClaimLapse)
+			outbox := holding(t, rig.deps())
+			owed, err := outbox.readOwedAttempts(ctx)
+			if err != nil || len(owed) != 1 || owed[0].postID != message {
+				t.Fatalf("selected legacy attempts = %+v, %v; want the pending message", owed, err)
+			}
+			intent, err := owed[0].intent()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `
+				update message_deliveries set created_at = now() - $2::interval
+				where message_id = $1
+			`, message, contracts.DeliveryDuplicateWindow-tc.left); err != nil {
+				t.Fatal(err)
+			}
+			mine, adopted, err := outbox.adoptAttempt(ctx, intent)
+			if err != nil || !mine || adopted != (tc.left > 0) {
+				t.Fatalf("adopt selected legacy row: mine=%t adopted=%t error=%v, window remaining %s", mine, adopted, err, tc.left)
+			}
+			if !adopted {
+				return
+			}
+			var bounded bool
+			if err := rig.database.Pool.QueryRow(ctx, `
+				select i.created_at + $2::interval <= d.created_at + $3::interval
+				from delivery_intents i join message_deliveries d on d.message_id = i.post_id
+				where i.post_id = $1
+			`, message, model.IntentMaxRetryAge, contracts.DeliveryDuplicateWindow).Scan(&bounded); err != nil || !bounded {
+				t.Fatalf("adopted intent's deadline still within original window = %t, %v; want true", bounded, err)
+			}
+		})
+	}
 }
 
 // TestSteadyWakesDoNotPutOffTheAdoption: every pass arms the timer again, so an adoption that only

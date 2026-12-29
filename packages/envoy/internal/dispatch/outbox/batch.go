@@ -26,12 +26,13 @@ import (
 // role's holder (resolveRoleHolders), nil for every other destination, which is published to
 // subject itself.
 type destination struct {
-	subject  string
-	label    string
-	id       string
-	role     string
-	forward  *roleForward
-	envelope *contracts.Envelope
+	subject          string
+	label            string
+	id               string
+	role             string
+	forward          *roleForward
+	envelope         *contracts.Envelope
+	coalescedSubject string
 	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
 	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
@@ -46,6 +47,7 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	messageReplyID    string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
@@ -106,11 +108,12 @@ type batchEvent struct {
 	// when it does, and resolveLost that the error is the batch's context ending (a
 	// recipient read the process's stop cancelled), which releases the event rather than backing
 	// it off.
-	delivered      recordedSet
-	destinationsOf []destination
-	resolveErr     error
-	resolveLost    bool
-	directRefusals map[string]struct{}
+	delivered         recordedSet
+	destinationsOf    []destination
+	resolveErr        error
+	resolveLost       bool
+	directRefusals    map[string]struct{}
+	awaitingArchitect architectWait
 	// incomplete is that the list ends at a recipient read that failed (unansweredRecipients): the
 	// sessions that read would add are unknown, so the event holds its owner's later events back
 	// from every session key its list neither names nor it already reached or had refused
@@ -587,7 +590,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
 		// NATS refused carries the key the copy carried and asks the attempts no second time.
-		if send.dest.postIntentComment != "" && !send.intentDecided {
+		if (send.dest.postIntentComment != "" || send.dest.messageReplyID != "") && !send.intentDecided {
 			decided, err := decideIntentCopy(ctx, deps, send)
 			switch {
 			case err != nil:
@@ -856,12 +859,6 @@ const standInPayloadFieldBytes = 256
 //     reader on its own topic, which names no document, learns it from these alone. They grow
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
-//   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
-//     outbox sends the answer to each of them (addAnswerParties), and a named Legion
-//     controller's plugin reads it to know the answer is addressed to it (packages/pi-envoy's
-//     controllerInbound), which drops an agent's answer that names it nowhere. It grows by one
-//     route with each party the text names, not with the answer's text, and eight session routes
-//     are already past standInPayloadFieldBytes.
 var standInWholeFields = map[string]bool{
 	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
 }
