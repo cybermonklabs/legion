@@ -332,7 +332,7 @@ func callerReleaseProof(t *testing.T, mount callerMount, kind capturedCaller, se
 		return send
 	}
 	switch kind.id {
-	case "cookie", "cookie-changed-login", "iap", "outsider", "restricted":
+	case "cookie", "cookie-changed-login", "outsider", "restricted":
 		// A person must attest the team's stop even when the held task never launched.
 		return callerBodyEdited(t, send, func(body map[string]any) { body["verified_team_stop"] = true })
 	default:
