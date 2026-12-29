@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,13 +40,14 @@ type snippetAuthorityArrival struct {
 	file  bool
 }
 type snippetAuthorityGitHub struct {
-	mu         sync.Mutex
-	visibility string
-	denied     map[string]bool
-	arrivals   []snippetAuthorityArrival
-	holdToken  string
-	arrived    chan struct{}
-	release    chan struct{}
+	mu             sync.Mutex
+	visibility     string
+	denied         map[string]bool
+	arrivals       []snippetAuthorityArrival
+	holdToken      string
+	arrived        chan struct{}
+	release        chan struct{}
+	refreshRefused bool
 }
 
 func (g *snippetAuthorityGitHub) serve(t *testing.T) http.HandlerFunc {
@@ -57,6 +60,16 @@ func (g *snippetAuthorityGitHub) serve(t *testing.T) http.HandlerFunc {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_authority","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case r.URL.Path == "/login/oauth/access_token":
+			if !g.wait(r, "refresh") {
+				return
+			}
+			g.mu.Lock()
+			refused := g.refreshRefused
+			g.mu.Unlock()
+			if refused {
+				fmt.Fprint(w, `{"error":"bad_refresh_token"}`)
+				return
+			}
 			fmt.Fprint(w, `{"access_token":"ghu_refreshed","expires_in":28800,"refresh_token":"ghr_rotated","refresh_token_expires_in":15897600,"token_type":"bearer"}`)
 		case r.URL.Path == "/graphql":
 			var query struct {
@@ -72,10 +85,6 @@ func (g *snippetAuthorityGitHub) serve(t *testing.T) http.HandlerFunc {
 			g.mu.Lock()
 			g.arrivals = append(g.arrivals, snippetAuthorityArrival{token: token, file: strings.Contains(query.Query, "object(expression:")})
 			visibility, denied := g.visibility, g.denied[token]
-			arrived, release := g.arrived, g.release
-			if g.holdToken != "*" && g.holdToken != token {
-				arrived, release = nil, nil
-			}
 			g.mu.Unlock()
 			found := map[string]any{"databaseId": int64(3130)}
 			if visibility != "" {
@@ -98,17 +107,8 @@ func (g *snippetAuthorityGitHub) serve(t *testing.T) http.HandlerFunc {
 			if denied {
 				body = map[string]any{"data": map[string]any{"repository": nil}, "errors": []any{map[string]any{"type": "NOT_FOUND", "path": []string{"repository"}}}}
 			}
-			if arrived != nil {
-				select {
-				case arrived <- struct{}{}:
-				case <-r.Context().Done():
-					return
-				}
-				select {
-				case <-release:
-				case <-r.Context().Done():
-					return
-				}
+			if !g.wait(r, token) {
+				return
 			}
 			if err := json.NewEncoder(w).Encode(body); err != nil {
 				t.Error(err)
@@ -116,6 +116,29 @@ func (g *snippetAuthorityGitHub) serve(t *testing.T) http.HandlerFunc {
 		default:
 			githubtest.Unexpected(t, w, r)
 		}
+	}
+}
+
+func (g *snippetAuthorityGitHub) wait(r *http.Request, token string) bool {
+	g.mu.Lock()
+	arrived, release := g.arrived, g.release
+	if g.holdToken != "*" && g.holdToken != token {
+		arrived, release = nil, nil
+	}
+	g.mu.Unlock()
+	if arrived == nil {
+		return true
+	}
+	select {
+	case arrived <- struct{}{}:
+	case <-r.Context().Done():
+		return false
+	}
+	select {
+	case <-release:
+		return true
+	case <-r.Context().Done():
+		return false
 	}
 }
 
@@ -148,11 +171,13 @@ func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRi
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
 		githubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
+		metrics:     metrics.New(),
 	})
 	person.header = headerIdentity(database)
 	other, _, _, second := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.authority", PEM: fixtureAppPEM(t)}, githubAPIBase: base, identity: person, testHooks: true,
 		githubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
+		metrics:     metrics.New(),
 	})
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "AUTH", "name": "Authority"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -446,5 +471,194 @@ func linkGitHub(t *testing.T, connections *store.GitHubConnections, login string
 	}
 	if err := connections.CompleteLink(t.Context(), claim, user, tokens, nil); err != nil {
 		t.Fatalf("complete the link of %s's GitHub account: %v", login, err)
+	}
+}
+
+// TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess holds each GitHub wait after arrival.
+// A shared recheck must observe both requests, including a request that loses another process's
+// claim, and failed calls must still be observed. Removing either call site's timer loses its
+// count; moving the recheck timer inside the shared work loses the local waiter's observation.
+func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, operation            string
+		fail, shared, otherProcess bool
+	}{
+		{name: "refresh/success", operation: "refresh_token"},
+		{name: "refresh/error", operation: "refresh_token", fail: true},
+		{name: "refresh/shared/success", operation: "refresh_token", shared: true, otherProcess: true},
+		{name: "refresh/shared/error", operation: "refresh_token", fail: true, shared: true, otherProcess: true},
+		{name: "recheck/success", operation: "recheck_authority"},
+		{name: "recheck/error", operation: "recheck_authority", fail: true},
+		{name: "recheck/shared/success", operation: "recheck_authority", shared: true},
+		{name: "recheck/shared/error", operation: "recheck_authority", fail: true, shared: true},
+		{name: "recheck/other_process", operation: "recheck_authority", shared: true, otherProcess: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newSnippetAuthorityRig(t, "PUBLIC")
+			for process := range rig.servers {
+				answer, _ := snippetAnswer(t, rig.response(t, process, "alice", snippetCommit, "main.go"))
+				requireLines(t, answer, snippetCommit, 10, 12)
+			}
+			hold := "*"
+			if row.operation == "refresh_token" {
+				principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
+				linkGitHub(t, store.NewGitHubConnections(rig.database.Pool, testSigningKey), "alice", principal,
+					githuboauth.User{ID: 10, Login: "alice"}, githuboauth.Tokens{
+						AccessToken: "ghu_expired", RefreshToken: "ghr_first",
+						AccessExpiresIn: time.Hour, RefreshExpiresIn: pastTheRun,
+					})
+				seedExec(t, rig.database, "expired access token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
+				rig.github.mu.Lock()
+				rig.github.refreshRefused = row.fail
+				rig.github.mu.Unlock()
+				hold = "refresh"
+			} else {
+				seedExec(t, rig.database, "expired repository visibility", `update github_repository_visibility set validated_at = now() - interval '25 hours'`)
+				rig.github.mu.Lock()
+				rig.github.denied["ghs_authority"] = row.fail
+				rig.github.mu.Unlock()
+			}
+			joined := make(chan struct{}, 2)
+			var refreshJoined *heldStatement
+			if row.operation == "refresh_token" && row.shared {
+				refreshJoined = newHeldStatement(t, "coalesce(refresh_claim_until > clock_timestamp(), false)")
+				refreshJoined.armed.Store(true)
+				rig.servers[1].deps.GitHubConnections = store.NewGitHubConnections(
+					storetest.Traced(t, rig.database.Pool, refreshJoined, nil), testSigningKey)
+			}
+			for _, served := range rig.servers {
+				served.githubSnippets.joined = func(key string) {
+					if strings.HasPrefix(key, "visibility ") {
+						joined <- struct{}{}
+					}
+				}
+				served.githubSnippets.lost = func(key string) {
+					if strings.HasPrefix(key, "visibility ") {
+						select {
+						case joined <- struct{}{}:
+						default:
+						}
+					}
+				}
+			}
+			beforeCounts := make([]map[authCredential]int64, len(rig.servers))
+			beforeAccess := make([]float64, len(rig.servers))
+			for process, served := range rig.servers {
+				beforeCounts[process] = authCounts(t, served.deps.Metrics)
+				beforeAccess[process] = authSum(t, served.deps.Metrics, authNone)
+			}
+			type result struct {
+				process  int
+				response *httptest.ResponseRecorder
+				elapsed  time.Duration
+			}
+			responses := make(chan result, 2)
+			start := func(process int) *authTime {
+				request := newDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
+				carried := make(chan *authTime, 1)
+				handler := rig.servers[process].timeAuth(func(w http.ResponseWriter, r *http.Request) {
+					carried <- authTimeOf(r.Context())
+					rig.handlers[process].ServeHTTP(w, r)
+				})
+				go func() {
+					response := httptest.NewRecorder()
+					began := time.Now()
+					handler(response, request)
+					responses <- result{process, response, time.Since(began)}
+				}()
+				return testwait.Receive(t, "the request's access timer", carried)
+			}
+			arrived, release := rig.github.hold(hold)
+			defer release()
+			timers := []*authTime{start(0)}
+			testwait.Receive(t, "the request's GitHub wait", arrived)
+			want := []int64{1, 0}
+			if row.shared {
+				process := 0
+				if row.otherProcess {
+					process = 1
+				}
+				timers = append(timers, start(process))
+				want[process]++
+				if refreshJoined != nil {
+					testwait.Receive(t, "the second request to await the held refresh", refreshJoined.reached)
+				} else {
+					testwait.Receive(t, "the second request to join the held recheck", joined)
+				}
+			}
+			for _, served := range rig.servers {
+				if count := gitHubSnippetWaitValue(t, served.deps.Metrics, "_count", `operation="`+row.operation+`"`); count != 0 {
+					t.Errorf("an unfinished wait has %v observations, want none", count)
+				}
+			}
+			for _, timed := range timers {
+				if _, open, _ := authSpent(timed); open != 0 {
+					t.Errorf("the request has %d access spans open during its GitHub wait, want none", open)
+				}
+			}
+			testwait.Span(t, accessHeld, whyAccessIsHeld)
+			if refreshJoined != nil {
+				refreshJoined.let()
+			}
+			release()
+			elapsed := make([]time.Duration, len(rig.servers))
+			for range want[0] + want[1] {
+				got := testwait.Receive(t, "the snippet response", responses)
+				elapsed[got.process] += got.elapsed
+				answer, body := snippetAnswer(t, got.response)
+				if row.fail && row.operation == "recheck_authority" {
+					requireNoSnippet(t, "the failed recheck", answer, body)
+				} else {
+					requireLines(t, answer, snippetCommit, 10, 12)
+				}
+			}
+			for process, served := range rig.servers {
+				registry := served.deps.Metrics
+				wantCounts := map[authCredential]int64{}
+				if want[process] > 0 {
+					wantCounts[authNone] = want[process]
+				}
+				requireAuthMoved(t, "the snippet requests", beforeCounts[process], authCounts(t, registry), wantCounts)
+				for _, operation := range []string{"refresh_token", "recheck_authority", "other"} {
+					labels := `operation="` + operation + `"`
+					expected := int64(0)
+					if operation == row.operation {
+						expected = want[process]
+					}
+					if count := gitHubSnippetWaitValue(t, registry, "_count", labels); count != float64(expected) {
+						t.Errorf("process %d observed %v %s waits, want %d", process, count, operation, expected)
+					}
+				}
+				labels := `operation="` + row.operation + `"`
+				if spent := gitHubSnippetWaitValue(t, registry, "_sum", labels); spent < float64(want[process])*accessHeld.Seconds() || spent > elapsed[process].Seconds() {
+					t.Errorf("process %d observed %.3f s of waits, want at least %d * %s and at most its requests' %s", process, spent, want[process], accessHeld, elapsed[process])
+				}
+				for _, bound := range []struct {
+					le    string
+					count int64
+				}{{"0.4", 0}, {"60", want[process]}, {"+Inf", want[process]}} {
+					if count := gitHubSnippetWaitValue(t, registry, "_bucket", labels+`,le="`+bound.le+`"`); count != float64(bound.count) {
+						t.Errorf("process %d's le=%s bucket holds %v waits, want %d", process, bound.le, count, bound.count)
+					}
+				}
+				if spent, allowed := authSum(t, registry, authNone)-beforeAccess[process], elapsed[process].Seconds()-float64(want[process])*accessHeld.Seconds(); spent > allowed {
+					t.Errorf("process %d charged %.3f s to access, want at most %.3f s excluding the held GitHub waits", process, spent, allowed)
+				}
+			}
+			if row.operation == "refresh_token" {
+				var state string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select state from github_connections`).Scan(&state); err != nil {
+					t.Fatal(err)
+				}
+				wantState := "connected"
+				if row.fail {
+					wantState = "reconnect_required"
+				}
+				if state != wantState {
+					t.Errorf("the refresh left the connection %q, want %q", state, wantState)
+				}
+			}
+		})
 	}
 }

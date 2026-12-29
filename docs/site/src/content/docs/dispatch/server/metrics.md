@@ -5,10 +5,63 @@ title: Server metrics
 
 Each Dispatch server process exports the instruments it registers on `/metrics`.
 Use that build's `/metrics` output for its registered names, types and help text, emitted from the instruments' registrations by [`metrics.Registry`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/metrics/metrics.go).
-A counter or a histogram can show its labels and bucket bounds only from its first observation on; before that, the output holds only its help and type.
+A dynamic counter or histogram can show its labels and bucket bounds only from its first observation on; before that, the output holds only its help and type.
 So a series with no sample can be idle, not missing: a process that has taken no GitHub webhook shows no sample of `envoy_dispatch_webhook_projection_seconds`.
 No label holds an issue key, a session id or a person.
 The [access log page](/legion/dispatch/server/access-log/#access-writer) says which lost access lines `envoy_dispatch_access_lines_total` cannot show.
+
+### Snippet GitHub waits and access time
+
+`envoy_dispatch_github_snippet_wait_seconds{operation}` observes each snippet request's wait for a linked account's token refresh (`refresh_token`) or repository authority recheck (`recheck_authority`).
+It includes the call's database statements and time waiting for shared work, once per invocation, whether it succeeds or fails.
+Two requests waiting on one recheck each add their own observation.
+A canceled request is observed when its call returns; shared work can continue after that return.
+Both waits, including the recheck's statements, stay outside `envoy_dispatch_auth_duration_seconds`.
+`envoy_dispatch_github_request_seconds` instead ends at the headers of each outbound call.
+
+The only label is the fixed `operation`, with `other` for an unknown value.
+All three operation series start at zero.
+The buckets are `metrics.LimitBuckets`: `0.005`, `0.01`, `0.025`, `0.05`, `0.075`, `0.1`, `0.15`, `0.2`, `0.25`, `0.3`, `0.4`, `0.5`, `0.75`, `1`, `1.5`, `2`, `2.5`, `3`, `4`, `5`, `7.5`, `10`, `15`, `20`, `30` and `60` seconds, plus `+Inf`.
+These cover whole waits that can span several upstream calls and shared database claims.
+
+For one deployment and the same ten-minute measurement window, report these three results together.
+Apply the deployment's scrape-target selector to each expression.
+The access sum, in seconds, is:
+
+```promql
+sum(increase(envoy_dispatch_auth_duration_seconds_sum[10m]))
+```
+
+The number of excluded waits, by operation, is:
+
+```promql
+sum by (operation) (
+  increase(envoy_dispatch_github_snippet_wait_seconds_count[10m])
+)
+```
+
+Their p99, in seconds, by operation, is:
+
+```promql
+histogram_quantile(0.99,
+  sum by (operation, le) (
+    rate(envoy_dispatch_github_snippet_wait_seconds_bucket[10m])
+  )
+)
+```
+
+Take each process's increase or rate before combining replicas so a restart is handled first.
+Use the same window and targets as the access sum.
+Prometheus extrapolates `increase`, so a window's reported count can be fractional.
+For an isolated run without restarts, subtract each process's start count from its end count for the exact invocation count, with a scrape before the first request.
+The p99 is a bucket estimate; with no observations it is `NaN`, not zero.
+Also report the count above `60` seconds if any, since the `+Inf` bucket gives no finite estimate above that bound.
+
+```promql
+sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_count[10m]))
+-
+sum by (operation) (increase(envoy_dispatch_github_snippet_wait_seconds_bucket{le="60"}[10m]))
+```
 
 ### Combining replicas
 

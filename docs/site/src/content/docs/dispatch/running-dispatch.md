@@ -831,6 +831,15 @@ inside a statement that reads content, with the grants that such a statement res
 `POST /api/v2/me/push-subscriptions` when it enrolls a first device.
 The buckets are `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
 
+`envoy_dispatch_github_snippet_wait_seconds` separately times the snippet request's waits for a linked account's token refresh (`operation="refresh_token"`) and a repository authority recheck (`operation="recheck_authority"`).
+Each invocation adds one observation when its wait ends, on success or error, including the call's database statements and waiting for work another request or process shares.
+A canceled request is observed when its call returns; shared work can continue after that return.
+These waits, including the recheck's statements, remain outside the access histogram above.
+The outbound-call histogram `envoy_dispatch_github_request_seconds` ends at response headers and cannot measure these whole waits.
+The operation label has fixed values `refresh_token`, `recheck_authority` and `other`, which counts an unknown value; all three series start at zero.
+The buckets are `metrics.LimitBuckets`: `0.005`, `0.01`, `0.025`, `0.05`, `0.075`, `0.1`, `0.15`, `0.2`, `0.25`, `0.3`, `0.4`, `0.5`, `0.75`, `1`, `1.5`, `2`, `2.5`, `3`, `4`, `5`, `7.5`, `10`, `15`, `20`, `30` and `60` seconds, plus `+Inf`.
+Use its count and p99 [beside the access sum](/legion/dispatch/server/metrics/#snippet-github-waits-and-access-time).
+
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
 request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
 the request to the end of its answer's last write, or, for an answer that streams (a websocket's

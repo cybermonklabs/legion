@@ -163,7 +163,10 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		if err := s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict); err != nil {
+		endWait := s.timeGitHubSnippetWait("recheck_authority")
+		err = s.recheckSnippetAuthority(r.Context(), pool, repository, owner, name, reader, as, verdict)
+		endWait()
+		if err != nil {
 			warn("dispatch: the authority of a GitHub snippet's repository could not be checked again", err)
 			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return

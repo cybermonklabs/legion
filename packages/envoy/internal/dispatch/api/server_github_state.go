@@ -1,7 +1,8 @@
 package api
 
+import "github.com/sjawhar/envoy/internal/metrics"
+
 type serverGitHubState struct {
-	// githubSnippets keeps the files the snippet route (github_snippet.go) reads of GitHub, by
-	// repository, commit and path, and shares its reads in flight, for the life of the process.
-	githubSnippets gitHubSnippetFiles
+	githubSnippets           gitHubSnippetFiles
+	gitHubSnippetWaitSeconds *metrics.FixedHistogram
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func quotaAPI(path string) string {
@@ -38,7 +39,6 @@ func quotaAPI(path string) string {
 // its caller kind and its status class, with the time each took by budget and caller kind and the
 // GraphQL points by installation and caller kind. No series names a repository, a path or a token.
 // The top bucket of the time is the GitHub client's own bound on a call.
-// If this test fails because it is brittle, delete it.
 func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) {
 	t.Parallel()
 	registry, counter := metrics.New(), githubrate.NewCounter()
@@ -193,7 +193,6 @@ func TestGitHubCallsCountOnlyChargedCalls(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchExport(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -269,7 +268,6 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -305,7 +303,6 @@ func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	requireQuotaLine(t, scrapeGitHubQuota(t, registry), "github_api_rate_limit_used"+first+" 78")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -352,7 +349,6 @@ func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -392,10 +388,6 @@ func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-//
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // changes the process-wide default logger.
 func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	var log bytes.Buffer
@@ -470,9 +462,6 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	text := scrapeGitHubQuota(t, registry)
 	for _, want := range []string{
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="core",source="response",class="primary"} %d`, now.Add(-2*time.Second).Unix()),
-		// The 429 names neither X-RateLimit-Remaining: 0 nor Retry-After, and its body is never read,
-		// so the refusal rule leaves it unclassified; the refusal of a token no installation registered
-		// is counted under installation="unknown".
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="202",resource="unknown",source="response",class="unclassified"} %d`, now.Add(-time.Second).Unix()),
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="unknown",resource="unknown",source="response",class="secondary"} %d`, now.Unix()),
 	} {
@@ -521,7 +510,6 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -566,7 +554,6 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -614,8 +601,6 @@ func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.
 		used      int
 		class     string
 	}{
-		// A 403 is a refusal unless its body is one of GitHub's non-rate messages; this body stops
-		// short, so the headers alone class it, and they name no limit: unclassified.
 		{"body prefix alone", 75, 25, "unclassified"},
 		{"independently exhausted budget", 0, 100, "primary"},
 	} {
@@ -667,7 +652,6 @@ func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -694,8 +678,6 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 			case 2:
 				body = refusal
 			case 3:
-				// Budget left, so the rule reads the class from the message; with
-				// X-RateLimit-Remaining: 0 it would be primary.
 				body = secondary
 				header = quotaFixtureHeaders("graphql", 25, 100, now.Add(time.Hour))
 			case 4:
@@ -753,7 +735,6 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="primary"} %d`, refusedAt.Unix()))
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -894,4 +875,82 @@ func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wai
 
 func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	panic("fixture only answers primary refusals")
+}
+
+func gitHubSnippetWaitValue(t *testing.T, registry *metrics.Registry, suffix, labels string) float64 {
+	t.Helper()
+	text := scrape(t, registry)
+	prefix := "envoy_dispatch_github_snippet_wait_seconds" + suffix + "{" + labels + "} "
+	for line := range strings.Lines(text) {
+		if value, found := strings.CutPrefix(strings.TrimSpace(line), prefix); found {
+			got, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("read %s: %v", line, err)
+			}
+			return got
+		}
+	}
+	t.Fatalf("/metrics has no sample %s:\n%s", prefix, text)
+	return 0
+}
+
+// TestGitHubSnippetWaitMetricsExportCountsAndFiniteBuckets checks the scrape from registration
+// through its first observations, including an operation outside the fixed list.
+func TestGitHubSnippetWaitMetricsExportCountsAndFiniteBuckets(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	served := directServer(Deps{})
+	served.gitHubSnippetWaitSeconds = registerGitHubSnippetWaitSeconds(registry)
+	for _, operation := range []string{"refresh_token", "recheck_authority", "other"} {
+		if count := gitHubSnippetWaitValue(t, registry, "_count", `operation="`+operation+`"`); count != 0 {
+			t.Errorf("operation %s starts with %v observations, want zero", operation, count)
+		}
+	}
+	testwait.Bubble(t, func(t testing.TB) {
+		for _, row := range []struct {
+			operation string
+			wait      time.Duration
+		}{
+			{"refresh_token", 2 * time.Second},
+			{"recheck_authority", 12 * time.Second},
+			{"acme/widgets/alice/ghu_private", 31 * time.Second},
+		} {
+			stop := served.timeGitHubSnippetWait(row.operation)
+			passTime(t, row.wait)
+			stop()
+		}
+		disabled := directServer(Deps{})
+		stop := disabled.timeGitHubSnippetWait("refresh_token")
+		passTime(t, time.Second)
+		stop()
+	})
+	for _, row := range []struct {
+		operation    string
+		sum          float64
+		lower, upper string
+	}{
+		{"refresh_token", 2, "1.5", "2"},
+		{"recheck_authority", 12, "10", "15"},
+		{"other", 31, "30", "60"},
+	} {
+		labels := `operation="` + row.operation + `"`
+		for _, sample := range []struct {
+			suffix, labels string
+			want           float64
+		}{
+			{"_count", labels, 1},
+			{"_sum", labels, row.sum},
+			{"_bucket", labels + `,le="` + row.lower + `"`, 0},
+			{"_bucket", labels + `,le="` + row.upper + `"`, 1},
+			{"_bucket", labels + `,le="+Inf"`, 1},
+		} {
+			if got := gitHubSnippetWaitValue(t, registry, sample.suffix, sample.labels); got != sample.want {
+				t.Errorf("%s{%s} = %v, want %v", sample.suffix, sample.labels, got, sample.want)
+			}
+		}
+	}
+	text := scrape(t, registry)
+	if strings.Contains(text, "acme") || strings.Contains(text, "widgets") || strings.Contains(text, "alice") || strings.Contains(text, "ghu_private") {
+		t.Errorf("the wait metric carries an unbounded operation:\n%s", text)
+	}
 }

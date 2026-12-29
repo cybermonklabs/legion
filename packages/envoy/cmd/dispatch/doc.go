@@ -316,6 +316,18 @@
 // shared_token, service_token or none (a request that presented no credential its route reads),
 // and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
 //
+// envoy_dispatch_github_snippet_wait_seconds{operation} separately times the snippet request's
+// calls to refresh its linked account's token (refresh_token) and recheck its reader's repository
+// authority (recheck_authority). Each invocation counts once on success or error, for the whole
+// request wait, including the call's statements and waiting for another request's or process's
+// shared work. A canceled request is observed when its call returns. These waits, including the
+// recheck's statements, stay outside envoy_dispatch_auth_duration_seconds. This differs from
+// envoy_dispatch_github_request_seconds, which ends at each outbound call's headers. operation
+// takes a fixed list; other counts an unknown value. All three series start at zero. The buckets
+// are metrics.LimitBuckets: 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5,
+// 0.75, 1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 15, 20, 30 and 60 seconds, plus +Inf. The histogram's
+// _count and _bucket series give the number and p99 of these waits beside the access sum.
+//
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
