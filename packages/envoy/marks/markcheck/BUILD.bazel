@@ -147,6 +147,27 @@ test_suite(
     ],
 )
 
+# A control waits for what its fault keeps from coming until its limit, so the limit is what it costs. Each is twice the
+# time that its case takes on four processors, and 20 seconds at least.
+_LIMITS = {
+    "TestEnds1EndsWhileFanOutIsStopped": 25,
+    "TestEnds2ASessionsOwnEndWhileFanOutIsStopped": 25,
+    "TestEnds9AStartedAgentWhosePresenceIsNotStoredYet": 25,
+    "TestLoss10ASliceIsTakenOverRightAfterTheFreeze": 30,
+    "TestLoss1TheMarksAreLostWhileEveryPartRuns": 30,
+    "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack": 40,
+    "TestLoss7TheOwnersReaderBreaksDuringAWake": 35,
+    "TestLoss8ACompleteThatTheServerOfTheOwnersLooksCannotRead": 35,
+    "TestLoss8AMarkThatTheServerOfTheOwnersLooksCannotRead": 35,
+    "TestLoss8AMarkThatTheStoresLeaderCannotRead": 45,
+    "TestSuspend10ASliceThatStartsWithoutTheStoreOfMarksWakes": 35,
+    "TestSuspend2AMessageAtEachStepUpToTheFreeze": 30,
+    "TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost": 30,
+    "TestWakeNoMarkIsTriedWithoutAPauseWhileItsStoreIsGone": 30,
+    "TestWakeTime2AnOwnerThatWasDownFindsTheWake": 45,
+    "TestWakeTime3AWakeThatIsReadAndNotActedOnFiresTheHourRule": 30,
+}
+
 _FAULTS = [
     (
         "answer-without-its-revision",
@@ -514,7 +535,7 @@ _FAULTS = [
             "-test.run=^%s$" % case,
             "-test.v",
             "-test.count=1",
-            "-test.timeout=45s",
+            "-test.timeout=%ds" % _LIMITS.get(case, 20),
         ],
     )
     for fault, library, case, message in _FAULTS
