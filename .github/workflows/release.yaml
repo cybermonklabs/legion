@@ -819,7 +819,6 @@ jobs:
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
-      needs.plan_and_reserve.outputs.planned == 'true' &&
       (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')
     name: Build the merge proofs image (amd64)
     runs-on: ubuntu-24.04

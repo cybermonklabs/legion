@@ -73,6 +73,7 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
     def test_merge_proofs_build_failure_skips_publication(self):
         world = self.world("merge-proofs-build-failed")
         failed = WorkflowRun("build-failed", world, failures=["merge_proofs_docker"])
+        self.assertEqual(failed.results["merge_proofs_docker"]["result"], "failure")
         self.assertEqual(failed.results["envoy_publish"]["result"], "skipped")
         self.assertEqual(failed.ledger("index"), [])
 
