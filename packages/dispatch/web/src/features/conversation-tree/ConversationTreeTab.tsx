@@ -20,6 +20,7 @@ import { useNearCards } from "../../lib/near-cards";
 import { whatScrolls } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { quoteBlocks } from "../threads/quote-reply";
 import {
   answerRowId,
   askedBy,
@@ -462,7 +463,7 @@ export default function ConversationTreeTab({
   );
 
   const openUnder = useCallback(
-    (parent: string | null) => {
+    (parent: string | null, words?: string) => {
       if (!mayWrite) return;
       if (kindsAt(parent).length === 0) return;
       const at = placeFor(parent);
@@ -475,6 +476,7 @@ export default function ConversationTreeTab({
         });
       }
       const key = lines.open({ after: null, parent: at });
+      if (words !== undefined && words !== "") lines.type(key, words);
       setSelected(key);
     },
     [kindsAt, lines, mayWrite, placeFor]
@@ -510,6 +512,13 @@ export default function ConversationTreeTab({
 
   const hands = useMemo<RowHands>(
     () => ({
+      /** Words selected in a row are answered under that row, with the quote above the answer. */
+      quote: (id: string, blocks: readonly string[]) => {
+        const row = treeNow.current.rows.get(id);
+        if (row === undefined) return;
+        select(id, false);
+        openUnder(id, `${quoteBlocks(blocks)}\n\n`);
+      },
       act: (id: string, act: RowAct) => {
         const row = treeNow.current.rows.get(id);
         if (row === undefined) return;

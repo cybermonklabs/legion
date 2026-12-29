@@ -9,6 +9,7 @@ import { ApiError, api } from "../../api/client";
 import type { IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type {
   ConversationPage,
@@ -130,6 +131,7 @@ async function withTree(
     <QueryClientProvider client={client}>
       <KeymapProvider>
         <ConversationTreeTab isClosed={isClosed} issueKey={KEY} />
+        <SelectedWordsBar />
       </KeymapProvider>
     </QueryClientProvider>
   );
@@ -635,5 +637,37 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
     await user.click(await screen.findByRole("menuitem", { name: /^Write under it/ }));
     await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
     expect(document.querySelector("[data-tree-line]")?.getAttribute("data-tree-parent")).toBe(R1);
+  });
+});
+
+test("words selected in a row are quoted into a new row under it, which q opens", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const post = given.page.nodes.find((node) => `comment/${node.id}` === POST);
+    if (post === undefined) throw new Error("the fixture holds no post");
+    const words = within(row(POST)).getByText(post.text);
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    act(() => {
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const bar = await screen.findByRole("toolbar", { name: "Selected words" });
+    expect(within(bar).getByRole("button", { name: /Quote/ })).toBeTruthy();
+
+    await user.keyboard("q");
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("the quote opened no row");
+      return found;
+    });
+    expect(line.getAttribute("data-tree-parent")).toBe(POST);
+    const field = within(line).getByRole<HTMLTextAreaElement>("textbox", {
+      name: TREE_WORDS.fieldLabel,
+    });
+    await waitFor(() => expect(field.value.startsWith("> ")).toBe(true));
+    expect(field.value.trimEnd()).toBe(`> ${post.text}`);
   });
 });

@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
+import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { ANSWERING } from "./TreeAnswer";
 import { TREE_WORDS } from "./tree-words";
@@ -155,6 +156,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       id: "tree-next-question",
       keys: "q",
       label: "Next open question",
+      /** While words stand selected, q quotes them, as it does everywhere else in Dispatch. */
+      when: () => quotableSelection() === null,
       run: () =>
         goTo(
           (row) =>
@@ -293,6 +296,8 @@ export function useTreeKeys(keys: TreeKeys): void {
   const bindings = useRef<KeyBinding[] | null>(null);
   bindings.current ??= treeBindings(() => latest.current);
   useKeymap(TREE_SCOPE, bindings.current);
+  /** q quotes the words a reader selected in a row, as it does in a thread. */
+  useSelectionBarKeys(TREE_SCOPE, { asks: false });
   const { list } = keys;
   useEffect(() => {
     if (list === null) return undefined;
