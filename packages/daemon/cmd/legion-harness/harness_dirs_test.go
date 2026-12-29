@@ -142,6 +142,9 @@ func TestAnExecutorThatLosesItsRecordDirAnswersARequestInProgress(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := fmt.Fprintf(conn, "POST /reconcile HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", p.addr, clientToken, len(body)); err != nil {
 		t.Fatal(err)
 	}
