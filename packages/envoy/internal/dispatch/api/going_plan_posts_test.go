@@ -198,6 +198,26 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 		}
 	})
 
+	// The comment route tells nobody who never signed in, and never the writer, so the row does not
+	// name them: it lists whom the comment reaches, not whom its links mention.
+	t.Run("a_comment_row_names_only_the_people_the_route_tells", func(t *testing.T) {
+		w := newCommandWitness(t)
+		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+		for name, said := range map[string]string{
+			"a person who never signed in": "[@Mo](dispatch://person/mo@d.example) and [@Bob](dispatch://person/" +
+				commandWitnessBob + ") please check the ramp.",
+			"the writer themself": "[@Alice](dispatch://person/" + commandWitnessAlice + ") and [@Bob](dispatch://person/" +
+				commandWitnessBob + ") please check the ramp.",
+		} {
+			path, _ := w.propose(t, "comment on the ramp", comment(t, issue, said))
+			var after struct{ Reaches []string }
+			want := []string{"person:" + commandWitnessBob}
+			if json.Unmarshal(w.readPlan(t, path).Rows[0].After, &after) != nil || !slices.Equal(after.Reaches, want) {
+				t.Errorf("%s: the comment row reaches %q; want %q", name, after.Reaches, want)
+			}
+		}
+	})
+
 	t.Run("a_text_too_long_for_its_route_is_refused_before_approval", func(t *testing.T) {
 		w := newCommandWitness(t)
 		issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
@@ -397,18 +417,25 @@ func TestCommandBarCommentsAndMessagesAnAgent(t *testing.T) {
 		if err := w.db.Pool.QueryRow(t.Context(), `select id::text from messages where issue_key = $1`, issue).Scan(&message); err != nil {
 			t.Fatal(err)
 		}
-		for _, tc := range []struct{ attempts, delivered, result, reason string }{
-			{"", "waiting", "", ""},
-			{"pending", "waiting", "", ""},
-			{"failed pending", "waiting", "", ""},
-			{"failed", "refused", "", "no live session"},
-			{"queued", "queued", "sent_not_undone", ""},
-			{"failed sent", "sent", "sent_not_undone", ""},
+		for _, tc := range []struct{ attempts, delivered, result, reason, failure string }{
+			{"", "waiting", "", "", ""},
+			{"pending", "waiting", "", "", ""},
+			{"failed pending", "waiting", "", "", ""},
+			{"failed", "refused", "", "no live session", ""},
+			// A failure whose words say the message may already have been delivered is not a
+			// refusal: the row says that whether it arrived cannot be known.
+			{"failed", "unknown", "", rolesend.PossiblyDeliveredCauses[0], rolesend.PossiblyDeliveredCauses[0]},
+			{"queued", "queued", "sent_not_undone", "", ""},
+			{"failed sent", "sent", "sent_not_undone", "", ""},
 		} {
 			seedExec(t, w.db, "clear the attempts", `delete from message_deliveries where message_id = $1::uuid`, message)
+			failure := tc.failure
+			if failure == "" {
+				failure = "no live session"
+			}
 			for attempt, state := range strings.Fields(tc.attempts) {
 				seedExec(t, w.db, "an attempt", `insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
-					values ($1::uuid, $2, 'aside', $3, $4, case when $4 = 'failed' then 'no live session' end)`, message, attempt+1, session, state)
+					values ($1::uuid, $2, 'aside', $3, $4, case when $4 = 'failed' then $5 end)`, message, attempt+1, session, state, failure)
 			}
 			if done := w.readPlan(t, path).Rows[0]; done.State != "done" || done.Delivered != tc.delivered || done.Result != tc.result || done.Reason != tc.reason {
 				t.Fatalf("with the attempts %q the sent row reads delivered %q, result %q, reason %q; want %q, %q, %q",

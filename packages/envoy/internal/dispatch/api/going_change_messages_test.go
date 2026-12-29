@@ -111,6 +111,39 @@ func TestCommandBarMessagesAnAgentFromThePersonsWords(t *testing.T) {
 	})
 }
 
+// The plan refreshes the listener's answer before it opens its transaction, so a row is named from
+// what the listener says now and not from a stored answer that has run out, and nothing inside the
+// transaction waits for the listener.
+func TestAPlanNamesAgentsFromAFreshListenerAnswer(t *testing.T) {
+	t.Parallel()
+	url, _ := sessionsListener(t, `[{"session_id":"ses-ramp-01","title":"Ramp worker","last_seen":500}]`)
+	w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url})
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Ferry ramp repair")
+	seedExec(t, w.db, "the session's project", `insert into session_projects_filled default values on conflict do nothing;
+		insert into session_projects (session_id, project_key) values ('ses-ramp-01', 'FERRY')`)
+	created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "tell the ramp worker to wait"}, "")
+	requireCommandStatus(t, "start command run", created, http.StatusCreated)
+	id := decodeBody[struct{ ID string }](t, created).ID
+	client, request := e4Lease(t, w.server, id)
+	seedExec(t, w.db, "a stored answer that has run out", `insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, $1::jsonb, now(), now() - interval '1 second')
+		on conflict (id) do update set answered = true, sessions = excluded.sessions,
+			sent_at = now(), expires_at = now() - interval '1 second'`,
+		`[{"session_id":"ses-ramp-01","title":"The title of an answer that ran out","last_seen":500}]`)
+	request.Proposal = &agentwire.PlanProposal{Summary: "tell the ramp worker to wait",
+		Changes: []agentwire.PlanChange{{Tool: "dispatch_send_to_agent", Arguments: commandJSON(t, map[string]string{
+			"issue": issue, "session": "ses-ramp-01", "delivery": "aside", "body": "Wait for the parts."})}}}
+	answer, err := client.Call(t.Context(), request)
+	if err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("the plan call: HTTP %d %s, %v", answer.Status, answer.Body, err)
+	}
+	var after struct{ To string }
+	row := w.readPlan(t, commandBarRuns+"/"+id).Rows[0]
+	if json.Unmarshal(row.After, &after) != nil || after.To != "Ramp worker" {
+		t.Errorf("the message row names the agent %q; want %q, the title the listener gives now", after.To, "Ramp worker")
+	}
+}
+
 // A row names an agent as the person sees it: by the agent list's title, only for a session the
 // person may see, and with what tells it apart from another agent of the same title.
 func TestARowNamesAnAgentOnlyAsThePersonMaySeeIt(t *testing.T) {
