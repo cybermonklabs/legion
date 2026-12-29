@@ -246,29 +246,30 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
 - A fresh session refreshes an existing clean record, and so does a session that returns after
   a scan removed its topic record, when the record's own lease is set and lapsed and it owes no
   read; the return counts from that removal, not from the lease, and a record whose last read
-  found the pull request closed has no lease, so no lapse. A scan writes each record of a topic
-  before the topic record that owes discovery, writes the topic record only when each of those
-  writes succeeded, and removes no topic record while the interest cache reports a session for
-  it. Discovery sets sessions and lease only on a record it creates, so it cannot hide a join or
-  a return. A listener start aims at one read of each record: no subscriber goes without a read,
-  and a race adds at most one more read or lookup of a record for a start. A canonical record
-  covers the start when it owed a read at the start's first listing, also when that read settles
-  before the start writes it, or was owed by any writer since that listing, also for a retried
-  start. The start refreshes once each other canonical record whose live subscriber its interest
-  cache then holds, and renews the lease of each subscribed canonical record. Its scans owe no
-  second read of a covered record, nor of a record discovery made after the start. The first
-  scan sends each topic to discovery once more, also one whose discovery was pending at the
-  listing, since its catalog can predate the start. A retained record the start missed, a
-  standing conflict included, owes one read at the first scan that sees its subscriber. The
-  races that add one read or lookup: a join while an older discovery is in flight; a topic whose
-  discovery was pending at the start; a start with no topic record whose first scan runs after
-  the lease of the record it read; a conflict confirmation in flight at the start. A failed record
-  write has its own limit: while one record of a topic cannot be written, the topic record stays
-  missing, and each scan that runs only after another record's lease lapsed reads that record
-  once more, at most once per lease period of the failure and never while the scans run on time
-  (`TestASiblingWriteFailureReadsARecordAgainOnlyAfterItsLeaseLapsed`). A NATS
-  reconnect adds no debt of its own. Confirmation of a returning conflict restores `Standing`
-  even when that head's original session was told.
+  found the pull request closed has no lease, so no lapse. A scan writes each record of a topic,
+  then the topic record that owes discovery, also when one of those writes failed, so discovery
+  still finds a repository of the topic that has no record yet
+  (`TestAFailedRecordWriteHoldsBackNoDiscoveryOfAnotherRepository`). The topic record keeps each
+  record whose write failed in a scan that found its sessions returned, so the next scans owe it
+  its return read and repeat no read of another record
+  (`TestASiblingWriteFailureRepeatsNoReadOfAWrittenRecord`). A scan removes no topic record while
+  the interest cache reports a session for it. Discovery sets sessions and lease only on a record
+  it creates, so it cannot hide a join or a return. A listener start aims at one read of each
+  record: no subscriber goes without a read, and a race adds at most one more read or lookup of a
+  record for a start. The start owes each listed canonical record a read at a new sequence once,
+  at its refresh or at the first scan that sees the record's subscriber, a standing conflict
+  included, unless the record's sequence moved since the listing, also for a retried start. A read
+  owed at the listing does not cover the start, since its query may predate a push the listener
+  acknowledged with no debt (`TestAStartRefreshOwesAReadThatAQueryInFlightCannotSettle`). The
+  start renews the lease of each subscribed canonical record. Its scans owe no second read of a
+  record the start wrote, nor of a record discovery made after the start. The first scan sends
+  each topic to discovery once more, also one whose discovery was pending at the listing, since
+  its catalog can predate the start. The races that add one read or lookup: a read owed at the
+  listing whose query was in flight across the start; a join while an older discovery is in
+  flight; a topic whose discovery was pending at the start; a start with no topic record whose
+  first scan runs after the lease of the record it read; a conflict confirmation in flight at the
+  start. A NATS reconnect adds no debt of its own. Confirmation of a returning conflict restores
+  `Standing` even when that head's original session was told.
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
 - A head or base push also updates a known record while no session subscribes. Its read has
