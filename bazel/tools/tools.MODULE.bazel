@@ -574,6 +574,18 @@ http_file(
     urls = ["https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64"],
 )
 
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "legion_v35_2_2_source",
+    patch_strip = 1,
+    patches = ["//bazel/patches:legion-v87-control-visibility.patch"],
+    sha256 = "f011f5d768e819225ecab980b5b0a1753814fd0b203fa3b1564e2d1a6f4fdee4",
+    strip_prefix = "legion-a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
+    type = "tar.gz",
+    urls = ["https://codeload.github.com/cybermonklabs/legion/tar.gz/a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7"],
+)
+
 pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
 
 pinned_release_archive(

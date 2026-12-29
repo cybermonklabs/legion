@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "prepared_placement_supported": {
+      "type": "boolean"
+    },
+    "pull": {
+      "$ref": "#/components/schemas/PreparedPull"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "type": "object"
+}
