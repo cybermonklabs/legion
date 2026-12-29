@@ -335,29 +335,16 @@ func (r *lateCompletionLive) deliverTheEntrysWork(token claim.Token) {
 	})
 	r.note("the claim the upgrade imported stands: %s", r.retainedClaimStanding(token))
 	task := lateRepeatTask(lateImplementerEntry)
-	var out string
-	var err error
-	for attempt := 1; attempt <= 3; attempt++ {
-		r.await(fmt.Sprintf("the delivery the engine owes %s to be taken", token), time.Minute, func() bool {
-			return r.pendingDeliveries(token) == 0
-		})
-		if out, err = r.legionClaimsTry("deliver", "--claim", string(token), "--task", task); err == nil {
-			break
-		}
-		if !strings.Contains(out, lateDeliveryPending) {
-			t.Fatalf("legion claims deliver --claim %s --task %q: %v\n%s", token, task, err, out)
-		}
-		r.note("the engine queued a delivery for %s between the read and the operator's own, so the proof waits for it and asks again (attempt %d):\n%s",
-			token, attempt, indentOutput(out))
-	}
+	r.await(fmt.Sprintf("the delivery the engine owes %s to be taken", token), time.Minute, func() bool {
+		return r.pendingDeliveries(token) == 0
+	})
+	out, err := r.legionClaimsTry("deliver", "--claim", string(token), "--task", task)
 	if err != nil {
-		t.Fatalf("legion claims deliver --claim %s --task %q was refused %q three times; want the operator's own task taken, which the pane's turn is armed for",
-			token, task, out)
+		t.Fatalf("legion claims deliver --claim %s --task %q: %v\n%s\nthe claim stands %s",
+			token, task, err, out, r.retainedClaimStanding(token))
 	}
 	r.note("legion claims deliver --claim %s --task %q:\n%s", token, task, indentOutput(out))
 }
-
-const lateDeliveryPending = "a delivery is already pending"
 
 func (r *lateCompletionLive) pendingDeliveries(token claim.Token) int {
 	r.t.Helper()

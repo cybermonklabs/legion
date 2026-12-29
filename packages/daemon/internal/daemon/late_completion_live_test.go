@@ -727,10 +727,17 @@ func (r *lateCompletionLive) changedRepeatWritesNothing() {
 	result := call.awaitResult(t, 2*time.Minute)
 	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
 	var answered struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		Issue string `json:"issue"`
+		Run   string `json:"run"`
 	}
-	if err := json.Unmarshal([]byte(result.text), &answered); err == nil && answered.ID != "" && answered.ID != r.testReceipt.ID {
-		t.Fatalf("the changed repeat of the tester's report was answered receipt %s; want no receipt beside %s", answered.ID, r.testReceipt.ID)
+	if result.isError || strings.Contains(result.text, lateNoCompletionPhase) {
+		t.Fatalf("the changed repeat of the tester's report was answered %q; want the receipt that stands, from the route its identity names, not the phase a legacy claim is looked up by", result.text)
+	}
+	if err := json.Unmarshal([]byte(result.text), &answered); err != nil ||
+		answered.ID != r.testReceipt.ID || answered.Issue != r.key || answered.Run != r.testerRetained.attempt {
+		t.Fatalf("the changed repeat was answered %q (%v); want receipt %s of attempt %s of %s, the one that already stands",
+			result.text, err, r.testReceipt.ID, r.testerRetained.attempt, r.key)
 	}
 	r.sameInventory("the tester's changed repeat", stood)
 	r.sameReport("the tester's", r.testerRetained, r.testReceipt)
