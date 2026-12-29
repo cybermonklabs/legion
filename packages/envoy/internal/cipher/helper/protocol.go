@@ -73,7 +73,7 @@ type Response struct {
 	// it is already in) and not at its own process, which ends with the command. A helper from
 	// before this field sends none, and such a client refuses that answer.
 	RootPID             int           `json:"root_pid,omitempty"`
-	Service             bool          `json:"service,omitempty"` // register: the caller is a service of this session, found by its OMP_SERVICE_REQUESTER, so RootPID need not be above it
+	Service             bool          `json:"service,omitempty"` // register, with OK and without: the caller is a service of omp's service broker, so its session is the one its OMP_SERVICE_REQUESTER leads to, whose RootPID need not be above it
 	Operator            string        `json:"operator,omitempty"`
 	State               string        `json:"state,omitempty"`                 // register: enrolling | enrolled | refused (the broker refused the session for good, 403 RESTRICTED_MEMBER_ENROLLS_NOTHING, named in Error; the helper asks no more)
 	VerificationURI     string        `json:"verification_uri,omitempty"`      // login: where a person types the code, the broker's device authorization verification_uri; empty from a helper before this field

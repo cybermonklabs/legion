@@ -664,13 +664,14 @@ command itself where it became a new session's root or the helper did not answer
 the root of the session it joined. A register run inside an existing session's tree joins that
 session and makes no root of its own. From under omp's service broker it joins the session of the
 process that asked for the service, by the rule above, and the command keeps the variable it was
-started with; where the helper finds no such session it refuses (`SERVICE_SESSION_UNKNOWN`), and
-the command starts with no broker identity. `sign-launcher`, the operator's own machine and grant
-commands, is refused under a broker, as inside a session. The helper names a root by its pid
-alone, so `register` reads its start ticks after the answer and names it only while it is still
-an ancestor of the command; otherwise the command names itself. An omp with pi-envoy names itself
-in its own environment over that value, and the helper follows the value the command started with
-when that omp is itself under the broker (`helper`, above). Its limits:
+started with (empty where it had none); where the helper finds no such session it refuses
+(`SERVICE_SESSION_UNKNOWN`), and the command starts with no broker identity. `sign-launcher`, the
+operator's own machine and grant commands, is refused under a broker, as inside a session. The
+helper names a root by its pid alone, so `register` reads its start ticks after the answer and
+names it only while it is still an ancestor of the command; otherwise the command names itself.
+An omp with pi-envoy names itself in its own environment over that value, and the helper follows
+the value the command started with when that omp is itself under the broker (`helper`, above).
+Its limits:
 
 - An omp that loads no pi-envoy and was not started by this release's `register --exec` names
   nothing itself. Where its environment lacks the variable, it hands its services the broker's

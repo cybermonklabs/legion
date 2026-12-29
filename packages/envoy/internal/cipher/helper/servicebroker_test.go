@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -317,16 +318,23 @@ func TestAServiceNeverActsAsTheSessionThatStartedItsBrokerNorAsTheOperator(t *te
 					if !resp.OK || !resp.Service || resp.RootPID != other || resp.EnrollmentID != enrolled[other].EnrollmentID {
 						t.Errorf("%+v from a service of session-b answered %+v; want session-b, rooted at %d, as a service", req, resp, other)
 					}
-					if resp := call(unnamed, req); resp.OK || resp.Code != CodeServiceSession || !strings.Contains(resp.Error, "it has none") {
+					if resp := call(unnamed, req); resp.OK || !resp.Service || resp.Code != CodeServiceSession || !strings.Contains(resp.Error, "it has none") {
 						t.Errorf("%+v from a service that names no requester answered %+v; want %s with the reason", req, resp, CodeServiceSession)
 					}
 					resp = call(ofStarter, req)
+					if !resp.Service {
+						t.Errorf("%+v from a service of session-a answered %+v; want it marked as a service", req, resp)
+					}
 					if starter == "runs" && (!resp.OK || resp.EnrollmentID != enrolled[tree.launcher].EnrollmentID) {
 						t.Errorf("%+v from a service of session-a answered %+v; want session-a", req, resp)
 					}
 					if starter == "ended" && (resp.OK || resp.Code != CodeServiceSession || !strings.Contains(resp.Error, "is gone")) {
 						t.Errorf("%+v from a service of the ended session-a answered %+v; want %s with the reason", req, resp, CodeServiceSession)
 					}
+				}
+				nested := "session-nested"
+				if resp := call(ofOther, Request{Op: "register", SessionID: &nested}); resp.OK || !resp.Service || resp.Code != CodeBadRequest {
+					t.Errorf("a register from a service of session-b under another name answered %+v; want %s, marked as a service", resp, CodeBadRequest)
 				}
 				if got := r.srv.Registry.List(); len(got) != sessions {
 					t.Errorf("the services' registers left the sessions %+v; want the %d there were", got, sessions)
@@ -354,6 +362,31 @@ func TestAServiceNeverActsAsTheSessionThatStartedItsBrokerNorAsTheOperator(t *te
 				}
 			})
 		}
+	}
+}
+
+// AdmitRoot looks again under the lock: a caller whose first look saw no broker above it joins its
+// requester's session there, and the answer says that it is a service.
+func TestRegisterThatFindsTheServiceBrokerOnTheSecondLookSaysSo(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, "")
+	other := sleeper(t).Process.Pid
+	r.callerPID.Store(int64(other))
+	if resp := r.call(t, Request{Op: "register", WaitSeconds: 5}); !resp.OK {
+		t.Fatalf("register the requester's session: %+v", resp)
+	}
+	service := startBrokerTree(t, serviceBrokerArgs[1], nil, "", requesterOf(t, other, 0)).services[0]
+	var looks atomic.Int32
+	parent := func(pid int) (int, error) {
+		if pid == service && looks.Add(1) == 1 {
+			return 1, nil
+		}
+		return procParent(pid)
+	}
+	r.parentOf.Store(&parent)
+	r.callerPID.Store(int64(service))
+	if resp := r.call(t, Request{Op: "register"}); !resp.OK || !resp.Service || resp.RootPID != other || looks.Load() < 2 {
+		t.Fatalf("register after %d looks: %+v; want the session rooted at %d, marked as a service, on the second look", looks.Load(), resp, other)
 	}
 }
 
@@ -494,7 +527,12 @@ func TestSignerBelowTheServiceBrokerIsItsRequestersSessionOrNone(t *testing.T) {
 		{636, nil, fmt.Sprintf(startedWith+`, "400:4", is not <boot id>:<pid>:<start ticks>`, 635)},
 		{638, nil, fmt.Sprintf(startedWith+" names a process of another boot (boot-2)", 637)},
 	} {
-		got, err := reg.Signer(tc.pid)
+		// These run below a registered root that is nearer than any broker.
+		service := !slices.Contains([]int{300, 120, 131, 811}, tc.pid)
+		got, isService, err := reg.Signer(tc.pid)
+		if isService != service {
+			t.Errorf("Signer(%d) says service %v; want %v", tc.pid, isService, service)
+		}
 		if got != tc.want || (tc.says == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.says)) {
 			t.Fatalf("Signer(%d) = %+v, %v; want %+v and an error saying %q", tc.pid, got, err, tc.want, tc.says)
 		}

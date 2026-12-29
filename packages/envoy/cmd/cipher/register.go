@@ -114,16 +114,13 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	case *wait > 0 && resp.State != "enrolled":
 		fmt.Fprintf(stderr, "agent-secrets register: not enrolled yet (%s); launching anyway, and this session's secrets calls fail until the helper enrolls it\n", resp.Error)
 	}
-	env := os.Environ()
-	// A service keeps the value it was started with: it leads the helper to its session, or to the reason it has none.
-	if !resp.Service && resp.Code != helper.CodeServiceSession {
-		root := 0
-		if err == nil {
-			root = resp.RootPID
-		}
-		if env, err = withServiceRequester(env, root); err != nil {
-			fmt.Fprintf(stderr, "agent-secrets register: %v; launching anyway, and the helper signs for none of the services omp's service broker runs for this session\n", err)
-		}
+	root := 0
+	if err == nil {
+		root = resp.RootPID
+	}
+	env, err := withServiceRequester(os.Environ(), root, resp.Service)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets register: %v; launching anyway, and the helper signs for none of the services omp's service broker runs for this session\n", err)
 	}
 	if err := syscall.Exec(path, command, env); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets register: exec: %v\n", err)

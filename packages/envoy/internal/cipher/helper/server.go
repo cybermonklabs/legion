@@ -336,10 +336,10 @@ const coversMsg = "pid %d is above the live session rooted at pid %d, so a sessi
 // never publishes a session another request or a Save beside it could see. An identity taken
 // by a registration that then fails is an identity nothing can ever reclaim, and a session
 // published before it is certain is one a restart could re-pin for a stranger.
-func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID string, projects []string, attach bool, rootPID int, wait time.Duration) Response {
-	existing, refused := s.Registry.Signer(pid)
+func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID string, projects []string, attach bool, rootPID int, wait time.Duration) (resp Response) {
+	existing, service, refused := s.Registry.Signer(pid)
+	defer func() { resp.Service = service }()
 	if existing != nil || refused != nil {
-		service := s.Registry.Root(pid) != existing
 		if peer.PID() != pid {
 			peer.Close()
 			return Response{Code: CodeUnidentified, Error: "the peer no longer matches the identified pid"}
@@ -354,9 +354,7 @@ func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID st
 		if resp, refused := s.adoptSessionID(ctx, existing, sessionID); refused {
 			return resp
 		}
-		resp := s.registerReply(existing, wait)
-		resp.Service = resp.OK && service
-		return resp
+		return s.registerReply(existing, wait)
 	}
 	caller := pid
 	switch {
@@ -394,6 +392,7 @@ func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID st
 		orphans = takeLapsed(sess, got.Revoke, got.Blocking)
 		return sess, nil
 	}, func() bool { return peer.PID() == pid })
+	service = service || adm.Service
 	switch {
 	case adm.Draining:
 		peer.Close()
@@ -587,7 +586,7 @@ func (s *Server) notEnrolled(st enrollmentState) Response {
 }
 
 func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Session, Response, bool) {
-	sess, refused := s.Registry.Signer(pid)
+	sess, _, refused := s.Registry.Signer(pid)
 	if sess == nil && refused == nil {
 		peer.Close()
 		return nil, Response{Code: CodeNotASession, Error: notASession}, false
@@ -653,7 +652,7 @@ func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response 
 		peer.Close()
 		return Response{Code: CodeBadRequest, Error: s.operatorRouteRefusal(url)}
 	}
-	sess, refused := s.Registry.Signer(pid)
+	sess, _, refused := s.Registry.Signer(pid)
 	if refused != nil {
 		peer.Close()
 		return Response{Code: CodeInSession, Error: fmt.Sprintf("%v; run machine and grant commands from your own shell", refused)}
