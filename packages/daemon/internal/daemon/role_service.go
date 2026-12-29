@@ -16,6 +16,9 @@ const roleServiceProbe = "ask the Envoy role service who holds the controller's 
 
 func (p plan) askRoleService(ctx context.Context, envoyURL string, pool *store.Pool, log *slog.Logger) error {
 	service := p.roles(envoyURL, pool, log)
+	if service != nil {
+		return nil
+	}
 	return bootprobe.Run(ctx, roleServiceProbe, readinessRetry, log, readinessAttempt(func(attempt context.Context) error {
 		_, err := service.RoleHolder(attempt, string(claim.ControllerToken(p.project)))
 		setup := (*notify.SetupError)(nil)
