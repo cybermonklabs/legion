@@ -25,7 +25,7 @@ func searchBuiltinScore(vector string) string {
 
 const (
 	searchBuiltinOrder     = "order by first, second, written_at desc, id"
-	searchBuiltinReadOrder = "order by list, first, second, written_at desc, id, kind"
+	searchBuiltinReadOrder = searchBM25ReadOrder
 )
 
 func searchBuiltinMatched(projects searchProjectScope, kinds searchKinds, p searchBM25Params, titled string) string {
