@@ -213,7 +213,10 @@ for (const tab of ["Architecture", "Documents", "Issues Board"] as const) {
         await page.goto("/projects/CORE/issues");
         await expect(page.getByTestId("board-column-header").first()).toBeVisible();
       }
-      expect(tableChunk.requests, `${tab} requests for the table chunk`).toEqual([]);
+      expect(
+        tableChunk.requests,
+        `${tab} requests for ${tableChunk.chunk}, the table's script`
+      ).toEqual([]);
 
       if (tab !== "Issues Board") await page.getByRole("tab", { name: "Issues" }).click();
       const list = page.getByRole("button", { name: "List", exact: true });

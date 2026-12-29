@@ -1,4 +1,10 @@
-import { EVENTS, type OrderEvent, type OrderLibrary, OrderWorld } from "./world";
+import {
+  EVENTS,
+  MAY_REFUSE_AFTER_A_CHANGE,
+  type OrderEvent,
+  type OrderLibrary,
+  OrderWorld,
+} from "./world";
 
 export type Order = readonly OrderEvent[];
 
@@ -36,6 +42,9 @@ const STARTS: readonly Order[] = [
   [...HELD, "rights go", "claim served"],
 ];
 
+export const EARLY_STARTS = STARTS.slice(0, 14);
+export const LATER_STARTS = STARTS.slice(14);
+
 export interface OrderSearch {
   readonly orders: number;
   readonly states: number;
@@ -57,17 +66,22 @@ export function playOrder(library: OrderLibrary, order: Order): readonly string[
   return world.faults;
 }
 
-export function searchOrders(library: OrderLibrary, depth: number): OrderSearch {
+export function searchOrders(
+  library: OrderLibrary,
+  depth: number,
+  starts: readonly Order[]
+): OrderSearch {
   const found = new Map<string, Order>();
   const seen = new Set<string>();
+  const answered = new Set<string>();
   let orders = 0;
   const judge = (world: OrderWorld, order: Order): boolean => {
     const isSound = world.faults.length === 0;
-    world.rest();
+    world.rest(answered);
     for (const fault of world.faults) if (!found.has(fault)) found.set(fault, order);
     return isSound;
   };
-  let front = STARTS.filter((start) => {
+  let front = starts.filter((start) => {
     const world = worldAt(library, start);
     seen.add(world.key());
     return judge(world, start);
@@ -75,9 +89,14 @@ export function searchOrders(library: OrderLibrary, depth: number): OrderSearch 
   for (let level = 1; level <= depth; level += 1) {
     const next: Order[] = [];
     for (const order of front) {
+      let ready: OrderWorld | undefined;
       for (const event of EVENTS) {
-        const world = worldAt(library, order);
-        if (!world.play(event)) continue;
+        const world: OrderWorld = ready ?? worldAt(library, order);
+        ready = undefined;
+        if (!world.play(event)) {
+          if (!MAY_REFUSE_AFTER_A_CHANGE.has(event)) ready = world;
+          continue;
+        }
         orders += 1;
         for (const fault of world.faults) {
           if (!found.has(fault)) found.set(fault, [...order, event]);

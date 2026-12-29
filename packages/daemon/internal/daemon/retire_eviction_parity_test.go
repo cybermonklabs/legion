@@ -135,6 +135,11 @@ func overLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The reported look closed the check. While its check is open, the checker's claim is never over.
+	closed := time.Now()
+	r.putCheck(func(c *record.ProductionCheck) {
+		c.LookOpen, c.ClosedAt, c.Outcome = false, &closed, record.CheckRecorded
+	})
 	putOverClaim(t, st, r.pool, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
 		Role: claim.RoleTester, TreeEpoch: life.Epoch, Generation: 1, Session: "ses_tester",
 		SessionFile: "/sessions/tester.jsonl", Budgets: supervise.Budgets{PromptFailures: 2, PromptRetires: 1}})

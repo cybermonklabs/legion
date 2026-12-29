@@ -11,6 +11,7 @@ import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetTimestampTick } from "../components/list/age";
+import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
@@ -36,6 +37,8 @@ import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
 
 expect.extend(reportableJestDomMatchers());
+
+await loadPanelParts();
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 

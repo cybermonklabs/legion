@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { endings, orders } from "../../test/native/role-orders/orders.json";
-import { playOrder, searchOrders } from "../../test/native/role-orders/search";
+import { EARLY_STARTS, playOrder, searchOrders } from "../../test/native/role-orders/search";
 import { EVENTS, type OrderEvent, type OrderLibrary } from "../../test/native/role-orders/world";
 import { endTimes, hasEnded } from "../native/role";
 import { RoleActor } from "../native/role-actor";
@@ -28,8 +28,8 @@ for (const { name, events } of endings) {
   });
 }
 
-test(`no order of ${DEPTH} events after each start breaks a promise to the host or the service`, () => {
-  const { states, found } = searchOrders(library, DEPTH);
+test(`no order of ${DEPTH} events after each early start breaks a promise to the host or the service`, () => {
+  const { states, found } = searchOrders(library, DEPTH, EARLY_STARTS);
   expect(Object.fromEntries(found)).toEqual({});
   expect(states).toBeGreaterThan(5_000);
 });

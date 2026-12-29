@@ -724,7 +724,7 @@ class WorkflowRun:
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
-                 on_before_job=None, on_after_job=None, source_commit="", judge_failure="", unnoted=()):
+                 on_before_job=None, on_after_job=None, source_commit="", judge_failure="", unnoted=(), workflow_ref=""):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -759,7 +759,7 @@ class WorkflowRun:
             "FIXTURE_JUDGE_FAILURE": judge_failure,
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
-            "GITHUB_WORKFLOW_REF": f"example/project/.github/workflows/{workflow_name}@{ref}",
+            "GITHUB_WORKFLOW_REF": workflow_ref or f"example/project/.github/workflows/{workflow_name}@{ref}",
             "GITHUB_WORKFLOW_SHA": self.sha,
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         }
@@ -833,7 +833,7 @@ class WorkflowRun:
                         self.record("exposed", scoped, "write token")
                     if self.event == "workflow_dispatch" and job.get("cache-mode", document.get("cache-mode")) not in ("read", "none"):
                         self.record("exposed", scoped, "writable cache")
-                    kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source") else "build"
+                    kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source", "ref") else "build"
                     matrix = (job.get("strategy") or {}).get("matrix")
                     targets = rendered(matrix["target"], ctx) if isinstance(matrix, dict) and "target" in matrix else [None]
                     outcomes = []
@@ -1129,7 +1129,7 @@ def inner_queues():
     workflow or job that holds it; release.yaml's own group, which a whole run holds, is not one."""
     return {
         scope: item["concurrency"]
-        for filename in ("release.yaml", "release-plan-reserve.yaml", "worker-image.yaml", "release-envoy-listener.yaml",
+        for filename in ("release.yaml", "dispatch-grant-backfill.yaml", "worker-image.yaml", "release-envoy-listener.yaml",
                          "release-envoy-infra.yaml", "aws-provider.yaml")
         for scope, item in [(filename, load_workflow(filename)),
                             *((f"{filename}/{name}", job) for name, job in load_workflow(filename)["jobs"].items())]
@@ -1770,6 +1770,11 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertEqual(run.ledger("replaced"), [])
         self.assertEqual({job for job, result in run.results.items() if result["result"] == "skipped"},
                          {"worker_image_test", "envoy_image_test", "postgres_fixture_test", "loadtest_image_build"})
+        for job in ("ref", "render", "upload"):
+            self.assertEqual(run.job_results[f"plan_and_reserve/{job}"]["result"], "skipped")
+        self.assertNotIn("dispatch-grants", run.artifacts)
+        self.assertEqual(set(run.results["plan_and_reserve"]["outputs"]),
+                         {"plan", "worker_any_reserved", *(f"{family}_state" for family in FAMILIES)})
         self.assertTrue({"legion-envoy-amd64", "legion-envoy-merge-bot-check-amd64"} <= set(run.artifacts))
         self.assertEqual(run.ledger("reserve"), [("reserve", prefix + version) for prefix, version, *_ in FAMILIES.values()])
         self.assertEqual(world.tag_commit(PROVIDER_TAG), world.base_sha)
@@ -1777,7 +1782,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         calls = [shlex.split(line) for line in run.planned.read_text().splitlines()]
         self.assertEqual(Counter(call[0] for call in calls), Counter(row[0] for row in FAMILIES.values()))
         inputs = {call[0]: call[3:] for call in calls}
-        for workflow_name in ("release.yaml", "release-plan-reserve.yaml"):
+        for workflow_name in ("release.yaml", "dispatch-grant-backfill.yaml"):
             self.assertEqual([key for key in (load_workflow(workflow_name).get("env") or {}) if key.endswith("_VERSION_ARGS")], [])
         for family, (prefix, _, _, uses_args, _) in FAMILIES.items():
             if uses_args:
@@ -1942,7 +1947,7 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         # queue of its own, and pushes content-addressed images outside those queues.
         queued = {"cancel-in-progress": False, "queue": "max"}
         self.assertEqual(inner_queues(), {
-            "release-plan-reserve.yaml": {"group": "release-production", **queued},
+            "release.yaml/plan_and_reserve": {"group": "release-production", **queued},
             "aws-provider.yaml/reserve": {"group": "release-production", **queued},
             "worker-image.yaml/publish": {"group": "release-publish-worker", **queued},
             "release-envoy-listener.yaml/publish": {"group": "release-publish-listener", **queued},
@@ -1978,6 +1983,39 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
         for step in worker[order.index("worker_version"):]:
             if step.get("id") in ("worker_version", "legion_attest") or step.get("name") == "Publish Legion":
                 self.assertIn("steps.legion_source.outputs.current == 'true'", step["if"], step)
+
+    def test_backfill_dispatch_is_separate_from_each_release_run(self):
+        config = load_workflow("dispatch-grant-backfill.yaml")["concurrency"]
+        self.assertEqual(set(config), {"group", "cancel-in-progress"})
+        self.assertIs(config["cancel-in-progress"], False)
+        event_groups = [
+            rendered(config["group"], {"github": {"event_name": event, "run_id": run_id}})
+            for event, run_id in (("workflow_dispatch", 1), ("push", 2), ("workflow_dispatch", 3), ("push", 4))
+        ]
+        self.assertEqual(event_groups, ["dispatch-grant-backfill", "dispatch-grant-backfill-release-2",
+                                        "dispatch-grant-backfill", "dispatch-grant-backfill-release-4"])
+        self.assertEqual(simulate_queue(config, ["active", "older", "newer"]), (["active", "newer"], ["older"]))
+
+    def test_direct_backfill_checks_main_with_exact_case_and_cannot_reserve_tags(self):
+        dispatch_inputs = workflow_on(load_workflow("dispatch-grant-backfill.yaml"))["workflow_dispatch"]["inputs"]
+        self.assertEqual({name: (spec["type"], spec["required"], spec.get("default"))
+                          for name, spec in dispatch_inputs.items()},
+                         {"first": ("string", True, None), "request_id": ("string", False, "")})
+        for name, ref, caller, render_result in (
+            ("direct-main", "refs/heads/main", "dispatch-grant-backfill.yaml", "failure"),
+            ("wrong-case", "refs/heads/MAIN", "dispatch-grant-backfill.yaml", "skipped"),
+            ("wrong-caller", "refs/heads/main", "other.yaml", "skipped"),
+        ):
+            with self.subTest(name=name):
+                run = WorkflowRun(name, self.world(name), "dispatch-grant-backfill.yaml",
+                                  event="workflow_dispatch", ref=ref, failures=["render"],
+                                  workflow_ref=f"example/project/.github/workflows/{caller}@{ref}")
+                self.assertEqual(run.results["ref"]["outputs"]["main"], "true" if name == "direct-main" else "false")
+                self.assertEqual(run.results["render"]["result"], render_result)
+                for job in ("upload", "plan_releases", "reserve_releases"):
+                    self.assertEqual(run.results[job]["result"], "skipped")
+                self.assertEqual(run.ledger("reserve"), [])
+                self.assertFalse(any(row[-1] == "write token" for row in run.ledger("exposed")))
 
     def test_a_release_made_public_after_the_locked_worker_job_stops_the_worker_and_legion(self):
         world = self.world("worker-after-lock")
@@ -2030,10 +2068,15 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
 
     def test_atomic_queue_distinct_versions_newer_finishes_first_and_failed_reservation_recovery(self):
         arrivals = ["active", "wait-1", "wait-2", "wait-3"]
-        for scope, config in inner_queues().items():
+        queues = inner_queues()
+        for scope, config in queues.items():
             self.assertEqual(simulate_queue(config, arrivals), (arrivals, []), scope)
             for control in ({"group": config["group"]}, config | {"queue": "single"}):
                 self.assertEqual(simulate_queue(control, arrivals), (["active", "wait-3"], ["wait-1", "wait-2"]), scope)
+        shared = queues["release.yaml/plan_and_reserve"]
+        self.assertEqual(shared, queues["aws-provider.yaml/reserve"])
+        entries = ["release:plan", "aws:reserve", "release:next-plan"]
+        self.assertEqual(simulate_queue(shared, entries), (entries, []))
         world = self.world("race")
         world.tag("pi-envoy-v1.0.0", world.base_sha)
         world.set_release("pi-envoy-v1.0.0")

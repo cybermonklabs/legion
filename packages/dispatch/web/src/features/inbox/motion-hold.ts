@@ -1,6 +1,6 @@
+import { hearPresses } from "@legion/design/ui";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { hearPresses } from "../issue-page/focus-keeper";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 
 /** The read a list draws, held back while the pointer travels over it, so a row does not move

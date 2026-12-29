@@ -66,6 +66,7 @@ import {
   project,
   pullsOf,
   repos,
+  repositoryId,
   resultsOf,
   verificationOf,
 } from "./results-many-heads-fixture";
@@ -482,6 +483,7 @@ async function seed(stack: Stack): Promise<void> {
         {
           actions: "read",
           contents: "read",
+          database_id: repositoryId(repo),
           default_branch: "main",
           installation_id: installations[repo],
           pull_requests: "read",

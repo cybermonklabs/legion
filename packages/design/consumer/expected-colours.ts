@@ -10,6 +10,7 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   accent: ["oklch(68.5% .169 237.323)", "oklch(74.6% .16 232.661)"],
   focus: ["oklch(58.8% .158 241.966)", "oklch(74.6% .16 232.661)"],
   primary: ["oklch(50% .134 242.749)", "oklch(50% .134 242.749)"],
+  "primary-hover": ["oklch(44.3% .11 240.79)", "oklch(44.3% .11 240.79)"],
   "on-primary": ["#fff", "#fff"],
   attention: ["oklch(76.9% .188 70.08)", "oklch(76.9% .188 70.08)"],
   "attention-text": ["oklch(47.3% .137 46.201)", "oklch(87.9% .169 91.605)"],
@@ -21,4 +22,6 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   progress: ["oklch(68.5% .169 237.323)", "oklch(68.5% .169 237.323)"],
   merged: ["#57534e", "#cad5e2"],
   "surface-recessed": ["#fff", "oklch(12.9% .042 264.695)"],
+  "badge-info-raised": ["oklch(95.1% .026 236.824)", "oklch(39.1% .09 240.876)"],
+  "filter-active-ink": ["oklch(50% .134 242.749)", "oklch(82.8% .111 230.318)"],
 };

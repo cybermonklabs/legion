@@ -29,7 +29,11 @@ env:
 jobs:
   plan_and_reserve:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/release-plan-reserve.yaml
+    uses: ./.github/workflows/dispatch-grant-backfill.yaml
+    concurrency:
+      group: release-production
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
 

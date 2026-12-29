@@ -45,6 +45,9 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy/infra/gcp': 'infra',
             'tools/moves/cmd/legion-carry': 'infra',
             'packages/pi-legion': 'clients',
+            'packages/design': 'layout',
+            'packages/envoy-client': 'layout',
+            'packages/proof-editor': 'layout',
             'packages/dispatch': 'web',
             'bazel/tools': 'rest',
         }

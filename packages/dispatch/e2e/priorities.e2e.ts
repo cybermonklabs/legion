@@ -430,7 +430,7 @@ test("the priorities page opens on the order, and each fault list is a tab of it
     await expect(
       page
         .getByRole("dialog", { name: "View" })
-        .getByRole("group", { exact: true, name: "Group by" })
+        .getByRole("radiogroup", { exact: true, name: "Group by" })
     ).toBeVisible();
     await page.keyboard.press("Escape");
 

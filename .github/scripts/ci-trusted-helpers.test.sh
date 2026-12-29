@@ -81,34 +81,44 @@ git -C "$origin" update-ref refs/pull/12/merge "$removes_source_merge"
 adds_source_merge=$(git -C "$origin" commit-tree "$source_merge^{tree}" -p "$new_base" -p "$head" -m merge)
 git -C "$origin" update-ref refs/pull/13/merge "$adds_source_merge"
 
-step_script() {
-  python3 -B - "$workflow" "$1" <<'PY'
+job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base')
+python3 -B - "$workflow" "$script_dir/../../REPO.bazel" "$work" "${job_steps[@]}" <<'PY'
+import ast
+from pathlib import Path
 import sys
 
 import yaml
 
-job = yaml.safe_load(open(sys.argv[1]))["jobs"]["ci"]
+workflow, repo, work = map(Path, sys.argv[1:4])
+job = yaml.safe_load(workflow.read_text())["jobs"]["ci"]
 steps = job["steps"]
-checkout, = [step for step in steps if step.get("name") == "Check out the pull request merge commit"]
-reserve = steps[steps.index(checkout) - 1]
-if (reserve.get("name") != "Reserve the merge checkout directory" or reserve.get("working-directory") != "." or
+
+
+def named_step(name):
+    found = [step for step in steps if step.get("name") == name]
+    if len(found) != 1:
+        sys.exit(f"ci.yaml has {len(found)} steps named {name!r}, not 1")
+    return found[0]
+
+
+checkout = named_step("Check out the pull request merge commit")
+reserve = named_step("Reserve the merge checkout directory")
+if (steps.index(reserve) >= steps.index(checkout) or reserve.get("working-directory") != "." or
         reserve.get("if") != checkout["if"] or checkout["if"] != "github.event_name == 'pull_request'"):
     sys.exit("Reserve the PR checkout in the workspace root before checking out the merge")
-if (checkout["with"]["path"] != ".worktrees/source" or
+path = checkout["with"]["path"]
+if (path != ".worktrees/source" or
         job["defaults"]["run"]["working-directory"] != "${{ github.event_name == 'pull_request' && '.worktrees/source' || '.' }}"):
     sys.exit("Keep the proposed checkout under .worktrees so base queries do not scan it")
-found = [step["run"] for step in steps if step.get("name") == sys.argv[2]]
-if len(found) != 1:
-    sys.exit(f"ci.yaml has {len(found)} steps named {sys.argv[2]!r}, not 1")
-print(found[0])
-PY
-}
+ignored = [ast.literal_eval(call.args[0]) for call in ast.walk(ast.parse(repo.read_text()))
+           if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "ignore_directories"]
+if len(ignored) != 1 or Path(path).parts[0] not in ignored[0]:
+    sys.exit("REPO.bazel must list the merge checkout's parent in ignore_directories")
 
-step_script 'Reserve the merge checkout directory' > "$work/reserve.sh"
-job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base')
-for i in "${!job_steps[@]}"; do
-  step_script "${job_steps[i]}" > "$work/step-$i.sh"
-done
+(work / "reserve.sh").write_text(reserve["run"])
+for index, name in enumerate(sys.argv[4:]):
+    (work / f"step-{index}.sh").write_text(named_step(name)["run"])
+PY
 
 checkout() {
   local directory=$1 want=$2
@@ -191,13 +201,19 @@ echo "case: the tested base and the pull request both lack a helper"
 run_job both-lack 10 "$old_base" "$both_lack_merge"
 refused both-lack "::error::The tested base $old_base does not have the CI helper bazel/check-inventory.sh" "$old_base"
 
+check_reservation_refused() {
+  local result=accepted
+  (cd "$work/$1" && bash -e "$work/reserve.sh") 2>/dev/null || result=refused
+  check "$2" "$(is "$result" refused)"
+}
+
 echo "case: the event's base already owns the checkout path"
 checkout "$work/occupied" "$source_base"
-if (cd "$work/occupied" && bash -e "$work/reserve.sh") 2>/dev/null; then exit 1; fi
+check_reservation_refused occupied "the reservation refuses an existing directory"
 check "the tracked file survives" "$(is "$(<"$work/occupied/.worktrees/source/proposed.txt")" 'tracked file')"
 mkdir "$work/linked"
 ln -s "$work/occupied" "$work/linked/.worktrees"
-if (cd "$work/linked" && bash -e "$work/reserve.sh") 2>/dev/null; then exit 1; fi
+check_reservation_refused linked "the reservation refuses a symlink to a directory"
 
 echo "case: the tested base tracks .worktrees"
 run_job source-tested 12 "$old_base" "$removes_source_merge"

@@ -1,4 +1,5 @@
 import { PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
+import { createFileInput } from "@legion/design/dom";
 import type { Ctx } from "@milkdown/kit/ctx";
 import { type EditorState, Plugin } from "@milkdown/kit/prose/state";
 import { isInTable } from "@milkdown/kit/prose/tables";
@@ -48,14 +49,11 @@ class InsertMenu {
     private readonly box: HTMLElement,
     ctx: Ctx
   ) {
-    this.button = insertControl(box, "Insert", "M10 4v12M4 10h12");
+    this.button = insertControl(box, "Insert", "plus");
     this.button.addEventListener("click", () => {
       if (!this.button.hidden) this.open("button");
     });
-    this.input = box.ownerDocument.createElement("input");
-    this.input.type = "file";
-    this.input.accept = PICTURE_ACCEPT;
-    this.input.hidden = true;
+    this.input = createFileInput(box.ownerDocument, { accept: PICTURE_ACCEPT });
     this.input.addEventListener("change", this.change);
     box.append(this.input);
     this.choices = [

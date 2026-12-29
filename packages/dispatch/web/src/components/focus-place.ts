@@ -666,7 +666,7 @@ function inSight(element: Element, boxes: Iterable<Element>): boolean {
   return meets(boxOf(element), sightOf(boxes));
 }
 
-export const CLIPPING_OVERFLOW: Record<string, true> = {
+const CLIPPING_OVERFLOW: Record<string, true> = {
   auto: true,
   clip: true,
   hidden: true,

@@ -670,8 +670,6 @@ async function resetQuietDatabase(): Promise<void> {
     await quiesceDocuments();
     return;
   }
-  // Only a hook quiets the document rooms of a running server, and a room could write into the
-  // emptied tables.
   const servers = dispatchProcesses.slice(0, harnessProcessCount);
   for (const server of servers) await stopProcess(server);
   try {

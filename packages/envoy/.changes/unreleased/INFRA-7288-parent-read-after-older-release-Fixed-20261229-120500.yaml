@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch reads a merged pull request of a fork's parent again after a release before 59.8.0 failed to read it. Such a pull request had no issue, was marked as judged by that release's rule, and was never read again. Where a parent's name now belongs to another repository, Dispatch no longer asks GitHub in every pass for a pull request whose answer it cannot store.
+time: 2026-12-29T12:05:00Z
+custom:
+  Issue: INFRA-7288

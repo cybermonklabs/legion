@@ -190,8 +190,8 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
   )
 fi
 
-fake_model=0
 model_env=()
+generated_model_env=()
 if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
   mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
   for name in "${model_names[@]}"; do
@@ -202,8 +202,7 @@ if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
     model_env+=("$name=$value")
   done
 elif [[ -n "${FAKE_MODEL_PORT:-}" && "${DISPATCH_E2E_MODELS:-}" != real ]]; then
-  fake_model=1
-  model_env=(
+  generated_model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
@@ -216,7 +215,7 @@ case "${DISPATCH_E2E_MODELS:-}" in
   "") ;;
   fake)
     : "${FAKE_MODEL_PORT:?fake command bar needs the stand-in model}"
-    model_env+=(
+    generated_model_env+=(
       DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
       DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic
       DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=stand-in-command-bar
@@ -344,6 +343,7 @@ fi
 
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
+hooks_reset="${DISPATCH_E2E_NO_TEST_HOOKS-}"
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
@@ -360,32 +360,29 @@ if [ -z "$server_bin" ]; then
   flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
-migrate_env=()
-if [ "$migrate_step" = "1" ]; then
-  if ! env -i "$server_bin" migrate --help >/dev/null; then
-    echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
-    exit 1
-  fi
-  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
-  migrate_env=(DISPATCH_MIGRATE_STEP=on)
-fi
-# A server is given only the DISPATCH_TEST_* settings its `settings` lists: dispatchd-test and a
-# build from before the testhooks tag list them, and a release's production build lists none and
-# refuses each one set. A build that cannot list its settings predates the settings table, and so
-# the tag, and is given them all. The IAP pair's server is the cmd/dispatch test binary, whose
-# `settings` would run its tests, and it takes them all. The RUM fixture and the fake model are each
-# one group: without the test setting that points it at its local stand-in, the rest of the group
-# would reach the real intake or fail the model's preflight, so a group goes whole or not at all.
-# only_listed runs between env and the server, so it filters the whole environment the server gets.
 probed=0
 listed_names=''
-if [ "$identity" != iap ] && listed_settings=$(env -i "$server_bin" settings 2>/dev/null); then
-  probed=1
-  # The names alone: the whole listing can pass the kernel's cap on one argument. A production
-  # build lists none, so grep's no-match is an empty list; any other failure stops the launcher.
-  listed_names=$(printf '%s\n' "$listed_settings" | { grep -o '"DISPATCH_TEST_[A-Z0-9_]*"' || [[ $? == 1 ]]; })
+if [ "$identity" != iap ]; then
+  probe_exit=0
+  listed_settings=$(env -i "$server_bin" settings 2>&1) || probe_exit=$?
+  if [ "$probe_exit" -eq 0 ]; then
+    probed=1
+    listed_names=$(printf '%s\n' "$listed_settings" | { grep -o '"DISPATCH_TEST_[A-Z0-9_]*"' || [[ $? == 1 ]]; })
+  elif [ "$probe_exit" -ne 2 ] ||
+    [[ $listed_settings != 'envoy-dispatch: unknown subcommand "settings"; the subcommands are '*', and envoy-dispatch with no argument serves' ]]; then
+    printf 'run-server.sh: %s settings failed (exit %s): %s\n' "$server_bin" "$probe_exit" "$listed_settings" >&2
+    exit 2
+  fi
 fi
 listed() { [ "$probed" = 0 ] || [[ $listed_names == *"\"$1\""* ]]; }
+if [ "$hooks_reset" = 0 ] && [ "$probed" = 1 ] && [ -z "$listed_names" ]; then
+  printf 'run-server.sh: %s lists no test-hook settings; set DISPATCH_E2E_NO_TEST_HOOKS=1 so managed resets stop and restart it instead of calling quiesce\n' "$server_bin" >&2
+  exit 2
+fi
+if ! listed DISPATCH_TEST_EMBEDDER_OFF && [ "$dev_embedder" != 1 ] && [ "$fake_embedder" != 1 ]; then
+  printf 'run-server.sh: %s cannot disable its embedder; use DISPATCH_E2E_EMBEDDER=1 with dev sign-in, or DISPATCH_E2E_EMBEDDER=fake with FAKE_EMBEDDER_PORT, before serving\n' "$server_bin" >&2
+  exit 2
+fi
 without_group() {
   local what=$1
   shift
@@ -396,12 +393,13 @@ if ! listed DISPATCH_TEST_RUM_INTAKE_ORIGIN; then
   rum_env=()
   rum_application_id=''
 fi
-if [ "$fake_model" = 1 ] && ! listed DISPATCH_TEST_MODEL_URL; then
-  without_group 'the fake model' "${model_env[@]}"
-  model_env=()
+if ! listed DISPATCH_TEST_MODEL_URL; then
+  without_group 'the fake model' "${generated_model_env[@]}"
+  generated_model_env=()
 fi
 only_listed=()
 if [ "$probed" = 1 ]; then
+  # shellcheck disable=SC2016 # the child bash expands these after env sets the final environment
   only_listed=(bash -c 'left_out=()
   for name in $(compgen -e); do
     [[ $name != DISPATCH_TEST_* || $1 == *"\"$name\""* ]] || { left_out+=("$name"); unset "$name"; }
@@ -409,6 +407,16 @@ if [ "$probed" = 1 ]; then
   [ "${#left_out[@]}" -eq 0 ] || printf "run-server.sh: the server lists no such setting, so it is started without: %s\n" "${left_out[*]}" >&2
   shift
   exec "$@"' only-listed "$listed_names")
+fi
+
+migrate_env=()
+if [ "$migrate_step" = "1" ]; then
+  if ! env -i "$server_bin" migrate --help >/dev/null; then
+    echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
+    exit 1
+  fi
+  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
+  migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
@@ -430,6 +438,7 @@ exec "${listen[@]}" env \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
   "${model_env[@]}" \
+  "${generated_model_env[@]}" \
   "${signin_env[@]}" \
   "${rum_env[@]}" \
   DISPATCH_AGENT_TOKEN=e2e-token \

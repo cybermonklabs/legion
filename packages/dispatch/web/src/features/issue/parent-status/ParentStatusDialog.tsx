@@ -1,14 +1,14 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useId, useRef } from "react";
 
 import type { StatusChangeEntry } from "../../../api/types";
-import { heldPress } from "../../../components/held-press";
+import { armHeldClick } from "../../../components/held-press";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   dangerText,
-  secondaryButton,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
@@ -42,34 +42,48 @@ function entryText(entry: StatusChangeEntry): string {
 function ChoiceRow({
   choice,
   question,
+  refusalId,
 }: {
   choice: ParentStatusChoice;
   question: ParentStatusQuestion;
+  refusalId: string;
 }): ReactNode {
   const sentenceId = useId();
+  const checkId = useId();
   const { check, option } = choice;
   const label = CHOICE_LABELS[option];
   const writing = question.writing === option;
+  const checking = check.state === "checking";
+  const refusal =
+    check.state === "refused"
+      ? { id: checkId, words: check.message }
+      : question.refusal === undefined
+        ? undefined
+        : { id: refusalId, words: question.refusal };
   return (
     <li className="space-y-1">
-      <button
-        aria-describedby={sentenceId}
-        className={secondaryButton}
-        disabled={check.state !== "ready"}
-        {...heldPress(question.writing !== undefined || question.refusal !== undefined, () =>
-          question.choose(option)
-        )}
-        type="button"
+      <Button
+        aria-describedby={checking ? `${sentenceId} ${checkId}` : sentenceId}
+        onClick={(event) => {
+          armHeldClick(event);
+          question.choose(option);
+        }}
+        pending={checking || question.writing !== undefined}
+        refused={refusal}
       >
         {writing ? "Saving…" : label}
-      </button>
+      </Button>
       <p className={`text-sm ${textSecondaryOnSurface}`} id={sentenceId}>
         {choiceSentence(option, question.key, question.status)}
       </p>
-      {check.state === "checking" ? (
-        <p className={`text-xs ${textMutedOnSurface}`}>Checking what this changes…</p>
+      {checking ? (
+        <p className={`text-xs ${textMutedOnSurface}`} id={checkId}>
+          Checking what this changes…
+        </p>
       ) : check.state === "refused" ? (
-        <p className={`text-xs ${dangerText}`}>{check.message}</p>
+        <p className={`text-xs ${dangerText}`} id={checkId}>
+          {check.message}
+        </p>
       ) : (
         <ul aria-label={`What ${label} changes`} className={`text-xs ${textSecondaryOnSurface}`}>
           {check.changed.map((entry) => (
@@ -83,6 +97,7 @@ function ChoiceRow({
 
 export function ParentStatusDialog({ question }: { question: ParentStatusQuestion }): ReactNode {
   const keepRef = useRef<HTMLButtonElement>(null);
+  const refusalId = useId();
   const dialog = useDialog<HTMLDivElement>({
     initialFocusRef: keepRef,
     onClose: question.close,
@@ -135,32 +150,26 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
           )}
           <ul aria-label="Choices" className="space-y-3">
             {question.choices.map((choice) => (
-              <ChoiceRow choice={choice} key={choice.option} question={question} />
+              <ChoiceRow
+                choice={choice}
+                key={choice.option}
+                question={question}
+                refusalId={refusalId}
+              />
             ))}
           </ul>
           {question.refusal === undefined ? null : (
-            <p className={`text-sm ${dangerText}`} role="alert">
+            <p className={`text-sm ${dangerText}`} id={refusalId} role="alert">
               {question.refusal}
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className={secondaryButton}
-              disabled={closing}
-              onClick={question.close}
-              ref={keepRef}
-              type="button"
-            >
+            <Button onClick={question.close} pending={closing} ref={keepRef}>
               Keep as it is
-            </button>
-            <button
-              className={secondaryButton}
-              disabled={closing}
-              onClick={question.close}
-              type="button"
-            >
+            </Button>
+            <Button onClick={question.close} pending={closing}>
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       </div>

@@ -123,7 +123,6 @@ export function IssuePresets({
             onOpenChange={setOpen}
             open={open}
             openOnArrow
-            optionClassName="min-h-11 py-[7px] md:min-h-0"
             sections={[
               {
                 id: "view",
