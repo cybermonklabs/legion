@@ -113,16 +113,6 @@ func TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder(t *testing.
 		})
 	})
 
-	t.Run("changed: a send to a target that is no session id is refused 400 before its live role is looked up", func(t *testing.T) {
-		role := "no-source-target-" + id.New()
-		claimRole(t, rig.deps, "ses_no_source_target_live_"+id.New(), role)
-		for _, malformed := range []string{"PRIV.ses_*", "PRIV.ses_target", "ses_*", "ses_>", "ses target"} {
-			answer := sendMarkedByDispatch(t, rig.mux, principal, malformed, role, "for the holder of the role")
-			requireRefusalNaming(t, "a send to "+malformed, answer.status, answer.raw, http.StatusBadRequest, "target_session")
-		}
-		assertNothingKept(t, client, role)
-	})
-
 	t.Run("preserved: a send that names a source session is kept for the role's next holder, 202 kept", func(t *testing.T) {
 		role := "no-source-named-" + id.New()
 		const sender = "ses_no_source_named_sender"

@@ -67,7 +67,11 @@ func TestAToldResumePointSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T) {
 // row fails.
 func TestAnEntryWriteKeepsTheToldResumePointOfTheEntryItReplaces(t *testing.T) {
 	t.Parallel()
-	registry := givenUpRegistry(t, setupNATS(t))
+	client := setupNATS(t)
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the registry: %v", err)
+	}
 	const sessionID = "ses_told_kept"
 	stored := func(what string) SessionEntry {
 		t.Helper()
@@ -104,7 +108,11 @@ func TestAnEntryWriteKeepsTheToldResumePointOfTheEntryItReplaces(t *testing.T) {
 // recorded point, the two writes over another write's point, or none, set theirs and the row fails.
 func TestAWriteThatSetsTheToldResumePointWritesItsEntrysPoint(t *testing.T) {
 	t.Parallel()
-	registry := givenUpRegistry(t, setupNATS(t))
+	client := setupNATS(t)
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the registry: %v", err)
+	}
 	const sessionID = "ses_told_set"
 	earlier := &ToldResumePoint{StreamID: "stream-a", Seq: 41}
 	recorded := &ToldResumePoint{StreamID: "stream-a", Seq: 57}

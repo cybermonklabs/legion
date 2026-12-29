@@ -54,8 +54,6 @@ export interface PhaseReminderDeps {
   readonly saveEntry: (entry: PhaseStallEntry) => void;
   readonly claim: () => ClaimCapability | undefined;
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
-  readonly observeOwedWait?: (waitId: string | undefined) => void;
-  readonly clearObservedOwedWait?: (waitId: string) => void;
   readonly readTask: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>;
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>;
   readonly wakeChanged: () => void;
@@ -75,16 +73,8 @@ export interface PhaseReminder {
   readonly apply: (
     input: Exclude<PhaseStallInput, { kind: "settle" | "refused" | "reminded" }>
   ) => void;
-  readonly news: (
-    deliveryKey?: string,
-    wait?: { readonly id: string | undefined },
-    options?: { readonly deferReport: boolean }
-  ) => Promise<void>;
-  readonly waitId: () => string | undefined;
-  readonly waitDeclared: (
-    id: string,
-    options?: { readonly keepPendingNews: boolean; readonly wakeAt: string }
-  ) => void;
+  readonly news: (deliveryKey?: string) => Promise<void>;
+  readonly waitDeclared: (id: string) => void;
   readonly inputStarted: (text: string) => Promise<void>;
   readonly turnCarried: () => string | undefined;
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
@@ -187,7 +177,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   let armed: { readonly at: number; readonly generation: number } | undefined;
   let owner: string | undefined;
   let standing: string | undefined;
-  let declaredThisTurn: string | undefined;
   let unsent: readonly WaitNewsReport[] = [];
   let declarations = 0;
   let sendingNews: Promise<void> | undefined;
@@ -246,7 +235,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
             ),
           boundMs
         );
-        if (!result.updateAsk) deps.clearObservedOwedWait?.(report.waitId);
         unsent = unsent.filter((pending) => pending !== report);
         if (!result.updateAsk) {
           answered.add(report.waitId);
@@ -386,13 +374,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       return UNREAD_CHECK;
     }
     if (answer.architect !== undefined) owner = answer.architect;
-    if (askedAt === declarations && (answer.wait === undefined || !answered.has(answer.wait.id))) {
-      try {
-        deps.observeOwedWait?.(answer.wait?.id);
-      } catch (error) {
-        logUnread(claim, messageFor(error));
-        return UNREAD_CHECK;
-      }
+    if (askedAt === declarations) {
       standing = answer.wait?.id;
       const wakeAt =
         answer.wait?.wakeAt === undefined ? Number.NaN : Date.parse(answer.wait.wakeAt);
@@ -616,16 +598,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     turnRunning = false;
     pendingContinuation = undefined;
     generation += 1;
-    const declaredWait: RemindingCheck | undefined =
-      declaredThisTurn === standing && waitStands()
-        ? { reminds: true, work: "", quiet: true }
-        : undefined;
-    declaredThisTurn = undefined;
     if (turn.kind === "refused") {
       advance(turn);
       continued = false;
       if (stall.state !== "awaiting-update") {
-        const check = declaredWait ?? (standing === undefined ? undefined : await owedCheck());
+        const check = standing === undefined ? undefined : await owedCheck();
         if (!check?.reminds || !check.quiet) armReminder("", deps.limits.reminderMs);
         else armForWait("");
       }
@@ -645,10 +622,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
 
     if (stall.state === "awaiting-update") return undefined;
     const check =
-      declaredWait ??
-      (standing === undefined && (!remind || before !== 0 || continued)
+      standing === undefined && (!remind || before !== 0 || continued)
         ? undefined
-        : await owedCheck());
+        : await owedCheck();
     if (check?.reminds && check.quiet) {
       if (quietReminderText(text) === undefined) {
         continued = false;
@@ -717,9 +693,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     apply: (input) => {
       advance(input);
     },
-    news: async (deliveryKey, wait, options) => {
+    news: async (deliveryKey) => {
       advance({ kind: "inbound" });
-      const waitId = wait === undefined ? standing : wait.id;
+      const waitId = standing;
       if (waitId === undefined || answered.has(waitId)) return;
       if (
         !unsent.some((report) => report.waitId === waitId && report.deliveryKey === deliveryKey)
@@ -727,23 +703,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         unsent = [...unsent, { waitId, ...(deliveryKey === undefined ? {} : { deliveryKey }) }];
         writeEntry();
       }
-      if (options?.deferReport !== true) await sendNews();
+      await sendNews();
     },
-    waitId: () => standing,
-    waitDeclared: (id, options) => {
+    waitDeclared: (id) => {
       declarations += 1;
       standing = id;
-      if (options !== undefined) {
-        const wakeAt = Date.parse(options.wakeAt);
-        if (Number.isFinite(wakeAt)) {
-          standingWake = { id, at: wakeAt };
-          declaredThisTurn = turnRunning ? id : undefined;
-        }
-      }
       answered.clear();
-      if (options?.keepPendingNews !== true) {
-        unsent = unsent.filter((report) => report.waitId === id);
-      }
+      unsent = unsent.filter((report) => report.waitId === id);
       generation += 1;
       writeEntry();
     },

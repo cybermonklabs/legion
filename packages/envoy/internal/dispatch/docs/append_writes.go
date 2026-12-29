@@ -209,9 +209,11 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	if !owes {
 		return plan, nil
 	}
-	if err := queueOwedUpdates(ctx, tx, &plan, room, owed); err != nil {
+	owedStatement, err := updateOwedStatement(room, owed)
+	if err != nil {
 		return appendPlan{}, err
 	}
+	plan.add(owedStatement)
 	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 		return appendPlan{}, err
 	}

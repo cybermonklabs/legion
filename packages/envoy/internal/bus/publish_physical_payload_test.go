@@ -188,7 +188,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							if err := conn.Publish(transport.subject, marker); err != nil {
 								t.Fatalf("publish the ordered marker: %v", err)
 							}
-							if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+							if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 								t.Fatalf("flush the ordered marker: %v", err)
 							}
 						}

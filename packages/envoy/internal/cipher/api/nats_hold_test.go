@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/testpool"
@@ -92,7 +91,7 @@ func newHoldRig(t *testing.T) *holdRig {
 		}
 	}
 	rig := &holdRig{t: t, pool: pool, key: private, issuer: issuer, signer: signer, deps: api.Deps{NATSHold: api.NATSHold{
-		Store: natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}, Keys: []ed25519.PublicKey{public},
+		Pool: pool, Schema: parsed.Query().Get("search_path"), Keys: []ed25519.PublicKey{public},
 		OperatorToken: tokens.Verify, OperatorAccount: operator.Account,
 	}}}
 	rig.restart()
@@ -119,7 +118,6 @@ type holdAnswer struct {
 	status int
 	fields map[string]json.RawMessage
 	body   []byte
-	header http.Header
 }
 
 func (a holdAnswer) str(name string) string {
@@ -136,7 +134,7 @@ func (a holdAnswer) num(name string) int64 {
 	return n
 }
 
-func (r *holdRig) do(method, path, token string, body any, headers ...http.Header) holdAnswer {
+func (r *holdRig) do(method, path, token string, body any) holdAnswer {
 	r.t.Helper()
 	var raw []byte
 	if body != nil {
@@ -145,10 +143,10 @@ func (r *holdRig) do(method, path, token string, body any, headers ...http.Heade
 			r.t.Fatal(err)
 		}
 	}
-	return r.doRaw(method, path, token, raw, headers...)
+	return r.doRaw(method, path, token, raw)
 }
 
-func (r *holdRig) doRaw(method, path, token string, raw []byte, headers ...http.Header) holdAnswer {
+func (r *holdRig) doRaw(method, path, token string, raw []byte) holdAnswer {
 	r.t.Helper()
 	var payload io.Reader
 	if raw != nil {
@@ -162,11 +160,6 @@ func (r *holdRig) doRaw(method, path, token string, raw []byte, headers ...http.
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	for _, header := range headers {
-		for name, values := range header {
-			request.Header[name] = values
-		}
-	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		r.t.Fatalf("%s %s: %v", method, path, err)
@@ -176,7 +169,7 @@ func (r *holdRig) doRaw(method, path, token string, raw []byte, headers ...http.
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	answer := holdAnswer{status: response.StatusCode, body: answered, header: response.Header.Clone()}
+	answer := holdAnswer{status: response.StatusCode, body: answered}
 	if len(bytes.TrimSpace(answered)) > 0 {
 		if err := json.Unmarshal(answered, &answer.fields); err != nil {
 			r.t.Fatalf("%s %s answered %d with a body that is no JSON object: %s", method, path, response.StatusCode, answered)

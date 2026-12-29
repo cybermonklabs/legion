@@ -101,7 +101,6 @@ func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config)
 		c.Exchange.PersonSignIns = f.record
 		adjust(c)
 	}, signIns...)
-	f.warmKeys(t, map[string]string{iss: googleKey.KeyID()})
 	return f
 }
 

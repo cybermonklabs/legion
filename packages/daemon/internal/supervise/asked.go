@@ -21,34 +21,6 @@ type askedTask struct {
 	carried  bool
 }
 
-const codexCarriedOutcomeWindow = 30 * time.Second
-
-type retiredAsk struct {
-	Delivery
-	expires time.Time
-}
-
-func (m *Machine) currentRetiredAsk() *retiredAsk {
-	r := m.askRetired
-	if r != nil && !r.expires.IsZero() && (!m.deps.Clock.Now().Before(r.expires) ||
-		r.PhaseAssignment && r.PhaseAssignmentRevision != m.claim.WorkRevision) {
-		m.askRetired = nil
-	}
-	return m.askRetired
-}
-
-func (m *Machine) retiredAskStands(ctx context.Context, r *retiredAsk) (bool, error) {
-	drop, err := m.pendingDrop(ctx, r.Delivery)
-	if err != nil {
-		return false, err
-	}
-	if drop != keepsTask {
-		m.askRetired = nil
-		return false, nil
-	}
-	return true, nil
-}
-
 func (m *Machine) AskTask(ctx context.Context, asker Claim, generation uint64, at phase.Phase, askerGone func() bool) (AskedTask, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -130,15 +102,6 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 	return m.durableWrite(ctx, StateWorking, func(ctx context.Context) error { return m.confirmCarrying(ctx, news) })
 }
 
-func (m *Machine) settleAskedOutcome(id string) {
-	if m.askConfirmed == id {
-		m.askConfirmed = ""
-	}
-	if m.askRetired != nil && m.askRetired.ID == id {
-		m.askRetired = nil
-	}
-}
-
 func (m *Machine) askTakeBack(r RequestTurnOutcome) askBack {
 	if r.Generation != m.claim.Generation || r.Carried == "" {
 		return askBackNone
@@ -149,7 +112,7 @@ func (m *Machine) askTakeBack(r RequestTurnOutcome) askBack {
 		}
 		return askBackNone
 	}
-	if retired := m.currentRetiredAsk(); retired != nil && retired.ID == r.Carried {
+	if m.askRetired != nil && m.askRetired.ID == r.Carried {
 		return askBackRetired
 	}
 	return askBackNone
@@ -169,7 +132,7 @@ func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 		m.askConfirmed = ""
 		return m.takeBackPending(ctx, taskRead)
 	case askBackRetired:
-		restored := m.askRetired.Delivery
+		restored := *m.askRetired
 		m.askRetired = nil
 		if m.owedWrite != nil && m.owedWrite.retire == restored.ID {
 			m.owedWrite.retire, m.owedWrite.completion = "", PhaseCompletion{}
@@ -177,10 +140,6 @@ func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 		restored.ConfirmedAt = time.Time{}
 		restored.Ran = false
 		m.claim.Pending = &restored
-		if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
-			m.carryPending = true
-			return nil
-		}
 		return m.saved(m.writeFailed("PutClaimAndDelivery", m.putClaimAndPending(ctx)))
 	}
 	return nil

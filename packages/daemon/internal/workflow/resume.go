@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -35,15 +33,33 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
-	owners, err := e.queuedPhaseOwners(ctx, tx)
+	owners, err := e.suspendedPhaseOwners(ctx, tx)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.correctStatuses(ctx, tx, owners.issues, owners.running, "boot"); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.startQueuedOwners(ctx, tx, owners, "boot"); err != nil {
-		return intake.Result{}, err
+	for _, owner := range owners.suspended {
+		issue, held, at := owner.scope.issue, owner.run.Claim, owner.scope.at()
+		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, at) {
+			continue
+		}
+		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		behind, err := e.startSuspendedOwner(ctx, tx, owner, entry)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if behind {
+			e.logOnCommit(ctx, "workflow: the boot starts a suspended claim behind the entry its run names on that entry's work",
+				"issue", issue.Key, "role", owner.role, "phase", at, "entry", entry.Entry.Entry, "suspendedBy", held.SuspendedBy)
+			continue
+		}
+		e.logOnCommit(ctx, "workflow: the boot starts a suspended claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
+			"phase", at, "suspendedBy", held.SuspendedBy)
 	}
 	if err := e.startReleaseStopped(ctx, tx, owners); err != nil {
 		return intake.Result{}, err
@@ -80,54 +96,6 @@ func (e *Engine) recoverLegacyJoinWaits(ctx context.Context, tx pgx.Tx, owners p
 		if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.ProjectResumed) (intake.Result, error) {
-	if fact.Pause == 0 {
-		return intake.Result{}, nil
-	}
-	held, err := store.LockPauseTx(ctx, tx, fact.Pause)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if held.Project != e.cfg.Project || !held.Ended() {
-		return intake.Result{}, fmt.Errorf("pause %d is not an ended pause of %s", fact.Pause, e.cfg.Project)
-	}
-	owners, err := e.queuedPhaseOwners(ctx, tx)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.startQueuedOwners(ctx, tx, owners, "resume")
-}
-
-func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
-	for _, owner := range owners.queued {
-		issue, at := owner.scope.issue, owner.scope.at()
-		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(owner.token) {
-			e.logOnCommit(ctx, "workflow: the "+by+" leaves a queued claim that owns its issue's phase to the boot's relaunch of its unfinished launch",
-				"issue", issue.Key, "role", owner.role, "phase", at)
-			continue
-		}
-		if !StartFor(owner.run, owner.root, issue.Generation, at) {
-			continue
-		}
-		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)
-		if err != nil {
-			return err
-		}
-		behind, err := e.startQueuedOwner(ctx, tx, owner, entry)
-		if err != nil {
-			return err
-		}
-		if behind {
-			e.logOnCommit(ctx, "workflow: the "+by+" starts a queued claim behind the entry its run names on that entry's work",
-				"issue", issue.Key, "role", owner.role, "phase", at, "entry", entry.Entry.Entry)
-			continue
-		}
-		e.logOnCommit(ctx, "workflow: the "+by+" starts a queued claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
-			"phase", at)
 	}
 	return nil
 }
@@ -267,7 +235,7 @@ func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, rea
 	return true, nil
 }
 
-type queuedOwner struct {
+type suspendedOwner struct {
 	scope TaskScope
 	root  record.Issue
 	role  claim.Role
@@ -276,20 +244,16 @@ type queuedOwner struct {
 }
 
 type phaseOwners struct {
-	issues  []record.Issue
-	running map[string]struct{}
-	queued  []queuedOwner
+	issues    []record.Issue
+	running   map[string]struct{}
+	suspended []suspendedOwner
 }
 
-func (e *Engine) queuedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwners, error) {
+func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwners, error) {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
 		return phaseOwners{}, err
 	}
-	return e.queuedPhaseOwnersOf(ctx, tx, issues)
-}
-
-func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []record.Issue) (phaseOwners, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
@@ -317,11 +281,11 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 		if finished {
 			continue
 		}
-		queued, err := e.queuedRuns(ctx, tx, issue)
+		suspended, err := e.suspendedRuns(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
-		if len(queued) == 0 {
+		if len(suspended) == 0 {
 			continue
 		}
 		project, err := claim.ProjectToken(issue.Project)
@@ -346,7 +310,7 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 				continue
 			}
 			answered = append(answered, token)
-			held, ok := queued[token]
+			held, ok := suspended[token]
 			if !ok {
 				continue
 			}
@@ -360,18 +324,18 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 			if err != nil {
 				return phaseOwners{}, err
 			}
-			owners.queued = append(owners.queued, queuedOwner{scope: scope, root: root, role: step.Role, token: token, run: run})
+			owners.suspended = append(owners.suspended, suspendedOwner{scope: scope, root: root, role: step.Role, token: token, run: run})
 		}
 	}
 	return owners, nil
 }
 
-type queuedRun struct {
+type suspendedRun struct {
 	run  record.RoleRun
 	role claim.Role
 }
 
-func (e *Engine) queuedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[claim.Token]queuedRun, error) {
+func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[claim.Token]suspendedRun, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return nil, err
@@ -393,16 +357,16 @@ func (e *Engine) queuedRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if err != nil {
 		return nil, err
 	}
-	queued := make(map[claim.Token]queuedRun, len(runs))
+	suspended := make(map[claim.Token]suspendedRun, len(runs))
 	for token, run := range runs {
-		if run.Claim != nil && run.Claim.State == supervise.StateQueued {
-			queued[token] = queuedRun{run: run, role: roles[token]}
+		if run.Claim != nil && run.Claim.State == supervise.StateSuspended {
+			suspended[token] = suspendedRun{run: run, role: roles[token]}
 		}
 	}
-	return queued, nil
+	return suspended, nil
 }
 
-func (e *Engine) startQueuedOwner(ctx context.Context, tx pgx.Tx, owner queuedOwner, entry record.Run) (behind bool, err error) {
+func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, entry record.Run) (behind bool, err error) {
 	if OwedEntry(owner.run, owner.root, owner.role, entry.Entry.Entry) {
 		return true, e.sendOwedEntry(ctx, tx, owner.scope, owner.role, entry, nil, startMarks{ruleResume: true})
 	}

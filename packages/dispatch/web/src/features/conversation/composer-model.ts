@@ -44,7 +44,6 @@ export interface ReplyTarget {
   readonly excerptTree?: DisplayTree;
   readonly id: string;
   readonly parentKind: "ask" | "comment" | "message";
-  readonly questionDocument?: string | null;
   readonly mentions?: readonly { readonly target: string; readonly title: string }[];
   readonly thread?: {
     readonly delivery: DeliveryCapability;

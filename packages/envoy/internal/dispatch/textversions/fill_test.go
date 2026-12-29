@@ -837,11 +837,10 @@ func readCursorRow(t *testing.T, database *store.Store) cursorRow {
 }
 
 type logLine struct {
-	Msg     string
-	First   int64
-	Cursor  int64
-	Events  int
-	Entries int64
+	Msg    string
+	First  int64
+	Cursor int64
+	Events int
 }
 
 func logLines(t *testing.T, logs *logtest.Buffer) []logLine {
@@ -855,32 +854,26 @@ func logLines(t *testing.T, logs *logtest.Buffer) []logLine {
 
 func batchLines(t *testing.T, logs *logtest.Buffer) []logLine {
 	t.Helper()
-	return messageLines(t, logs, batchMessage)
-}
-
-func messageLines(t *testing.T, logs *logtest.Buffer, message string, keys ...string) []logLine {
-	t.Helper()
 	written := logs.String()
-	required := append([]string{"events", "first_event", "cursor"}, keys...)
-	var lines []logLine
+	var batches []logLine
 	for i, record := range logtest.JSONLines(t, written) {
 		line := logLineOf(record)
-		if line.Msg != message {
+		if line.Msg != batchMessage {
 			continue
 		}
 		var missing []string
-		for _, key := range required {
+		for _, key := range []string{"events", "first_event", "cursor"} {
 			if _, ok := record[key].(float64); !ok {
 				missing = append(missing, key)
 			}
 		}
 		if len(missing) > 0 {
-			t.Fatalf("line %d of the log, whose message is %q, holds no number at %s:\n%s",
-				i+1, message, strings.Join(missing, ", "), strings.TrimSuffix(slices.Collect(strings.Lines(written))[i], "\n"))
+			t.Fatalf("line %d of the log, a batch line, holds no number at %s:\n%s",
+				i+1, strings.Join(missing, ", "), strings.TrimSuffix(slices.Collect(strings.Lines(written))[i], "\n"))
 		}
-		lines = append(lines, line)
+		batches = append(batches, line)
 	}
-	return lines
+	return batches
 }
 
 func logLineOf(record map[string]any) logLine {
@@ -888,6 +881,5 @@ func logLineOf(record map[string]any) logLine {
 	first, _ := record["first_event"].(float64)
 	cursor, _ := record["cursor"].(float64)
 	batched, _ := record["events"].(float64)
-	entries, _ := record["entries"].(float64)
-	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched), Entries: int64(entries)}
+	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched)}
 }

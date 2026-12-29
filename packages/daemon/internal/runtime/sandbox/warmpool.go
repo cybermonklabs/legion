@@ -3,7 +3,6 @@ package sandbox
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -451,7 +450,7 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 // built with it), and whose issue has adopted no warm pod yet (launch.name is its own Sandbox's).
 func (r *Runtime) adopts(l launch) bool {
 	_, issue := l.kind.(issuePod)
-	return issue && l.virtual != nil && l.microVM != nil && !l.spec.KeepIssueVolume && r.warmPoolSize(l.spec.Repository) > 0 &&
+	return issue && l.virtual != nil && l.microVM != nil && !l.keepsVolume() && r.warmPoolSize(l.spec.Repository) > 0 &&
 		len(l.spec.Issue) <= maxNameLength && l.name == SandboxName(l.spec.Claim) &&
 		slices.Equal(l.roles, issuePod{}.roles(r.issueRoles))
 }
@@ -467,9 +466,6 @@ func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 		}
 		pod := r.storedPod(s.Name)
 		if !ownedBy(pod, s.UID) || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
-			continue
-		}
-		if pod.Labels[r.sandboxConfig.Virtual.MetadataDenialLabel] != metadataDenied {
 			continue
 		}
 		if r.pool.session(s.Name, string(pod.UID)) == nil {
@@ -489,7 +485,7 @@ func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 // half, the secrets and the launcher's adoption, is completeAdoption's, which every launch into an
 // adopted warm pod's live pod runs.
 func (r *Runtime) adoptGuest(ctx context.Context, l *launch) (func(), error) {
-	if l.runsCodex() || !r.adopts(*l) {
+	if !r.adopts(*l) {
 		return nil, nil
 	}
 	if s, err := r.storedSandbox(l.name); err != nil || s != nil {
@@ -757,7 +753,20 @@ func (r *Runtime) recordAdoption(ctx context.Context, s *sandbox, l launch) erro
 // gh files from its role Secret, each gh file at the path the issue pod's gh volume projects it to
 // (ghItemsOf). Only the roles the pod runs are read, and only Secrets s owns.
 func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod) (shimwire.LauncherAdopt, error) {
-	boot, err := r.adoptionSecret(ctx, s.Name, s.UID, secretName(s.Name))
+	secrets := r.kube.CoreV1().Secrets(r.namespace)
+	read := func(name string) (*corev1.Secret, error) {
+		reading, cancel := call(ctx)
+		defer cancel()
+		secret, err := secrets.Get(reading, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", name, err)
+		}
+		if !ownedBySandbox(secret.OwnerReferences, s.UID) {
+			return nil, fmt.Errorf("read %s: it is not owned by Sandbox %s", name, s.Name)
+		}
+		return secret, nil
+	}
+	boot, err := read(secretName(s.Name))
 	if err != nil {
 		return shimwire.LauncherAdopt{}, err
 	}
@@ -778,10 +787,11 @@ func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod
 		frame.Provision[gitCacheCAKey] = string(ca)
 	}
 	for _, role := range builtRoles(pod.Spec) {
-		secret, err := r.adoptionSecret(ctx, s.Name, s.UID, roleSecretName(s.Name, role))
+		secret, err := read(roleSecretName(s.Name, role))
 		if err != nil {
 			return shimwire.LauncherAdopt{}, err
 		}
+		files := shimwire.LauncherAdoptRole{LauncherToken: string(secret.Data[LauncherTokenFile]), GH: map[string]string{}}
 		var dirs []string
 		for key := range secret.Data {
 			if dir, ok := GitHubHostsDir(key); ok {
@@ -789,34 +799,14 @@ func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod
 			}
 		}
 		slices.Sort(dirs)
-		frame.Roles[string(role)] = shimwire.LauncherAdoptRole{
-			LauncherToken: string(secret.Data[LauncherTokenFile]), GH: secretGitHubFiles(secret, ghItemsOf(dirs)),
+		for _, item := range ghItemsOf(dirs) {
+			if value, ok := secret.Data[item.Key]; ok {
+				files.GH[item.Path] = string(value)
+			}
 		}
+		frame.Roles[string(role)] = files
 	}
 	return frame, nil
-}
-
-func (r *Runtime) adoptionSecret(ctx context.Context, sandbox string, uid types.UID, name string) (*corev1.Secret, error) {
-	reading, cancel := call(ctx)
-	defer cancel()
-	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", name, err)
-	}
-	if !ownedBySandbox(secret.OwnerReferences, uid) {
-		return nil, fmt.Errorf("read %s: it is not owned by Sandbox %s", name, sandbox)
-	}
-	return secret, nil
-}
-
-func secretGitHubFiles(secret *corev1.Secret, items []corev1.KeyToPath) map[string]string {
-	files := make(map[string]string, len(items))
-	for _, item := range items {
-		if value, ok := secret.Data[item.Key]; ok {
-			files[item.Path] = string(value)
-		}
-	}
-	return files
 }
 
 // pushAdoption sends the warm pod s's pool launcher, connected from pod, the adoption as its
@@ -882,67 +872,6 @@ func (r *Runtime) pushAdoptions(ctx context.Context) {
 			r.log.Warn("sandbox runtime: an adopted warm pod's launcher refused its refreshed secrets", "sandbox", s.Name, "reason", result.Error)
 		}
 	}
-	r.refreshSlotGitHub(ctx)
-}
-
-func (r *Runtime) refreshSlotGitHub(ctx context.Context) {
-	r.launchers.mu.Lock()
-	sessions := slices.Collect(maps.Values(r.launchers.sessions))
-	r.launchers.mu.Unlock()
-	for _, session := range sessions {
-		if session.issue == "" {
-			continue
-		}
-		pod := r.storedPod(r.sandboxOf(session.token))
-		if pod == nil || string(pod.UID) != session.podUID || !refreshable(pod) {
-			continue
-		}
-		slot, ok := session.token.Slot()
-		if !ok || slotSecretProjection(pod, launcherOf(slot)) == nil {
-			continue
-		}
-		if state, connected := r.launchers.state(session.token, session.podUID); !connected || state.Child == nil {
-			continue
-		}
-		commit := r.slotRefresh(slotKey{sandbox: pod.Name, slot: slot})
-		if commit == nil {
-			continue
-		}
-		sending, cancel := call(ctx)
-		err := commit(func() error { return r.pushSlotGitHub(sending, pod, session) })
-		cancel()
-		if err != nil && !errors.Is(err, errSlotLaunching) {
-			r.log.Warn("sandbox runtime: the running slot did not receive its refreshed credentials", "sandbox", pod.Name, "slot", slot, "err", err)
-		}
-	}
-}
-
-func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *launcherSession) error {
-	agent, _ := session.token.Slot()
-	slot := launcherOf(agent)
-	owner := metav1.GetControllerOf(pod)
-	if owner == nil {
-		return fmt.Errorf("pod %s has no owning Sandbox", pod.Name)
-	}
-	name := roleSecretName(pod.Name, slot)
-	secret, err := r.adoptionSecret(ctx, pod.Name, owner.UID, name)
-	if err != nil {
-		return err
-	}
-	projected, _ := ghProjectionOf(pod, slot)
-	frame := shimwire.LauncherRefreshGitHub{ID: rand.Text(), GH: secretGitHubFiles(secret, ghItemsOf(projected.dirs))}
-	answer, _, err := r.launchers.requestSession(ctx, session, frame, frame.ID)
-	if err != nil {
-		return err
-	}
-	result, ok := answer.(shimwire.LauncherRefreshGitHubResult)
-	if !ok {
-		return fmt.Errorf("the slot's launcher answered its credential update with %T", answer)
-	}
-	if !result.OK {
-		return fmt.Errorf("the slot's launcher refused its credential update: %s", result.Error)
-	}
-	return nil
 }
 
 // frameDigest is the SHA-256 of frame's JSON with no id: two adoptions of the same files are one.

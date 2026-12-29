@@ -4,7 +4,7 @@ import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/push", Caller: callerRule{Kind: callerBrowserSignIn},
+		Method: http.MethodGet, Pattern: "/me/push", Auth: authBrowser,
 		Sight:       sightDeployment,
 		Description: "Read the public key for this deployment's push notifications, as a base64url uncompressed P-256 point, or null when push is off.",
 		Handler:     s.getPush,

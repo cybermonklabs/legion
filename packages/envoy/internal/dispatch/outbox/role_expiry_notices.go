@@ -117,70 +117,39 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 	return nil
 }
 
-// ExpiryNoticeRefusal is the outbox's judgement of stored, a message on the listener's expiry
-// notice lane (bus.KeptExpiredSubjectPrefix), made before the outbox's transaction: the notice's
-// decode and its kind, its role and the subject it was stored on, and the kept-lane copy it names,
-// which it reads through reader, in that order. It answers the reason the outbox passes the notice
-// over at one of those checks, or "" for a notice that passes them all. The transaction can still
-// pass over a notice this answers "" for: a delivery's notice when the store holds no delivery of
-// its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
-// never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
-// the outbox records nothing and reads the notice again on its next pass.
-func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
-	read, err := readExpiryNotice(ctx, reader, stored)
-	if err != nil || read.refusal == nil {
-		return "", err
-	}
-	return read.refusal.Error(), nil
-}
-
-type expiryNotice struct {
-	bus.KeptCopyExpiry
-	post    listenerwire.DispatchPost
-	eventID int64
-	refusal error
-}
-
-func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (expiryNotice, error) {
-	var read expiryNotice
-	decodeErr := json.Unmarshal(stored.Data, &read.KeptCopyExpiry)
-	notice := read.KeptCopyExpiry
-	var kindErr error
-	switch notice.CopyKind() {
-	case bus.KeptCopyDispatchDelivery:
-		read.post, _ = bus.ParseDispatchPostEventID(notice.SourceEventID)
-	case bus.KeptCopyOutbox:
-		read.eventID, kindErr = strconv.ParseInt(notice.SourceEventID, 10, 64)
-	default:
-		kindErr = fmt.Errorf("its dedupe key %q, its source event id %q and its keep_for %q name neither an outbox event's copy nor a delivery's", notice.DedupeKey, notice.SourceEventID, notice.KeepFor)
-	}
-	read.refusal = errors.Join(decodeErr, kindErr)
-	switch {
-	case read.refusal != nil:
-	case !roles.Valid(notice.Role):
-		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
-	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
-		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
-	default:
-		reason, err := noticedCopy(ctx, reader, stored, notice)
-		if err != nil {
-			return expiryNotice{}, err
-		}
-		if reason != "" {
-			read.refusal = errors.New(reason)
-		}
-	}
-	return read, nil
-}
-
 func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage, streamID string) error {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	read, err := readExpiryNotice(ctx, deps.KeptLanes, stored)
-	if err != nil {
-		return err
+	var notice bus.KeptCopyExpiry
+	decodeErr := json.Unmarshal(stored.Data, &notice)
+	kind := notice.CopyKind()
+	var post listenerwire.DispatchPost
+	var eventID int64
+	var kindErr error
+	switch kind {
+	case bus.KeptCopyDispatchDelivery:
+		post, _ = bus.ParseDispatchPostEventID(notice.SourceEventID)
+	case bus.KeptCopyOutbox:
+		eventID, kindErr = strconv.ParseInt(notice.SourceEventID, 10, 64)
+	default:
+		kindErr = fmt.Errorf("its dedupe key %q, its source event id %q and its keep_for %q name neither an outbox event's copy nor a delivery's", notice.DedupeKey, notice.SourceEventID, notice.KeepFor)
 	}
-	notice, kind, post, eventID, refusal := read.KeptCopyExpiry, read.CopyKind(), read.post, read.eventID, read.refusal
+	refusal := errors.Join(decodeErr, kindErr)
+	switch {
+	case refusal != nil:
+	case !roles.Valid(notice.Role):
+		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
+	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
+		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
+	default:
+		reason, err := noticedCopy(ctx, deps.KeptLanes, stored, notice)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			refusal = errors.New(reason)
+		}
+	}
 	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
 		var appended []model.Event
 		if refusal == nil {
@@ -195,13 +164,13 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				}
 				appended = receipts
 			case bus.KeptCopyOutbox:
-				eventType, routed, err := routedEventToRole(ctx, tx, eventID, notice.Role)
+				routed, err := routedToRole(ctx, tx, eventID, notice.Role)
 				if err != nil {
 					return nil, err
 				}
 				if !routed {
 					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
-				} else if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType)); err != nil {
+				} else if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, notice)); err != nil {
 					return nil, err
 				}
 			}
@@ -418,21 +387,16 @@ func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, 
 	return bus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
 }
 
-func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType string, routed bool, err error) {
-	err = tx.QueryRow(ctx, `
-		select type,
-			$2 = any(published_destinations) or exists (
-				select 1 from comment_fallback_copies where event_id = $1 and destination = $2
-			)
-		from events where id = $1
-	`, eventID, contracts.RoleTopicPrefix+role).Scan(&eventType, &routed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
-	}
-	return
+func routedToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (bool, error) {
+	var routed bool
+	err := tx.QueryRow(ctx, `
+		select exists (select 1 from events where id = $1 and $2 = any(published_destinations))
+		    or exists (select 1 from comment_fallback_copies where event_id = $1 and destination = $2)
+	`, eventID, contracts.RoleTopicPrefix+role).Scan(&routed)
+	return routed, err
 }
 
-func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry, controllerFeed bool) (*model.Event, error) {
+func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry) (*model.Event, error) {
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
 		"copy_sequence", notice.Sequence, "dedupe_key", notice.DedupeKey)
@@ -453,7 +417,7 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 		slog.Info("dispatch outbox: an expiry notice names an event already recorded undelivered to the role; nothing is kept again", attempts)
 		return nil, nil
 	}
-	undelivered := !controllerFeed && attempt >= maxRoleKeeps
+	undelivered := attempt >= maxRoleKeeps
 	tag, err := tx.Exec(ctx, `
 		insert into outbox_role_copy_expiries
 			(event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)

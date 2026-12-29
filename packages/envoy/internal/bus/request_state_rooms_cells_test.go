@@ -7,7 +7,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,7 +31,7 @@ func (c *stateCell) roomsTakeTheReplyAfterTheReconnect(t *testing.T, answers <-c
 	if got := c.rig.client.Connection(); got != conn {
 		t.Fatalf("the client's connection is %p once nats.go reported it back, want %p, the one the request went out on, reconnected in place", got, conn)
 	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the reconnected connection, behind the reply subscription nats.go resent: %v", err)
 	}
 	c.rig.hold.Release()

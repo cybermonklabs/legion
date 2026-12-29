@@ -23,20 +23,7 @@ type Step = { readonly prompt: string } | { readonly compact: true };
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  const failures: unknown[] = [];
-  for (const step of cleanup.splice(0).reverse()) {
-    try {
-      await step();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
-      cause: failures[0],
-    });
-  }
+  for (const step of cleanup.splice(0).reverse()) await step();
 });
 
 function markers(request: Request): number {

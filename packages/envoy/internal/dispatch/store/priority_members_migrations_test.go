@@ -17,9 +17,8 @@ import (
 )
 
 const (
-	priorityMembersTableVersion     = 20261203101732
-	priorityMembersFillVersion      = 20261203101734
-	priorityMembersRecomputeVersion = 20261214010117
+	priorityMembersTableVersion = 20261203101732
+	priorityMembersFillVersion  = 20261203101734
 )
 
 type migrationLockSpec struct {
@@ -34,14 +33,9 @@ var priorityMembersMigrationFiles = []migrationLockSpec{
 	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}, []string{"priority_members_fill"}},
 }
 
-var priorityMembersRecomputeMigrationFiles = []migrationLockSpec{
-	{"20261214010117_priority_members_recompute_ancestors.up.sql", map[string][]string{}, nil},
-}
-
 func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
 	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersMigrationFiles, nil)
-	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersRecomputeVersion, priorityMembersRecomputeMigrationFiles, nil)
 }
 
 func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first int, specs []migrationLockSpec, readerHolds []string) {
@@ -352,7 +346,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		}
 	}
 
-	db.locking.RetryBudget = threeAttempts
+	db.locking = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string
@@ -371,7 +365,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
-				_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
+				err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 				attempted <- attempt{migration.Name, number, err}
 				return err
 			})
@@ -395,9 +389,9 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and $2 = any(pg_blocking_pids(pid)))
-		`, migrationLockKey, otherPID).Scan(&waits); err != nil {
-			t.Fatalf("read whether the runner's migration waits behind the %s: %v", race.other.name, err)
+			select exists (select 1 from pg_stat_activity where `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))
+		`, otherPID).Scan(&waits); err != nil {
+			t.Fatalf("read whether a migration waits behind the %s: %v", race.other.name, err)
 		}
 		if waits {
 			return "a migration waits behind the " + race.other.name, true
@@ -574,7 +568,7 @@ func applyMigrationsAsync(t *testing.T, ctx context.Context, db *Store, from, th
 			if migration.Version < from || migration.Version > through {
 				continue
 			}
-			_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
+			err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 			attempts = append(attempts, migrationAttempt{migration.Name, err})
 			if err != nil {
 				break

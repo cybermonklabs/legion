@@ -12,17 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 type SearchIndex struct {
 	Name      string
 	Statement string
-}
-
-func (index SearchIndex) bm25() bool {
-	return strings.Contains(index.Statement, searchBM25ConfigMarker)
 }
 
 var searchIndexes = []SearchIndex{
@@ -97,14 +92,6 @@ const searchBM25HOTRootDefect = "pg_textsearch: Multi-term scores leave out a te
 
 const searchBM25RepackProcedure = "packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build"
 
-func logBM25Repack(version, index string) {
-	var major, minor int
-	if _, err := fmt.Sscanf(version, "%d.%d", &major, &minor); err == nil && (major > 1 || major == 1 && minor >= 7) {
-		return
-	}
-	slog.Error(searchIndexBM25RepackLine, "index", index, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
-}
-
 func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
@@ -139,10 +126,6 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 	return errors.Join(err, keyErr)
 }
 
-func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
-	return s.onBounds(c, lockTimeout, statementTimeout).BuildSearchIndexes(ctx)
-}
-
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
 	pooled, err := s.acquireIndexBuildSession(ctx, SearchIndexLockKey, ErrSearchIndexBuildHeld)
 	if err != nil {
@@ -160,15 +143,11 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
 	}()
-	ranking, err := s.searchRanking(ctx, conn)
-	if err != nil {
-		return nil, err
-	}
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
 	var configLiteral string
 	var heldRows, readRows bool
-	for _, index := range ranking.needs(indexes) {
+	for _, index := range indexes {
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
 			return built, err
@@ -176,7 +155,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if state == searchIndexValid {
 			continue
 		}
-		bm25 := index.bm25()
+		bm25 := strings.Contains(index.Statement, searchBM25ConfigMarker)
 		if bm25 {
 			if configLiteral == "" {
 				if err := conn.QueryRow(ctx, searchBM25ConfigLiteralSQL).Scan(&configLiteral); err != nil {
@@ -201,7 +180,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if buildErr != nil {
 			if outlived {
 				if bm25 && heldRows {
-					logBM25Repack(ranking.version, index.Name)
+					slog.Error(searchIndexBM25RepackLine, "index", index.Name, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
 				}
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
 			}
@@ -211,7 +190,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		slog.Info("dispatch: built a search index", "index", index.Name, "took", time.Since(started).String())
 		built = append(built, index.Name)
 		if bm25 && heldRows {
-			logBM25Repack(ranking.version, index.Name)
+			slog.Error(searchIndexBM25RepackLine, "index", index.Name, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
 		}
 	}
 	return built, nil
@@ -322,27 +301,18 @@ func (set SearchIndexSet) Has(name string) bool {
 }
 
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
-	ranking, err := s.searchRanking(ctx, s.Pool)
-	if err != nil {
-		return 0, err
-	}
-	return missingSearchIndexes(ctx, s.Pool, ranking)
-}
-
-func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking) (SearchIndexSet, error) {
-	var names []string
-	var missing SearchIndexSet
-	for _, index := range ranking.needs(searchIndexes) {
-		names = append(names, index.Name)
-		missing |= searchIndexBit(index.Name)
+	names := make([]string, len(searchIndexes))
+	for i, index := range searchIndexes {
+		names[i] = index.Name
 	}
 	var valid []string
-	if err := q.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
+	if err := s.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass('search_items') and c.relname = any($1::text[]) and `+searchIndexReadable,
 		names).Scan(&valid); err != nil {
 		return 0, fmt.Errorf("read which search indexes are built: %w", err)
 	}
+	missing := SearchIndexSet(1)<<len(searchIndexes) - 1
 	for _, name := range valid {
 		missing &^= searchIndexBit(name)
 	}

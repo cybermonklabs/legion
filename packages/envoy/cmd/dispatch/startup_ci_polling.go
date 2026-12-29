@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 	"sync"
@@ -13,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
-
-func recordCIPollingJobs(runner *jobRunner) bool {
-	reconcile := runner.recordJob(jobCIReconcile)
-	verify := runner.recordJob(jobCIVerify)
-	return reconcile || verify
-}
 
 func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubreads.Recorder) func(time.Time) {
 	const (
@@ -64,26 +57,19 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 		case stop == nil:
 			watch := newCIVerifyWatch()
 			r, err := ciReconciler(s.natsClient, s.database, s.appCfg, s.boot.GitHubAPIBase, s.boot.VerdictAppID,
-				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, s.gitHubConditional, watch, s.ciRecordClock)
+				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, watch)
 			if err != nil {
 				retry = true
 				slog.Error("dispatch: open legacy CI polling", "error", err)
 			} else if r != nil {
-				r.GitHubReads, r.PassDeadline, r.VerifyLeases = record, s.boot.CIReconcilePassDeadline, s.leases.jobs[jobCIVerify]
-				r.VerifyEvery = s.boot.LeaseInterval
+				r.GitHubReads, r.PassDeadline, r.VerifyLeases = record, s.boot.CIReconcilePassDeadline, s.leases.ciVerify
 				runCtx, cancel := context.WithCancel(ctx)
 				tick := firstTick
 				var stopped sync.WaitGroup
-				if s.runner.allows(jobCIReconcile) {
-					stopped.Go(func() {
-						duty.RunLeased(runCtx, s.leases.jobs[jobCIReconcile], cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass)
-					})
-				}
-				if s.runner.allows(jobCIVerify) {
-					stopped.Go(func() {
-						duty.RunWoken(runCtx, duty.WokenLoop{MinGap: cmp.Or(s.boot.LeaseInterval, cireconcile.VerifyInterval), Pass: r.Verify})
-					})
-				}
+				stopped.Go(func() {
+					duty.RunLeased(runCtx, s.leases.ciReconcile, cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass)
+				})
+				stopped.Go(func() { duty.RunWoken(runCtx, duty.WokenLoop{MinGap: cireconcile.VerifyInterval, Pass: r.Verify}) })
 				s.ciPollingActive.Store(true)
 				stop = func() {
 					cancel()

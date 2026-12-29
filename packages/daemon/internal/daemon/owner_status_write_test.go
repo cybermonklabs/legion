@@ -202,13 +202,8 @@ func (r *ownerMoveRig) write(session, status string) int64 {
 
 func (r *ownerMoveRig) catchUp() {
 	r.t.Helper()
-	r.catchUpThrough(r.dispatch.last().seq)
-}
-
-func (r *ownerMoveRig) catchUpThrough(last int64) {
-	r.t.Helper()
 	for _, entry := range r.dispatch.log {
-		if entry.seq <= r.applied || entry.seq > last {
+		if entry.seq <= r.applied {
 			continue
 		}
 		fact, _, err := intake.DecodeDispatchEvent("LEGION", ownerMoveChild, r.dispatch.raw(entry))
@@ -243,18 +238,13 @@ func (r *ownerMoveRig) inFlight(beforeRead bool, first *int64, moves ...string) 
 
 func (r *ownerMoveRig) run() {
 	r.t.Helper()
-	r.writesStatuses()
+	if drained, _ := r.runner.drain(context.Background(), ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
+		r.t.Fatalf("the child's status lane did not drain: %s", r.logs.String())
+	}
 	if r.dispatch.onRead != nil || r.dispatch.onWrite != nil {
 		r.t.Fatalf("no status row of the child made the read or the write this row's order needs the owner's moves at")
 	}
 	r.catchUp()
-}
-
-func (r *ownerMoveRig) writesStatuses() {
-	r.t.Helper()
-	if drained, _ := r.runner.drain(context.Background(), ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
-		r.t.Fatalf("the child's status lane did not drain: %s", r.logs.String())
-	}
 }
 
 func (r *ownerMoveRig) statusWritesLeft() []record.StatusWrite {

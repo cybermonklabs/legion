@@ -1,6 +1,6 @@
 import type { IssueStatus } from "@legion/contracts";
 import { retryNoRoute } from "@legion/contracts/dispatch-api-constants";
-import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
+import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
   infiniteQueryOptions,
@@ -11,7 +11,6 @@ import {
 import { ApiError, api, notOfferedYetError } from "./client";
 import type { Query } from "./paths";
 import { boardMovesSettled } from "./queries";
-import type { IssueSummary } from "./types";
 
 export const BOARD_PAGE_ROWS = 50;
 export type BoardCellLane = 0 | 1 | 2 | 3 | null;
@@ -40,23 +39,10 @@ const cellKey = (project: string, filters: BoardFilters, { status, lane }: Board
   [...boardFilterKey(project, filters), status, lane === undefined ? "all" : lane] as const;
 
 export type BoardClaimWarning = "refilling" | "unreachable";
-export type BoardPage = Omit<IssueListPageV2, "items" | "total"> & {
-  readonly items: IssueSummary[] | null;
-  readonly total: number;
-  readonly claimWarning?: BoardClaimWarning;
-};
+export type BoardPage = PageOfIssueSummary & { readonly claimWarning?: BoardClaimWarning };
 export interface BoardCount {
   readonly total: number;
   readonly claimWarning?: BoardClaimWarning;
-}
-
-function boardPage(page: IssueListPageV2): BoardPage {
-  if (page.total === null) {
-    throw new Error(
-      "the Board's issue page answered no total, which only a changed_after read may"
-    );
-  }
-  return { ...page, total: page.total };
 }
 
 async function readCell(
@@ -99,10 +85,10 @@ async function readCell(
       { signal, exhausted: notOfferedYetError }
     );
   if (fallback !== undefined) {
-    return { ...boardPage(await read("unclaimed")), claimWarning: fallback };
+    return { ...(await read("unclaimed")), claimWarning: fallback };
   }
   try {
-    return boardPage(await read());
+    return await read();
   } catch (error) {
     if (filters.claim !== "takeable" || !(error instanceof ApiError) || error.status !== 503) {
       throw error;
@@ -114,7 +100,7 @@ async function readCell(
           ? "unreachable"
           : undefined;
     if (warning === undefined) throw error;
-    return { ...boardPage(await read("unclaimed", 0)), claimWarning: warning };
+    return { ...(await read("unclaimed", 0)), claimWarning: warning };
   }
 }
 

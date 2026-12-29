@@ -1,4 +1,4 @@
-import { Badge, Button, IconButton } from "@legion/design/ui";
+import { Badge, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -9,8 +9,8 @@ import type {
   ArchitectureTreeDependency,
   ArchitectureTreeIssue,
 } from "../../api/types";
-import { Timestamp } from "../../components/list/age";
-import { StatusPill } from "../../components/list/status";
+import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -28,6 +28,7 @@ import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
+import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";
 
@@ -137,19 +138,14 @@ export function ComponentDetails({
           )}
           {done.length === 0 ? null : (
             <div className="mt-2">
-              <Button
-                aria-expanded={showDone}
-                icon={showDone ? "chevron-down" : "chevron-right"}
-                onClick={() => setShowDone((current) => !current)}
-                variant="ghost"
-              >
-                {`${showDone ? "Hide" : "Show"} ${done.length} done`}
-              </Button>
+              <DisclosureToggle
+                expanded={showDone}
+                label={`${showDone ? "Hide" : "Show"} ${done.length} done`}
+                onToggle={() => setShowDone((current) => !current)}
+                textClassName={textSecondaryOnSurface}
+              />
               {showDone ? (
-                <ul
-                  aria-label={`Done work on ${component.title}`}
-                  className="space-y-1 xl:any-pointer-coarse:mt-2"
-                >
+                <ul aria-label={`Done work on ${component.title}`} className="space-y-1">
                   {workRows(done)}
                 </ul>
               ) : null}

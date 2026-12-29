@@ -48,6 +48,8 @@ type supervision struct {
 	recorder                agenthistory.Recorder
 	restoreRegistry         func(context.Context)
 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
+	afterPauseHoldsRead     func()
+	afterMachinesRead       func()
 	pauses                  *projectPause
 	imageReport             bootprobe.ImageReport
 	probed                  bool
@@ -73,6 +75,8 @@ type supervision struct {
 	podUpdateRestated       map[string]string
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
+	owedStopsLoggedMu       sync.Mutex
+	owedStopsLogged         map[claim.Token][]int64
 	reportStore             capabilityReportStore
 	finalKept               func(ctx context.Context, tx pgx.Tx) error
 	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
@@ -134,11 +138,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
-	p.codexIssues, err = readCodexIssuePolicy(boot, cfg, st.Pool())
-	if err != nil {
-		return nil, err
-	}
-
 	background := context.Background()
 	supervising, cancel := context.WithCancel(background)
 	draining, endDrain := context.WithCancel(background)
@@ -174,12 +173,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
-	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
-	gated.codexIssues = p.codexIssues
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   conns,
-		Store:                   pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
+		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                   specs,
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
@@ -187,7 +184,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkerRelease:           p.workerRelease,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:              p.reviewHead,
-		CommentReviews:          cfg.Projects[cfg.Project].CommentReviews,
 		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
 		Secrets:                 p.secretsEnroller,
 		Registrar:               p.secretsRegistrar,
@@ -242,7 +238,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
 		PluginRelaunchable:  p.pluginRelaunchable,
-		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
+		NoPluginInstall:     noPluginInstall(cfg),
 		ProjectReleaseHolds: p.release.held,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 	}
@@ -257,7 +253,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
-		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
+		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
+			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
 		pauses.supervisor = sup
 	}
 	stopping, beginStop := context.WithCancel(background)
@@ -287,7 +284,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		}
 	}
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
-	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
 	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil
@@ -314,22 +310,23 @@ func (p plan) claimCallBound(ctx context.Context) time.Duration {
 }
 
 const (
-	heldCatchUpsRestoreCall  = "restore held catch-ups"
-	pauseReadCall            = "pause read"
-	holdRecordedSessionsCall = "hold recorded sessions"
-	askLivePauseStopsCall    = "ask live pause stops"
-	expeditePauseStopsCall   = "expedite pause stops"
-	readControllerClaimCall  = "read controller claim"
-	readControllerRecordCall = "read controller record"
-	mintControllerCall       = "mint controller"
-	readSessionConflictsCall = "read session conflicts"
+	heldCatchUpsRestoreCall      = "restore held catch-ups"
+	pauseReadCall                = "pause read"
+	startStoppedResumeClocksCall = "start stopped resume clocks"
+	holdRecordedSessionsCall     = "hold recorded sessions"
+	askLivePauseStopsCall        = "ask live pause stops"
+	expeditePauseStopsCall       = "expedite pause stops"
+	readControllerClaimCall      = "read controller claim"
+	readControllerRecordCall     = "read controller record"
+	mintControllerCall           = "mint controller"
+	readSessionConflictsCall     = "read session conflicts"
 )
 
 func restoreWriteCall(token claim.Token) string { return "restore write " + string(token) }
 
 func stopControllerCall(token claim.Token) string { return "stop controller " + string(token) }
 
-func failConflictCall(token claim.Token) string { return "fail " + string(token) }
+func suspendCall(token claim.Token) string { return "suspend " + string(token) }
 
 func (p plan) claimCall(parent context.Context, call string) (context.Context, context.CancelFunc) {
 	clk := cmp.Or(p.bootClaimClock, clock.Real())
@@ -378,6 +375,12 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		if err != nil {
 			return fmt.Errorf("read whether the project is paused: %w", err)
 		}
+		clocks, endClocks := s.plan.claimCall(starting, startStoppedResumeClocksCall)
+		err = s.pauses.startStoppedResumeClocks(clocks)
+		endClocks()
+		if err != nil {
+			return err
+		}
 	}
 	if err := s.holdRecordedSessions(starting); err != nil {
 		return err
@@ -398,7 +401,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		controller := claim.ControllerToken(s.plan.project)
 		unfinished = slices.DeleteFunc(unfinished, func(token claim.Token) bool { return token == controller })
 	}
-	if err := s.failSessionConflicts(starting); err != nil {
+	if err := s.suspendSessionConflicts(starting); err != nil {
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)

@@ -25,10 +25,7 @@
     },
     "state": {
       "enum": [
-        "waiting",
-        "approved",
-        "done",
-        "rejected"
+        "waiting"
       ],
       "type": "string"
     },
@@ -37,9 +34,6 @@
     },
     "version": {
       "type": "string"
-    },
-    "write_recipients": {
-      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

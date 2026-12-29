@@ -9,7 +9,7 @@ var tool_dispatch_delivery_rank = dispatchToolEntry{
 	next: &tool_dispatch_issues,
 	tool: DispatchTool{
 		Name:        "dispatch_delivery_rank",
-		Description: "Read delivery rank from one snapshot as JSON. With --project, pass a body such as {\"returned\":[\"CORE-1\"],\"starting\":[\"CORE-2\"]}. Add holding and waiting if needed. Without --project, pass only issues, as in {\"issues\":[\"CORE-1\",\"OPS-2\"]}. Dispatch checks keys, duplicates, waiting membership and input bounds. It returns a complete decision or unread with a reason. Neither form writes anything.",
+		Description: "Read delivery rank from one snapshot and print the complete answer as JSON. With project, send body {\"returned\":[\"CORE-1\"],\"starting\":[\"CORE-2\"]}; holding and waiting are optional arrays, and issues is forbidden. Without project, send body {\"issues\":[\"CORE-1\",\"OPS-2\"]} to rank keys of any projects; returned, starting, holding and waiting are forbidden. Dispatch checks the keys, duplicates, waiting membership and bounds. It answers a decision or unread with a reason, never a partial decision. Both POSTs write no row and append no event.",
 		Arguments: []ToolField{
 			{Name: "project", Kind: ToolFieldString, Description: "Project key whose delivery rank to read; omit to rank keys of any projects."},
 			{Name: "body", Kind: ToolFieldObject, Required: true, Description: "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin).", Fields: []ToolField{

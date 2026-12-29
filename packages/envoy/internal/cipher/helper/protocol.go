@@ -51,12 +51,11 @@ type Request struct {
 	SessionLabel *record.SessionLabel `json:"session_label,omitempty"`
 }
 
-// MaxWaitSeconds is the longest wait_seconds a register takes: the largest whole number of seconds
-// that a request's int carries and whose span leaves an hour of a time.Duration (maxExchangeBound)
-// for what the helper or its client adds to its own copy of the span, the helper its exchange bound
-// and the client 10 s for the answer. That is about 292 years where an int is 64 bits. The client
-// refuses a wait outside 0 to MaxWaitSeconds as a usage error and the helper answers it BAD_REQUEST.
-const MaxWaitSeconds = min((math.MaxInt64-int64(maxExchangeBound))/int64(time.Second), math.MaxInt)
+// MaxWaitSeconds is the longest wait_seconds a register takes, about 292 years: the largest whole
+// number of seconds whose span leaves an hour of a time.Duration (maxExchangeBound) for what is
+// added to it, the helper's exchange bound and the client's 10 s for the answer. The client refuses
+// a wait outside 0 to MaxWaitSeconds as a usage error and the helper answers it BAD_REQUEST.
+const MaxWaitSeconds = (math.MaxInt64 - int64(maxExchangeBound)) / int64(time.Second)
 
 // Response is the helper's one line. Code and Error are set only when OK is false, except that
 // a register reply carries the last broker error in Error while State is still "enrolling" (and

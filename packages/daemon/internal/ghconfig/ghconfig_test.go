@@ -6,7 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -64,62 +67,50 @@ func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 }
 
 func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
-	rendered := Render("ghs_race_token", "implement", time.Time{})
+	rendered := Render("ghs_race_token", "implement", time.Now().Add(time.Hour))
 	for _, file := range []string{ConfigFile, HostsFile} {
 		t.Run(file, func(t *testing.T) {
 			t.Parallel()
 			dir, side := t.TempDir(), t.TempDir()
-			target := filepath.Join(dir, file)
-			regular, pipe := filepath.Join(side, "regular"), filepath.Join(side, "pipe")
-			content := rendered.Config
-			if file == HostsFile {
-				content = rendered.Hosts
-			}
 			if _, err := Write(dir, rendered, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(regular, []byte(content), 0o600); err != nil {
+			target := filepath.Join(dir, file)
+			regular, pipe := filepath.Join(side, "regular"), filepath.Join(side, "pipe")
+			if err := os.WriteFile(regular, []byte("x\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			next := filepath.Join(side, "next")
-			swap := func(source string) {
-				t.Helper()
-				if err := os.Link(source, next); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Rename(next, target); err != nil {
-					t.Fatal(err)
-				}
-			}
-			write := make(chan struct{})
-			answered := make(chan error, 1)
-			finished := make(chan struct{})
+			var stop atomic.Bool
+			var swapping sync.WaitGroup
+			swapping.Add(1)
 			go func() {
-				defer close(finished)
-				for range write {
-					_, err := Write(dir, rendered, paneuser.Modes{})
-					answered <- err
+				defer swapping.Done()
+				for i := 0; !stop.Load(); i++ {
+					for _, swapped := range []string{regular, pipe} {
+						link := filepath.Join(dir, ".swap"+strconv.Itoa(i)+filepath.Base(swapped))
+						if os.Link(swapped, link) == nil {
+							_ = os.Rename(link, target)
+						}
+					}
 				}
 			}()
 			defer func() {
-				close(write)
-				f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0)
-				if err != nil {
-					t.Errorf("open the FIFO for cleanup: %v", err)
-					return
+				stop.Store(true)
+				swapping.Wait()
+				if f, err := os.OpenFile(pipe, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+					_ = f.Close()
 				}
-				defer f.Close()
-				<-finished
 			}()
-			swap(regular)
 			for round := range 2000 {
-				write <- struct{}{}
-				swap(pipe)
-				swap(regular)
-				if err := testwait.Receive(t, "write while a pipe was swapped onto "+file, answered); err != nil {
+				done := make(chan error, 1)
+				go func() {
+					_, err := Write(dir, rendered, paneuser.Modes{})
+					done <- err
+				}()
+				if err := testwait.Receive(t, "Write "+strconv.Itoa(round)+" while a pipe was swapped onto "+file, done); err != nil {
 					t.Fatalf("Write %d: %v", round, err)
 				}
 			}

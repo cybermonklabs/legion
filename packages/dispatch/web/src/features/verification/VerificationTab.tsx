@@ -5,14 +5,12 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
-import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 
-import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
+import { issueResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -29,6 +27,7 @@ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
+import { Timestamp } from "../refs/Timestamp";
 
 const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
   no: "No pass stands",
@@ -300,11 +299,12 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
   );
 }
 
-function Check({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
+function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
   const label = PASS_STANDS_LABELS[stands];
   const tone = PASS_STANDS_TEXT[stands];
   const from = passFromWords(check.pass_stands);
+  const results = check.results ?? [];
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -361,20 +361,18 @@ function Check({ check, issueKey }: { check: CheckBlock; issueKey: string }): Re
         </Fact>
       </dl>
       <BlockReferences reference={check.ref} />
-      <CheckResults check={check} issueKey={issueKey} />
+      <CheckResults check={check} results={results} />
     </li>
   );
 }
 
-function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
-  const kept = check.results ?? [];
-  const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
-  const [open, setOpen] = useState(false);
-  const history = useQuery({ ...checkHistoryQuery(issueKey, check.block_id), enabled: open });
-  const opened = open
-    ? history.data?.checks?.find((row) => row.block_id === check.block_id)
-    : undefined;
-  const results = opened?.results ?? kept;
+function CheckResults({
+  check,
+  results,
+}: {
+  check: CheckBlock;
+  results: readonly CheckResult[];
+}): ReactNode {
   const unproved =
     check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
       <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
@@ -402,29 +400,12 @@ function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string
           <Result checkVersion={check.version} key={result.id} result={result} />
         ))}
       </ul>
-      {earlier > 0 ? (
-        <Button
-          aria-expanded={open}
-          onClick={() => {
-            if (open && history.isError) void history.refetch();
-            else setOpen(!open);
-          }}
-        >
-          {open && history.isPending
-            ? "Loading earlier results…"
-            : open && history.isError
-              ? "Retry earlier results"
-              : open
-                ? "Hide earlier results"
-                : `Show ${earlier} earlier ${earlier === 1 ? "result" : "results"}`}
-        </Button>
-      ) : null}
     </>
   );
 }
 
 function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean }): ReactNode {
-  const results = useQuery(standingResultsQuery(issueKey, true));
+  const results = useQuery(issueResultsQuery(issueKey));
 
   if (results.isPending) {
     return (
@@ -456,7 +437,7 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
   return (
     <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
       {(results.data.checks ?? []).map((check) => (
-        <Check check={check} issueKey={issueKey} key={check.block_id} />
+        <Check check={check} key={check.block_id} />
       ))}
     </ul>
   );

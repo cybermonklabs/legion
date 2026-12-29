@@ -8,7 +8,6 @@ interface FakeModelReply {
   readonly delayMs?: number;
   readonly held?: boolean;
   readonly chunkMs?: number;
-  readonly pauseAfter?: number;
 }
 
 export interface FakeModelRule {
@@ -122,13 +121,7 @@ const eventStream = {
 
 const pieceCharacters = 20;
 
-function piecesOf(text: string, { chunkMs, pauseAfter }: FakeModelReply): string[] {
-  if (pauseAfter !== undefined) {
-    if (!Number.isInteger(pauseAfter) || pauseAfter <= 0 || pauseAfter >= text.length) {
-      throw new Error("a paused model stream needs two nonempty pieces");
-    }
-    return [text.slice(0, pauseAfter), text.slice(pauseAfter)];
-  }
+function piecesOf(text: string, chunkMs: number | undefined): string[] {
   if (!chunkMs) return [text];
   const characters = [...text];
   const pieces: string[] = [];
@@ -143,22 +136,15 @@ function eventStreamResponse(
   head: string,
   pieces: readonly string[],
   tail: string,
-  { chunkMs, pauseAfter }: FakeModelReply
+  chunkMs: number | undefined
 ): Response {
-  if (!chunkMs && pauseAfter === undefined) {
-    return new Response(head + pieces.join("") + tail, eventStream);
-  }
-  const hold = pauseAfter === undefined ? undefined : Promise.withResolvers<void>();
-  if (hold !== undefined) state.held.push(hold.resolve);
+  if (!chunkMs) return new Response(head + pieces.join("") + tail, eventStream);
   const encoder = new TextEncoder();
   let sent = 0;
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
-      if (sent === 0) request.firstPieceAt = Date.now();
-      else if (hold !== undefined) {
-        await hold.promise;
-        request.releasedAt = Date.now();
-      } else if (chunkMs) await Bun.sleep(chunkMs);
+      if (sent > 0) await Bun.sleep(chunkMs);
+      else request.firstPieceAt = Date.now();
       const last = sent === pieces.length - 1;
       controller.enqueue(
         encoder.encode(`${sent === 0 ? head : ""}${pieces[sent]}${last ? tail : ""}`)
@@ -204,7 +190,7 @@ function anthropicResponse(request: FakeModelRequest, reply: FakeModelReply): Re
         index: 0,
         type: "content_block_start",
       }),
-    piecesOf(text, reply).map((piece) =>
+    piecesOf(text, reply.chunkMs).map((piece) =>
       event("content_block_delta", {
         delta: { text: piece, type: "text_delta" },
         index: 0,
@@ -218,7 +204,7 @@ function anthropicResponse(request: FakeModelRequest, reply: FakeModelReply): Re
         usage,
       }) +
       event("message_stop", { type: "message_stop" }),
-    reply
+    reply.chunkMs
   );
 }
 
@@ -255,7 +241,7 @@ function chatResponse(
   return eventStreamResponse(
     request,
     "",
-    piecesOf(text, reply).map((piece, i) =>
+    piecesOf(text, reply.chunkMs).map((piece, i) =>
       chunk(
         [
           {
@@ -270,7 +256,7 @@ function chatResponse(
     chunk([{ delta: {}, finish_reason: "stop", index: 0 }], null) +
       (includeUsage ? chunk([], usage) : "") +
       "data: [DONE]\n\n",
-    reply
+    reply.chunkMs
   );
 }
 
@@ -318,7 +304,7 @@ async function serveModel(
     response = chatResponse(request, reply, wire.stream_options?.include_usage === true);
   }
   const recorded = response.clone().text();
-  if (request.stream && (reply?.chunkMs || reply?.pauseAfter !== undefined)) {
+  if (request.stream && reply?.chunkMs) {
     void recorded.then((text) => {
       request.answer = text;
     });

@@ -1,7 +1,7 @@
 ---
 title: Dispatch checks and results
 parent: dispatch-server
-depends_on: {dispatch-issues: build, dispatch-github: build, dispatch-legion: build, dispatch-lib: build, dispatch-platform: build, dispatch-store: build, envoy-listener: build, envoy-ci-evidence: build, daemon: runtime, pi-legion: runtime, dispatch-documents: build}
+depends_on: {dispatch-issues: build, dispatch-github: build, dispatch-legion: build, dispatch-lib: build, dispatch-platform: build, envoy-listener: build, envoy-ci-evidence: build, daemon: runtime, pi-legion: runtime, dispatch-documents: build}
 paths:
   - packages/envoy/internal/dispatch/checkapply
   - packages/envoy/internal/dispatch/cireconcile
@@ -14,7 +14,6 @@ paths:
   - packages/envoy/internal/cistore/verify_watch_test.go
   - packages/envoy/internal/cistore/verify_watch_listing_test.go
   - packages/envoy/internal/cistore/verify_watch_stall_test.go
-  - packages/envoy/internal/cistore/verify_window_test.go
   - packages/envoy/internal/cistore/marks.go
   - packages/envoy/internal/cistore/marks_test.go
   - packages/envoy/dispatchwire/checks

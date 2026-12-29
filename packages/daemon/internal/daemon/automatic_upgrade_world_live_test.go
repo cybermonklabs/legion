@@ -102,7 +102,12 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.kind = "turn"
 	}
 	if r.kind == "turn" {
-		r.who = m.roleOf(r.req.systemText())
+		switch ownTopic(r.req.systemText(), func(token string) bool { return token == m.implementer || token == m.controller }) {
+		case m.implementer:
+			r.who = "implementer"
+		case m.controller:
+			r.who = "controller"
+		}
 		r.results = lastToolResults(r.req)
 	}
 	m.mu.Lock()
@@ -128,16 +133,6 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	default:
 		m.answerImplementer(w, r, model)
 	}
-}
-
-func (m *upgradeModel) roleOf(system string) string {
-	switch ownTopic(system, func(token string) bool { return strings.HasPrefix(token, m.implementer) || token == m.controller }) {
-	case m.implementer:
-		return "implementer"
-	case m.controller, "":
-		return "controller"
-	}
-	return ""
 }
 
 func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeRequest, model string) {
@@ -596,14 +591,4 @@ func upgradeHostIP(t *testing.T) string {
 		t.Fatalf("LEGION_E2E_HOST %q is no IP address", host)
 	}
 	return host
-}
-
-type answerStatus struct {
-	http.ResponseWriter
-	status int
-}
-
-func (a *answerStatus) WriteHeader(code int) {
-	a.status = code
-	a.ResponseWriter.WriteHeader(code)
 }

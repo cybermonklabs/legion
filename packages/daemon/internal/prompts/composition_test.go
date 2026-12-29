@@ -21,13 +21,26 @@ type composeRow struct {
 }
 
 var composeRows = []composeRow{
-	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "architect-operations.md", "pod.md", "common.md"}},
-	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "architect-operations.md", "pod.md", "common.md"}},
-	{"planner", claim.RolePlanner, false, []string{"planner.md", "pod.md", "common.md"}},
-	{"implementer", claim.RoleImplementer, false, []string{"implementer.md", "pod.md", "common.md"}},
-	{"tester", claim.RoleTester, false, []string{"tester.md", "pod.md", "common.md"}},
-	{"reviewer", claim.RoleReviewer, false, []string{"reviewer.md", "pod.md", "common.md"}},
-	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "common.md"}},
+	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "pod.md", "core/common.md"}},
+	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "pod.md", "core/common.md"}},
+	{"planner", claim.RolePlanner, false, []string{"planner.md", "pod.md", "core/common.md"}},
+	{"implementer", claim.RoleImplementer, false, []string{"core/implementer.md", "implementer.md", "pod.md", "core/common.md"}},
+	{"tester", claim.RoleTester, false, []string{"core/tester.md", "tester.md", "pod.md", "core/common.md"}},
+	{"reviewer", claim.RoleReviewer, false, []string{"core/reviewer.md", "reviewer.md", "pod.md", "core/common.md"}},
+	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "core/common.md"}},
+}
+
+type subOwnerRow struct {
+	role  claim.Role
+	parts []string
+}
+
+var subOwnerRows = []subOwnerRow{
+	{claim.RoleArchitect, []string{"architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
+	{claim.RolePlanner, []string{"planner.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
+	{claim.RoleImplementer, []string{"core/implementer.md", "implementer.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
+	{claim.RoleTester, []string{"core/tester.md", "tester.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
+	{claim.RoleReviewer, []string{"core/reviewer.md", "reviewer.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
 }
 
 var controllerRows = []struct {
@@ -35,8 +48,8 @@ var controllerRows = []struct {
 	headless bool
 	parts    []string
 }{
-	{"started by the operator", false, []string{"controller.md", "common.md", "controller-interactive.md"}},
-	{"launched by the daemon", true, []string{"controller.md", "common.md", "controller-headless.md"}},
+	{"started by the operator", false, []string{"controller.md", "core/common.md", "controller-interactive.md"}},
+	{"launched by the daemon", true, []string{"controller.md", "core/common.md", "controller-headless.md"}},
 }
 
 func syntheticParts(t *testing.T) map[string][]byte {
@@ -44,7 +57,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, _ []byte) error {
 		title, heading := "# ", "## "
-		if name == podPart || name == commonPart {
+		if name == "pod.md" || name == "core/common.md" {
 			title, heading = "## ", "### "
 		}
 		var part strings.Builder
@@ -70,7 +83,7 @@ func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	return composer, source
 }
 
-func checkJoins(t *testing.T, source map[string][]byte, paths []string, err error, parts []string) {
+func checkJoins(t *testing.T, source map[string][]byte, paths []string, err error, titled string, parts []string) {
 	t.Helper()
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("compose = %q, %v; want the one assembled text", paths, err)
@@ -79,12 +92,32 @@ func checkJoins(t *testing.T, source map[string][]byte, paths []string, err erro
 	if err != nil {
 		t.Fatalf("read the assembled text: %v", err)
 	}
-	texts := make([]string, len(parts))
-	for i, part := range parts {
-		texts[i] = strings.TrimRight(string(source[part]), "\n")
+	text := string(body)
+	title, _, _ := strings.Cut(string(source[titled]), "\n")
+	if got, _, _ := strings.Cut(text, "\n"); got != title {
+		t.Errorf("the text's title is %q, want the title of %s, %q", got, titled, title)
 	}
-	if want := strings.Join(texts, "\n\n") + "\n"; string(body) != want {
-		t.Errorf("the text is:\n%s\nwant the parts %q, each whole and in that order, with one blank line between two of them:\n%s", body, parts, want)
+	var got []string
+	section := ""
+	for _, line := range strings.Split(text, "\n") {
+		if heading, ok := strings.CutPrefix(line, "## "); ok {
+			section = heading
+		} else if line != "" && !strings.HasPrefix(line, "#") {
+			got = append(got, section+": "+line)
+		}
+	}
+	var want []string
+	for _, name := range partSections {
+		for _, part := range parts {
+			want = append(want, name+": "+part+" in "+name)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the text holds, by section:\n\t%s\nwant each section to hold the parts %q, in that order:\n\t%s",
+			strings.Join(got, "\n\t"), parts, strings.Join(want, "\n\t"))
+	}
+	if strings.Contains(text, "\n\n\n") || !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
+		t.Errorf("the text's chunks do not meet at one blank line, or it does not end with one newline:\n%s", text)
 	}
 }
 
@@ -95,12 +128,12 @@ func TestAPlanRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) 
 	want := []string{
 		filepath.Join(composer.dir, "pod.md"),
 		promptFile,
-		filepath.Join(composer.dir, "common.md"),
+		filepath.Join(composer.dir, "core/common.md"),
 	}
 	if got := composer.ComposeStep(promptFile).RolePromptPaths; !slices.Equal(got, want) {
 		t.Fatalf("ComposeStep = %q, want %q", got, want)
 	}
-	for _, part := range []string{"pod.md", "common.md"} {
+	for _, part := range []string{"pod.md", "core/common.md"} {
 		if got, err := os.ReadFile(filepath.Join(composer.dir, part)); err != nil || string(got) != string(source[part]) {
 			t.Errorf("the snapshot's %s is not the synthetic part: %v", part, err)
 		}
@@ -124,18 +157,34 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	for _, row := range composeRows {
 		t.Run(row.name, func(t *testing.T) {
 			parts, err := composer.Compose(row.role, row.isRoot)
-			checkJoins(t, source, parts.RolePromptPaths, err, row.parts)
+			checkJoins(t, source, parts.RolePromptPaths, err, row.parts[0], row.parts)
 		})
 	}
 }
 
-func TestTheControllerJoinsItsRoleTheCommonAndItsLaunchParts(t *testing.T) {
+func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *testing.T) {
+	t.Parallel()
+	composer, source := syntheticComposer(t)
+	for _, role := range subOwnerRoles {
+		if !slices.ContainsFunc(subOwnerRows, func(row subOwnerRow) bool { return row.role == role }) {
+			t.Errorf("subOwnerRoles names %q, and subOwnerRows has no row for it", role)
+		}
+	}
+	for _, row := range subOwnerRows {
+		t.Run(string(row.role), func(t *testing.T) {
+			parts, err := composer.ComposeSubOwner(row.role)
+			checkJoins(t, source, parts.RolePromptPaths, err, "sub-owner.md", row.parts)
+		})
+	}
+}
+
+func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	for _, row := range controllerRows {
 		t.Run(row.name, func(t *testing.T) {
 			paths, err := composer.ControllerPromptPaths(row.headless)
-			checkJoins(t, source, paths, err, row.parts)
+			checkJoins(t, source, paths, err, row.parts[0], row.parts)
 		})
 	}
 }
@@ -155,16 +204,16 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 		}
 		source[part] = []byte(strings.Replace(text, part+" in "+section+"\n", at, 1))
 	}
-	for _, part := range []string{"reviewer.md", "merger.md", podPart} {
+	for _, part := range []string{"reviewer.md", "merger.md"} {
 		mark(part, "Workflow")
 		mark(part, "Working with Legion")
 	}
 	read := func(t *testing.T, paths []string, err error) string {
 		t.Helper()
-		if err != nil || len(paths) != 1 {
-			t.Fatalf("compose = %q, %v; want one text", paths, err)
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("compose = %q, %v", paths, err)
 		}
-		body, err := os.ReadFile(paths[0])
+		body, err := os.ReadFile(paths[len(paths)-1])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,24 +227,30 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			}
 			reviewer, err := composer.Compose(claim.RoleReviewer, false)
 			merger, mergerErr := composer.Compose(claim.RoleMerger, false)
-			replaced, replacedErr := composer.ComposeReplaced(claim.RoleReviewer)
-			for _, text := range []struct{ name, part, body string }{
-				{"the reviewer's text", "reviewer.md", read(t, reviewer.RolePromptPaths, err)},
-				{"the merger's text", "merger.md", read(t, merger.RolePromptPaths, mergerErr)},
-				{"a replaced reviewer's text", podPart, read(t, replaced.RolePromptPaths, replacedErr)},
-				{"a deployment step's pod part", podPart, read(t, composer.ComposeStep(filepath.Join(t.TempDir(), "checker.md")).RolePromptPaths[:1], nil)},
-			} {
+			legion, legionErr := composer.WorkingWithLegion(claim.RoleReviewer, false)
+			subOwner, subOwnerErr := composer.ComposeSubOwner(claim.RoleReviewer)
+			texts := map[string]string{
+				"the reviewer's text":           read(t, reviewer.RolePromptPaths, err),
+				"the merger's text":             read(t, merger.RolePromptPaths, mergerErr),
+				"the reviewer's Legion section": read(t, legion.RolePromptPaths, legionErr),
+				"a reviewer sub-owner's text":   read(t, subOwner.RolePromptPaths, subOwnerErr),
+			}
+			for name, text := range texts {
+				part := "reviewer.md"
+				if name == "the merger's text" {
+					part = "merger.md"
+				}
 				for _, other := range reviews {
-					line := text.part + " " + string(other) + " line in Working with Legion"
-					if kept := strings.Contains(text.body, line+"\n"); kept != (other == review) {
-						t.Errorf("%s keeps %q: %t, want %t:\n%s", text.name, line, kept, other == review, text.body)
+					line := part + " " + string(other) + " line in Working with Legion"
+					if kept := strings.Contains(text, line+"\n"); kept != (other == review) {
+						t.Errorf("%s keeps %q: %t, want %t:\n%s", name, line, kept, other == review, text)
 					}
 				}
-				if strings.Contains(text.body, "<!--") {
-					t.Errorf("%s keeps a marker:\n%s", text.name, text.body)
+				if strings.Contains(text, "<!--") {
+					t.Errorf("%s keeps a marker:\n%s", name, text)
 				}
-				if !strings.Contains(text.body, text.part+" in Working with Legion\n") {
-					t.Errorf("%s lost the line no marker holds:\n%s", text.name, text.body)
+				if !strings.Contains(text, part+" in Working with Legion\n") {
+					t.Errorf("%s lost the line no marker holds:\n%s", name, text)
 				}
 			}
 		})
@@ -205,13 +260,16 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	}
 }
 
-func TestAReviewsMarkerEndsItsLine(t *testing.T) {
+func TestAReviewsMarkerEndsItsLineInAPartTheDaemonAloneComposes(t *testing.T) {
 	t.Parallel()
 	if err := eachPart(func(name string, body []byte) error {
 		for number, line := range strings.Split(string(body), "\n") {
 			at := strings.Index(line, "<!-- review_on_github:")
 			if at < 0 {
 				continue
+			}
+			if strings.HasPrefix(name, "core/") {
+				t.Errorf("roles/%s line %d marks a line for a review, which sdd would read as written", name, number+1)
 			}
 			ends := slices.ContainsFunc(reviews, func(review Review) bool { return strings.HasSuffix(line, reviewMarker(review)) })
 			if !ends || strings.Count(line, "<!-- review_on_github:") != 1 {

@@ -4,12 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/fold"
 )
 
 var ErrSessionHeld = errors.New("oauthstore: another identity holds this session name")
@@ -25,69 +22,6 @@ func (e *SessionHeldError) Error() string {
 }
 
 func (e *SessionHeldError) Unwrap() error { return ErrSessionHeld }
-
-func (e *SessionHeldError) HolderKind(claimant string) string {
-	if e.Fixed {
-		return "the identity the broker's configuration fixes it for"
-	}
-	kind, person := KindOf(e.Holder)
-	claimed, own := KindOf(claimant)
-	same := person != "" && fold.Login(person) == fold.Login(own)
-	switch {
-	case kind == KindPerson && same:
-		return "the same person's own identity"
-	case kind == KindPerson:
-		return "another person"
-	case kind == KindSignIn && same && claimed == KindSignIn:
-		return "another Dispatch sign-in of the same person"
-	case kind == KindSignIn && same:
-		return "a Dispatch sign-in of the same person"
-	case kind == KindSignIn:
-		return "another person's Dispatch sign-in"
-	case kind == KindMachine:
-		return "a machine's own Google identity"
-	case kind == KindPod:
-		return "a Kubernetes service account's pods"
-	case kind == KindWorkflow:
-		return "a GitHub Actions workflow"
-	}
-	return "another identity"
-}
-
-type PrincipalKind int
-
-const (
-	KindOther PrincipalKind = iota
-	KindPerson
-	KindSignIn
-	KindMachine
-	KindPod
-	KindWorkflow
-)
-
-func KindOf(principal string) (PrincipalKind, string) {
-	switch kind, rest, _ := strings.Cut(principal, ":"); kind {
-	case "person":
-		return KindPerson, rest
-	case "consented":
-		if at := strings.LastIndexByte(rest, ':'); at > 0 {
-			return KindSignIn, rest[:at]
-		}
-	case "google":
-		return KindMachine, ""
-	case "account":
-		return KindPod, ""
-	case "workflow", "workflow-results":
-		return KindWorkflow, ""
-	}
-	return KindOther, ""
-}
-
-func SignInOfPerson(holder, principal string) bool {
-	held, of := KindOf(holder)
-	claimant, person := KindOf(principal)
-	return held == KindSignIn && claimant == KindPerson && of != "" && fold.Login(of) == fold.Login(person)
-}
 
 const SessionRetention = 90 * 24 * time.Hour
 
@@ -150,7 +84,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
 	handover, listed := s.sessionHandovers[session]
-	declared := listed && !fixed && handover.To == principal && (handover.Registrar == "" || handover.Registrar == claim.Registrar)
+	declared := listed && claim.Registrar != "" && !fixed && handover.To == principal && handover.Registrar == claim.Registrar
 	from := ""
 	if declared {
 		from = handover.From
@@ -177,8 +111,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		}
 	}
 	_, reserved := s.Reserved[session]
-	handOver := declared && holder == handover.From
-	if claim.Actor != "" && !fixed && holder == claim.Actor && holder != principal && live && !held && !reserved && !handOver {
+	if claim.Actor != "" && !fixed && holder == claim.Actor && holder != principal && live && !held && !reserved {
 		if _, err := db.Exec(ctx, `update oauth_session_bindings set expires_at = greatest(expires_at, $2) where session = $1`, session, until); err != nil {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 		}
@@ -200,16 +133,11 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 			}
 		}
 	}
-	ownSignIn := ""
-	if SignInOfPerson(holder, principal) {
-		ownSignIn = holder
-	}
 	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
 			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end
 		where session = $1 and ($4 or principal = $2 or expires_at <= now()
-			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7) or ($8 <> '' and principal = $8))
-				and expires_at <> `+heldByConfiguration+` and not $6))`,
-		session, principal, until, fixed, s.PairedWith(principal), reserved, from, ownSignIn)
+			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7)) and expires_at <> `+heldByConfiguration+` and not $6))`,
+		session, principal, until, fixed, s.PairedWith(principal), reserved, from)
 	if err != nil {
 		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 	}
@@ -221,7 +149,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		return SessionTake{}, refused
 	}
 	if live && holder != principal {
-		return SessionTake{From: holder, HandedOver: handOver}, nil
+		return SessionTake{From: holder, HandedOver: declared && holder == handover.From}, nil
 	}
 	return SessionTake{}, nil
 }
@@ -266,11 +194,6 @@ func (s *Store) SetSessionHandovers(handovers []SessionHandover) {
 		declared[handover.Session] = handover
 	}
 	s.sessionHandovers = declared
-}
-
-func (s *Store) DeclaresHandover(session, from, to string) bool {
-	handover, listed := s.sessionHandovers[session]
-	return listed && handover.From == from && handover.To == to && handover.Registrar == ""
 }
 
 func (s *Store) SetSessionPairs(pairs [][2]string) {

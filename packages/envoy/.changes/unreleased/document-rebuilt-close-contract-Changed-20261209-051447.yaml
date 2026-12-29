@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A document room that refuses history replaced by a rebuild uses the shared rebuilt-document
+  close reason. The close code and reason text are unchanged. The generated Go contracts also
+  name the stateless update-refusal message and its per-client refused clocks.
+time: 2026-12-09T05:14:47Z
+custom:
+    Issue: document-rebuilt-close-contract

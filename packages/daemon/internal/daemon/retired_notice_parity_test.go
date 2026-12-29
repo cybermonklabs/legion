@@ -22,26 +22,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-type overNoticeResult struct {
+type retiredNoticeResult struct {
 	queued    []string
 	remaining int
 	delivered int
 	log       string
 }
 
-func overNoticeOutcome(t *testing.T, keep bool) overNoticeResult {
+func retiredNoticeOutcome(t *testing.T, keep bool) retiredNoticeResult {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
-	st := openClaimsStore(t, pool)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
-	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Session: "ses_arch"})
-	loadOverMachine(t, sup, token)
-	requireOverMachines(t, sup, keep)
+	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, State: supervise.StateRetired, Session: "ses_arch"}); err != nil {
+		t.Fatal(err)
+	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	var logged bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -66,34 +72,40 @@ func overNoticeOutcome(t *testing.T, keep bool) overNoticeResult {
 		t.Fatal(err)
 	}
 	_, delivered := publisher.snapshot()
-	return overNoticeResult{queued: queued, remaining: outboxRows(t, pool), delivered: len(delivered), log: logged.String()}
+	return retiredNoticeResult{queued: queued, remaining: outboxRows(t, pool), delivered: len(delivered), log: logged.String()}
 }
 
 func TestEvictedArchitectNoticesMatchRetained(t *testing.T) {
 	t.Parallel()
-	retained := overNoticeOutcome(t, true)
-	evicted := overNoticeOutcome(t, false)
+	retained := retiredNoticeOutcome(t, true)
+	evicted := retiredNoticeOutcome(t, false)
 	if !reflect.DeepEqual(retained, evicted) {
 		t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
 	}
 	if len(evicted.queued) != 0 || evicted.remaining != 0 || evicted.delivered != 0 {
-		t.Fatalf("the over architect's notice was not ended undelivered: %+v", evicted)
+		t.Fatalf("the retired architect's notice was not ended undelivered: %+v", evicted)
 	}
 }
 
-func overUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
+func retiredUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st := openClaimsStore(t, pool)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
-	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-209", phase.Implementing))
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
-	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
-		Session: "ses_fixed", UpdateRound: "round-old"})
-	loadOverMachine(t, sup, token)
-	requireOverMachines(t, sup, keep)
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		State: supervise.StateRetired, Session: "ses_fixed", UpdateRound: "round-old"}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	var logged bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
@@ -114,31 +126,42 @@ func overUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 
 func TestEvictedUpdateAskMatchesRetained(t *testing.T) {
 	t.Parallel()
-	retained, retainedAttempts := overUpdateAskOutcome(t, true)
-	evicted, evictedAttempts := overUpdateAskOutcome(t, false)
+	retained, retainedAttempts := retiredUpdateAskOutcome(t, true)
+	evicted, evictedAttempts := retiredUpdateAskOutcome(t, false)
 	if retained != evicted || retainedAttempts != evictedAttempts {
 		t.Fatalf("retained: %q, %d publishes; evicted: %q, %d publishes", retained, retainedAttempts, evicted, evictedAttempts)
 	}
 	if evictedAttempts != 0 || !strings.Contains(evicted, "current=round-old") {
-		t.Fatalf("over ask: %q, %d publishes; want the stored round and no publish", evicted, evictedAttempts)
+		t.Fatalf("retired ask: %q, %d publishes; want the stored round and no publish", evicted, evictedAttempts)
 	}
 }
 
-type overConflictResult struct {
+type retiredConflictResult struct {
 	attempts  int
 	remaining int
 	notice    record.ConflictNoticeState
-	role      string
+	logState  string
 }
 
-func overConflictOutcome(t *testing.T, keep bool) overConflictResult {
+func retiredConflictOutcome(t *testing.T, keep bool) retiredConflictResult {
 	t.Helper()
 	ctx := context.Background()
 	publisher := &holderPublisher{}
 	runner, sup, pool, logs := conflictNoticeRunner(t, publisher)
-	st := openClaimsStore(t, pool)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
+		State: supervise.StateRetired, Session: "ses_fixed", Generation: 2}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
@@ -146,13 +169,9 @@ func overConflictOutcome(t *testing.T, keep bool) overConflictResult {
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
-	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester,
-		Session: "ses_fixed", Generation: 2})
-	loadOverMachine(t, sup, token)
-	requireOverMachines(t, sup, keep)
-	drainAt(t, runner, 0, "the over tester's conflict notice")
+	drainAt(t, runner, 0, "the retired tester's conflict notice")
 	attempts, _ := publisher.snapshot()
-	lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the workflow no longer owes it")
+	lines := loggedLines(t, logs.String(), "outbox conflict notice finished undelivered: the role's claim has failed or retired")
 	if len(lines) != 1 {
 		t.Fatalf("keep=%t: conflict end lines = %v, want one", keep, lines)
 	}
@@ -170,35 +189,36 @@ func overConflictOutcome(t *testing.T, keep bool) overConflictResult {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	role, _ := lines[0]["role"].(string)
-	return overConflictResult{attempts: attempts, remaining: outboxRows(t, pool), notice: notice, role: role}
+	state, _ := lines[0]["state"].(string)
+	return retiredConflictResult{attempts: attempts, remaining: outboxRows(t, pool), notice: notice, logState: state}
 }
 
 func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
 	t.Parallel()
-	retained := overConflictOutcome(t, true)
-	evicted := overConflictOutcome(t, false)
+	retained := retiredConflictOutcome(t, true)
+	evicted := retiredConflictOutcome(t, false)
 	if retained != evicted {
 		t.Fatalf("retained: %+v; evicted: %+v", retained, evicted)
 	}
-	if evicted.attempts != 0 || evicted.notice.Delivered || evicted.notice.SentLaunch != 0 || evicted.role != string(claim.RoleTester) {
-		t.Fatalf("over conflict notice = %+v, want no publish, no credited launch and the tester's role on the end", evicted)
+	if evicted.attempts != 0 || evicted.notice.Delivered || evicted.notice.SentLaunch != 0 || evicted.logState != string(supervise.StateRetired) {
+		t.Fatalf("retired conflict notice = %+v, want no publish, no credited launch and the retired log", evicted)
 	}
 }
 
-func overNumberedConflictRole(t *testing.T, keep bool) string {
+func retiredNumberedConflictRole(t *testing.T, keep bool) string {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	st := openClaimsStore(t, pool)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	onTheClaimsStore(sup, st, keep)
-	putOutboxIssue(t, pool, record.NewStore(), runningRoot("LEGION-208", phase.Implementing))
 	token := agentClaimToken(t, "LEGION-208", "reviewer-2")
-	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleReviewer, Session: "ses_reviewer_2", Generation: 2})
-	loadOverMachine(t, sup, token)
-	requireOverMachines(t, sup, keep)
+	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleReviewer, State: supervise.StateRetired, Session: "ses_reviewer_2", Generation: 2}); err != nil {
+		t.Fatal(err)
+	}
+	loadRetiredMachine(t, sup, token)
+	requireRetiredMachines(t, sup, keep)
 	logs := &syncBuffer{}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, records: record.NewStore(), supervisor: sup,
 		project: "legion", now: time.Now}
@@ -217,8 +237,8 @@ func overNumberedConflictRole(t *testing.T, keep bool) string {
 
 func TestANumberedAgentsConflictNoticeNamesItsRoleHeldOrEvicted(t *testing.T) {
 	t.Parallel()
-	held := overNumberedConflictRole(t, true)
-	evicted := overNumberedConflictRole(t, false)
+	held := retiredNumberedConflictRole(t, true)
+	evicted := retiredNumberedConflictRole(t, false)
 	if held != string(claim.RoleReviewer) || evicted != string(claim.RoleReviewer) {
 		t.Fatalf("the numbered reviewer's conflict notice names role %q held and %q evicted, want %q both", held, evicted, claim.RoleReviewer)
 	}

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    The issue status request (POST /legion/v1/issues/status) gains expectedSequence, required: a
+    whole number from 1, the last_seq of the caller's reading of the issue, at which the daemon
+    writes the status. Its fixture is the daemon API contract entry 20261129202346
+    (status-writes-name-their-reading), on which the daemon, the plugin and the worker image pair.
+time: 2026-11-29T21:40:51Z
+custom:
+    Issue: status-writes-name-their-reading

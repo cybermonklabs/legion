@@ -93,20 +93,16 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 		return barrierWaiters() >= 1
 	})
 
-	queued := testwait.Until(t, fmt.Sprintf("each of the %d late counts to wait for the fact gate or on the held barrier", counts), func() (int, bool) {
-		waiters := barrierWaiters()
-		return waiters, st.Pool().FactGateWaiting()+waiters == counts
-	})
-	if queued != 1 {
-		t.Fatalf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, queued)
+	peak := 0
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if w := barrierWaiters(); w > peak {
+			peak = w
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-
-	var waiters int
-	if testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
-		waiters = barrierWaiters()
-		return waiters > 1
-	}) {
-		t.Errorf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, waiters)
+	if peak != 1 {
+		t.Fatalf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, peak)
 	}
 
 	if err := lockTx.Rollback(ctx); err != nil {

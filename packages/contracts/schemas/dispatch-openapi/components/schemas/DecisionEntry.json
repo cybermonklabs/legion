@@ -135,12 +135,6 @@
         "string"
       ]
     },
-    "question_document": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "readings": {
       "items": {
         "$ref": "#/components/schemas/DecisionReading"

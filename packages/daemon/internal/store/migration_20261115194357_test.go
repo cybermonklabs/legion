@@ -34,7 +34,9 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 		t.Fatalf("stamp LEGION-209's first turn: %v", err)
 	}
 
-	migrateThrough(t, store, idleReleaseRemovedVersion-1)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the project pause: %v", err)
+	}
 
 	for issue, woke := range seeded {
 		var clock time.Time

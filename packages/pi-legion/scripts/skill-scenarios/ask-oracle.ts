@@ -8,13 +8,14 @@ import { PARSER_BUILD } from "./test-limit";
 
 export type AskOracleForm = keyof typeof ASK_GLUE.forms;
 
-export const ASK_ORACLE_ARGS = ["-trimpath", "-buildvcs=false", "./cmd/ask-oracle"] as const;
-
-/** The Go files the ask oracle adds to the module, each by its path from the module. */
-export function askOracleSources(form: AskOracleForm): Readonly<Record<string, string>> {
+export function buildAskOracle(module: string, oracle: string, form: AskOracleForm): string {
+  const docs = `${oracle}-docs.go`;
+  const main = `${oracle}-main.go`;
   const nodes = form === "nodes";
-  return {
-    "internal/dispatch/docs/skill_scenarios_ask_oracle.go": `package docs
+  try {
+    writeFileSync(
+      docs,
+      `package docs
 import (
   "github.com/sjawhar/envoy/internal/dispatch/model"
   "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -41,8 +42,11 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
   }
   return result, nil
 }
-`,
-    "cmd/ask-oracle/main.go": `package main
+`
+    );
+    writeFileSync(
+      main,
+      `package main
 import (
   "encoding/json"
   "os"
@@ -56,35 +60,38 @@ func main() {
   if err != nil { panic(err) }
   json.NewEncoder(os.Stdout).Encode(answer)
 }
-`,
-  };
-}
-
-export function buildAskOracle(module: string, oracle: string, form: AskOracleForm): string {
-  const written: Record<string, string> = {};
-  try {
-    for (const [index, [at, source]] of Object.entries(askOracleSources(form)).entries()) {
-      const file = `${oracle}-${index}.go`;
-      written[path.join(module, at)] = file;
-      writeFileSync(file, source);
-    }
+`
+    );
     const built = withGoOverlay(
-      written,
+      {
+        [path.join(module, "internal/dispatch/docs/skill_scenarios_ask_oracle.go")]: docs,
+        [path.join(module, "cmd/ask-oracle/main.go")]: main,
+      },
       (overlay) =>
         spawnWithin(
           { ...PARSER_BUILD, part: "build served ask oracle" },
-          ["go", "build", "-overlay", overlay, "-o", oracle, ...ASK_ORACLE_ARGS],
+          [
+            "go",
+            "build",
+            "-overlay",
+            overlay,
+            "-trimpath",
+            "-buildvcs=false",
+            "-o",
+            oracle,
+            "./cmd/ask-oracle",
+          ],
           { cwd: module, env: environmentOf(BUILD_ENVIRONMENT) }
         ),
       path.dirname(oracle)
     );
-    if (built.exitCode !== 0) {
+    if (built.exitCode !== 0 || built.stderr.toString() !== "") {
       throw new Error(
         `go build of the ask oracle in ${module} exited ${built.exitCode}: ${built.stderr.toString()}`
       );
     }
     return oracle;
   } finally {
-    for (const source of Object.values(written)) rmSync(source, { force: true });
+    for (const source of [docs, main]) rmSync(source, { force: true });
   }
 }

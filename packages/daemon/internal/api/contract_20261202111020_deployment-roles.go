@@ -42,7 +42,7 @@ func init() {
 			{contract: deploymentRolesContract, state: withoutDeploymentRoleClaims, issue: withoutDeploymentRoles,
 				left: leftDeploymentRoles,
 				dropped: "the phase step (served as implementing), the issues' stepRole, and the " +
-					"waiting wakes, pause stops and workers of a deployment's roles"},
+					"stranded claims, waiting wakes, pause stops and workers of a deployment's roles"},
 		},
 		enumeratedValues: []enumeratedValues{
 			{answer: AnswerState, keyPath: "issues.*.phase", values: valuesFrom(deploymentRolesContract, "step")},

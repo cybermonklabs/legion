@@ -67,8 +67,7 @@
       "status": "unrecorded",
       "architect": {
         "session": "01a0d71d-aace-7448-a0d4-e401d736438f",
-        "state": "running",
-        "inTurn": false,
+        "state": "idle",
         "locator": {
           "runtime": "tmux",
           "claim": "legion-ac91849371-ac91849371-900-architect",
@@ -88,8 +87,7 @@
           "role": "architect",
           "claim": {
             "session": "01a0d71d-aace-7448-a0d4-e401d736438f",
-            "state": "running",
-            "inTurn": false,
+            "state": "idle",
             "locator": {
               "runtime": "tmux",
               "claim": "legion-ac91849371-ac91849371-900-architect",
@@ -109,6 +107,7 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
+  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 1,
   "capabilities": [
@@ -274,7 +273,6 @@
     "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,
-    "goal_check_interval_minutes": 60,
     "worker_silence_minutes": 30,
     "worker_background_hours": 4,
     "pod_update_max_open_rounds": null,

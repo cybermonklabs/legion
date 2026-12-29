@@ -104,9 +104,9 @@ const (
 	holdLost holdEnd = "lost"
 )
 
-// Outbox publishes durable Dispatch events to NATS, one process at a time. Each process whose roles
-// include worker runs one; the one holding the publisher hold (publisherHold) reads and sends
-// events, and the others stand by to take the hold over.
+// Outbox publishes durable Dispatch events to NATS, one process at a time. Every process runs one;
+// the one holding the publisher hold (publisherHold) reads and sends events, and the others stand
+// by to take the hold over.
 type Outbox struct {
 	deps Deps
 	// clock is Deps.Clock, or the real clock when that is nil. A test of this package can
@@ -142,12 +142,11 @@ type Outbox struct {
 	// wait it armed, and when - rather than measuring the wall clock the publish landed on. Set
 	// it only before Run starts, so nothing races it.
 	afterRetryArmed func(wait time.Duration)
-	// afterIntentPassArmed is given the wait until the earliest back-off of a pending intent, each
-	// time the intent pass arms its timer while an intent waits on one (intentPasses,
-	// intentPassDue.relay). The timer itself ends sooner where the next adoption is due before
-	// that. Nil in production; a test uses it to read what the pass decided to wait for, a pass
-	// that arms no wait at all being one that runs again at once, over and over. Set it only
-	// before Run starts, so nothing races it.
+	// afterIntentPassArmed is given the wait the intent pass armed its back-off timer for, each
+	// time it arms one (intentPasses, intentPassDue.relay); the adoption's timer beside it is no
+	// part of it. Nil in production; a test uses it to read what the pass decided to wait for, a
+	// pass that arms no wait at all being one that runs again at once, over and over. Set it
+	// only before Run starts, so nothing races it.
 	afterIntentPassArmed func(wait time.Duration)
 	// afterIntentSend and afterIntentSettle are the relay's two kill points
 	// (dispatch://INFRA-7343, plan v9 Decision 2), each given the delivery intent the relay is
@@ -267,9 +266,8 @@ func (o *Outbox) Publishing() bool {
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
 // (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
-// a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
-// passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
-// of the attempts an older build left (adoptEvery).
+// a period: the one read on a period is the expiry notices'
+// (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and no insert wakes.
 //
 // On ctx's end the holder takes no further batch. In each batch in flight it makes no further
 // send, settles the sends still in flight as lost (sendChains), records what NATS already
@@ -619,8 +617,6 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // publish and no scan delays a Retry's relay. A pass whose fence was refused closes passLost,
 // and this loop gives the hold up.
 func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
-	controllerClaims, stopControllerWatch := o.startControllerWakes(ctx)
-	defer stopControllerWatch()
 	var disconnected, retryTimer clock.Timer
 	defer func() {
 		if disconnected != nil {
@@ -723,9 +719,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 			disconnected, disconnectedFor = nil, nil
 			due = true
 		case <-o.wake:
-			due = true
-		case <-controllerClaims.ready:
-			o.makeControllerFeedsDue(ctx, controllerClaims.take())
 			due = true
 		case <-retryDue:
 			retryTimer, retryDue = nil, nil

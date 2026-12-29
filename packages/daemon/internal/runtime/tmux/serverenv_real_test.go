@@ -188,17 +188,9 @@ func TestRealTmuxScrubKeepsAnExportedBashFunctionAtTheDaemonsValue(t *testing.T)
 
 func paneProcessEnviron(t *testing.T, pid int, commands ...string) map[string]string {
 	t.Helper()
-	gone := false
 	testwait.Until(t, "pane process "+strconv.Itoa(pid)+" to run its own command", paced(costlyPace, func() (int, bool) {
 		argv := procCmdline(pid)
-		if argv == nil {
-			gone = true
-			return pid, true
-		}
 		return pid, len(argv) > 0 && slices.Contains(commands, filepath.Base(argv[0]))
 	}))
-	if gone {
-		t.Fatalf("the pane's process %d ended before it ran %s", pid, strings.Join(commands, " or "))
-	}
 	return procEnviron(t, pid)
 }

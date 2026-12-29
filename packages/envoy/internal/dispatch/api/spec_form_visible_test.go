@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -23,7 +22,7 @@ func formRequirement(id, body string) string {
 
 func TestTheRequestJudgesTheWordsAndTheAddressesOfALink(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	requireFormRows(t, tree, []formRow{
 		{name: "a stop in the address of a link", spec: formRequirement("dot", "Dispatch opens [the record](https://example.com/Web.Config)."),
 			reads: specform.KindStatement},
@@ -73,7 +72,7 @@ func TestTheRequestJudgesTheWordsAndTheAddressesOfALink(t *testing.T) {
 
 func TestTheRequestReadsAnAddressAgainstThePageOfItsDocument(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	requireFormRows(t, tree, []formRow{
 		{name: "a document of the issue, from its spec", spec: formRequirement("notes", "Dispatch keeps [the notes](artifacts/notes-md)."),
 			want: []string{"statement notes dispatch-link"}},
@@ -135,7 +134,7 @@ func TestTheRequestReadsAnAddressAgainstThePageOfItsDocument(t *testing.T) {
 
 func TestTheRequestTakesAProcedureOfOneInstructionInTwentyWords(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	procedure := formFault{node: "run-merge", kind: specform.KindProcedure}
 	requireFormRows(t, tree, []formRow{{name: "a procedure of one instruction in 20 words",
 		spec: strings.TrimPrefix(procedure.document(twentyWords), "# Spec\n\n"), reads: specform.KindProcedure}})
@@ -143,7 +142,7 @@ func TestTheRequestTakesAProcedureOfOneInstructionInTwentyWords(t *testing.T) {
 
 func TestTheRequestReadsAPartOfTermsInItsContainer(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	requireFormRows(t, tree, []formRow{
 		{name: "a heading in a block quote in the part",
 			spec: "## Terms\n\n- **lease**: One record of a claim.\n\n> ## Example\n>\n> A note.\n\n- **bad**: Dispatch performs a validation of each upload.\n",
@@ -159,7 +158,7 @@ func TestTheRequestReadsAPartOfTermsInItsContainer(t *testing.T) {
 
 func TestTheRequestJudgesNoOtherProse(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	const control = ":::requirement{#control}\nDispatch stores each comment.\n:::\n\n"
 	requireFormRows(t, tree, []formRow{
 		{name: "an ordinary paragraph with a link to an issue", spec: control + "See [the issue](dispatch://ACME-12).\n", reads: specform.KindStatement},
@@ -171,7 +170,7 @@ func TestTheRequestJudgesNoOtherProse(t *testing.T) {
 
 func TestTheRequestJudgesTheTextThatThePageShows(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	requireFormRows(t, tree, []formRow{
 		{name: "one part of a name in code font", spec: formRequirement("code-one", "Dispatch asks `Ada` Lovelace."),
 			want: []string{"statement code-one person"}},
@@ -203,7 +202,7 @@ func TestTheRequestJudgesTheTextThatThePageShows(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheRequestReadsEachFormOfANameAsAWholeWord(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	requireFormRows(t, tree, []formRow{
 		{name: "a colour of six digits and letters", spec: formRequirement("colour", "Dispatch stores the color `#12abcd`."),
 			reads: specform.KindStatement},
@@ -282,7 +281,7 @@ func TestTheRequestReadsEachFormOfANameAsAWholeWord(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestALineUnderTermsIsRefused(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	const moveOut = "Move a line that defines no term, such as an example or a note, out from under the heading Terms."
 	const decision = "Put a decision block above the heading Terms, and after the answer, write the chosen definition under the heading."
 	for _, test := range []struct{ name, spec, node string }{
@@ -313,7 +312,7 @@ func storeUnreadableVersion(t *testing.T, database *store.Store, artifactID stri
 
 func TestABrowserEditCanStoreAVersionThatDispatchCannotRead(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, documentClock: clocktest.New(time.Now())})
+	handler, database, deps := newTestServer(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: time.Hour})
 	tree := seedSpecFormTree(t, handler, database, deps)
 	issue := createFormIssue(t, tree.handler, tree.root, "A spec that a browser edits", "# Spec\n\n"+
 		formRequirement("clean", "Dispatch shows each record.")+"\n- Lead.\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  Gone.\n  :::\n")
@@ -385,7 +384,7 @@ func containsLine(lines []string, prefix string) bool {
 // If this test fails because it is brittle, delete it.
 func TestAnApprovedVersionThatDispatchCannotReadStopsNoOtherJudgment(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	seedPeople(t, tree.database, "dispatch.admin@example.com")
 	components := createFormIssue(t, tree.handler, tree.root, "The components",
 		"# Components\n\n## Dispatch (component `dispatch`)\n\nThe server keeps each issue and each document.\n")
@@ -443,7 +442,7 @@ func TestAnApprovedVersionThatDispatchCannotReadStopsNoOtherJudgment(t *testing.
 
 func TestAVersionThatTheJudgmentNamesAndDispatchCannotReadIsRefused(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	issue := createFormIssue(t, tree.handler, tree.root, "An unreadable spec", "# Spec\n\n"+formRequirement("clean", "Dispatch shows each record."))
 	storeUnreadableVersion(t, tree.database, issue.PrimaryArtifactID, 1)
 	for _, test := range []struct {

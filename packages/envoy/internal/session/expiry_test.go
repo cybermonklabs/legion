@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,9 +69,17 @@ func watchedPurge(key string, revision uint64) watchedEntry {
 	return purge
 }
 
+func waitUntil(t *testing.T, condition func() bool) {
+	t.Helper()
+	testwait.Until(t, "the registry's expiry", func() (bool, bool) {
+		held := condition()
+		return held, held
+	})
+}
+
 func waitForCacheSize(t *testing.T, r *SessionRegistry, want int) {
 	t.Helper()
-	waitFor(t, fmt.Sprintf("the registry's expiry to leave %d rows", want), func() bool { return r.CacheSize() == want })
+	waitUntil(t, func() bool { return r.CacheSize() == want })
 }
 
 func lastSeenHeld(r *SessionRegistry, id string) bool {
@@ -89,29 +96,10 @@ func fence(r *SessionRegistry, id string) (uint64, bool) {
 	return revision, revision != 0
 }
 
-// TestRegistryReadsRaceWatchedWritesAndExpiry runs Get, List, LastSeen and LiveCount from several
-// goroutines while one applies watcher puts and deletes and a short TTL has the expiry callback
-// remove rows, for the race detector. Every read answers an entry that was written, and once the
-// writes stop every entry, lastSeen record and fence leaves at its deadline.
-//
-// The writer rewrites each of its ids within a few dozen applies, each time at a new deadline, and
-// the expiry callback removes a row only at the deadline the row still holds (expireDue). A
-// scheduler that holds the writer back for a TTL can still let one of its rows lapse, and the
-// writer deletes rows too, so its rows say nothing of whether the callback has removed one. The
-// test puts the other ids, the lapsing ones, once, while the writer and the readers run, and
-// nothing writes them again: only the expiry callback can take one out of the copy, and a lapsing
-// id gone from it is that callback's signal. The concurrent phase ends on facts, never on a span:
-// once the signal is in, each reader has made two passes over the ids and one more that began
-// after the signal, and the writer has made two waves, so reads meet the copy after an expiry
-// removal while the writer runs; or at once when a reader reports a wrong answer. On either path
-// every goroutine is stopped and joined before the test reads on, so a wrong answer ends as this
-// test's failure.
 // If this test fails because it is brittle, delete it.
 func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	t.Parallel()
 	const ttl = 20 * time.Millisecond
-	const kept = 32
-	const readers = 3
 	r := newTestRegistry(ttl)
 	ids := make([]string, 40)
 	puts := make([]watchedEntry, len(ids))
@@ -121,17 +109,27 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	stopped := sync.OnceFunc(func() {
-		close(stop)
-		wg.Wait()
+	wg.Go(func() {
+		revision := uint64(0)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			revision++
+			j := i % len(ids)
+			if i%7 == 0 {
+				r.applyWatched(watchedDelete(ids[j], revision))
+				continue
+			}
+			put := puts[j]
+			put.revision, put.created = revision, time.Now()
+			r.applyWatched(put)
+		}
 	})
-	defer stopped()
-	var began atomic.Int64
-	var passes [readers]atomic.Int64
-	var waves atomic.Int64
-	for reader := range passes {
+	for range 3 {
 		wg.Go(func() {
-			began.Add(1)
 			for {
 				select {
 				case <-stop:
@@ -154,89 +152,14 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 					t.Errorf("LiveCount = %d, want at most %d", live, len(ids))
 					return
 				}
-				passes[reader].Add(1)
 			}
 		})
 	}
-	testwait.Until(t, "the readers to start", func() (int64, bool) {
-		n := began.Load()
-		return n, n == readers
-	})
-	wg.Go(func() {
-		revision := uint64(0)
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			revision++
-			j := i % kept
-			if i%7 == 0 {
-				r.applyWatched(watchedDelete(ids[j], revision))
-			} else {
-				put := puts[j]
-				put.revision, put.created = revision, time.Now()
-				r.applyWatched(put)
-			}
-			if j == kept-1 {
-				waves.Add(1)
-			}
-		}
-	})
+	time.Sleep(300 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 
-	type progress struct {
-		Failed        bool
-		Lapsed        bool
-		Passes        [readers]int64
-		PassesAtLapse [readers]int64
-		Waves         int64
-	}
-	current := func() progress {
-		p := progress{Failed: t.Failed()}
-		for k := range passes {
-			p.Passes[k] = passes[k].Load()
-		}
-		p.Waves = waves.Load()
-		return p
-	}
-	started := testwait.Until(t, "each reader's first pass over the ids and the writer's first wave, or a reader's failure", func() (progress, bool) {
-		p := current()
-		return p, p.Failed || (slices.Min(p.Passes[:]) >= 1 && p.Waves >= 1)
-	})
-	if !started.Failed {
-		for _, put := range puts[kept:] {
-			put.revision, put.created = 1, time.Now()
-			r.applyWatched(put)
-		}
-		lapsed := func() bool {
-			r.mu.RLock()
-			defer r.mu.RUnlock()
-			for _, id := range ids[kept:] {
-				if _, held := r.cache.Get(id); !held {
-					return true
-				}
-			}
-			return false
-		}
-		var seen bool
-		var atLapse [readers]int64
-		testwait.Until(t, "the expiry callback to remove a lapsing row, each reader's two passes over the ids and one more begun after that removal, and the writer's two waves, or a reader's failure", func() (progress, bool) {
-			if !seen && lapsed() {
-				seen, atLapse = true, current().Passes
-			}
-			p := current()
-			p.Lapsed, p.PassesAtLapse = seen, atLapse
-			done := seen && p.Waves >= 2
-			for k, n := range p.Passes {
-				done = done && n >= atLapse[k]+2
-			}
-			return p, p.Failed || done
-		})
-	}
-	stopped()
-
-	waitFor(t, "every row and last heartbeat to expire", func() bool {
+	waitUntil(t, func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		return r.cache.Len() == 0 && len(r.lastSeen) == 0
@@ -318,7 +241,7 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 		t.Fatalf("Get(%s) after a replay the fence holds off = %v, want ErrKeyNotFound", id, err)
 	}
 
-	waitFor(t, id+"'s last heartbeat to expire", func() bool { return !lastSeenHeld(r, id) })
+	waitUntil(t, func() bool { return !lastSeenHeld(r, id) })
 	if r.LastSeen(id) != 0 {
 		t.Fatalf("LastSeen %d after the record left; want 0", r.LastSeen(id))
 	}
@@ -335,7 +258,7 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 		t.Fatalf("LiveCount %d after a stale replay; want 0", live)
 	}
 	waitForCacheSize(t, r, 0)
-	waitFor(t, "the replay's last heartbeat to expire", func() bool { return r.LastSeen(id) == 0 })
+	waitUntil(t, func() bool { return r.LastSeen(id) == 0 })
 }
 
 // If this test fails because it is brittle, delete it.
@@ -356,7 +279,7 @@ func TestRevisionFencesStayBoundedAsSessionsComeAndGo(t *testing.T) {
 			}
 		}
 	}
-	waitFor(t, "every row, last heartbeat and expiry to go", func() bool {
+	waitUntil(t, func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		return r.cache.Len() == 0 && len(r.lastSeen) == 0 &&
@@ -416,7 +339,7 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 		ttl       = 50 * time.Millisecond
 		retention = time.Second
 	)
-	clock := clocktest.New(time.Now())
+	clock := &heldClock{now: time.Now()}
 	r := newTestRegistry(ttl)
 	r.now = clock.Now
 	r.lastSeenRetention = retention
@@ -428,7 +351,7 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 	deleted := clock.Now()
 	r.applyWatched(watchedDelete("ses_deleted", 3))
 
-	clock.Advance(4 * ttl)
+	clock.advance(4 * ttl)
 	waitForCacheSize(t, r, 0)
 	for _, id := range []string{"ses_expired", "ses_deleted"} {
 		if got := r.LastSeen(id); got != heartbeat {
@@ -454,8 +377,8 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 		t.Fatalf("LastSeen(ses_deleted) after a replay the fence holds off = %d, want %d", got, heartbeat)
 	}
 
-	clock.Advance(retention)
-	waitFor(t, "every last heartbeat to expire at its retention", func() bool {
+	clock.advance(retention)
+	waitUntil(t, func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		return len(r.lastSeen) == 0 && len(r.expiries) == 0
@@ -471,7 +394,7 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 func TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL(t *testing.T) {
 	t.Parallel()
 	const ttl = 500 * time.Millisecond
-	clock := clocktest.New(time.Now())
+	clock := &heldClock{now: time.Now()}
 	r := newTestRegistry(ttl)
 	r.now = clock.Now
 	r.lastSeenRetention = time.Millisecond
@@ -480,7 +403,7 @@ func TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL(t *testing.T) {
 	deleted := clock.Now()
 	r.applyWatched(watchedDelete("ses_deleted", 2))
 
-	clock.Advance(50 * time.Millisecond)
+	clock.advance(50 * time.Millisecond)
 	if got := r.LastSeen("ses_deleted"); got != now.UnixMilli() {
 		t.Fatalf("LastSeen(ses_deleted) %s after it left = %d, want its heartbeat %d", clock.Now().Sub(deleted), got, now.UnixMilli())
 	}
@@ -493,8 +416,8 @@ func TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL(t *testing.T) {
 	if want := deleted.Add(ttl); !until.Equal(want) {
 		t.Fatalf("the record is kept until %v, want one TTL after the delete, %v", until, want)
 	}
-	clock.Advance(ttl)
-	waitFor(t, "ses_deleted's last heartbeat to expire", func() bool { return !lastSeenHeld(r, "ses_deleted") })
+	clock.advance(ttl)
+	waitUntil(t, func() bool { return !lastSeenHeld(r, "ses_deleted") })
 	r.sweep()
 	if revision, ok := fence(r, "ses_deleted"); ok {
 		t.Fatalf("a completed read left fence %d", revision)
@@ -511,26 +434,13 @@ func rowDeadline(r *SessionRegistry, id string) (time.Time, bool) {
 	return cs.expiresAt, true
 }
 
-// A pass of the listener's reaper that reads another maximum age from the bucket moves every
-// cached row's deadline with it, so the cache expires rows by the age the bucket itself keeps
-// them for: a raise pushes each deadline out by the difference, leaving it one new TTL from the
-// moment the record was written, and a cut that puts a row's deadline in the past takes the row
-// at once through the expiry timer, which keeps its last heartbeat as any other expiry does. The
-// registry reads a clock the test holds, so the heartbeat that expiry keeps is within its
-// retention however long the machine takes before the row reads it. Its expiry timer runs on a fake
-// nothing moves, which fires the cut's wait of zero as it is armed: on the wall clock, the retention
-// the expiry then arms would fire against the held clock and arm itself again each retention for the
-// rest of the test binary.
 // If this test fails because it is brittle, delete it.
 func TestSetTTLMovesEveryCachedRowsDeadline(t *testing.T) {
 	t.Parallel()
 	const id = "ses_maxage"
-	clock := clocktest.New(time.Now())
-	timers := clocktest.New(clock.Now())
 	r := newTestRegistry(time.Hour)
-	r.now, r.clock = clock.Now, timers
 	r.lastSeenRetention = time.Minute
-	created := clock.Now()
+	created := time.Now()
 	r.applyWatched(watchedPut(t, id, 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
 	if got, ok := rowDeadline(r, id); !ok || !got.Equal(created.Add(time.Hour)) {
 		t.Fatalf("the row's deadline = %v (held %v), want one TTL past its record %v", got, ok, created.Add(time.Hour))
@@ -541,13 +451,9 @@ func TestSetTTLMovesEveryCachedRowsDeadline(t *testing.T) {
 		t.Fatalf("the row's deadline after the raise = %v (held %v), want %v", got, ok, created.Add(2*time.Hour))
 	}
 
-	clock.Advance(2 * time.Millisecond)
 	r.SetTTL(time.Millisecond)
 	waitForCacheSize(t, r, 0)
 	if got := r.LastSeen(id); got != created.UnixMilli() {
 		t.Fatalf("LastSeen after the cut took the row = %d, want its last heartbeat %d", got, created.UnixMilli())
-	}
-	if armed := timers.Armed(); len(armed) != 1 {
-		t.Fatalf("after the cut the expiry timer is pending at %v on the row's clock, want one deadline there, the kept heartbeat's retention", armed)
 	}
 }

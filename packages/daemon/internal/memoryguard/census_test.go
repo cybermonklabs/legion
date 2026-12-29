@@ -15,7 +15,7 @@ import (
 )
 
 func newCensusOf(pod *fakePod, classify Classifier, clock *fakeClock, log *lineLog) *Census {
-	return NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: log.logf, Self: fakeSelf})
+	return NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: log.logf})
 }
 
 func takeCensus(c *Census) {
@@ -162,37 +162,6 @@ func TestCensusRootsACommandTreeAtEachProcessUnderAProtectedOneOrAnUnlistedOne(t
 	}
 }
 
-func TestCensusProtectsItsOwnProcessWhereNothingSetsItsSelf(t *testing.T) {
-	self := os.Getpid()
-	command, commandChild := fakeSelf+1, fakeSelf+2
-	pod := newFakePod(t)
-	pod.add(
-		fakeProcess{pid: self, ppid: 1, exe: "/usr/local/bin/legion", args: []string{"legion", "launcher"}},
-		fakeProcess{pid: command, ppid: self, args: []string{"bash", "-c", "make"}},
-		fakeProcess{pid: commandChild, ppid: command, args: []string{"make"}},
-	)
-	classify := protect("tester")
-	clock, log := newFakeClock(), &lineLog{}
-	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: log.logf})
-	table, err := Scan(pod.proc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var trees []string
-	for _, tree := range c.commandTrees(table, classify(table)) {
-		trees = append(trees, fmt.Sprintf("root=%d role=%s size=%d", tree.root.PID, tree.role, tree.size))
-	}
-	want := []string{fmt.Sprintf("root=%d role=tester size=2", command)}
-	if !slices.Equal(trees, want) {
-		t.Fatalf("with its own process %d unprotected by the classifier and no Self set, the census's command trees are\n%q\nwant\n%q", self, trees, want)
-	}
-	takeCensus(c)
-	line := censusAt(testStart, "tester", 3, 2, "-", "-", command, "bash")
-	if got := log.with("census "); !slices.Equal(got, []string{line}) {
-		t.Fatalf("the census lines are %q, want %q", got, line)
-	}
-}
-
 func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 	t.Parallel()
 	const base = 1 << 22
@@ -287,7 +256,7 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 	h.clock.now = start
 	h.clock.mu.Unlock()
 	h.run()
-	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: h.clock, Logf: h.log.logf, Self: fakeSelf})
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: h.clock, Logf: h.log.logf})
 	largest := func() (int, int) {
 		size, root := 0, 0
 		for _, members := range trees {
@@ -327,7 +296,7 @@ func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
 	var opened []int
 	h.signal.mu.Lock()
 	for _, handle := range h.signal.handles {
-		if handle.pid != fakeSelf {
+		if handle.pid != os.Getpid() {
 			opened = append(opened, handle.pid)
 		}
 	}
@@ -593,7 +562,7 @@ func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
 		default:
 		}
 	}
-	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf, Self: fakeSelf})
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf})
 	c.lines = make(chan string, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -641,7 +610,7 @@ func TestCensusReturnsWithinItsWaitWhileItsWriterIsHeldInAWrite(t *testing.T) {
 		}
 		<-release
 	}
-	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf, Self: fakeSelf})
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})

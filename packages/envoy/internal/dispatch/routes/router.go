@@ -48,7 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -141,7 +140,6 @@ type AppContextOptions struct {
 	ResultsGitHubTokenSource     githubapp.RepositoryTokenSource
 	OIDC                         api.ServiceTokenVerifier
 	GitHubRate                   *githubrate.Counter
-	GitHubConditional            *githubapp.ConditionalReads
 	BrokerTokens                 *ciphertoken.Verifier
 	AgentStream                  agentstream.Source
 	AgentPublisher               api.AgentPublisher
@@ -153,13 +151,10 @@ type AppContextOptions struct {
 	AgentSecretsTokenFile        string
 	IssueCreateScope             bool
 	OutageIssueProjects          []string
-	DeployRecorderRows           api.DeployRecorderRows
 	ProjectRepositoryReaders     []api.ServiceSubject
 	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
-	IssueStreamBound             time.Duration
-	SearchAddedIssues            bool
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	PodView                      api.PodReader
@@ -281,7 +276,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GitHubTokenKeys:              opts.SigningKey,
 		GitHubOAuth:                  githubOAuth,
 		GitHubRate:                   opts.GitHubRate,
-		GitHubConditional:            opts.GitHubConditional,
 		OIDC:                         opts.OIDC,
 		BrokerTokens:                 opts.BrokerTokens,
 		AgentStream:                  opts.AgentStream,
@@ -290,13 +284,10 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
 		IssueCreateScope:             opts.IssueCreateScope,
 		OutageIssueProjects:          opts.OutageIssueProjects,
-		DeployRecorderRows:           opts.DeployRecorderRows,
 		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
-		IssueStreamBound:             opts.IssueStreamBound,
-		SearchAddedIssues:            opts.SearchAddedIssues,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,
@@ -426,7 +417,6 @@ const oauthStateTTL = oauthStateMaxAge * time.Second
 
 type router struct {
 	ctx           *AppContext
-	noRooms       bool
 	retainedHeld  *semaphore.Weighted
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
@@ -454,51 +444,30 @@ func (r *router) now() time.Time {
 	return time.Now()
 }
 
-// New returns an http.Handler for the process's roles, and the API server's background
+// New returns an http.Handler that serves all dispatch routes, and the API server's background
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
-// publishes before draining HTTP. SettleDeliveries is the pass the worker runs under its
-// delivery-resume lease (api.RunDeliveryResume). The caller's address is resolved outside
+// publishes before draining HTTP. SettleDeliveries is the delivery sweep's pass
+// the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it.
-func New(ctx *AppContext, set roles.Set) (http.Handler, api.Background) {
+func New(ctx *AppContext) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
-	r, background := mount(ctx, mux, set)
-	var handler http.Handler = mux
-	switch {
-	case set.Has(roles.API):
-		handler = r.endAPIV1(mux, r.enforceCookieOrigin(mux))
-		if ctx.devSignInHost != "" {
-			handler = requireHost(ctx.devSignInHost, handler)
-		}
-	case set.Has(roles.Rooms):
-		docSocket := r.enforceCookieOrigin(mux)
-		if ctx.devSignInHost != "" {
-			docSocket = requireHost(ctx.devSignInHost, docSocket)
-		}
-		handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if _, pattern := mux.Handler(req); pattern != "" {
-				docSocket.ServeHTTP(w, req)
-				return
-			}
-			mux.ServeHTTP(w, req)
-		})
+	r, background := mount(ctx, mux)
+	handler := r.endAPIV1(mux, r.enforceCookieOrigin(mux))
+	if ctx.devSignInHost != "" {
+		handler = requireHost(ctx.devSignInHost, handler)
 	}
 	return r.resolveClientAddress(handler), background
 }
 
-func mount(ctx *AppContext, mux api.RouteMux, set roles.Set) (*router, api.Background) {
+func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r := newRouter(ctx)
-	r.noRooms = !set.Has(roles.Rooms)
-	deps := ctx.apiDeps
-	deps.ProcessRoles = set
-	if !set.Has(roles.API) {
-		return r, api.Register(mux, ctx.lifetime, deps)
-	}
-	shares := deps.Shares
+	shares := ctx.apiDeps.Shares
+	deps := r.ctx.apiDeps
 	deps.ReferenceReadGate = r.gateAPIV1Member
-	background := api.Register(mux, ctx.lifetime, deps)
+	background := api.Register(mux, r.ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
@@ -720,9 +689,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
-			if !accesslog.ClosedByClient(w, err) {
-				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
-			}
+			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return
 		}
@@ -737,7 +704,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
-		writeSignInRefusal(w, req, err)
+		identity.WriteError(w, err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
@@ -1127,10 +1094,6 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		docSocket := opensDocumentSocket(req)
-		if docSocket && r.noRooms {
-			next.ServeHTTP(w, req)
-			return
-		}
 		personRoute := docSocket || (req.Method == http.MethodPost &&
 			(req.URL.Path == rumForwardPath || req.URL.Path == githubLinkStartPath || req.URL.Path == githubLinkCompletePath))
 		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||

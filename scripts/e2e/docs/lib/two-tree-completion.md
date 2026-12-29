@@ -22,7 +22,6 @@ The input's `server`, `client` and optional `old` objects record `ref`, `commit`
 The two must agree.
 `version` and `entries` are that command's `version` and `version --contracts` output.
 `digests.legion` is its SHA-256.
-A release whose daemon is a command of its own also has `digests.legiond`, the SHA-256 of the `legiond` built beside it, which is the executable a boot runs and `daemon-boot` records.
 The live constructor hashes and invokes all three selected executables, including `old` when present.
 It requires the executable's commit, contract number and stamped map to match the input and its source evidence.
 It prints the command output it just observed, not a declaration substituted for that output.

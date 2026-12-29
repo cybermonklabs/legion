@@ -26,94 +26,90 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-var rulesInstallationsEvent = map[string]int64{
-	rulesRepoEvent:         77,
+var rulesInstallations = map[string]int64{
+	rulesRepo:              77,
 	"acme/bench":           78,
 	"cybermonklabs/legion": 79,
 	"acme/infra":           80,
 }
 
-type rulesGitHubEvent struct {
+type rulesGitHub struct {
 	t            *testing.T
 	mu           sync.Mutex
 	branches     map[string]map[string]string
 	files        map[string]*string
 	runs         map[string][]map[string]any
 	statuses     map[string][]map[string]any
-	workflowRuns map[string][]rulesWorkflowRunEvent
+	workflowRuns map[string][]rulesWorkflowRun
 	requests     []string
 	counter      *githubtest.Counter
-	hold         *rulesHoldEvent
+	hold         *rulesHold
 }
 
-func newRulesGitHubEvent(t *testing.T) *rulesGitHubEvent {
-	return &rulesGitHubEvent{
+func newRulesGitHub(t *testing.T) *rulesGitHub {
+	return &rulesGitHub{
 		t: t, branches: map[string]map[string]string{}, files: map[string]*string{}, runs: map[string][]map[string]any{},
-		statuses: map[string][]map[string]any{}, workflowRuns: map[string][]rulesWorkflowRunEvent{},
+		statuses: map[string][]map[string]any{}, workflowRuns: map[string][]rulesWorkflowRun{},
 	}
 }
 
-type rulesHoldEvent struct {
+type rulesHold struct {
 	blob             string
 	reached, release chan struct{}
 	taken            bool
 }
 
-func rulesObjectIDEvent(text string) string {
+func rulesObjectID(text string) string {
 	sum := sha1.Sum([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-func rulesHeadEvent(repo, head string) string { return repo + "@" + head }
+func rulesHead(repo, head string) string { return repo + "@" + head }
 
-func (g *rulesGitHubEvent) setMain(commit, checksFile string) {
-	g.setMainOf(rulesRepoEvent, commit, checksFile)
-}
+func (g *rulesGitHub) setMain(commit, checksFile string) { g.setMainOf(rulesRepo, commit, checksFile) }
 
-func (g *rulesGitHubEvent) setMainOf(repo, commit, checksFile string) {
+func (g *rulesGitHub) setMainOf(repo, commit, checksFile string) {
 	g.setBranchOf(repo, "main", commit, &checksFile)
 }
 
-func (g *rulesGitHubEvent) setMainWithNoFile(commit string) {
-	g.setBranchOf(rulesRepoEvent, "main", commit, nil)
-}
+func (g *rulesGitHub) setMainWithNoFile(commit string) { g.setBranchOf(rulesRepo, "main", commit, nil) }
 
-func (g *rulesGitHubEvent) setBranchOf(repo, branch, commit string, checksFile *string) {
+func (g *rulesGitHub) setBranchOf(repo, branch, commit string, checksFile *string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.branches[repo] == nil {
 		g.branches[repo] = map[string]string{}
 	}
 	g.branches[repo][branch] = commit
-	g.files[rulesHeadEvent(repo, commit)] = checksFile
+	g.files[rulesHead(repo, commit)] = checksFile
 }
 
-func (g *rulesGitHubEvent) setRuns(repo, head string, runs ...map[string]any) {
+func (g *rulesGitHub) setRuns(repo, head string, runs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.runs[rulesHeadEvent(repo, head)] = runs
+	g.runs[rulesHead(repo, head)] = runs
 }
 
-func (g *rulesGitHubEvent) setStatuses(repo, head string, statuses ...map[string]any) {
+func (g *rulesGitHub) setStatuses(repo, head string, statuses ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.statuses[rulesHeadEvent(repo, head)] = statuses
+	g.statuses[rulesHead(repo, head)] = statuses
 }
 
-func (g *rulesGitHubEvent) setWorkflowRuns(repo, head string, runs ...rulesWorkflowRunEvent) {
+func (g *rulesGitHub) setWorkflowRuns(repo, head string, runs ...rulesWorkflowRun) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.workflowRuns[rulesHeadEvent(repo, head)] = runs
+	g.workflowRuns[rulesHead(repo, head)] = runs
 }
 
-func (g *rulesGitHubEvent) holdBlob(checksFile string) *rulesHoldEvent {
+func (g *rulesGitHub) holdBlob(checksFile string) *rulesHold {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.hold = &rulesHoldEvent{blob: rulesObjectIDEvent(checksFile), reached: make(chan struct{}), release: make(chan struct{})}
+	g.hold = &rulesHold{blob: rulesObjectID(checksFile), reached: make(chan struct{}), release: make(chan struct{})}
 	return g.hold
 }
 
-func (g *rulesGitHubEvent) served() []string {
+func (g *rulesGitHub) served() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.requests)
@@ -124,7 +120,7 @@ var rulesCIReads = []githubtest.Kind{
 	githubtest.Rollups, githubtest.GraphQLCheckSuites,
 }
 
-func (g *rulesGitHubEvent) requireAskedNothingForCI(t *testing.T) {
+func (g *rulesGitHub) requireAskedNothingForCI(t *testing.T) {
 	t.Helper()
 	requests := g.counter.Requests()
 	t.Logf("the loopback GitHub took %d requests: %s", len(requests), g.counter.Summary())
@@ -138,7 +134,7 @@ func (g *rulesGitHubEvent) requireAskedNothingForCI(t *testing.T) {
 	}
 }
 
-func (g *rulesGitHubEvent) record(r *http.Request) {
+func (g *rulesGitHub) record(r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	request := r.Method + " " + r.URL.Path
@@ -148,7 +144,7 @@ func (g *rulesGitHubEvent) record(r *http.Request) {
 	g.requests = append(g.requests, request)
 }
 
-func (g *rulesGitHubEvent) heldRead(r *http.Request) *rulesHoldEvent {
+func (g *rulesGitHub) heldRead(r *http.Request) *rulesHold {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.hold == nil || g.hold.taken || r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/git/blobs/"+g.hold.blob) {
@@ -158,29 +154,29 @@ func (g *rulesGitHubEvent) heldRead(r *http.Request) *rulesHoldEvent {
 	return g.hold
 }
 
-func rulesCheckRunEvent(id int64, name, conclusion string, appID int64, appSlug string) map[string]any {
+func rulesCheckRun(id int64, name, conclusion string, appID int64, appSlug string) map[string]any {
 	return map[string]any{
 		"id": id, "name": name, "status": "completed", "conclusion": conclusion,
 		"completed_at": "2026-12-03T10:00:00Z",
-		"html_url":     fmt.Sprintf("https://github.com/%s/runs/%d", rulesRepoEvent, id),
+		"html_url":     fmt.Sprintf("https://github.com/%s/runs/%d", rulesRepo, id),
 		"output":       map[string]any{"title": nil, "summary": nil},
 		"app":          map[string]any{"id": appID, "slug": appSlug},
 	}
 }
 
-func rulesRunningRunEvent(id int64, name string) map[string]any {
+func rulesRunningRun(id int64, name string) map[string]any {
 	return map[string]any{
 		"id": id, "name": name, "status": "in_progress", "conclusion": nil, "completed_at": nil,
-		"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", rulesRepoEvent, id),
+		"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", rulesRepo, id),
 		"output":   map[string]any{"title": nil, "summary": nil},
-		"app":      map[string]any{"id": rulesActionsAppEvent, "slug": rulesActionsAppSlugEvent},
+		"app":      map[string]any{"id": rulesActionsApp, "slug": rulesActionsAppSlug},
 	}
 }
 
-func rulesSuiteRunEvent(id int64, name, conclusion string, suite int64, startedAt string) map[string]any {
-	run := rulesRunningRunEvent(id, name)
+func rulesSuiteRun(id int64, name, conclusion string, suite int64, startedAt string) map[string]any {
+	run := rulesRunningRun(id, name)
 	if conclusion != "" {
-		run = rulesCheckRunEvent(id, name, conclusion, rulesActionsAppEvent, rulesActionsAppSlugEvent)
+		run = rulesCheckRun(id, name, conclusion, rulesActionsApp, rulesActionsAppSlug)
 	}
 	run["check_suite"] = map[string]any{"id": suite}
 	run["started_at"] = nil
@@ -190,7 +186,7 @@ func rulesSuiteRunEvent(id int64, name, conclusion string, suite int64, startedA
 	return run
 }
 
-type rulesWorkflowRunEvent struct {
+type rulesWorkflowRun struct {
 	ID           int64  `json:"id"`
 	CheckSuiteID int64  `json:"check_suite_id"`
 	Path         string `json:"path"`
@@ -201,7 +197,7 @@ type rulesWorkflowRunEvent struct {
 	Conclusion   string `json:"conclusion"`
 }
 
-func (r rulesWorkflowRunEvent) status() string {
+func (r rulesWorkflowRun) status() string {
 	switch {
 	case r.Status != "":
 		return r.Status
@@ -211,23 +207,23 @@ func (r rulesWorkflowRunEvent) status() string {
 	return "queued"
 }
 
-func (r rulesWorkflowRunEvent) listed(repo, head string) map[string]any {
+func (r rulesWorkflowRun) listed(repo, head string) map[string]any {
 	return map[string]any{
 		"id": r.ID, "name": path.Base(r.Path), "check_suite_id": r.CheckSuiteID, "path": r.Path, "event": r.Event,
-		"run_attempt": r.RunAttempt, "run_started_at": nullableEvent(r.RunStartedAt), "status": r.status(),
-		"conclusion": nullableEvent(r.Conclusion), "head_sha": head,
+		"run_attempt": r.RunAttempt, "run_started_at": nullable(r.RunStartedAt), "status": r.status(),
+		"conclusion": nullable(r.Conclusion), "head_sha": head,
 		"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, r.ID),
 	}
 }
 
-func nullableEvent(text string) any {
+func nullable(text string) any {
 	if text == "" {
 		return nil
 	}
 	return text
 }
 
-func rulesRepoPathEvent(path string) (repo, rest string, ok bool) {
+func rulesRepoPath(path string) (repo, rest string, ok bool) {
 	tail, ok := strings.CutPrefix(path, "/repos/")
 	if !ok {
 		return "", "", false
@@ -242,7 +238,7 @@ func rulesRepoPathEvent(path string) (repo, rest string, ok bool) {
 	return parts[0] + "/" + parts[1], rest, true
 }
 
-func rulesInstallationEvent(id int64, repo string) map[string]any {
+func rulesInstallation(id int64, repo string) map[string]any {
 	owner, _, _ := strings.Cut(repo, "/")
 	return map[string]any{
 		"id": id, "app_id": 4242, "app_slug": "results-rules", "account": map[string]any{"login": owner},
@@ -250,7 +246,7 @@ func rulesInstallationEvent(id int64, repo string) map[string]any {
 	}
 }
 
-func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
+func (g *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if hold := g.heldRead(r); hold != nil {
 		close(hold.reached)
 		select {
@@ -277,12 +273,12 @@ func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
 		g.serveInstallation(w, r, installation)
 		return
 	}
-	repo, rest, ok := rulesRepoPathEvent(target)
+	repo, rest, ok := rulesRepoPath(target)
 	if !ok {
 		githubtest.Unexpected(g.t, w, r)
 		return
 	}
-	installation, installed := rulesInstallationsEvent[repo]
+	installation, installed := rulesInstallations[repo]
 	branches := g.branches[repo]
 	refBranch, refAsked := strings.CutPrefix(rest, "/git/ref/heads/")
 	headBranch, headAsked := strings.CutPrefix(rest, "/commits/")
@@ -293,7 +289,7 @@ func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
 	case !installed || r.Method != http.MethodGet:
 		githubtest.Unexpected(g.t, w, r)
 	case rest == "/installation":
-		_ = json.NewEncoder(w).Encode(rulesInstallationEvent(installation, repo))
+		_ = json.NewEncoder(w).Encode(rulesInstallation(installation, repo))
 	case rest == "":
 		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": repo, "default_branch": "main"})
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs"):
@@ -321,9 +317,9 @@ func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (g *rulesGitHubEvent) serveInstallation(w http.ResponseWriter, r *http.Request, named string) {
+func (g *rulesGitHub) serveInstallation(w http.ResponseWriter, r *http.Request, named string) {
 	number, mint := strings.CutSuffix(named, "/access_tokens")
-	for repo, installation := range rulesInstallationsEvent {
+	for repo, installation := range rulesInstallations {
 		if strconv.FormatInt(installation, 10) != number {
 			continue
 		}
@@ -334,7 +330,7 @@ func (g *rulesGitHubEvent) serveInstallation(w http.ResponseWriter, r *http.Requ
 				"token": "ghs_results_rules_" + number, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 			})
 		case !mint && r.Method == http.MethodGet:
-			_ = json.NewEncoder(w).Encode(rulesInstallationEvent(installation, repo))
+			_ = json.NewEncoder(w).Encode(rulesInstallation(installation, repo))
 		default:
 			githubtest.Unexpected(g.t, w, r)
 		}
@@ -343,7 +339,7 @@ func (g *rulesGitHubEvent) serveInstallation(w http.ResponseWriter, r *http.Requ
 	githubtest.Unexpected(g.t, w, r)
 }
 
-func rulesPageEvent[T any](w http.ResponseWriter, r *http.Request, items []T) []T {
+func rulesPage[T any](w http.ResponseWriter, r *http.Request, items []T) []T {
 	query := r.URL.Query()
 	perPage, page := 30, 1
 	if asked, err := strconv.Atoi(query.Get("per_page")); err == nil && asked > 0 {
@@ -360,10 +356,10 @@ func rulesPageEvent[T any](w http.ResponseWriter, r *http.Request, items []T) []
 	return items[start:end]
 }
 
-func (g *rulesGitHubEvent) serveRuns(w http.ResponseWriter, r *http.Request, repo, head string) {
-	runs := g.runs[rulesHeadEvent(repo, head)]
+func (g *rulesGitHub) serveRuns(w http.ResponseWriter, r *http.Request, repo, head string) {
+	runs := g.runs[rulesHead(repo, head)]
 	listed := []map[string]any{}
-	for _, run := range rulesPageEvent(w, r, runs) {
+	for _, run := range rulesPage(w, r, runs) {
 		run = maps.Clone(run)
 		run["head_sha"] = head
 		listed = append(listed, run)
@@ -371,10 +367,10 @@ func (g *rulesGitHubEvent) serveRuns(w http.ResponseWriter, r *http.Request, rep
 	_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": listed})
 }
 
-func (g *rulesGitHubEvent) serveSuites(w http.ResponseWriter, r *http.Request, repo, head string) {
+func (g *rulesGitHub) serveSuites(w http.ResponseWriter, r *http.Request, repo, head string) {
 	var suites []map[string]any
 	byID := map[string]map[string]any{}
-	for _, run := range g.runs[rulesHeadEvent(repo, head)] {
+	for _, run := range g.runs[rulesHead(repo, head)] {
 		listed, ok := run["check_suite"].(map[string]any)
 		if !ok {
 			continue
@@ -389,15 +385,15 @@ func (g *rulesGitHubEvent) serveSuites(w http.ResponseWriter, r *http.Request, r
 		switch {
 		case run["status"] != "completed":
 			suite["status"], suite["conclusion"] = "in_progress", nil
-		case suite["status"] == "completed" && rulesFailedEvent(run):
+		case suite["status"] == "completed" && rulesFailed(run):
 			suite["conclusion"] = "failure"
 		}
 	}
-	listed := append([]map[string]any{}, rulesPageEvent(w, r, suites)...)
+	listed := append([]map[string]any{}, rulesPage(w, r, suites)...)
 	_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(suites), "check_suites": listed})
 }
 
-func rulesFailedEvent(run map[string]any) bool {
+func rulesFailed(run map[string]any) bool {
 	switch run["conclusion"] {
 	case "success", "neutral", "skipped":
 		return false
@@ -405,10 +401,10 @@ func rulesFailedEvent(run map[string]any) bool {
 	return true
 }
 
-func (g *rulesGitHubEvent) serveCombinedStatus(w http.ResponseWriter, repo, head string) {
+func (g *rulesGitHub) serveCombinedStatus(w http.ResponseWriter, repo, head string) {
 	newest := []map[string]any{}
 	seen := map[any]bool{}
-	for _, status := range g.statuses[rulesHeadEvent(repo, head)] {
+	for _, status := range g.statuses[rulesHead(repo, head)] {
 		if !seen[status["context"]] {
 			seen[status["context"]] = true
 			newest = append(newest, status)
@@ -431,11 +427,11 @@ func (g *rulesGitHubEvent) serveCombinedStatus(w http.ResponseWriter, repo, head
 	_ = json.NewEncoder(w).Encode(map[string]any{"state": state, "sha": head, "total_count": len(newest), "statuses": newest})
 }
 
-func (g *rulesGitHubEvent) serveStatuses(w http.ResponseWriter, r *http.Request, repo, head string) {
-	_ = json.NewEncoder(w).Encode(append([]map[string]any{}, rulesPageEvent(w, r, g.statuses[rulesHeadEvent(repo, head)])...))
+func (g *rulesGitHub) serveStatuses(w http.ResponseWriter, r *http.Request, repo, head string) {
+	_ = json.NewEncoder(w).Encode(append([]map[string]any{}, rulesPage(w, r, g.statuses[rulesHead(repo, head)])...))
 }
 
-func (g *rulesGitHubEvent) serveRollups(w http.ResponseWriter, r *http.Request) {
+func (g *rulesGitHub) serveRollups(w http.ResponseWriter, r *http.Request) {
 	var asked struct {
 		Variables map[string]any `json:"variables"`
 	}
@@ -453,14 +449,14 @@ func (g *rulesGitHubEvent) serveRollups(w http.ResponseWriter, r *http.Request) 
 			break
 		}
 		var rollup any
-		if runs := g.runs[rulesHeadEvent(owner+"/"+name, sha)]; len(runs) > 0 {
+		if runs := g.runs[rulesHead(owner+"/"+name, sha)]; len(runs) > 0 {
 			state := "SUCCESS"
 			for _, run := range runs {
 				if run["status"] != "completed" {
 					state = "PENDING"
 					break
 				}
-				if rulesFailedEvent(run) {
+				if rulesFailed(run) {
 					state = "FAILURE"
 				}
 			}
@@ -471,37 +467,37 @@ func (g *rulesGitHubEvent) serveRollups(w http.ResponseWriter, r *http.Request) 
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
-func (g *rulesGitHubEvent) serveWorkflowRuns(w http.ResponseWriter, r *http.Request, repo, head string) {
-	runs := g.workflowRuns[rulesHeadEvent(repo, head)]
+func (g *rulesGitHub) serveWorkflowRuns(w http.ResponseWriter, r *http.Request, repo, head string) {
+	runs := g.workflowRuns[rulesHead(repo, head)]
 	listed := []map[string]any{}
-	for _, run := range rulesPageEvent(w, r, runs) {
+	for _, run := range rulesPage(w, r, runs) {
 		listed = append(listed, run.listed(repo, head))
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "workflow_runs": listed})
 }
 
-func (g *rulesGitHubEvent) serveTree(w http.ResponseWriter, r *http.Request, repo, named string) {
+func (g *rulesGitHub) serveTree(w http.ResponseWriter, r *http.Request, repo, named string) {
 	commit, directory, _ := strings.Cut(named, ":")
-	checksFile, given := g.files[rulesHeadEvent(repo, commit)]
+	checksFile, given := g.files[rulesHead(repo, commit)]
 	switch {
 	case given && directory == ".dispatch":
-		entries := []map[string]any{{"path": "architecture", "mode": "040000", "type": "tree", "sha": rulesEmptyTreeEvent}}
+		entries := []map[string]any{{"path": "architecture", "mode": "040000", "type": "tree", "sha": rulesEmptyTree}}
 		if checksFile != nil {
 			entries = append(entries, map[string]any{
-				"path": "ci-checks.yaml", "mode": "100644", "type": "blob", "sha": rulesObjectIDEvent(*checksFile), "size": len(*checksFile),
+				"path": "ci-checks.yaml", "mode": "100644", "type": "blob", "sha": rulesObjectID(*checksFile), "size": len(*checksFile),
 			})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"sha": rulesObjectIDEvent(".dispatch of " + commit), "truncated": false, "tree": entries})
+		_ = json.NewEncoder(w).Encode(map[string]any{"sha": rulesObjectID(".dispatch of " + commit), "truncated": false, "tree": entries})
 	case given && directory == ".dispatch/architecture":
-		_ = json.NewEncoder(w).Encode(map[string]any{"sha": rulesEmptyTreeEvent, "truncated": false, "tree": []any{}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"sha": rulesEmptyTree, "truncated": false, "tree": []any{}})
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
 }
 
-func (g *rulesGitHubEvent) serveBlob(w http.ResponseWriter, r *http.Request, repo, id string) {
+func (g *rulesGitHub) serveBlob(w http.ResponseWriter, r *http.Request, repo, id string) {
 	for commit, checksFile := range g.files {
-		if strings.HasPrefix(commit, repo+"@") && checksFile != nil && rulesObjectIDEvent(*checksFile) == id {
+		if strings.HasPrefix(commit, repo+"@") && checksFile != nil && rulesObjectID(*checksFile) == id {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"sha": id, "size": len(*checksFile), "encoding": "base64",
 				"content": base64.StdEncoding.EncodeToString([]byte(*checksFile)),
@@ -512,7 +508,7 @@ func (g *rulesGitHubEvent) serveBlob(w http.ResponseWriter, r *http.Request, rep
 	githubtest.Unexpected(g.t, w, r)
 }
 
-func rulesFixtureEvent[T any](t *testing.T, name string) []T {
+func rulesFixture[T any](t *testing.T, name string) []T {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "dispatch", "api", "testdata", name))
 	if err != nil {

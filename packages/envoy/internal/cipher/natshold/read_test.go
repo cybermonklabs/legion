@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -55,33 +53,6 @@ func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 	}
 }
 
-func TestEveryReadOfTheHoldRowRefusesANegativeGen(t *testing.T) {
-	pool, schema := testPool(t)
-	ctx := context.Background()
-	store := natshold.Store{Pool: pool, Schema: schema}
-	if _, err := pool.Exec(ctx, `insert into nats_hold (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig)
-		values (1, 0, 'released', '', 'r', now(), 'operator', now(), 'c2ln')`); err != nil {
-		t.Fatal(err)
-	}
-	if row, found, err := store.Row(ctx); err != nil || !found || row.Gen != 0 {
-		t.Fatalf("Row of a stored row at gen 0 = %+v, found %v, %v; want that row", row, found, err)
-	}
-	if snapshot, err := store.RowSnapshot(ctx); err != nil || snapshot.Row == nil || snapshot.Row.Gen != 0 {
-		t.Fatalf("RowSnapshot of a stored row at gen 0 = %+v, %v; want that row", snapshot, err)
-	}
-	if _, err := pool.Exec(ctx, `alter table nats_hold rename to nats_hold_stored;
-		create view nats_hold as select id, gen - 1 as gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from nats_hold_stored`); err != nil {
-		t.Fatal(err)
-	}
-	const refusal = "the hold row's gen is -1"
-	if row, found, err := store.Row(ctx); err == nil || !strings.Contains(err.Error(), refusal) || found || row != (natshold.Row{}) {
-		t.Fatalf("Row of a row at gen -1 = %+v, found %v, %v; want no row and an error naming %q", row, found, err, refusal)
-	}
-	if snapshot, err := store.RowSnapshot(ctx); err == nil || !strings.Contains(err.Error(), refusal) || snapshot.Row != nil {
-		t.Fatalf("RowSnapshot of a row at gen -1 = %+v, %v; want no row and an error naming %q", snapshot, err, refusal)
-	}
-}
-
 func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 	pool, schema := testPool(t)
 	ctx := context.Background()
@@ -103,7 +74,12 @@ func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 		_, _, err := natshold.Read(ctx, pool, schema)
 		done <- err
 	}()
-	err = testwait.Receive(t, "a read held behind an exclusive lock to return at its deadline of "+natshold.ReadDeadline.String(), done)
+	const ceiling = natshold.ReadDeadline + 10*time.Second
+	select {
+	case err = <-done:
+	case <-time.After(ceiling):
+		t.Fatalf("a read held behind an exclusive lock had not returned after %s, its deadline being %s", ceiling, natshold.ReadDeadline)
+	}
 	elapsed := time.Since(started)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a read held behind an exclusive lock answered %v after %s, want its deadline's error", err, elapsed)

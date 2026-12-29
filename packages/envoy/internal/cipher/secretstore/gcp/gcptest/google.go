@@ -17,8 +17,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
@@ -257,9 +255,6 @@ func UseGcloudConfigurations(t *testing.T, o *gcp.Options, active string, config
 	t.Setenv("HOME", home)
 	t.Setenv("CLOUDSDK_CONFIG", dir)
 	t.Setenv("PATH", bin)
-	if o.Clock == nil {
-		o.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
-	}
 	UsePathGcloud(o)
 	for _, name := range []string{"CLOUDSDK_AUTH_ACCESS_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_ACTIVE_CONFIG_NAME", "CLOUDSDK_CORE_ACCOUNT"} {
 		t.Setenv(name, "")

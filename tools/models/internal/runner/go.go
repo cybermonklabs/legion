@@ -24,8 +24,10 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-var goVersion = regexp.MustCompile(`(?m)^go\s+(\S+)`)
-var literalRun = regexp.MustCompile(`^\^(?:(` + manifest.Ident + `)|\((` + manifest.Ident + `(?:\|` + manifest.Ident + `)*)\))\$$`)
+var (
+	goVersion  = regexp.MustCompile(`(?m)^go\s+(\S+)`)
+	literalRun = regexp.MustCompile(`^\^(?:(` + manifest.Ident + `)|\((` + manifest.Ident + `(?:\|` + manifest.Ident + `)*)\))\$$`)
+)
 
 func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm string, depth manifest.Depth, fuzz bool, tasks faultTasks) error {
 	type result struct {
@@ -37,24 +39,12 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 	}
 	groups := make([][]int, 0)
 	fuzzGroup := -1
-	shared := map[[3]string]int{}
 	for i, test := range m.GoTests {
 		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
 		if !fuzz {
-			if prebuilt, err := s.declaredGoTest(m, test); err != nil || prebuilt != nil {
-				groups = append(groups, []int{i})
-				continue
-			}
-			key := [3]string{filepath.Clean(test.Module), filepath.Clean(test.Package), strings.Join(slices.Sorted(slices.Values(test.Tags)), ",")}
-			group, ok := shared[key]
-			if !ok {
-				group = len(groups)
-				shared[key] = group
-				groups = append(groups, nil)
-			}
-			groups[group] = append(groups[group], i)
+			groups = append(groups, []int{i})
 			continue
 		}
 		if fuzzGroup < 0 {
@@ -73,7 +63,6 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 	for range min(len(groups), max(1, s.options.Jobs)) {
 		workers.Go(func() {
 			for group := range queue {
-				var tree string
 				for _, i := range group {
 					if err := interruptErr(ctx); err != nil {
 						results[i].err = err
@@ -89,13 +78,10 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 						err error
 					}
 					got, used := measure(ctx, func(ctx context.Context) checked {
-						row, err := local.checkGo(ctx, m, m.GoTests[i], exe, depth, fuzz, &tree)
+						row, err := local.checkGo(ctx, m, m.GoTests[i], exe, depth, fuzz)
 						return checked{row, err}
 					})
 					results[i] = result{got.row, local.results.GoEvents, output.String(), used, got.err}
-				}
-				if tree != "" {
-					os.RemoveAll(tree)
 				}
 			}
 		})
@@ -137,7 +123,7 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 	return interrupted
 }
 
-func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, fuzzStage bool, shared *string) (report.Row, error) {
+func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, fuzzStage bool) (report.Row, error) {
 	row := report.Row{Model: m.ID, Stage: "go-tests"}
 	pattern, fuzz := test.Run, ""
 	if fuzzStage {
@@ -182,26 +168,18 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 			return s.runDeclaredGoTest(ctx, m, test, depth, row, prebuilt)
 		}
 	}
-	tree := *shared
-	if fuzzStage || tree == "" {
-		var err error
-		tree, err = s.tree(ctx, m, treeOptions{test: &test})
-		if err != nil {
-			if interrupted := interruptErr(ctx); interrupted != nil {
-				return report.Row{}, interrupted
-			}
-			if limitDetail(ctx, "") != "" {
-				row.Seed = ""
-			}
-			row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
-			return row, nil
+	tree, err := s.tree(ctx, m, treeOptions{test: &test})
+	if err != nil {
+		if interrupted := interruptErr(ctx); interrupted != nil {
+			return report.Row{}, interrupted
 		}
-		if fuzzStage {
-			defer os.RemoveAll(tree)
-		} else {
-			*shared = tree
+		if limitDetail(ctx, "") != "" {
+			row.Seed = ""
 		}
+		row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
+		return row, nil
 	}
+	defer os.RemoveAll(tree)
 	return s.goInTree(ctx, m, test, exe, tree, depth, row, pattern, fuzz)
 }
 
@@ -255,9 +233,6 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 			return row, nil
 		}
 		delete(env, "LEGION_MODELS_GO_EXEC")
-		delete(env, "LEGION_GO_CASE_ADAPTER")
-		row.Cases = filepath.Join(s.work, m.ID+"."+test.Name+".xml")
-		env["XML_OUTPUT_FILE"] = row.Cases
 		argv = append(argv, filepath.Join(root, runner))
 	}
 	argv = append(argv, declared.Binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run="+test.Run)
@@ -320,13 +295,13 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		return row, nil
 	}
 	goArgs := func(subcommand string, args ...string) []string { return goCommand(test, subcommand, args...) }
-	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), manifest.GoMetadataBound, true)
+	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, true)
 	importPath := strings.TrimSpace(imported.Text)
 	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
 		return noresult(imported, "go list did not report the package import path", false)
 	}
 	var expected []string
-	if match := manifest.LiteralGoRun.FindStringSubmatch(pattern); match != nil {
+	if match := literalRun.FindStringSubmatch(pattern); match != nil {
 		expected = strings.Split(match[1]+match[2], "|")
 	} else {
 		listing := capture(goTestCommand(test, "-list", pattern, pkg), 0, false)
@@ -355,7 +330,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	var corpus string
 	var before []string
 	if fuzz != "" {
-		cache := capture([]string{"go", "env", "GOCACHE"}, manifest.GoMetadataBound, false)
+		cache := capture([]string{"go", "env", "GOCACHE"}, 0, false)
 		dir := strings.TrimSpace(cache.Text)
 		if cache.Incomplete() || cache.Code != 0 || !filepath.IsAbs(dir) {
 			return noresult(cache, "go env did not report GOCACHE", false)

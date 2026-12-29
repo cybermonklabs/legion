@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -63,10 +64,7 @@ func heldEntryRecovery(t *testing.T, existingDebt, existingStart bool) {
 		}
 		row.Attempts, row.LastError = 2, "retry later"
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-				values ('supervise', $1, $2::jsonb, $3, $4, $5, now(), '', null)`,
-				row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError)
-			return err
+			return record.NewStore().EnqueueStart(ctx, tx, row)
 		}); err != nil {
 			t.Fatalf("queue the predecessor's matching start: %v", err)
 		}
@@ -89,10 +87,6 @@ func heldEntryRecovery(t *testing.T, existingDebt, existingStart bool) {
 			t.Fatalf("before boot %d, start %d replaced the retained start %d", boot, id, queuedID)
 		} else {
 			queuedID = id
-		}
-		var refusals int
-		if err := pool.QueryRow(ctx, `select refusals from outbox where id=$1`, queuedID).Scan(&refusals); err != nil || refusals != 0 {
-			t.Fatalf("before boot %d, retained start %d has refusal count %d, error %v; want zero", boot, queuedID, refusals, err)
 		}
 		if got := heldUpgradeStartSnapshot(t, pool, queuedID); queuedSnapshot != "" && got != queuedSnapshot {
 			t.Fatalf("before boot %d, start %d changed: before %s; after %s", boot, queuedID, queuedSnapshot, got)
@@ -217,7 +211,13 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 	}); err != nil {
 		t.Fatalf("load the predecessor's held implementing step: %v", err)
 	}
-	putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: role, generation: int64(generation), given: int64(entry)}, now)
+	failed := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
+		Role: role, Generation: 1, ServingGeneration: generation, GivenEntry: entry, ServedEntry: entry,
+		State: supervise.StateFailed, Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
+		FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
+	if err := st.PutClaim(ctx, failed); err != nil {
+		t.Fatalf("record the failed implementing claim: %v", err)
+	}
 
 	var state, from, taskState, reason, kind string
 	var position, rows int
@@ -389,7 +389,13 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 		t.Fatalf("load the predecessor's stopped and held tasks: %v", err)
 	}
 	if bAtStep {
-		putFailedClaimAsMain(t, pool, failedClaimAsMain{token: tester, key: key, role: claim.RoleTester, generation: int64(generation)}, now)
+		failed := supervise.Claim{Token: tester, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
+			Role: claim.RoleTester, Generation: 1, ServingGeneration: generation, State: supervise.StateFailed,
+			Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
+			FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
+		if err := st.PutClaim(ctx, failed); err != nil {
+			t.Fatalf("record the failed testing claim: %v", err)
+		}
 	}
 	read := func(when string) ([3]string, string, string) {
 		t.Helper()
@@ -541,7 +547,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var snapshot string
-	if err := pool.QueryRow(t.Context(), `select (jsonb_build_object('refusals', 0) || (to_jsonb(o) - 'write_mark'))::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
+	if err := pool.QueryRow(t.Context(), `select to_jsonb(o)::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
 		t.Fatalf("read start %d: %v", id, err)
 	}
 	return snapshot

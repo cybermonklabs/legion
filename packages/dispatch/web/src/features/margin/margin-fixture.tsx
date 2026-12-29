@@ -53,7 +53,7 @@ export const issue: IssueDetails = {
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
   primary_artifact_id: "artifact-1",
   project: "CORE",
-  referenced_by_count: null,
+  referenced_by_count: 0,
   plan_artifact_id: "",
   decisions_artifact_id: "",
   verification_artifact_id: "",

@@ -102,7 +102,7 @@ func init() {
 }
 
 var (
-	projectReleaseSuspender = valuesFrom(projectReleaseContract, "project_release")
+	projectReleaseSuspender = valuesFrom(projectReleaseContract, supervise.SuspendedByProjectRelease)
 
 	releaseEnders = valuesFrom(projectReleaseContract, store.ProjectReleaseEndedByBoot)
 
@@ -115,12 +115,14 @@ var (
 		runtime.ProjectSandboxProbe, runtime.ProjectSandboxUnknown)
 
 	releaseClaimEnds = valuesFrom(projectReleaseContract,
-		ReleasedClaimEnd(supervise.StateQueued), "launch_uncertain",
+		ReleasedClaimEnd(supervise.StateQueued), ReleasedClaimEnd(supervise.StateLaunchUncertain),
 		ReleasedClaimEnd(supervise.StateLaunching), ReleasedClaimEnd(supervise.StateShimConnected),
 		ReleasedClaimEnd(supervise.StateRegistered), ReleasedClaimEnd(supervise.StateReady),
 		ReleasedClaimEnd(supervise.StateWorking), ReleasedClaimEnd(supervise.StateIdle),
-		ReleasedClaimEnd(supervise.StateFailed), "retired",
-		"unknown", "operator", "controller", "daemon", "exit", "released",
-		ReleasedClaimStopped,
+		ReleasedClaimEnd(supervise.StateFailed), ReleasedClaimEnd(supervise.StateRetired),
+		ReleasedClaimEnd(supervise.SuspendedByUnknown), ReleasedClaimEnd(supervise.SuspendedByOperator),
+		ReleasedClaimEnd(supervise.SuspendedByController), ReleasedClaimEnd(supervise.SuspendedByDaemon),
+		ReleasedClaimEnd(supervise.SuspendedByExit), ReleasedClaimEnd(supervise.SuspendedByReleased),
+		ReleasedClaimEnd(supervise.SuspendedByProjectRelease),
 		ReleasedClaimUnrecorded)
 )

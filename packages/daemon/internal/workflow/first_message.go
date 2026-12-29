@@ -84,6 +84,10 @@ func (e *Engine) firstMessageWake(ctx context.Context, tx pgx.Tx, token claim.To
 			return nil
 		}
 	}
+	pause, _, err := e.cfg.Pods.PauseOfWake(ctx, tx, issue.Key, token, 0)
+	if err != nil {
+		return err
+	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return err
@@ -94,7 +98,7 @@ func (e *Engine) firstMessageWake(ctx context.Context, tx pgx.Tx, token claim.To
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: role, Claim: named, Agent: agent,
-		Generation: issue.GenerationOf("start", role), WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
+		Generation: issue.GenerationOf("start", role), WakeKind: pods.WakeRoleMessage, WakeDetail: string(token), Pause: pause,
 		FirstMessage: true,
 	})
 }

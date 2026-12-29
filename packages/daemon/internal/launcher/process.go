@@ -1,7 +1,6 @@
 package launcher
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -100,64 +99,44 @@ func listNamespace(root string, held []int) (namespaceProcesses, error) {
 }
 
 func statStateParentAndGroup(root string, pid int) (state string, ppid, pgid int, ok bool) {
-	state, ppid, pgid, ok, _ = readStat(root, pid)
-	return state, ppid, pgid, ok
-}
-
-func readStat(root string, pid int) (state string, ppid, pgid int, ok bool, err error) {
 	stat, err := os.ReadFile(root + "/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return "", 0, 0, false, unlessGone(pid, err)
+		return "", 0, 0, false
 	}
 	end := strings.LastIndexByte(string(stat), ')')
 	if end < 0 {
-		return "", 0, 0, false, nil
+		return "", 0, 0, false
 	}
 	fields := strings.Fields(string(stat[end+1:]))
 	if len(fields) < 3 {
-		return "", 0, 0, false, nil
+		return "", 0, 0, false
 	}
 	ppid, errParent := strconv.Atoi(fields[1])
 	pgid, errGroup := strconv.Atoi(fields[2])
-	return fields[0], ppid, pgid, errParent == nil && errGroup == nil, nil
-}
-
-func unlessGone(pid int, err error) error {
-	if f := fault.ProcError(fault.ProcAlive, err); f != nil && f.Class != fault.Gone {
-		return fmt.Errorf("read process %d: %w", pid, f.Err)
-	}
-	return nil
+	return fields[0], ppid, pgid, errParent == nil && errGroup == nil
 }
 
 func exitedState(state string) bool { return state == "Z" || state == "X" }
 
 func liveTask(root string, pid int, leader string) int {
-	task, _ := readLiveTask(root, pid, leader)
-	return task
-}
-
-func readLiveTask(root string, pid int, leader string) (int, error) {
 	if !exitedState(leader) {
-		return pid, nil
+		return pid
 	}
 	tasks := root + "/" + strconv.Itoa(pid) + "/task"
 	entries, err := os.ReadDir(tasks)
 	if err != nil {
-		return 0, unlessGone(pid, err)
+		return 0
 	}
-	var unread error
 	for _, entry := range entries {
 		tid, err := strconv.Atoi(entry.Name())
 		if err != nil || tid == pid {
 			continue
 		}
-		state, _, _, ok, err := readStat(tasks, tid)
-		if ok && !exitedState(state) {
-			return tid, nil
+		if state, _, _, ok := statStateParentAndGroup(tasks, tid); ok && !exitedState(state) {
+			return tid
 		}
-		unread = cmp.Or(unread, err)
 	}
-	return 0, unread
+	return 0
 }
 
 type pidGuard struct {
@@ -366,8 +345,6 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	return nil
 }
 
-var errRoleMayRun = errors.New("the launcher cannot yet tell that nothing of it still runs")
-
 func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	m.mu.Lock()
 	if active.stopBy.IsZero() {
@@ -385,27 +362,10 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	var swept error
 	if err := active.sweep(); err != nil {
 		swept = fmt.Errorf("end role %s: %w", m.role, err)
-		if errors.Is(err, errRoleMayRun) {
-			return swept
-		}
 	}
 	if err := m.signalChild(active, syscall.SIGKILL); err != nil {
 		return errors.Join(swept, err)
 	}
-	select {
-	case <-active.done:
-		return swept
-	case <-active.unproven:
-	}
-	select {
-	case <-active.done:
-		return swept
-	default:
-		unproven := fmt.Errorf("generation %d of role %s has exited, and %w; it looks again every %s",
-			active.generation, m.role, errRoleMayRun, roleEndRetry)
-		if swept != nil {
-			return fmt.Errorf("%w: %w", unproven, swept)
-		}
-		return unproven
-	}
+	<-active.done
+	return swept
 }

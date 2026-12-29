@@ -62,8 +62,7 @@ func TestBothIssueWritersRefuseNoPhaseAndGenerationOverflow(t *testing.T) {
 			return "", records.PutStanding(ctx, nil, issue, stands)
 		},
 		"PutStandingNotingGatewayClass": func(issue Issue, stands PhaseCopy) (string, error) {
-			written, err := records.PutStandingNotingGatewayClass(ctx, nil, issue, stands)
-			return written.GatewayKey, err
+			return records.PutStandingNotingGatewayClass(ctx, nil, issue, stands)
 		},
 	}
 	for writer, write := range writers {

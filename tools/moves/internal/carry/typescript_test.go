@@ -2,7 +2,6 @@ package carry_test
 
 import (
 	"context"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,11 +37,14 @@ func tsShellMap(reads []string) manifest.Manifest {
 
 func newTSHistory(t *testing.T, m manifest.Manifest) rename {
 	t.Helper()
-	dir, base, upstream := movedHistory(t, map[string]string{
+	dir := testrepo.Init(t, map[string]string{
 		"web/src/features/shell/roving.ts": tsRoving,
 		"web/src/features/peer.ts":         tsPeer,
 		"web/src/main.ts":                  tsMainB,
-	}, nil, []manifest.Manifest{m})
+	})
+	r := openRepo(t, dir)
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	upstream := testrepo.MoveCommit(t, r, base, m)
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
 	head := testrepo.Commit(t, dir, map[string]string{
@@ -51,7 +53,7 @@ func newTSHistory(t *testing.T, m manifest.Manifest) rename {
 		"web/src/main.ts":                 tsMainH,
 		"outside/branch-importer.ts":      tsOutside,
 	}, nil, "branch work")
-	return rename{dir: dir, base: base, upstream: upstream, head: head}
+	return rename{dir: dir, base: base, upstream: upstream, head: head, repo: r}
 }
 
 func tsCarried() map[string]string {
@@ -66,7 +68,8 @@ func tsCarried() map[string]string {
 
 func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]string) {
 	t.Helper()
-	entries, err := r.LsTree(context.Background(), rev)
+	ctx := context.Background()
+	entries, err := r.LsTree(ctx, rev)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,14 +78,18 @@ func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]st
 			t.Errorf("%s is left at the moved directory's old path", e.Path)
 		}
 	}
-	carried := blobsOf(t, r, slices.DeleteFunc(entries, func(e gitx.Entry) bool { _, ok := want[e.Path]; return !ok }))
-	for _, p := range slices.Sorted(maps.Keys(want)) {
-		content, ok := carried[p]
-		if !ok {
-			t.Errorf("the carried tree has no %s", p)
+	paths := make([]string, 0, len(want))
+	for p := range want {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	for _, p := range paths {
+		content, err := r.Blob(ctx, rev+":"+p)
+		if err != nil {
+			t.Errorf("the carried tree has no %s: %v", p, err)
 			continue
 		}
-		if content != want[p] {
+		if string(content) != want[p] {
 			t.Errorf("%s =\n%s\nwant\n%s", p, content, want[p])
 		}
 	}
@@ -102,8 +109,8 @@ func TestCarryTypeScript(t *testing.T) {
 		if !slices.Equal(o.result.Moves, []string{tsMoveID}) {
 			t.Errorf("Moves = %v, want [%s]", o.result.Moves, tsMoveID)
 		}
-		if p := revParse(t, h.dir, "HEAD^1", "HEAD^2"); p[0] != h.head || p[1] != h.upstream {
-			t.Errorf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], h.head, h.upstream)
+		if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
+			t.Errorf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, h.head, h.upstream)
 		}
 		tsRequireCarried(t, openRepo(t, h.dir), "HEAD", tsCarried())
 
@@ -122,8 +129,8 @@ func TestCarryTypeScript(t *testing.T) {
 		if o.err != nil || o.code != 0 {
 			t.Fatalf("the carry did not carry clean:\n%s", o)
 		}
-		if p := revParse(t, h.dir, "HEAD^1", "HEAD^2"); p[0] != h.head || p[1] != h.upstream {
-			t.Errorf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], h.head, h.upstream)
+		if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
+			t.Errorf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, h.head, h.upstream)
 		}
 		tsRequireCarried(t, openRepo(t, h.dir), "HEAD", map[string]string{
 			"web/src/lib/shell/added.ts":     tsAddedCarried,
@@ -155,8 +162,8 @@ func TestCarryTypeScript(t *testing.T) {
 			if o.err != nil || o.code != 0 {
 				t.Fatalf("the jj carry did not carry clean:\n%s", o)
 			}
-			merge, parents, _ := strings.Cut(testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `commit_id ++ " " ++ parents.map(|c| c.commit_id()).join(" ")`), " ")
-			if parents != h.head+" "+h.upstream {
+			merge := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+			if parents := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `parents.map(|c| c.commit_id()).join(" ")`); parents != h.head+" "+h.upstream {
 				t.Errorf("the jj merge has parents %s, want %s %s", parents, h.head, h.upstream)
 			}
 			r := openRepo(t, ws)
@@ -168,7 +175,7 @@ func TestCarryTypeScript(t *testing.T) {
 				t.Errorf("the jj carry gave tree %s, the git carry %s", got, want)
 			}
 			tsRequireCarried(t, r, merge, tsCarried())
-			noLeftovers(t, r)
+			noLeftovers(t, ws)
 		})
 	}
 }

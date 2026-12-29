@@ -8,7 +8,7 @@
 // <dir>/migrations holds this tree's migrations, which pgmigrate.Load reads. Each <names> is a set of
 // migration file names joined with commas, the set one row edits; for each, nextrelease writes
 // <out>/<names>/<name>, N+1's text of each, which dispatch_next_release_build
-// (packages/envoy/cmd/dispatch/server_variants.bzl) makes release N+1 with. The text is the row's: the file's text,
+// (packages/envoy/scripts/defs.bzl) builds release N+1 from. The text is the row's: the file's text,
 // then "-- an edit of release N+1" and "-- replaces: <the file's identity>" on lines of their own.
 // Beside the directory it writes <out>/<names>.left-out, the name of each baseline that covers an
 // edited file, one a line, which the build leaves out of release N+1: a database N+1 migrates from

@@ -274,7 +274,6 @@ function detailsModel(): MarginSheetModel {
       historicalAsks: [],
       isClosed: false,
       issueError: false,
-      issueFetching: false,
       issuePending: false,
       keptDrafts: [],
       marginRef: { current: null },

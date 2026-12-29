@@ -46,9 +46,7 @@ func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
 	]}`)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
-	binary, giveUp := brokerGivingUpInCluster(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: []string{
-		giveUp,
+	broker := startBroker(t, brokerOptions{Env: []string{
 		"BROKER_DATABASE_URL=" + storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

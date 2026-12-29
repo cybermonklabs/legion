@@ -1,12 +1,12 @@
 # lib/dispatch-driver.sh
 
-Shared checkout evidence, work isolation and commands for [`dispatch-task-form-rows.sh`](../dispatch-task-form-rows.md).
+Shared checkout evidence, work isolation and commands for [`dispatch-task-form-rows.sh`](../dispatch-task-form-rows.md) and [`dispatch-witness-classes.sh`](../dispatch-witness-classes.md).
 Sourced, never run: it defines the `dispatch_driver_*` functions below.
 The caller supplies `root`, `out`, `allow_dirty` and `pg_bin`.
 
 ```bash
 . "$root/scripts/e2e/lib/dispatch-driver.sh"
-dispatch_driver_record scripts/e2e/dispatch-task-form-rows.sh
+dispatch_driver_record scripts/e2e/dispatch-witness-classes.sh
 dispatch_driver_isolate_work
 ```
 
@@ -26,7 +26,7 @@ It defaults an empty `pg_bin` to `pg_config --bindir` and exports it as `DISPATC
 The task-form driver saves its optional Go database URL before this call, and separately unsets `DISPATCH_E2E_WITNESS`.
 
 `dispatch_driver_log_check NAME COMMAND...` writes the command's output to `$out/NAME.log`, appends `NAME=exit` to `statuses` and returns that exit status.
-The driver's own check function applies its failure policy: the task-form driver records any step failure as final status `1`.
+Each driver's own check function applies its failure policy: the task-form driver records any step failure as final status `1`; the witness driver preserves the first failed step's status.
 Argument parsing, source reconstruction, assertions and result layouts stay in each driver.
 
 `dispatch_driver_in_dir DIR COMMAND...` runs the command in a subshell in `DIR`.
@@ -35,9 +35,9 @@ Argument parsing, source reconstruction, assertions and result layouts stay in e
 `dispatch_driver_playwright DIR REPORT PROJECT SPEC PATTERN` runs the selected spec from `DIR`, the dispatch package, with `PLAYWRIGHT_JSON_OUTPUT_NAME=REPORT`.
 It uses `--config=e2e/playwright.config.ts`, the explicit project, `--workers=1`, `--max-failures=0` and `--reporter=list,json`.
 A nonempty pattern becomes `--grep PATTERN`; an empty one adds no narrowing argument.
-The task-form caller intersects its fixed row pattern with the user's pattern before this call.
+The task-form caller intersects its fixed row pattern with the user's pattern before this call, and the witness caller passes the user's pattern directly.
 
 `dispatch_driver_keep_results DIR DEST` creates `DEST` and copies JSON files, `error-context.md` and `trace.zip` from `DIR/e2e/test-results` with `cp --parents`.
 A failed creation of `DEST` or a failed copy returns nonzero, which the caller records.
-The task-form driver chooses `results/<name>/`.
+The task-form driver chooses `results/<name>/`; the witness driver chooses `results/`.
 Each caller runs it before another Playwright run can replace the results.

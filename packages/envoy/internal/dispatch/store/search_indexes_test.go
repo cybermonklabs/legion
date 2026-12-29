@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,42 +194,6 @@ func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) 
 	requireSearchIndexesReady(t, store, true, "after the leftover was dropped and built again")
 }
 
-func loggedLines(records *logtest.Recorder, message string) []slog.Record {
-	var matched []slog.Record
-	for _, record := range records.Records() {
-		if record.Message == message {
-			matched = append(matched, record)
-		}
-	}
-	return matched
-}
-
-func oneLine(t *testing.T, records *logtest.Recorder, message string) slog.Record {
-	t.Helper()
-	matched := loggedLines(records, message)
-	if len(matched) != 1 {
-		t.Fatalf("the log holds %d lines reading %q, want exactly one", len(matched), message)
-	}
-	return matched[0]
-}
-
-func loggedAttr(t *testing.T, record slog.Record, key string) slog.Value {
-	t.Helper()
-	var found slog.Value
-	var ok bool
-	record.Attrs(func(attr slog.Attr) bool {
-		if attr.Key == key {
-			found, ok = attr.Value, true
-			return false
-		}
-		return true
-	})
-	if !ok {
-		t.Fatalf("the line %q carries no %s attribute", record.Message, key)
-	}
-	return found
-}
-
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the build's lines.
 func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
 	ctx := context.Background()
@@ -324,17 +287,12 @@ const testOwnConnections = "search-index-budget-test"
 func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	t.Parallel()
 	const budget = 3
-	builds := &buildBackend{}
-	store := dropSearchIndexes(t, openTestStoreWithPool(t, func(config *pgxpool.Config) {
-		poolOf(budget)(config)
-		config.ConnConfig.Tracer = builds
-	}))
+	store := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(budget)))
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	store.locking.Clock = fake
 	ctx := context.Background()
 	own := store.Pool.Config().ConnConfig
-	own.Tracer = nil
 	own.RuntimeParams["application_name"] = testOwnConnections
 	connectOwn := func() *pgx.Conn {
 		t.Helper()
@@ -387,22 +345,18 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		built, err := store.BuildSearchIndexes(ctx)
 		done <- answer{built, err}
 	}()
-	writerPID := writer.PgConn().PID()
-	testwait.Until(t, "the first build's backend to wait for the writer", func() (string, bool) {
+	testwait.Until(t, "the first build to wait for the writer", func() (bool, bool) {
 		select {
 		case got := <-done:
 			t.Fatalf("the build answered %q, %v before it waited for the writer", got.built, got.err)
 		default:
 		}
-		pid := builds.pid.Load()
-		if pid == 0 {
-			return "the build has sent no create index concurrently", false
-		}
 		var waiting bool
-		if err := reader.QueryRow(ctx, `select $1::integer = any(pg_blocking_pids($2))`, int32(writerPID), int32(pid)).Scan(&waiting); err != nil {
+		if err := reader.QueryRow(ctx, `select exists(select 1 from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting+` and query ilike 'create index concurrently%')`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
-		return fmt.Sprintf("the build's backend %d waits for the writer's %d: %t", pid, writerPID, waiting), waiting
+		return waiting, waiting
 	})
 	first := fake.AwaitArmed(t, "the build's lock watch to arm its first reading", 1)[0]
 	interval := first.Sub(start)
@@ -433,161 +387,6 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	}
 	requireSearchIndexesReady(t, store, true, "after the build that outwaited its watch's readings")
 }
-
-func TestBuildSearchIndexesOnKeepsItsWatchOnTheBoundedCopy(t *testing.T) {
-	t.Parallel()
-	const bound = 2 * pgmigrate.IndexBuildLockTimeout
-	database := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(3)))
-	ctx := testwait.Context(t)
-	start := time.Unix(0, 0).UTC()
-	fake := clocktest.New(start)
-	connect := func() *pgx.Conn {
-		t.Helper()
-		conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-		if err != nil {
-			t.Fatalf("connect outside the saturated pool: %v", err)
-		}
-		t.Cleanup(func() { _ = conn.Close(context.Background()) })
-		return conn
-	}
-	reader, writer := connect(), connect()
-	holder, err := writer.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, "lock table search_items in row exclusive mode"); err != nil {
-		t.Fatalf("hold the build's writer: %v", err)
-	}
-	held := make([]*pgxpool.Conn, 2)
-	for i := range held {
-		held[i], err = database.Pool.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("hold pool connection %d: %v", i+1, err)
-		}
-		t.Cleanup(held[i].Release)
-	}
-	type answer struct {
-		built []string
-		err   error
-	}
-	done := make(chan answer, 1)
-	go func() {
-		built, err := database.BuildSearchIndexesOn(ctx, fake, bound, bound+time.Minute)
-		done <- answer{built, err}
-	}()
-	backend := testwait.Until(t, "the bounded build to queue behind its writer", func() (uint32, bool) {
-		select {
-		case got := <-done:
-			t.Fatalf("the bounded build answered %q, %v before queuing", got.built, got.err)
-		default:
-		}
-		var pid uint32
-		err := reader.QueryRow(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and query = $1 and $2 = any(pg_blocking_pids(pid))`,
-			searchIndexes[0].Statement, writer.PgConn().PID()).Scan(&pid)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return 0, false
-		}
-		if err != nil {
-			t.Fatalf("read the bounded build's backend: %v", err)
-		}
-		return pid, true
-	})
-	first := fake.AwaitArmed(t, "the bounded build's watch to arm its first reading", 1)[0]
-	fake.Set(first)
-	watchEnd := first.Add(bound)
-	fake.AwaitArmedAt(t, "the bounded copy's watch to wait for a pooled connection", watchEnd)
-	fake.Set(start.Add(pgmigrate.IndexBuildLockTimeout + time.Second))
-	fake.AwaitArmedAt(t, "the watch to remain waiting past production's five-minute bound on the Go clock", watchEnd)
-	var queued bool
-	if err := reader.QueryRow(ctx, "select $1 = any(pg_blocking_pids($2))", writer.PgConn().PID(), backend).Scan(&queued); err != nil || !queued {
-		t.Fatalf("the same build no longer waits behind its writer after moving the Go clock: queued=%t, %v", queued, err)
-	}
-	fake.Set(watchEnd)
-	held[0].Release()
-	next := watchEnd.Add(first.Sub(start))
-	fake.AwaitArmedAt(t, "the bounded watch to resume after its pool wait ends", next)
-	fake.Set(next)
-	fake.AwaitArmedAt(t, "the next watch reading to finish on the released pool connection", next.Add(first.Sub(start)))
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the build's writer: %v", err)
-	}
-	got := testwait.Receive(t, "the bounded build to finish after its writer ends", done)
-	if got.err != nil || !slices.Equal(got.built, searchIndexNames()) {
-		t.Fatalf("the bounded build answered %q, %v; want every search index built", got.built, got.err)
-	}
-	requireSearchIndexesReady(t, database, true, "after the bounded build")
-}
-
-func TestABoundedSearchIndexBuildUnlockEndsOnItsClock(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	gate := &holdSearchIndexUnlock{started: make(chan context.Context, 1), release: make(chan struct{})}
-	traced := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = gate
-	})
-	defer close(gate.release)
-	fake := clocktest.New(time.Unix(0, 0))
-	type answer struct {
-		built []string
-		err   error
-	}
-	done := make(chan answer, 1)
-	go func() {
-		built, err := traced.BuildSearchIndexesOn(testwait.Context(t), fake, time.Minute, 2*time.Minute)
-		done <- answer{built, err}
-	}()
-	unlock := testwait.Receive(t, "the build to send its advisory unlock", gate.started)
-	armed := fake.Armed()
-	if len(armed) != 1 {
-		t.Fatalf("the unlock has no single timeout on the build's clock: %v", armed)
-	}
-	cut := armed[0]
-	fake.Set(cut.Add(-time.Nanosecond))
-	if err := unlock.Err(); err != nil {
-		t.Fatalf("the unlock ended before its clock reached the cut: %v", err)
-	}
-	select {
-	case got := <-done:
-		t.Fatalf("the build returned before its unlock's cut: %q, %v", got.built, got.err)
-	default:
-	}
-	fake.Set(cut)
-	got := testwait.Receive(t, "the build to return its timed-out unlock", done)
-	if !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(got.err.Error(), "was not freed") {
-		t.Fatalf("the build answered %q, %v; want the returned unlock deadline and the key not freed", got.built, got.err)
-	}
-}
-
-type holdSearchIndexUnlock struct {
-	started chan context.Context
-	release chan struct{}
-}
-
-func (g *holdSearchIndexUnlock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == keyUnlock {
-		g.started <- ctx
-		select {
-		case <-ctx.Done():
-		case <-g.release:
-		}
-	}
-	return ctx
-}
-
-func (*holdSearchIndexUnlock) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-type buildBackend struct{ pid atomic.Uint32 }
-
-func (b *buildBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(data.SQL)), "create index concurrently") {
-		b.pid.CompareAndSwap(0, conn.PgConn().PID())
-	}
-	return ctx
-}
-
-func (*buildBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 const slowSearchIndexName = "search_index_test_slow"
 

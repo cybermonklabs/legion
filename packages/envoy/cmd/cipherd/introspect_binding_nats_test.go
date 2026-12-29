@@ -41,8 +41,7 @@ func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing
 			if row.binding != "" {
 				env = append(env, "BROKER_EXCHANGE_INTROSPECTORS="+row.binding)
 			}
-			binary, giveUp := brokerGivingUp(t)
-			broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
+			broker := startBroker(t, brokerOptions{Env: env})
 			broker.Await(t, "token exchange")
 			broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
 			if row.readers == "" {

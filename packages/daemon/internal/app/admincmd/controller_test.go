@@ -631,11 +631,11 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		{Path: ".claude/skills/review/scripts/check.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
 	}
 	for _, tc := range []struct {
-		mode  string
-		parts []string
+		mode string
+		role func(headless bool) ([]string, error)
 	}{
-		{"overlay", []string{"controller.md", "common.md", "controller-interactive.md"}},
-		{"replace", []string{"common.md", "controller-interactive.md"}},
+		{"overlay", composer.ControllerPromptPaths},
+		{"replace", composer.ControllerWorkingWithLegion},
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
 			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
@@ -656,17 +656,16 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
 			prompt := c.systemPrompt()
-			var parts []string
-			for _, name := range tc.parts {
-				role, err := os.ReadFile(composer.Part(name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				parts = append(parts, strings.TrimRight(string(role), "\n"))
+			paths, err := tc.role(false)
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("the controller's role text under %s = %q, %v", tc.mode, paths, err)
 			}
-			role := strings.Join(parts, "\n\n")
-			if !strings.HasPrefix(prompt, role+"\n\n"+runtime.RepositoryRolePreamble) {
-				t.Fatalf("Oh My Pi's system prompt = %q; want only %v before the repository part under %s", prompt, tc.parts, tc.mode)
+			role, err := os.ReadFile(paths[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(prompt, strings.TrimRight(string(role), "\n")+"\n\n") {
+				t.Fatalf("Oh My Pi's system prompt = %q; want it to open with the controller's role text the mode %s keeps, %q", prompt, tc.mode, role)
 			}
 			if strings.Contains(prompt, "mode: "+tc.mode) {
 				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
@@ -900,7 +899,7 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[]}`))
+		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[],"watchedWorkflows":[]}`))
 	}))
 	defer server.Close()
 	answer, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion())
@@ -1283,6 +1282,7 @@ func TestControllerStartDropsEachInheritedVariableThatIsNotTheControllers(t *tes
 		"LEGION_BOOT_TOKEN":              "a-pane-boot-token",
 		"LEGION_BOOT_TOKEN_FILE":         filepath.Join(c.dir, "boot-token"),
 		runtime.RoleIdentitiesVariable:   `{"implementer":{"name":"legion-implementer[bot]","email":"7+legion-implementer[bot]@users.noreply.github.com"}}`,
+		"LEGION_SLACK_CHANNELS":          "C00000001",
 		runtime.SessionExclusiveVariable: runtime.SessionExclusiveValue,
 	}
 	for name, value := range inherited {

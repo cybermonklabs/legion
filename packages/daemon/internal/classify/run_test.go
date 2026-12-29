@@ -66,198 +66,60 @@ func (f runFact) apply(pr record.PullRequest) record.PullRequest {
 func stored(t *testing.T, pr record.PullRequest) record.PullRequest {
 	t.Helper()
 	pr.Failing, pr.Cancelled = append([]string{}, pr.Failing...), append([]string{}, pr.Cancelled...)
-	pr.Statuses = readEach(pr.Statuses, readStatus)
+	statuses, err := json.Marshal(append([]record.CommitStatus{}, pr.Statuses...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr.Statuses = []record.CommitStatus{}
+	if err := json.Unmarshal(statuses, &pr.Statuses); err != nil {
+		t.Fatal(err)
+	}
 	pr.Pushes = append([]record.ClassifiedPush{}, pr.Pushes...)
-	pr.Moves = readEach(pr.Moves, readMove)
-	pr.SettledHeads = storedSettled(pr.SettledHeads)
+	moves, err := json.Marshal(append([]record.Move{}, pr.Moves...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr.Moves = nil
+	if err := json.Unmarshal(moves, &pr.Moves); err != nil {
+		t.Fatal(err)
+	}
+	pr.SettledHeads = storedSettled(t, pr.SettledHeads)
 	if pr.Run != nil {
-		run := readRun(*pr.Run)
-		run.Settled = storedSettled(pr.Run.Settled)
-		pr.Run = &run
+		settled := pr.Run.Settled
+		encoded, err := json.Marshal(pr.Run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pr.Run = nil
+		if err := json.Unmarshal(encoded, &pr.Run); err != nil {
+			t.Fatal(err)
+		}
+		pr.Run.Settled = storedSettled(t, settled)
 	}
 	return pr
 }
 
-func storedSettled(settled []record.Settlement) []record.Settlement {
+func storedSettled(t *testing.T, settled []record.Settlement) []record.Settlement {
+	t.Helper()
 	if len(settled) == 0 {
 		return nil
 	}
 	read := make([]record.Settlement, len(settled))
 	for i, entry := range settled {
 		entry.CheckRuns, entry.Failing, entry.Cancelled = clone(entry.CheckRuns), clone(entry.Failing), clone(entry.Cancelled)
-		entry.Statuses = readListed(entry.Statuses, readStatus)
+		if entry.Statuses != nil {
+			encoded, err := json.Marshal(entry.Statuses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry.Statuses = nil
+			if err := json.Unmarshal(encoded, &entry.Statuses); err != nil {
+				t.Fatal(err)
+			}
+		}
 		read[i] = entry
 	}
 	return read
-}
-
-func readEach[T any](list []T, read func(T) T) []T {
-	each := make([]T, len(list))
-	for i, v := range list {
-		each[i] = read(v)
-	}
-	return each
-}
-
-func readListed[T any](list []T, read func(T) T) []T {
-	if list == nil {
-		return nil
-	}
-	return readEach(list, read)
-}
-
-func readOmitted[T any](list []T, read func(T) T) []T {
-	if len(list) == 0 {
-		return nil
-	}
-	return readEach(list, read)
-}
-
-func itself[T any](v T) T { return v }
-
-func readTime(at time.Time) time.Time {
-	if at.Location() == time.UTC {
-		return at
-	}
-	read, err := time.Parse(time.RFC3339Nano, at.Format(time.RFC3339Nano))
-	if err != nil {
-		panic(fmt.Sprintf("the store cannot write %v: %v", at, err))
-	}
-	return read
-}
-
-func readStatus(s record.CommitStatus) record.CommitStatus {
-	s.CreatedAt = readTime(s.CreatedAt)
-	return s
-}
-
-func readMove(m record.Move) record.Move {
-	m.Repeats = readOmitted(m.Repeats, itself[record.ClassifiedPush])
-	return m
-}
-
-func readNamed(n record.Named) record.Named {
-	n.At = readTime(n.At)
-	return n
-}
-
-func readSettlement(s record.Settlement) record.Settlement {
-	s.CheckRuns, s.Failing, s.Cancelled = readListed(s.CheckRuns, itself[record.AttemptRun]), readListed(s.Failing, itself[string]), readListed(s.Cancelled, itself[string])
-	s.Concluded, s.Statuses = readOmitted(s.Concluded, itself[record.AttemptRun]), readOmitted(s.Statuses, readStatus)
-	return s
-}
-
-func readStep(s record.RunStep) record.RunStep {
-	s.SyncedAt = readTime(s.SyncedAt)
-	if s.Settlement != nil {
-		settlement := readSettlement(*s.Settlement)
-		s.Settlement = &settlement
-	}
-	return s
-}
-
-func readJudgement(j record.Judgement) record.Judgement {
-	j.Failing, j.Cancelled, j.CheckRuns = readListed(j.Failing, itself[string]), readListed(j.Cancelled, itself[string]), readListed(j.CheckRuns, itself[record.AttemptRun])
-	j.Statuses, j.Moves = readOmitted(j.Statuses, readStatus), readOmitted(j.Moves, readMove)
-	if j.ReviewsRequested != nil {
-		requested := *j.ReviewsRequested
-		j.ReviewsRequested = &requested
-	}
-	j.NullMergeableSince, j.EvidenceReadAt, j.StateReadAt = readTime(j.NullMergeableSince), readTime(j.EvidenceReadAt), readTime(j.StateReadAt)
-	return j
-}
-
-func readRun(run record.HeadRun) record.HeadRun {
-	run.Anchor = readJudgement(run.Anchor)
-	run.Pushes, run.Names = readListed(run.Pushes, itself[record.ClassifiedPush]), readOmitted(run.Names, readNamed)
-	run.Since, run.Settled, run.Steps = readTime(run.Since), nil, readListed(run.Steps, readStep)
-	return run
-}
-
-func TestStoredReadsBackWhatTheStoresJSONReadsBack(t *testing.T) {
-	t.Parallel()
-	for _, sizes := range [][2]int{{-1, -1}, {0, 0}, {1, 0}, {2, 2}} {
-		var statuses []record.CommitStatus
-		var moves []record.Move
-		var run record.HeadRun
-		n := 0
-		for _, v := range []any{&statuses, &moves, &run} {
-			fill(t, reflect.ValueOf(v).Elem(), sizes, false, &n)
-		}
-		for _, c := range []struct {
-			what      string
-			got, want any
-		}{
-			{"commit statuses", readEach(statuses, readStatus), throughJSON(t, append([]record.CommitStatus{}, statuses...))},
-			{"moves", readEach(moves, readMove), throughJSON(t, append([]record.Move{}, moves...))},
-			{"head run", readRun(run), throughJSON(t, run)},
-		} {
-			if !reflect.DeepEqual(c.got, c.want) {
-				t.Errorf("lists of %d, and of %d in a list's items: the %s read back as\n %+v\nwhere the store's JSON gives\n %+v",
-					sizes[0], sizes[1], c.what, c.got, c.want)
-			}
-		}
-	}
-}
-
-func throughJSON[T any](t *testing.T, v T) T {
-	t.Helper()
-	encoded, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var read T
-	if err := json.Unmarshal(encoded, &read); err != nil {
-		t.Fatal(err)
-	}
-	return read
-}
-
-func fill(t *testing.T, v reflect.Value, sizes [2]int, inList bool, n *int) {
-	t.Helper()
-	*n++
-	if v.Kind() == reflect.Pointer {
-		v.Set(reflect.New(v.Type().Elem()))
-		fill(t, v.Elem(), sizes, inList, n)
-		return
-	}
-	if v.Kind() == reflect.Struct && v.Type() != reflect.TypeFor[time.Time]() {
-		for i := range v.NumField() {
-			if !v.Type().Field(i).IsExported() {
-				t.Fatalf("fill cannot set %s.%s, which is unexported", v.Type(), v.Type().Field(i).Name)
-			}
-			fill(t, v.Field(i), sizes, inList, n)
-		}
-		return
-	}
-	if sizes[0] < 0 {
-		return
-	}
-	switch v.Kind() {
-	case reflect.Slice:
-		size := sizes[0]
-		if inList {
-			size = sizes[1]
-		}
-		v.Set(reflect.MakeSlice(v.Type(), size, size))
-		for i := range size {
-			fill(t, v.Index(i), sizes, true, n)
-		}
-	case reflect.String:
-		v.SetString(fmt.Sprint("v", *n))
-	case reflect.Bool:
-		v.SetBool(true)
-	case reflect.Int, reflect.Int64:
-		v.SetInt(int64(*n))
-	case reflect.Struct:
-		at := time.Now().Add(time.Duration(*n))
-		if *n%2 == 0 {
-			at = time.Date(2026, 10, 1, 0, 0, *n, *n, time.UTC)
-		}
-		v.Set(reflect.ValueOf(at))
-	default:
-		t.Fatalf("fill has no value for a %s", v.Type())
-	}
 }
 
 func sameSettled(a, b []record.Settlement) bool {

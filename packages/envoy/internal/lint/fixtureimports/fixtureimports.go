@@ -15,10 +15,6 @@ var Analyzer = newAnalyzer(issuecolumns.Writers)
 
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
-// Fixtures is how many writers of issuecolumns.Writers the rule holds to the exemption: the
-// delivery history fixture, the command bar evaluation seed and the two corpus fixtures.
-const Fixtures = 4
-
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "fixtureimports",
@@ -40,9 +36,9 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 			fixtures = append(fixtures, exempt{writer: writer.Path, pkg: program.PackageOf(writer.Path)})
 		}
 	}
-	if len(fixtures) != Fixtures {
-		report.Absence(pass, token.NoPos, "issuecolumns.Writers names %d writers as imported by no package of the server, want the %d fixtures the rule holds to that exemption",
-			len(fixtures), Fixtures)
+	if len(fixtures) != 2 {
+		report.Absence(pass, token.NoPos, "issuecolumns.Writers names %d writers as imported by no package of the server, want 2 offline fixtures",
+			len(fixtures))
 	}
 	p := result.Program()
 	server := p.Package(serverPackage)

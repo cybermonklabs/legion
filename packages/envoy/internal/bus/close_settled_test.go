@@ -24,8 +24,7 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		server  func(t *testing.T) (url string, environment func(string) (string, bool))
-		connect func(urls []string, options ...ConnectOption) (*Client, error)
-		options func(t *testing.T, options ...ConnectOption) []ConnectOption
+		connect func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error)
 		want    error
 	}{
 		{
@@ -33,7 +32,7 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			server: func(t *testing.T) (string, func(string) (string, bool)) {
 				return testnats.URL(t), testnats.SeedOnly("")
 			},
-			connect: func(urls []string, options ...ConnectOption) (*Client, error) {
+			connect: func(_ *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
 				return Connect(urls, append(options, WithStartCheck(func(*Client) error { return errCheck }))...)
 			},
 			want: errCheck,
@@ -45,9 +44,10 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 				grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("INFO"), jsAPI("STREAM.CREATE", Stream))
 				return grant.URL, testnats.SeedOnly(seed)
 			},
-			connect: ConnectOwningStream,
-			options: answered,
-			want:    ErrPublishDenied,
+			connect: func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
+				return ConnectOwningStream(urls, answered(t, options...)...)
+			},
+			want: ErrPublishDenied,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -69,12 +69,8 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 				err    error
 			}
 			returned := make(chan outcome, 1)
-			options := []ConnectOption{WithEnvironment(environment), WithName(name), WithLogger(slog.New(&records)), WithClosedHook(hold), WithCloseSettleBound(closeHeldBound)}
-			if row.options != nil {
-				options = row.options(t, options...)
-			}
 			go func() {
-				client, err := row.connect([]string{url}, options...)
+				client, err := row.connect(t, []string{url}, WithEnvironment(environment), WithName(name), WithLogger(slog.New(&records)), WithClosedHook(hold), WithCloseSettleBound(closeHeldBound))
 				returned <- outcome{client, err}
 			}()
 			fail := func(got outcome, when string) {

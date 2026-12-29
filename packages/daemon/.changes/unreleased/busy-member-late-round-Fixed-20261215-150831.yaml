@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An update round whose replacement a role's busy machine keeps refusing past the round's bound is now told to the project's controller as `update-stalled`, once, a sweep interval after the bound. Before, the daemon retried at each sweep and told nobody for as long as the machine stayed busy.
+time: 2026-12-15T15:08:31Z
+custom:
+    Issue: INFRA-3570

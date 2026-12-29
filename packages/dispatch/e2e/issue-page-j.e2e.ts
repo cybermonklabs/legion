@@ -78,7 +78,6 @@ import {
   DESKTOP,
   drawnRows,
   expectIssuePageDrawn,
-  expectOpeningLanded,
   expectViewDrawn,
   focusRow,
   focusThePage,
@@ -1622,7 +1621,6 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
     const reads = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("s");

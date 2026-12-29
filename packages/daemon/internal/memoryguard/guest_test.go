@@ -240,14 +240,9 @@ type guestHarness struct {
 
 func newGuestHarness(t *testing.T, proc, cgroupDir string, classes map[int]Class) *guestHarness {
 	t.Helper()
-	return newGuestHarnessOfSelf(t, proc, cgroupDir, classes, fakeSelf)
-}
-
-func newGuestHarnessOfSelf(t *testing.T, proc, cgroupDir string, classes map[int]Class, self int) *guestHarness {
-	t.Helper()
 	h := &guestHarness{t: t, clock: newFakeClock(), log: &lineLog{}}
 	h.g = NewGuest(GuestConfig{
-		Proc: proc, Cgroup: cgroupDir, Logf: h.log.logf, Clock: h.clock, Self: self,
+		Proc: proc, Cgroup: cgroupDir, Logf: h.log.logf, Clock: h.clock,
 		Classify: func(*Table) map[int]Class { return classes },
 		Sink: func(k Kill) {
 			h.mu.Lock()
@@ -403,26 +398,6 @@ func TestGuestRaisesARolesCommandsAndKeepsItsOwnProcessesAtTheStartingScore(t *t
 	}
 	if failed := h.lines("score failed"); len(failed) != 0 {
 		t.Fatalf("the watch logged %q, want no failed score write", failed)
-	}
-}
-
-func TestGuestKeepsItsOwnProcessAtTheStartingScoreWhereNothingSetsItsSelf(t *testing.T) {
-	const start = 300
-	self, command := os.Getpid(), fakeSelf+1
-	pod := newFakePod(t)
-	pod.setSelfScore(start)
-	pod.add(
-		fakeProcess{pid: self, ppid: 1, args: []string{"legion", "launcher"}},
-		fakeProcess{pid: command, ppid: self, args: []string{"bash", "-c", "make"}},
-	)
-	pod.setScore(self, raisedScore)
-	pod.setScore(command, 0)
-	newGuestHarnessOfSelf(t, pod.proc, newFakeCgroup(t, cgroupV2).dir, map[int]Class{command: {Role: "tester"}}, 0).run()
-	if got := pod.score(self); got != start {
-		t.Errorf("with its own process %d unprotected by the classifier and no Self set, the guest left its oom_score_adj at %d after one scan, want the starting %d", self, got, start)
-	}
-	if got := pod.score(command); got != raisedScore {
-		t.Errorf("the role's command (pid %d) reads oom_score_adj %d after one scan, want %d", command, got, raisedScore)
 	}
 }
 

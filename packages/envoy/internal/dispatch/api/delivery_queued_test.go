@@ -530,9 +530,7 @@ func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 // and changes no model, so it is stored for the session and recorded queued like any other message
 // (spec R6). The rule is judged at each send, so an attempt's connected_only carries only what its
 // request asked, which only the agents route takes; a request that asks it holds any message to a
-// running session, a switch or not. A row leaves its stranded attempts first, before the outbox
-// starts at the first wait for a settled attempt: an outbox adopts such attempts when it takes its
-// hold, and then once a minute.
+// running session, a switch or not.
 func TestTheSwitchRuleCaseByCase(t *testing.T) {
 	t.Parallel()
 	const line = "/model anthropic/claude-x"
@@ -565,9 +563,6 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 		{
 			name: "a switch, any later attempt", refused: true,
 			judge: func(t *testing.T, rig switchRuleRig) []judgedAttempt {
-				unflagged := rig.strand(t, person, line, "steer", false)
-				flagged := rig.strand(t, person, line, "steer", true)
-				rig.sweep(t)
 				sent := rig.send(t, "the switch", map[string]any{"body": line, "delivery": "steer"})
 				aside := rig.send(t, "the switch sent as an Aside", map[string]any{"body": line, "delivery": "aside"})
 				earlier := rig.send(t, "an earlier release's switch",
@@ -583,6 +578,9 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 					rig.press(t, "Retry of an earlier release's switch", earlier.ID, "steer", 2, false),
 					rig.press(t, "Use Aside instead of an earlier release's switch", earlier.ID, "aside", 3, false),
 				}
+				unflagged := rig.strand(t, person, line, "steer", false)
+				flagged := rig.strand(t, person, line, "steer", true)
+				rig.sweep(t)
 				return append(judged,
 					rig.attempt(t, "the sweep's resume of an earlier release's switch", unflagged, 1, false),
 					rig.attempt(t, "the sweep's resume of the live view's switch", flagged, 1, true),
@@ -644,22 +642,20 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 		{
 			name: "the line in a message a session sent",
 			judge: func(t *testing.T, rig switchRuleRig) []judgedAttempt {
+				retried := rig.store(t, session, line)
+				judged := []judgedAttempt{rig.press(t, "a person's Retry of a session's message", retried, "steer", 1, false)}
 				stranded := rig.strand(t, session, line, "steer", false)
 				rig.sweep(t)
-				retried := rig.store(t, session, line)
-				return []judgedAttempt{
-					rig.press(t, "a person's Retry of a session's message", retried, "steer", 1, false),
-					rig.attempt(t, "the sweep's resume of a session's message", stranded, 1, false),
-				}
+				return append(judged, rig.attempt(t, "the sweep's resume of a session's message", stranded, 1, false))
 			},
 		},
 		{
 			name: "a message whose request asked connected_only", refused: true,
 			judge: func(t *testing.T, rig switchRuleRig) []judgedAttempt {
-				stranded := rig.strand(t, person, "hello", "steer", true)
-				rig.sweep(t)
 				message := rig.send(t, "a plain message asking connected_only",
 					map[string]any{"body": "hello", "delivery": "steer", "connected_only": true})
+				stranded := rig.strand(t, person, "hello", "steer", true)
+				rig.sweep(t)
 				return []judgedAttempt{
 					rig.attempt(t, "a plain message asking connected_only", message.ID, 1, true),
 					rig.attempt(t, "the sweep's resume of a plain message that asked connected_only", stranded, 1, true),
@@ -791,6 +787,7 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 	`, messageID, delivery, author, model.ConnectedOnlyColumn(connectedOnly)); err != nil {
 		t.Fatalf("strand the message's attempt: %v", err)
 	}
+	wakeTheRelay(t, rig.database)
 	return messageID
 }
 

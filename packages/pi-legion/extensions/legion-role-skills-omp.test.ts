@@ -14,7 +14,6 @@ import {
   runLegionPane,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { caseHookTimeout } from "../../../bazel/bun/case-hook";
 
 const guard = ompNatsGuard();
 
@@ -22,21 +21,7 @@ const COLD_PANE_GUARD_MS = 600_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  useRowGuard(COLD_PANE_GUARD_MS);
-  const failures: unknown[] = [];
-  for (const step of cleanup.splice(0).reverse()) {
-    try {
-      await step();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
-      cause: failures[0],
-    });
-  }
+  for (const step of cleanup.splice(0).reverse()) await step();
 }, 600_000);
 
 const SUPERPOWERS_START_MARKER = "superpowers:using-superpowers bootstrap for pi";
@@ -159,9 +144,7 @@ async function pane(
 test.skipIf(guard.skip)(
   "a role lists every skill of its row alone and reads a listed skill's reference through skill://, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had; every session offers the plugin's agents",
   async () => {
-    useRowGuard(
-      caseHookTimeout({ "//packages/pi-legion:bun_test_plugin": 300_000 }) ?? COLD_PANE_GUARD_MS
-    );
+    useRowGuard(COLD_PANE_GUARD_MS);
     const { binary, nats } = guard.setup();
     const every = everyRowSkills();
     const ours = new Set(Object.values(every).flat());

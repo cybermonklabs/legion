@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,41 +25,34 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	caller := newBrokerCaller(t)
 	body := map[string]any{"action": "join", "item": 1, "effect": 1, "kind": "start", "subject": project + "-1/task", "episode": 1, "last_error": "launch refused"}
 	path := "/api/v2/projects/" + project + "/legion-outages"
-	rig.broker.Says("non-daemon", liveNamedToken(caller.jkt))
-	rig.requireCreateRefused(t, func() *http.Request {
-		return caller.presenting(t, http.MethodPost, path, "non-daemon", body)
-	})
-	t.Run("other project's daemon", func(t *testing.T) {
-		rig.broker.Says("other-project", liveDaemonTokenOf(caller.jkt, "OTHER"))
-		rig.requireCreateRefused(t, func() *http.Request {
-			return caller.presenting(t, http.MethodPost, path, "other-project", body)
-		})
-		end := map[string]any{"action": "end", "item": 1, "effect": 2}
-		response := rig.serve(caller.presenting(t, http.MethodPost, path, "other-project", end))
-		requireRefused(t, response, http.StatusForbidden, apicode.ProjectScope.V1Name())
-		if got := response.Header().Get("WWW-Authenticate"); got != "" {
-			t.Errorf("unexpected authentication challenge on end: %q", got)
+	for _, tc := range []struct {
+		name   string
+		answer ciphertoken.Introspection
+	}{
+		{"non-daemon", liveNamedToken(caller.jkt)},
+		{"other-project daemon", func() ciphertoken.Introspection {
+			v := liveDaemonToken(caller.jkt)
+			v.Session = "legion-daemon:OTHER"
+			v.Projects = []string{"OTHER"}
+			return v
+		}()},
+		{"daemon session on a person-scoped token", func() ciphertoken.Introspection {
+			v := liveDaemonToken(caller.jkt)
+			v.ProjectScope, v.Projects = ciphertoken.ProjectScopePerson, nil
+			return v
+		}()},
+		{"no legion status", func() ciphertoken.Introspection {
+			v := liveDaemonToken(caller.jkt)
+			v.Scope = "dispatch.write"
+			return v
+		}()},
+	} {
+		rig.broker.Says(tc.name, tc.answer)
+		got := rig.serve(caller.presenting(t, http.MethodPost, path, tc.name, body))
+		if got.Code != http.StatusForbidden {
+			t.Errorf("%s: status %d %s, want 403", tc.name, got.Code, got.Body.String())
 		}
-	})
-	t.Run("daemon session on a person-scoped token", func(t *testing.T) {
-		token := liveDaemonToken(caller.jkt)
-		token.ProjectScope, token.Projects = ciphertoken.ProjectScopePerson, nil
-		rig.broker.Says("person", token)
-		response := rig.serve(caller.presenting(t, http.MethodPost, path, "person", body))
-		requireRefused(t, response, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
-		if got := response.Header().Get("WWW-Authenticate"); got != "" {
-			t.Errorf("unexpected authentication challenge for person: %q", got)
-		}
-	})
-	t.Run("no legion status", func(t *testing.T) {
-		token := liveDaemonToken(caller.jkt)
-		token.Scope = "dispatch.write"
-		rig.broker.Says("no-legion-status", token)
-		response := rig.serve(caller.presenting(t, http.MethodPost, path, "no-legion-status", body))
-		if response.Code != http.StatusForbidden {
-			t.Errorf("status %d %s, want 403", response.Code, response.Body.String())
-		}
-	})
+	}
 	if got := countRows(t, rig.database, "select count(*) from issues"); got != 0 {
 		t.Fatalf("unauthorized writes created %d issues", got)
 	}
@@ -68,29 +60,6 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	got := rig.serve(caller.presenting(t, http.MethodPost, path, "daemon", body))
 	if got.Code != http.StatusOK {
 		t.Fatalf("proven project daemon: %d %s, want 200", got.Code, got.Body.String())
-	}
-
-	rig.broker.Says("issue-creator", liveIssueCreateToken(caller.jkt, project, brokerTestSession))
-	effects := countRows(t, rig.database, "select count(*) from core_outage_effects where project = $1", project)
-	for _, tc := range []struct {
-		action string
-		body   map[string]any
-	}{
-		{"join", outageJoin(1, 2, project+"-1/another-task", "launch refused")},
-		{"end", map[string]any{"action": "end", "item": 1, "effect": 3}},
-	} {
-		t.Run(tc.action+" with issue-create but no daemon identity", func(t *testing.T) {
-			request := caller.presenting(t, http.MethodPost, path, "issue-creator", tc.body)
-			request.Header.Set(contracts.IdempotencyKeyHeader, "issue-creator-"+tc.action)
-			response := rig.serve(request)
-			requireRefused(t, response, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
-			if got := response.Header().Get("WWW-Authenticate"); got != "" {
-				t.Errorf("unexpected authentication challenge: %q", got)
-			}
-			if got := countRows(t, rig.database, "select count(*) from core_outage_effects where project = $1", project); got != effects {
-				t.Errorf("refused %s changed outage effects from %d to %d", tc.action, effects, got)
-			}
-		})
 	}
 }
 

@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
-import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
-import { hostAgentRegistry } from "./host-agent-registry";
 import { envoyPluginInterface } from "./interface";
 import type { CommandContext, SessionContext } from "./pi-types";
 
@@ -45,30 +44,33 @@ function transcriptSaysSubagent(context: SessionIdentityContext): boolean {
 }
 
 function registeredSubagent(context: SessionIdentityContext): boolean | undefined {
-  const roster = hostAgentRegistry?.global().list();
-  if (roster === undefined) return undefined;
+  const registry = host.AgentRegistry?.global();
+  if (registry === undefined) return undefined;
   const sessionID = context.sessionManager.getSessionId();
   const sessionFile = context.sessionManager.getSessionFile();
-  const own = roster.filter((ref) =>
-    ref.session === null
-      ? sessionFile !== undefined && ref.sessionFile === sessionFile
-      : ref.session.sessionManager.getSessionId() === sessionID
-  );
+  const own = registry
+    .list()
+    .filter((ref) =>
+      ref.session === null
+        ? sessionFile !== undefined && ref.sessionFile === sessionFile
+        : ref.session.sessionManager.getSessionId() === sessionID
+    );
   if (own.length === 0) return undefined;
   return own.some((ref) => ref.kind !== "main");
 }
 
-export type LiveAgentSession = NonNullable<AgentRef["session"]>;
+export type LiveAgentSession = NonNullable<host.AgentRef["session"]>;
 
 export function liveAgentSession(session: string): LiveAgentSession | undefined {
   return (
-    hostAgentRoster()?.find((ref) => ref.session?.sessionManager.getSessionId() === session)
-      ?.session ?? undefined
+    host.AgentRegistry?.global()
+      .list()
+      .find((ref) => ref.session?.sessionManager.getSessionId() === session)?.session ?? undefined
   );
 }
 
-export function hostAgentRoster(): readonly AgentRef[] {
-  return hostAgentRegistry?.global().list() ?? [];
+export function hostAgentRoster(): readonly host.AgentRef[] {
+  return host.AgentRegistry?.global().list() ?? [];
 }
 
 export function liveSessionCompacting(session: string): boolean {

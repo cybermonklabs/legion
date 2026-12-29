@@ -8,6 +8,10 @@ set -euo pipefail
 case $PORT in
   "" | *[!0-9]*) echo "pg_server.sh: PORT=$PORT is no port number" >&2; exit 2 ;;
 esac
+scram_iterations=${SCRAM_ITERATIONS:-1}
+case $scram_iterations in
+  "" | *[!0-9]*) echo "pg_server.sh: SCRAM_ITERATIONS=$scram_iterations is no count of iterations" >&2; exit 2 ;;
+esac
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:-}}
 if [ -z "$runfiles" ]; then
   echo "pg_server.sh: neither RUNFILES_DIR nor TEST_SRCDIR is set, so the archive is not found" >&2
@@ -70,7 +74,7 @@ rm -rf -- "$data" "$data.started" "$data.timed"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
 if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
-  --auth-host=scram-sha-256 -c dynamic_shared_memory_type=mmap \
+  --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -c dynamic_shared_memory_type=mmap \
   -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
   echo "pg_server.sh: initdb failed; its output is above, or in $log" >&2
   if [ "$log" != /dev/stderr ]; then
@@ -79,17 +83,6 @@ if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=t
   exit 1
 fi
 timing initdb "$began"
-
-if [ -n "${INIT_SQL:-}" ]; then
-  if ! "$bin/postgres" --single -D "$data" -c exit_on_error=on -c fsync=off template1 \
-    <"$runfiles/$INIT_SQL" >>"$log" 2>&1; then
-    echo "pg_server.sh: a statement of $INIT_SQL failed; its output is above, or in $log" >&2
-    if [ "$log" != /dev/stderr ]; then
-      tail -n 20 -- "$log" >&2
-    fi
-    exit 1
-  fi
-fi
 
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"

@@ -1,7 +1,10 @@
 ## How this controller runs
 
-The daemon's start message is not a person's request.
+## Working with Legion
 
-Ask questions on Dispatch, not with the interactive `ask` tool.
+You run headless, in a Kubernetes pod or in a tmux window. The daemon sends the start message at each launch, and it restarts you after a crash.
 
-Treat a task from the operator as a person's request. Reply to a person's direct post on Dispatch's Agents page in the conversation where it arrived.
+A plain user turn other than the start message is one of two things:
+
+- A person's post to this session on Dispatch's Agents page. Dispatch checks that a person wrote it, and the person reads your answer in this conversation, so answer here.
+- A task that an operator delivered to this session. Do it as a person's request.

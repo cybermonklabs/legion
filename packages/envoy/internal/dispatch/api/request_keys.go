@@ -15,7 +15,6 @@ import (
 	"maps"
 	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -39,6 +38,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+//     for every other (refuseStatusChangeKey).
+
 const (
 	keyedAnswerKept   = 1 << 20
 	keyedBodyInMemory = 1 << 20
@@ -61,11 +62,11 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay                 keyedReplay
-	resumes                bool
-	refuse                 func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread                 keyedReread
-	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	replay  keyedReplay
+	resumes bool
+	// as every route does (refuseKeyed).
+	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread keyedReread
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {
@@ -93,7 +94,7 @@ func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyed
 		route.refuse(w, r, err, recovery)
 		return
 	}
-	s.writeHandlerError(w, r, err)
+	s.writeAuthenticationError(w, r, err)
 }
 
 type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
@@ -201,19 +202,16 @@ type resolvedCaller struct {
 	err   error
 }
 
-func resolvedActor(ctx context.Context) (model.Actor, bool) {
-	caller, found := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
-	return caller.actor, found && caller.err == nil
-}
-
+// one read of the caller the limited-token gate's three checks share (refuseLimitedToken):
 func resolvedCredential(ctx context.Context) *model.Credential {
-	actor, ok := resolvedActor(ctx)
-	if !ok {
+	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	if caller.err != nil {
 		return nil
 	}
-	return actor.Credential
+	return caller.actor.Credential
 }
 
+// The read-only gate (refuseLimitedToken) and a results read (newComparisonReader) both read the
 func readOnlyCredential(ctx context.Context) *model.Credential {
 	if credential := resolvedCredential(ctx); credential != nil && credential.ReadOnly {
 		return credential
@@ -225,31 +223,25 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := patternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
+	bodyLimit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
 	run := handler
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{
-		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
-		authorizeStoredSuccess: mounted.AuthorizeStoredSuccess,
-	}
+	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
 	return func(w http.ResponseWriter, r *http.Request) {
-		prepared := preparedKeyedRequestOf(r)
-		key, present, err := "", prepared != nil, error(nil)
-		if prepared != nil {
-			key = prepared.key
-		} else {
-			key, present, err = requestKeyHeader(r)
-		}
-		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
-			return
-		}
 		route := base
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
 				route = selected
 			}
 		}
+		if refused, ok := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); ok {
+			// A request whose run withinGoingRun refused, left to its key: answered from the key
+			s.answerRefusedRun(w, r, mounted, wildcards, refused.login, refused.key, route)
+			return
+		}
+		key, present, err := requestKeyHeader(r)
 		if !present {
 			slog.Debug("dispatch: a write without an Idempotency-Key runs unkeyed", "method", method, "route", pattern)
 			handler(w, r)
@@ -259,43 +251,62 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
-		if prepared == nil {
-			var ready bool
-			r, prepared, ready = s.prepareKeyedBody(w, r, &mounted, wildcards, route, key, nil)
-			defer prepared.close()
-			if !ready {
-				return
-			}
-		}
-		login := prepared.login
-		var spill *keyedSpillError
-		switch {
-		case prepared.runRefused:
-			s.answerRefusedRun(w, r, mounted, prepared, route)
-			return
-		case prepared.inFlight:
-			s.answerDrainedRepeat(w, r, mounted, prepared, route)
-			return
-		case errors.As(prepared.err, &spill):
-			prepared.stopCounting()
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
-			s.refuseKeyed(w, r, route, prepared.err, nil)
-			return
-		case prepared.err != nil:
-			s.refuseKeyed(w, r, route, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", prepared.err), nil)
-			return
-		case prepared.size > mounted.BodyLimit.Bytes:
-			s.refuseKeyed(w, r, route, mounted.BodyLimit.TooLarge, nil)
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
+			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
-		if err := prepared.restoreBody(r); err != nil {
+		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		if r.ContentLength > bodyLimit {
+			s.refuseKeyed(w, r, route, tooLarge, nil)
+			return
+		}
+		login := requestKeyLogin(actor, human)
+		inFlight, err := s.requestKeyInFlight(r.Context(), login, key)
+		if err != nil {
 			w.Header().Set(contracts.IdempotencyKeyHeader, key)
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
+		counted, stopCounting := s.receiving.start(login, key, r.Body, r.ContentLength)
+		defer stopCounting()
+		r.Body = counted
+		if inFlight {
+			if s.repeatFoundInFlight != nil {
+				s.repeatFoundInFlight()
+			}
+			s.answerDrainedRepeat(w, r, mounted, wildcards, login, key, route)
+			return
+		}
+		digest := sha256.New()
+		writeRequestFields(digest, r, method, pattern, wildcards)
+		body, err := readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), bodyLimit)
+		defer body.close()
+		var spill *keyedSpillError
+		switch {
+		case errors.As(err, &spill):
+			stopCounting()
+			w.Header().Set(contracts.IdempotencyKeyHeader, key)
+			s.refuseKeyed(w, r, route, err, nil)
+			return
+		case err != nil:
+			s.refuseKeyed(w, r, route, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err), nil)
+			return
+		}
+		replayable, err := body.reader()
+		if err != nil {
+			w.Header().Set(contracts.IdempotencyKeyHeader, key)
+			s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
+			return
+		}
+		if body.size > bodyLimit {
+			s.refuseKeyed(w, r, route, tooLarge, nil)
+			return
+		}
+		r.Body = io.NopCloser(replayable)
 
 		w.Header().Set(contracts.IdempotencyKeyHeader, key)
-		claim, answered := s.claimRequestKey(w, r, login, key, prepared.digest, route)
+		claim, answered := s.claimRequestKey(w, r, login, key, hex.EncodeToString(digest.Sum(nil)), route)
 		if answered {
 			return
 		}
@@ -319,11 +330,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
-		if prepared.inspectErr != nil {
-			s.writeHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
-		} else {
-			run(answer, r.WithContext(runs))
-		}
+		run(answer, r.WithContext(runs))
 		stopRenewing()
 		running.Store(false)
 		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
@@ -471,6 +478,8 @@ func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern strin
 		digest.Write(length[:binary.PutUvarint(length[:], uint64(len(value)))])
 		io.WriteString(digest, value)
 	}
+	// none, is the key reused (spec R4), spelled as withinGoingRun admits it (goingRunNamed) where
+	// it names one, and as sent, its values joined, where it names none withinGoingRun admits. It
 	if runs := r.Header.Values(contracts.GoingRunHeader); len(runs) > 0 {
 		run, ok := goingRunNamed(runs)
 		if !ok {
@@ -505,188 +514,6 @@ func (e *keyedSpillError) Error() string {
 }
 
 func (e *keyedSpillError) Unwrap() error { return e.err }
-
-type preparedKeyedRequestKey struct{}
-
-type preparedKeyedRequest struct {
-	requestURL   *url.URL
-	login, key   string
-	runRefused   bool
-	inFlight     bool
-	bodiless     bool
-	body         *keyedBody
-	digest       string
-	size         int64
-	err          error
-	inspectErr   error
-	stopCounting func()
-}
-
-func (prepared *preparedKeyedRequest) close() {
-	if prepared == nil {
-		return
-	}
-	prepared.body.close()
-	prepared.stopCounting()
-}
-
-func preparedKeyedRequestOf(r *http.Request) *preparedKeyedRequest {
-	prepared, _ := r.Context().Value(preparedKeyedRequestKey{}).(*preparedKeyedRequest)
-	if prepared == nil || prepared.requestURL != r.URL {
-		return nil
-	}
-	return prepared
-}
-
-type keyedRequestInspector func(r *http.Request, discarded bool) (established bool, refusal error)
-
-func (s *server) prepareKeyedRequest(
-	w http.ResponseWriter, r *http.Request, mounted *apiRoute, wildcards []string, route keyedRoute, inspect keyedRequestInspector,
-) (*http.Request, *preparedKeyedRequest, bool) {
-	key, present, err := requestKeyHeader(r)
-	switch {
-	case !present:
-		if inspect != nil {
-			if _, refusal := inspect(r, false); refusal != nil {
-				s.writeHandlerError(w, r, refusal)
-				return r, nil, false
-			}
-		}
-		return r, nil, true
-	case err != nil:
-		s.refuseKeyed(w, r, route, err, nil)
-		return r, nil, false
-	}
-	return s.prepareKeyedBody(w, r, mounted, wildcards, route, key, inspect)
-}
-
-func (s *server) prepareKeyedBody(
-	w http.ResponseWriter, r *http.Request, mounted *apiRoute, wildcards []string, route keyedRoute, key string, inspect keyedRequestInspector,
-) (inspected *http.Request, prepared *preparedKeyedRequest, ready bool) {
-	prepared = &preparedKeyedRequest{
-		requestURL: r.URL, key: key, bodiless: r.Body == nil || r.Body == http.NoBody, stopCounting: func() {},
-	}
-	defer func() {
-		if !ready {
-			prepared.close()
-			prepared = nil
-		}
-	}()
-	if refused, ok := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); ok {
-		prepared.login, prepared.key, prepared.runRefused = refused.login, refused.key, true
-	} else {
-		caller, human, ok := s.admittedCaller(w, r)
-		if !ok {
-			return r, prepared, false
-		}
-		if r.ContentLength > mounted.BodyLimit.Bytes {
-			s.refuseKeyed(w, r, route, mounted.BodyLimit.TooLarge, nil)
-			return r, prepared, false
-		}
-		prepared.login = requestKeyLogin(caller, human)
-		var err error
-		prepared.inFlight, err = s.requestKeyInFlight(r.Context(), prepared.login, key)
-		if err != nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
-			s.refuseKeyed(w, r, route, err, nil)
-			return r, prepared, false
-		}
-	}
-	if prepared.bodiless {
-		r.Body = http.NoBody
-	}
-	if !prepared.runRefused {
-		r.Body, prepared.stopCounting = s.receiving.start(prepared.login, key, r.Body, r.ContentLength)
-	}
-	r = r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, prepared))
-	if prepared.inFlight {
-		if s.repeatFoundInFlight != nil {
-			s.repeatFoundInFlight()
-		}
-		if expectsContinue(r) {
-			return r, prepared, true
-		}
-	}
-	established, refusal := true, error(nil)
-	if prepared.inFlight || prepared.runRefused {
-		established, refusal = s.discardKeyedRequest(w, r, mounted, wildcards, prepared, inspect)
-	} else {
-		digest := sha256.New()
-		writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
-		prepared.body, prepared.err = readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), mounted.BodyLimit.Bytes)
-		prepared.digest, prepared.size = hex.EncodeToString(digest.Sum(nil)), prepared.body.size
-	}
-	if inspect == nil || prepared.err != nil || prepared.size > mounted.BodyLimit.Bytes {
-		return r, prepared, true
-	}
-	if prepared.body != nil {
-		if err := prepared.restoreBody(r); err != nil {
-			s.writeHandlerError(w, r, err)
-			return r, prepared, false
-		}
-		established, refusal = inspect(r, false)
-	}
-	if refusal == nil {
-		return r, prepared, true
-	}
-	if established {
-		s.writeHandlerError(w, r, refusal)
-		return r, prepared, false
-	}
-	prepared.inspectErr = refusal
-	return r, prepared, true
-}
-
-func (prepared *preparedKeyedRequest) restoreBody(r *http.Request) error {
-	if prepared.bodiless {
-		r.Body = http.NoBody
-		return nil
-	}
-	body, err := prepared.body.reader()
-	if err != nil {
-		return fmt.Errorf("reread a keyed request's body: %w", err)
-	}
-	r.Body = io.NopCloser(body)
-	return nil
-}
-
-type keyedDigestReader struct {
-	io.Reader
-	size int64
-	err  error
-}
-
-func (read *keyedDigestReader) Read(p []byte) (int, error) {
-	n, err := read.Reader.Read(p)
-	read.size += int64(n)
-	if err != nil && err != io.EOF {
-		read.err = err
-	}
-	return n, err
-}
-
-func (s *server) discardKeyedRequest(
-	w http.ResponseWriter, r *http.Request, mounted *apiRoute, wildcards []string, prepared *preparedKeyedRequest, inspect keyedRequestInspector,
-) (established bool, refusal error) {
-	digest := sha256.New()
-	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
-	target, flush := bodyDigest(digest, r.Header.Get("Content-Type"))
-	read := &keyedDigestReader{Reader: io.TeeReader(io.LimitReader(r.Body, mounted.BodyLimit.Bytes+1), target)}
-	r.Body = io.NopCloser(read)
-	lift := s.readFor(w)
-	established = true
-	if inspect != nil {
-		established, refusal = inspect(r, true)
-	}
-	_, _ = io.Copy(io.Discard, read)
-	if read.err == nil && read.size <= mounted.BodyLimit.Bytes {
-		lift()
-	}
-	flush()
-	r.Body = http.NoBody
-	prepared.digest, prepared.size, prepared.err = hex.EncodeToString(digest.Sum(nil)), read.size, read.err
-	return established, refusal
-}
 
 type spillWriter struct{ file *os.File }
 
@@ -726,6 +553,16 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 	}
 	flush()
 	return read, nil
+}
+
+func digestKeyedBody(body io.Reader, digest io.Writer, contentType string, limit int64) (int64, error) {
+	target, flush := bodyDigest(digest, contentType)
+	n, err := io.Copy(io.Discard, io.TeeReader(io.LimitReader(body, limit+1), target))
+	if err != nil {
+		return n, err
+	}
+	flush()
+	return n, nil
 }
 
 func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush func()) {
@@ -898,6 +735,7 @@ func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (boo
 	return inFlight, nil
 }
 
+// this layer (withinGoingRun, refuseUploadToAClosedIssue) leaves a repeat to be answered as its
 func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string) (bool, error) {
 	var answers bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -1020,7 +858,6 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	filterKeyedHeaders(held.headers)
-	delete(held.headers, tokenExpiresHeader)
 	return held, true, nil
 }
 
@@ -1040,16 +877,6 @@ func filterKeyedHeaders(headers http.Header) {
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
-	if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.inspectErr != nil {
-		success := state == keyRecovered || state == keyAnswered && held.status != nil &&
-			*held.status >= http.StatusOK && *held.status < http.StatusMultipleChoices
-		if success {
-			w.Header().Del(contracts.IdempotencyKeyHeader)
-			w.Header().Del(contracts.IdempotencyReplayedHeader)
-			s.writeHandlerError(w, r, prepared.inspectErr)
-			return true
-		}
-	}
 	switch state {
 	case keyReused:
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
@@ -1081,42 +908,56 @@ func (s *server) answerHeldKey(
 	return true
 }
 
-func (s *server) answerDrainedRepeat(w http.ResponseWriter, r *http.Request, mounted apiRoute, prepared *preparedKeyedRequest, route keyedRoute) {
+func (s *server) answerDrainedRepeat(
+	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
+) {
 	if expectsContinue(r) {
-		w.Header().Set(contracts.IdempotencyKeyHeader, prepared.key)
-		s.writeUnjudgedKeyInFlight(w, r, route, prepared.login, prepared.key)
+		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		s.writeUnjudgedKeyInFlight(w, r, route, login, key)
 		return
 	}
-	s.answerFromKeyAlone(w, r, mounted, prepared, route, func(w http.ResponseWriter, stopped bool, freed json.RawMessage) {
+	s.answerFromKeyAlone(w, r, mounted, wildcards, login, key, route, func(w http.ResponseWriter, stopped bool, freed json.RawMessage) {
 		if stopped {
-			s.writeUnjudgedKeyInFlight(w, r, route, prepared.login, prepared.key)
+			s.writeUnjudgedKeyInFlight(w, r, route, login, key)
 			return
 		}
-		s.writeKeyFreed(w, r, route, prepared.key, freed)
+		s.writeKeyFreed(w, r, route, key, freed)
 	})
 }
 
-func (s *server) answerRefusedRun(w http.ResponseWriter, r *http.Request, mounted apiRoute, prepared *preparedKeyedRequest, route keyedRoute) {
-	s.answerFromKeyAlone(w, r, mounted, prepared, route, func(w http.ResponseWriter, _ bool, _ json.RawMessage) {
+// answerRefusedRun answers a keyed request whose run withinGoingRun refused and left to this
+// alone (answerFromKeyAlone) and never by its handler, so no write is made for a run withinGoingRun
+// - released after a 5xx since withinGoingRun looked, its holder dead with nothing committed, on a
+// stops arriving are answered the run's refusal, as withinGoingRun answers a refused run whose key
+func (s *server) answerRefusedRun(
+	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
+) {
+	s.answerFromKeyAlone(w, r, mounted, wildcards, login, key, route, func(w http.ResponseWriter, _ bool, _ json.RawMessage) {
 		writeGoingRequestNotFound(w, r)
 	})
 }
 
+// body past it is, in the route's shape (refuseKeyed). Either keeps the read's deadline for
 func (s *server) answerFromKeyAlone(
-	w http.ResponseWriter, r *http.Request, mounted apiRoute, prepared *preparedKeyedRequest, route keyedRoute,
+	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 	unanswered func(w http.ResponseWriter, stopped bool, freed json.RawMessage),
 ) {
-	login, key := prepared.login, prepared.key
+	limit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
+	digest := sha256.New()
+	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
+	lift := s.readFor(w)
+	size, err := digestKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), limit)
 	switch {
-	case prepared.err != nil:
+	case err != nil:
 		w.Header().Set("Connection", "close")
 		w.Header().Set(contracts.IdempotencyKeyHeader, key)
 		unanswered(w, true, nil)
 		return
-	case prepared.size > mounted.BodyLimit.Bytes:
-		s.refuseKeyed(w, r, route, mounted.BodyLimit.TooLarge, nil)
+	case size > limit:
+		s.refuseKeyed(w, r, route, tooLarge, nil)
 		return
 	}
+	lift()
 	w.Header().Set(contracts.IdempotencyKeyHeader, key)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
@@ -1127,7 +968,7 @@ func (s *server) answerFromKeyAlone(
 	}
 	var freed json.RawMessage
 	if found {
-		state := held.state(prepared.digest, route)
+		state := held.state(hex.EncodeToString(digest.Sum(nil)), route)
 		if s.answerHeldKey(w, r, key, held, state, route) {
 			return
 		}
@@ -1195,11 +1036,9 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 }
 
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
-		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
-			!route.authorizeStoredSuccess(w, r, held.response) {
-			return
-		}
+		recordStoredSuccessorValues(r, held.linkValues)
 		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1215,14 +1054,11 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)
 		}
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		recordStoredSuccessorValues(r, held.linkValues)
 		if err := deliverWriteAnswer(w, r, *held.status, headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
 	}
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", keyedAnswerKept)
 	if ended {
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
@@ -1236,6 +1072,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	s.refuseAnswerNotKept(w, r, route, held, message)
 }
 
+// refuseAnswerNotKept keeps the original status, even for a successful write.
 func (s *server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, message string) {
 	if route.refuse == nil {
 		writeErrorAt(w, r, apicode.AnswerNotKept, *held.status, message)
@@ -1374,9 +1211,10 @@ func (s *server) settleRequestKey(
 	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
+	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
+	// among them.
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
-	delete(headers, tokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
 	if response != nil {
 		if answer.recipients != nil {
@@ -1453,7 +1291,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((
@@ -1616,9 +1454,8 @@ func (a *keyedAnswer) deliver() {
 }
 
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
-	return deleteSweepBatches(ctx, pool, `
-		delete from request_keys where ctid in (
-			select ctid from request_keys where created_at < now() - make_interval(secs => $1) limit $2
-		)
-	`, contracts.IdempotencyKeyTTL.Seconds(), maintenanceSweepBatch)
+	_, err := pool.Exec(ctx, `
+		delete from request_keys where created_at < now() - make_interval(secs => $1)
+	`, contracts.IdempotencyKeyTTL.Seconds())
+	return err
 }

@@ -136,15 +136,6 @@ window keep the newest run of each name per App, so a newer run from another App
 When no rule pins the check, every producer must succeed: the newest run from each App and each
 commit status.
 
-The bot takes only a pull request whose head branch is in the repository. A pull request from a
-fork stays out of every group, in every mode and under either tester, as `from_fork`: the bot
-stages no code from a fork. In land mode it stays `from_fork` for a layer of a stack, in place of
-`stack_not_proven`. The fact is GitHub's `isCrossRepository`, from the window's reconcile read or
-a `pull_request` event's head repository. A staging in flight that holds such a pull request ends
-as `not_ready` before it builds or pushes again. In stage and land mode the bot records one
-`from_fork` departure for each head of such a pull request, naming the group that left it out,
-and tells its issue, where it has one.
-
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
 `required_approving_review_count` requires, by distinct reviewers, and, under
@@ -228,52 +219,36 @@ admits current ready members or re-read beyond-size heads, not a head excluded b
 ### Where the bot's CI evidence comes from
 
 The bot reads a pull request's issue results only after Ready passed at the head its checks were read at.
-For each `before_merge` check that CI proves (`ci_check`), that read uses the same selection as the results routes and the stored check states, and makes no GitHub check-run listing.
-In legacy serving, the default, it answers from the listener's CI record of each of the issue's pull requests at that head.
-After [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches readers, it reads Dispatch's CI record of that head instead.
-Only the [CI intake](/legion/dispatch/server/ci-intake/) writes that record, from CI deliveries, repairs and backfill.
-By that selection:
+In legacy serving, the bot uses the merge window's snapshot of that head's checks, not a separate GitHub listing.
+After [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches readers, each `before_merge` check that CI proves (`ci_check`) instead reads Dispatch's CI record of that head.
+It uses the same selection as the results routes and the stored check states and makes no GitHub check-run listing.
+Only the [CI intake](/legion/dispatch/server/ci-intake/) writes that record, from CI deliveries, repairs and backfill:
 
 - only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
   (else its `app_id`, else GitHub Actions), so a passing run of the same name by another App,
   which the window's own lists show as successful, proves nothing;
-- in event serving, a run Dispatch writes itself proves nothing: the window's own runs
-  (`merge-window`, `Legion merge order` and `merge-bot`), `legion-verdict` by the verdict App, and
-  the window's approval check by its App (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and
+- a run Dispatch writes itself proves nothing: the window's own runs (`merge-window`,
+  `Legion merge order` and `merge-bot`), `legion-verdict` by the verdict App, and the window's
+  approval check by its App (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and
   `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID`);
 - a check that names a renamed job is read through the map's `checks` entry;
 - a failed or running run fails the check, a run that concluded success passes it, and a run
   that proves nothing fails it.
 
-In legacy serving, where the record is missing, overflowed, not whole, or lacks the facts of a
-GitHub Actions suite that the selection needs, the check reads `record_undecided`; in event serving
-it does so where a gap of the record touches the check's name, or the record holds no row of the
-head. Such a check fails, and the pull request is left out with `issue_results_not_passed`, but the
-results stay read, so a lower pull request that conflicts with it is judged rather than not judged.
-Two runs of one suite that did not conclude alike, where the record holds no attempt for one of
-them, as for a suite whose earlier attempts ended before the record kept them, read `ambiguous`
-until a new head. In legacy serving each check of either kind is logged at INFO as
-`dispatch: merge gate: the listener's CI record cannot decide a check`, with the head, the pull
-requests, the suites the record lacks and `fact`: `suite facts missing`, `record overflowed`,
-`no record`, `runs not whole`, `no CI bucket`, `settlement not verified` or `earlier attempts not recorded`.
-For an absent-job fallback, the diagnostic uses the combined selection and names every pull
-request whose record the fallback reads, including former heads.
-An ordinary check's diagnostic uses only its own selection; it suppresses no fallback diagnostic.
-An ineligible absence or a previously superseded fallback is not a record gap.
-In event serving
-it is logged as `dispatch: merge gate: Dispatch's CI record cannot decide a check`, with `issue`,
-`repo`, `head`, `check_run`, `fact` (`a gap of the record` or `earlier attempts not recorded`) and
-`detail`, the selection's detail, which names the gap. A record gap is never `read_failed` at the
-gate; a failed read of the record or of the CI checks maps, and the read's other failed reads, of a
-commit's pull requests and of branches, stay `read_failed`, which leaves the results not read. Each
-check such a read decides is logged at INFO as
+Where a gap of the record touches the check's name, or the record holds no row of the head, the
+check reads `record_undecided`: it fails, and the pull request is left out with
+`issue_results_not_passed`, but the results stay read, so a lower pull request that conflicts with
+it is judged rather than not judged. Two runs of one suite that did not conclude alike, where the
+record holds no attempt for one of them, as for a suite whose earlier attempts ended before the
+record kept them, read `ambiguous` until a new head. Each check of either kind is logged at INFO as
+`dispatch: merge gate: Dispatch's CI record cannot decide a check`, with `issue`, `repo`, `head`,
+`check_run`, `fact` (`a gap of the record` or `earlier attempts not recorded`) and `detail`, the
+selection's detail, which names the gap. A record gap is never `read_failed` at the gate; a failed
+read of the record or of the CI checks maps, and the read's other failed reads, of a commit's pull
+requests and of branches, stay `read_failed`, which leaves the results not read. Each check such a
+read decides is logged at INFO as
 `dispatch: merge gate: a read that failed decides a check, so the issue's results are not read`,
-with the check, the read that decided it (`at head`) and the `cause` that read carries. In legacy
-serving, each read at a head where a check CI proves selected a head logs
-`dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the record's
-`watches` and `gets`, counted at each watch of a head's keys and each get of a key that the
-record's reader sends: one watch of the keys of each of the issue's pull requests at the head and
-one get of each key the watches find.
+with the check, the read that decided it (`at head`) and the `cause` that read carries.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names
@@ -294,8 +269,7 @@ A fork's claim decides the fork's own issue, rank and readiness, and an unlinked
 For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
 If neither supplies a fact, the stored branch stays eligible.
 All three treat a pull request they know comes from a fork as having no branch.
-In legacy serving the results routes, `?at=` included, read check runs from GitHub, and a check reads `read_failed` there where its selection needs the facts of a GitHub Actions suite that the listener's record lacks.
-In event serving the results routes, `?at=` included, read the same record as the gate and answer a name it cannot decide `read_failed`.
+In event serving the results routes, `?at=` included, read the same record and answer a name it cannot decide `read_failed`.
 
 ## Mergeability freshness
 
@@ -340,13 +314,7 @@ the merge base.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
-rows. The ref is `<prefix><lowercase UUIDv7>/<positive push number>`, numbered from 1, with one
-prefix for each tester: `automation/merge-bot/` for the GitHub tester and
-`automation/merge-bot-build/` for the build-service tester. The shadow's prefix is
-`automation/merge-bot-shadow/`. A restart or a retry pushes the same commit to the next number
-under the same prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
-numbered refs. Only the GitHub tester's prefix is under the push trigger of `ci.yaml`, so only its
-push starts a run of GitHub Actions. On a send, the
+rows. The ref is `automation/merge-bot/<lowercase UUIDv7>/<positive push number>`. On a send, the
 worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
@@ -362,12 +330,9 @@ and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/pack
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
 public API routes.
 
-Legion's `.github/workflows/ci.yaml` runs its one job, `ci`, on pull requests and on the bot's
-pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
-against the `main` commit the group is built on and runs their small tests.
-`.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job
-selects the affected targets, and one `main-cache` job builds and tests each part of them.
-`.github/workflows/repository-cache.yaml` saves the Bazel repository cache.
+Legion's `.github/workflows/ci.yaml` runs `ci` on pull requests and `main-cache` on pushes to `main`.
+Both jobs build affected targets and run affected small tests with the same steps. Only `main-cache`
+saves the Bazel repository cache. Neither job runs on a staging push or supplies a staging verdict.
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
@@ -472,9 +437,8 @@ matter. If sources disagree on the target, neither clears it. Build failures, ti
 flaky results stay in the verdict. After leaving out a target, known-empty leg defects and
 no defects in the remaining failed targets are required for complete evidence.
 
-The `ci` job publishes `bazel-bep` for its run, and each `main-cache` job publishes
-`bazel-bep-<part>` for its part. Neither artifact nor a cache hit supplies a failed input key or
-authorizes a merge.
+The current `ci` and `main-cache` jobs each publish `bazel-bep` for their own run. Neither
+that artifact nor a cache hit supplies a failed input key or authorizes a merge.
 
 The live bot does not start or continue keyed retries. A staging with a stored retry ends
 `retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not
@@ -688,8 +652,7 @@ while the rules GitHub applies to the default branch, as the merge window's last
 `/rules/branches/{branch}` recorded them, do not require `merge-bot` from App 5341240 alone, still
 hold a `merge_queue` rule, or were not read. The passed staging stays in flight, and the group
 the bot records says `ruleset_not_cut_over` (`waits` in `GET /api/v2/merge-bot/groups`).
-A successful `required-set --profile cutover-rollback` check, whose ruleset requires only `ci`,
-does not meet this landing
+A successful `required-set` check for a ruleset requiring only `ci` does not meet this landing
 guard. Drain is not held, so it still clears standing successes.
 
 Land lands only a staging land started (`started_mode`). A staging that passes in land but that
@@ -857,8 +820,7 @@ Dispatch cannot read take the time Dispatch recorded them. A change of rank, iss
 design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
 its acceptance steps is a change of result. Each pass that judges the repository fills the rows
 recorded before its snapshot with its verdict (`held`, `free` or `unread`), the holders it names
-and the time it decided, and every Dispatch process whose roles include `worker` deletes the rows
-older than 30 days (`jobMergeWindowJournalPrune`, in `cmd/dispatch/roles.go`).
+and the time it decided, and every Dispatch process deletes the rows older than 30 days.
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
@@ -991,56 +953,24 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks the selected ruleset, the rules GitHub applies to the selected branch,
-  and the workflow file at that branch. For a live read, pass `--repo`, `--profile`, `--before`,
-  `--workflow`, `--ci-app-id` and `--merge-bot-app-id`. `--branch` defaults to the repository's
-  default branch, and `--ruleset-id` defaults to the ID in the before record.
-  The summary and recording use GitHub's canonical repository name and identify the expected App IDs.
-  Replay returns UNKNOWN for missing or inconsistent identity evidence, ambiguous keys,
-  unknown keys in the recording envelope, target, or workflow descriptor, and conflicting target flags.
-  GitHub can add fields to its responses. Each saved branch response names the repository and
-  branch from its request. The saved workflow also names its repository and branch.
-  The before and current snapshots must name the selected ruleset ID and target `branch`.
-  A repository-owned ruleset observation must corroborate the exact repository.
-  Organization sources corroborate the owner alone, and enterprise sources cannot corroborate
-  the repository. Capture complete evidence with `--record` if a recording lacks these fields.
-  `cutover` checks that the write replaced `ci` with `merge-bot` and that the workflow's push trigger
-  for `automation/merge-bot/**` stays. `trigger-removed` checks the same
-  change, with no push trigger. `cutover-rollback`: the write replaced `merge-bot` with `ci`, and
-  the trigger stays. `cutover-rollback-unwritten`: no write; the ruleset must equal the
-  `--before` record, which must have been taken (`--before-taken`) no later than the rollback
-  started (`--rollback-started`). Each profile may also require `Dispatch verification` from the
-  App that `DISPATCH_APP_ID` names, which the record keeps; any other check fails. `--before` is
-  the ruleset's JSON taken before the write. Its required checks must be the profile's starting
-  set, and the ruleset's must be that set with the one change. Its name, target, enforcement,
-  conditions, bypass list, rules and each rule's parameters must equal the ruleset's. Every rule
-  GitHub applies to the branch must come from the selected ruleset and equal its rules.
+- `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
+  Actions (App 15368), not the `main-cache` job. It also accepts `private-names` from that App,
+  `merge-bot` from App 5341240 and `Dispatch verification` from App 5341305. A recorded split workflow instead
+  requires `ci-ok`, `pr-title` and `merge-bot`.
   The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
-  With zero approving reviews, both the ruleset and the rules GitHub applies to the branch
-  must require the check from the App that `DISPATCH_APP_ID` names.
+  With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
+  must require the check from App 5341305.
   The `pull_request` rule must require code-owner review in either case.
   `require_code_owner_review: false` fails; a missing setting gives UNKNOWN.
-  The check also requires that the ruleset's bypass list hold exactly one entry, the repository
-  Admin role in bypass mode `always`. It checks for `deletion`, `non_fast_forward` and linear
-  history rules, squash-only merges, no approval of the last push, no
-  strict up-to-date policy, no `merge_queue` or `workflows` rule, and no required status checks
-  from classic branch protection. It verifies the selected workflow by its Git blob hash. The
-  workflow must trigger on pull requests and, under every profile but `trigger-removed`, on
-  pushes to `automation/merge-bot/**` alone, and
-  `ci` must be its one job, since GitHub lists a skipped job in a run and the bot judges a staging
-  run only when it lists
-  `ci` alone. The current workflow runs `ci` on every staging push and on pull requests that are
-  not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
-  job's name expression only when the job runs. The check refuses a `ci` job that could pass a
-  skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a
-  draft. The check accepts the prescribed draft condition and job name together, or an unconditional job.
-  The draft condition under the name `ci` fails, as do `pull_request` types that leave out
-  `opened`, `synchronize` or `reopened`, or `ready_for_review` for the job that skips drafts.
-  `ci` must run for every pull request into the selected branch, so any branch or path filter
-  on the `pull_request` trigger fails.
+  The check also requires that only the repository Admin role can bypass the ruleset, through a
+  pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
+  no `merge_queue` or `workflows` rule, and no required status checks from classic branch
+  protection. It verifies `ci.yaml` on `main` by its Git blob hash. The current workflow
+  runs `ci` only on pull requests and `main-cache` only on pushes to `main`; a recorded split
+  workflow must have `merge_group`.
 - `staging` checks the bound ref and commit, attempt-1 jobs and shared-cache evidence of a
-  GitHub Actions staging push.
+  GitHub Actions staging push. The current Legion workflow does not produce those runs.
 - `github-stack` changes a separately named scratch repository to test how the bot lands a group of
   one plain pull request and a native stack. An agent profile's token of an App other than App
   5341240 opens the pull requests, App 5341240 approves each one at its tested head through its
@@ -1071,10 +1001,6 @@ retains the collected evidence, including an unsuccessful check.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
-  A live run needs `--source-manifest <file>`, a separate capture of all source events for the
-  repository and UTC day. Without that capture, or if the credited pull request list changes
-  between pages, the check reports UNKNOWN. A captured event missing from the checker's timing
-  inputs fails the check.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.

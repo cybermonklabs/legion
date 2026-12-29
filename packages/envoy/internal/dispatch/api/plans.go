@@ -43,11 +43,10 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a plan")
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
 	if unchanged != nil {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			held, found, err := workflowstore.PlanOfIssue(r.Context(), s.deps.Store.Pool, key, id.String())
@@ -112,6 +111,9 @@ func (input planRecordInput) document() workflowstore.PlanDocument {
 }
 
 func (s *server) listProjectPlans(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	query := r.URL.Query()
 	window, err := parsePlansWindow(query)
 	if err != nil {

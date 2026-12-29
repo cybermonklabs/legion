@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -16,11 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAMergersReportRecoversADroppedMergeDelivery(t *testing.T) {
 	t.Parallel()
+	natsURL := os.Getenv(liveNATSURLEnv)
 	for _, tc := range []struct {
 		name    string
 		deliver bool
@@ -29,8 +32,13 @@ func TestAMergersReportRecoversADroppedMergeDelivery(t *testing.T) {
 		{name: "closed-dropped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
+			broker := natsURL
+			if broker == "" {
+				t.Parallel()
+			} else if tc.deliver {
+				broker = testnats.InProcessURL(t)
+			}
+			r := newDoneByChecksRigWith(t, doneByChecksOptions{natsURL: broker, issues: []doneByChecksIssueSpec{
 				{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
 			}})
 			r.walkToMerging(doneByChecksPull, stepRecordsHead)
@@ -164,7 +172,6 @@ func TestADeliveredMergeDoesNotLeaveTheMergersCompletionOwed(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestConcurrentMergeReportsAcknowledgeTheSameCompletion(t *testing.T) {
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},

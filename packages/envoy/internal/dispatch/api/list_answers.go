@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -158,7 +157,7 @@ func listAnswerSight(ctx context.Context) string {
 	switch {
 	case !held:
 		return "unresolved"
-	case access.SeesEveryRow(viewer):
+	case viewerSeesEveryRow(viewer):
 		return ""
 	}
 	digest := sha256.New()

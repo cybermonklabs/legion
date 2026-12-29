@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -133,13 +132,11 @@ func Root(start string) (string, error) {
 	}
 }
 
-// Load reads the catalog and checks it. Where models are named, it checks those alone and returns
-// a catalog of them; the ID of each other model must still be a unique one.
-func Load(ctx context.Context, root string, models ...string) (Manifest, error) {
-	return load(ctx, root, nil, models...)
+func Load(ctx context.Context, root string) (Manifest, error) {
+	return load(ctx, root, nil)
 }
 
-func load(ctx context.Context, root string, record func(string), named ...string) (Manifest, error) {
+func load(ctx context.Context, root string, record func(string)) (Manifest, error) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return Manifest{}, errors.New("missing prerequisite: git is not on PATH")
@@ -153,7 +150,6 @@ func load(ctx context.Context, root string, record func(string), named ...string
 		return Manifest{}, err
 	}
 	ids := make(set)
-	var kept []any
 	uses := sync.OnceValues(func() ([]string, error) { return workUses(ctx, resolved) })
 	for i, item := range m.models {
 		model, ok := item.(object)
@@ -165,15 +161,10 @@ func load(ctx context.Context, root string, record func(string), named ...string
 		if err := v.unique(model.get("id"), ids, "id", modelIDPattern); err != nil {
 			return Manifest{}, err
 		}
-		if len(named) != 0 && !slices.Contains(named, model.text("id")) {
-			continue
-		}
 		if err := v.model(ctx, model); err != nil {
 			return Manifest{}, err
 		}
-		kept = append(kept, model)
 	}
-	m.models = kept
 	return m, nil
 }
 
@@ -228,7 +219,7 @@ func effectiveDepths(depths object) object {
 	result := clone(depths)
 	for _, name := range depths.keys {
 		depth := depths.obj(name)
-		if !depth.has("exhaustive") && !depth.has("faults") && !depth.has("inductive") {
+		if !depth.has("exhaustive") && !depth.has("faults") {
 			continue
 		}
 		depth = clone(depth)
@@ -245,26 +236,9 @@ func effectiveDepths(depths object) object {
 		if depth.has("faults") {
 			depth.put("faults", effectiveFaults(depth))
 		}
-		if depth.has("inductive") {
-			depth.put("inductive", effectiveInductive(depth.obj("inductive")))
-		}
 		result.put(name, depth)
 	}
 	return result
-}
-
-func effectiveInductive(inductive object) object {
-	bounds := clone(inductive)
-	if !bounds.has("timeout") {
-		bounds.put("timeout", DefaultInductiveTimeout)
-	}
-	if !bounds.has("heap") {
-		bounds.put("heap", DefaultInductiveHeap)
-	}
-	if !bounds.has("faults") {
-		bounds.put("faults", true)
-	}
-	return bounds
 }
 
 func effectiveFaults(depth object) object {

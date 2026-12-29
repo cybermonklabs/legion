@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/server-processes", Caller: callerRule{Kind: callerSignedIn},
+		Method: http.MethodGet, Pattern: "/server-processes", Auth: authAny,
 		Sight: sightDeployment,
 		Read:  readNoHistory,
 		Description: "The live server processes of this deployment, from the registry each process writes before it serves " +

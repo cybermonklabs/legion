@@ -739,7 +739,7 @@ func startFillFor(t, owner testing.TB, db *store.Store, released <-chan struct{}
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	leases, err := callers.ForAll(LeaseCallers()...)
+	leases, err := ReserveLeases(callers)
 	if err != nil {
 		t.Fatalf("reserve the keyword fill's lease-pool connections: %v", err)
 	}

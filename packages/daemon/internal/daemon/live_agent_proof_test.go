@@ -76,11 +76,11 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 	var held api.OperatorClaim
 	r.await(string(token)+"'s pane to register and report ready", paneReady, func() bool {
 		held = r.claim(token)
-		if claimHeldIn(held, supervise.StateFailed, nil) {
+		if held.State == string(supervise.StateFailed) {
 			r.t.Fatalf("%s failed before its pane reported ready; its workers' output is under %s",
 				token, r.rt.paneLogs)
 		}
-		return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
+		return held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle)
 	})
 	r.note("%s is %s in session %s, plugin contract %d, process %s",
 		token, held.State, held.Session, held.PluginContract, held.Locator.Label())
@@ -88,8 +88,15 @@ func (r *liveAgentProof) awaitReady(token claim.Token) {
 
 func (r *liveAgentProof) await(what string, within time.Duration, want func() bool) {
 	r.t.Helper()
-	if !testwait.Holds(within, 50*time.Millisecond, want) {
-		r.t.Fatalf("timed out after %s waiting for %s", within, what)
+	deadline := time.Now().Add(within)
+	for {
+		if want() {
+			return
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatalf("timed out after %s waiting for %s", within, what)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

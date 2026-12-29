@@ -23,7 +23,7 @@ import { RefLink } from "../refs/RefLink";
 import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
-import { documentSourceOf, readTextReferences, type TextSource } from "../refs/text-references";
+import { readTextReferences, type TextSource, textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useTextReferences } from "../refs/useTextReferences";
 import type { ComposerAnchor, ComposerOwner, ReplyTarget } from "./composer-model";
@@ -47,23 +47,13 @@ export function draftSource(
 ): DraftSource {
   if (owner.kind === "session") return undefined;
   if (owner.kind === "artifact") {
-    return { document: owner.artifactId, id: owner.artifactId, issue: undefined, kind: "artifact" };
+    return { id: owner.artifactId, issue: undefined, kind: "artifact" };
   }
   if (replyTo?.parentKind === "comment") {
-    return {
-      document: replyTo.questionDocument,
-      id: replyTo.id,
-      issue: owner.issueKey,
-      kind: "comment",
-    };
+    return { id: replyTo.id, issue: owner.issueKey, kind: "comment" };
   }
   if (replyTo === null && anchor !== undefined) {
-    return {
-      document: anchor.artifact,
-      id: anchor.artifact,
-      issue: owner.issueKey,
-      kind: "artifact",
-    };
+    return { id: anchor.artifact, issue: owner.issueKey, kind: "artifact" };
   }
   return { needsSpecOf: owner.issueKey };
 }
@@ -84,7 +74,7 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
   const { reading } = useTextReferences(
     text,
     source !== undefined && "needsSpecOf" in source
-      ? documentSourceOf(summarySpec(issueSummary?.data)?.id, source.needsSpecOf)
+      ? textSourceOf("artifact", summarySpec(issueSummary?.data)?.id, source.needsSpecOf)
       : source,
     { wholeText: true }
   );

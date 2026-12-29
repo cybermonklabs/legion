@@ -50,6 +50,7 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	taken := runtime.TakenPod{Issue: podUpdateIssue, PodUID: podUpdatePod, Err: errRoundRead}
+	kept := runtime.KeptPod{Issue: podUpdateIssue, PodUID: podUpdatePod, Err: errRoundRead}
 	holder := &launchRounds{}
 	if ends, err := holder.ends(ctx, "token", podUpdatePod, roundTestRepository); ends || err != nil {
 		t.Fatalf("an unbound holder's ends = %t, %v; want the pod kept", ends, err)
@@ -58,12 +59,21 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 		t.Fatalf("an unbound holder's takes = %v, want nothing refused", err)
 	}
 	holder.took(ctx, taken)
+	if covered, err := holder.stopCovers(ctx, "token", podUpdateIssue, podUpdatePod); covered.Outcome != runtime.PauseStopNone || err != nil {
+		t.Fatalf("an unbound holder's stopCovers = %+v, %v; want no pod covered", covered, err)
+	}
+	holder.kept(ctx, kept)
 
-	var asked, recorded, told int
+	var asked, recorded, told, covers, keeps int
 	refused := errors.New("the store refuses the record")
 	holder.bind(func(context.Context, claim.Token, string, ghrepo.Repository) (bool, error) { asked++; return true, nil },
 		func(context.Context, runtime.TakenPod) error { recorded++; return refused },
-		func(context.Context, runtime.TakenPod) { told++ })
+		func(context.Context, runtime.TakenPod) { told++ },
+		func(context.Context, claim.Token, string, string) (runtime.PauseStopAnswer, error) {
+			covers++
+			return runtime.PauseStopAnswer{Outcome: runtime.PauseStopReadEveryHead}, nil
+		},
+		func(context.Context, runtime.KeptPod) { keeps++ })
 	if ends, err := holder.ends(ctx, "token", podUpdatePod, roundTestRepository); !ends || err != nil || asked != 1 {
 		t.Fatalf("the bound holder's ends = %t, %v after %d readings; want the bound reading's answer, once", ends, err, asked)
 	}
@@ -72,5 +82,11 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 	}
 	if holder.took(ctx, taken); told != 1 {
 		t.Fatalf("the bound holder told %d times, want once", told)
+	}
+	if covered, err := holder.stopCovers(ctx, "token", podUpdateIssue, podUpdatePod); covered.Outcome != runtime.PauseStopReadEveryHead || err != nil || covers != 1 {
+		t.Fatalf("the bound holder's stopCovers = %+v, %v after %d readings; want the bound reading's answer, once", covered, err, covers)
+	}
+	if holder.kept(ctx, kept); keeps != 1 {
+		t.Fatalf("the bound holder recorded %d keeps, want once", keeps)
 	}
 }

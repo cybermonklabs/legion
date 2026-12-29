@@ -1059,7 +1059,7 @@ test("a repaired block's line holds its node's kind word in place of its id and 
   expect(line?.block).toEqual({
     node: {
       id: "q1",
-      source: { document: undefined, id: "q1", issue: KEY, kind: "ask" },
+      source: { id: "q1", issue: KEY, kind: "ask" },
       text: "Which **layout** reads best on a phone? The rail or the drawer.",
       tree: undefined,
       type: "ask",
@@ -1110,12 +1110,7 @@ test("a refused check's line holds its node's kind word with its node and link w
     {
       node: {
         id: CHECK_BLOCK,
-        source: {
-          document: "verification-artifact",
-          id: "verification-artifact",
-          issue: KEY,
-          kind: "artifact",
-        },
+        source: { id: "verification-artifact", issue: KEY, kind: "artifact" },
         text: "The units pass on a clean checkout.",
         tree: undefined,
         type: "check",

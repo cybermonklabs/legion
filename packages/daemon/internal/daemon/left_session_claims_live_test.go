@@ -207,15 +207,17 @@ func (r *leftSessionClaimsLive) personsClaimStays() {
 	}
 	r.note("read back: GET /legion/v1/issues/%s/record answers %s", root.Key, read)
 
-	var holds *scratchActor
-	var releases []string
-	if testwait.Holds(liveSettle, 250*time.Millisecond, func() bool {
-		holds, releases = r.dispatchHolder(root.Key), r.claimEvents(root.Key, "issue.released")
-		return holds == nil || *holds != leftClaimsPerson || len(releases) != 0
-	}) {
-		if holds == nil || *holds != leftClaimsPerson {
+	deadline := time.Now().Add(liveSettle)
+	for {
+		if holds := r.dispatchHolder(root.Key); holds == nil || *holds != leftClaimsPerson {
 			r.fails("claim-stays", "Dispatch shows %s's claim held by %+v once the release ran, want the person's %s to stay", root.Key, holds, holder)
 		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if releases := r.claimEvents(root.Key, "issue.released"); len(releases) != 0 {
 		r.fails("claim-stays", "Dispatch's events of %s hold %v, want no issue.released of the person's claim", root.Key, releases)
 	}
 	line := r.claimedBy(root.Key)

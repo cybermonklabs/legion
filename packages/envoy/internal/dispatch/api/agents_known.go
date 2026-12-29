@@ -44,6 +44,9 @@ const knownSessionsStatement = `
 const knownSessionIDMax = text.MaxTargetBytes
 
 func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	sessions, err := s.knownSessionsOf(r.Context(), r.URL.Query()["id"])
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -101,6 +104,9 @@ type knownSessionsV2Query struct {
 }
 
 func (s *server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	query := v2Query[knownSessionsV2Query](r)
 	sessions, err := s.knownSessionsOf(r.Context(), query.ID)
 	if err != nil {

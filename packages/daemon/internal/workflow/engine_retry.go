@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -41,15 +39,8 @@ func (e *Engine) releaseStoppedRoot(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return err
 	}
-	verifies := false
-	if released.OwnState == record.IssueVerifying {
-		if verifies, err = e.coreEvents.TaskVerifies(ctx, tx, released.Key); err != nil {
-			return err
-		}
-	}
 	const reason = "the issue was set to todo while its task was stopped"
 	changed := false
-	var kept []string
 	for _, s := range scopesOn(released, stored) {
 		if !planHold(s) {
 			continue
@@ -64,9 +55,6 @@ func (e *Engine) releaseStoppedRoot(ctx context.Context, tx pgx.Tx, issue record
 		}
 		lost, missing := s.walk.lostFrom(1, e.cfg.Deployment)
 		switch {
-		case verifies:
-			err = e.keepStopWhileVerifying(ctx, tx, s)
-			kept = append(kept, s.walk.Task)
 		case missing:
 			err = e.keepLostStop(ctx, tx, s, lost, fact)
 		case !s.walk.Place.Started():
@@ -79,23 +67,5 @@ func (e *Engine) releaseStoppedRoot(ctx context.Context, tx pgx.Tx, issue record
 		}
 		changed = true
 	}
-	if len(kept) == 0 {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, stoppedWhileVerifying(issue.Key, kept)))
-}
-
-func (e *Engine) keepStopWhileVerifying(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-	e.logOnCommit(ctx, "workflow: a todo leaves a task stopped while a task of its issue verifies", "issue", s.issue.Key, "tree", s.issue.Tree,
-		"task", s.walk.Task)
-	_, err := e.putScope(ctx, tx, &s)
-	return err
-}
-
-func stoppedWhileVerifying(key string, tasks []string) string {
-	subject := "task " + tasks[0] + " of " + key + " stays"
-	if len(tasks) > 1 {
-		subject = "tasks " + strings.Join(tasks, ", ") + " of " + key + " stay"
-	}
-	return fmt.Sprintf("%s stopped: %s verifies, and no task of it starts at the generation whose work ended", subject, key)
+	return nil
 }

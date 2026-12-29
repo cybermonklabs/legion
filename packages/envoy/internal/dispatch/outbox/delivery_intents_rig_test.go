@@ -312,15 +312,6 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 	return intents
 }
 
-func ageIntent(t *testing.T, database *store.Store, id string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
-		update delivery_intents set created_at = created_at - interval '1 day' where id = $1
-	`, id); err != nil {
-		t.Fatalf("move the commit of the delivery intent %s a day back: %v", id, err)
-	}
-}
-
 // intentByID is the delivery intent id as the database holds it now.
 func intentByID(t *testing.T, database *store.Store, id string) model.DeliveryIntent {
 	t.Helper()

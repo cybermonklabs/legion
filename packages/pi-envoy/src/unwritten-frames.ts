@@ -1,10 +1,5 @@
-import type {
-  DedupeIdentity,
-  DeliveryClaim,
-  DispatchDelivery,
-} from "@legion/envoy-client/delivery";
+import type { DedupeIdentity, DeliveryClaim } from "@legion/envoy-client/delivery";
 import { ledgerIdentity } from "@legion/envoy-client/delivery-ledger";
-import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import { type HeldReplayNotice, writtenCardIdentity } from "./missed-messages";
 
@@ -20,7 +15,7 @@ interface UnwrittenCard extends Unwritten {
   readonly keys: readonly string[];
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
-  readonly delivery: DispatchDelivery | undefined;
+  readonly dispatchMessageId: string | undefined;
   readonly handedAt: number | undefined;
 }
 
@@ -53,7 +48,6 @@ export interface UnwrittenFramesHost {
     dispatchMessageId: string | undefined
   ): void;
   cardNotShown(sessionID: string, identity: DedupeIdentity | undefined): void;
-  recordTake(sessionID: string, postID: string, message: unknown): void;
   handNotice(content: string): void;
   matchTurn(message: unknown): string | undefined;
   turnWithdrawn(sessionID: string, messageID: string): void;
@@ -74,10 +68,6 @@ export function unwrittenCardKeys(identity: {
   ];
 }
 
-function cardTag(delivery: DispatchDelivery | undefined): string | undefined {
-  return isTargetedPost(delivery) ? delivery.id : undefined;
-}
-
 export class UnwrittenFrames {
   readonly #host: UnwrittenFramesHost;
   readonly #cards = new Map<string, UnwrittenCard>();
@@ -96,7 +86,7 @@ export class UnwrittenFrames {
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
     claim: DeliveryClaim | undefined,
-    delivery?: DispatchDelivery
+    dispatchMessageId?: string
   ): "queued" | "shown" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
@@ -115,7 +105,7 @@ export class UnwrittenFrames {
             keys,
             content,
             deliverAs,
-            delivery,
+            dispatchMessageId,
             handedAt: hand ? this.#moments : undefined,
           };
     if (card !== undefined) this.#awaitWrite(card);
@@ -124,7 +114,7 @@ export class UnwrittenFrames {
       return "queued";
     }
     try {
-      this.#host.handCard(content, deliverAs, identity, cardTag(delivery));
+      this.#host.handCard(content, deliverAs, identity, dispatchMessageId);
     } catch (error) {
       if (card !== undefined) this.#stopAwaitingWrite(card);
       claim?.release();
@@ -232,10 +222,6 @@ export class UnwrittenFrames {
       .find((found) => found !== undefined);
     if (waiting !== undefined) {
       this.#stopAwaitingWrite(waiting);
-      const { delivery } = waiting;
-      if (delivery !== undefined && cardTag(delivery) === undefined) {
-        this.#host.recordTake(waiting.sessionID, delivery.id, message);
-      }
       await this.#recordWritten(waiting);
     }
     if (this.#turns.size === 0) return;
@@ -267,7 +253,7 @@ export class UnwrittenFrames {
       const again: UnwrittenCard = { ...card, handedAt: this.#moments };
       this.#awaitWrite(again);
       try {
-        this.#host.handCard(card.content, card.deliverAs, card.identity, cardTag(card.delivery));
+        this.#host.handCard(card.content, card.deliverAs, card.identity, card.dispatchMessageId);
       } catch (error) {
         this.#stopAwaitingWrite(again);
         this.#awaitWrite(card);

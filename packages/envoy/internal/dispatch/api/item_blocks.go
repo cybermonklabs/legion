@@ -20,7 +20,7 @@ import (
 )
 
 func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
-	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	s.writeItemBlocks(w, r, refs.ItemComment)
@@ -50,9 +50,6 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
 	stored, err := readItemBlockRows(ctx, q, kind, id)
 	if err != nil {
-		return displaymodel.ItemBlocks{}, err
-	}
-	if who, err = s.graphReader(ctx, who); err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
 	item, found, err := refs.Node(ctx, q, who, string(kind), id, false)

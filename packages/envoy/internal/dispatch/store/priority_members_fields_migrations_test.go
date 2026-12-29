@@ -93,8 +93,8 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 			{"the status move", statusConn, statusWrite, `select exists (select from issues where key = 'PMFF-1' and status = 'in_progress')`},
 			{"the issue write", issueConn, issueWrite, `select exists (select from issues where key = 'PMFF-2' and parent_key = 'PMFF-1' and status = 'needs_review')`},
 		})
-	if _, err := db.Pool.Exec(ctx, `select public.priority_members_recompute('{PMFF-1,PMFF-2}'::text[], null, false)`); err != nil {
-		t.Fatalf("recompute the rows after the migrations: %v", err)
+	if _, err := db.FillPriorityMembersFields(ctx); err != nil {
+		t.Fatalf("fill the fields after the migrations: %v", err)
 	}
 	for _, want := range []struct{ key, status string }{{"PMFF-1", "in_progress"}, {"PMFF-2", "needs_review"}} {
 		var status *string
@@ -102,7 +102,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 			t.Fatalf("read the row of %s: %v", want.key, err)
 		}
 		if status == nil || *status != want.status {
-			t.Errorf("after the recompute, the row of %s stores status %v, want %s", want.key, status, want.status)
+			t.Errorf("after the fill, the row of %s stores status %v, want %s", want.key, status, want.status)
 		}
 	}
 }
@@ -140,8 +140,8 @@ func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 			{"the rank move", rankConn, rankWrite, `select exists (select from issues where key = 'PMOR-1' and rank = '00000009')`},
 			{"the issue write", issueConn, issueWrite, `select exists (select from issues where key = 'PMOR-2' and parent_key = 'PMOR-1' and status = 'needs_review')`},
 		})
-	if _, err := db.Pool.Exec(ctx, `select public.priority_members_recompute('{PMOR-1,PMOR-2}'::text[], null, false)`); err != nil {
-		t.Fatalf("recompute the rows after the migrations: %v", err)
+	if _, err := db.FillPriorityMembersOrder(ctx); err != nil {
+		t.Fatalf("fill the order after the migrations: %v", err)
 	}
 	rows, err := db.Pool.Query(ctx, `
 		select m.issue_key, m.rank, i.rank, m.created_at = i.created_at
@@ -164,11 +164,11 @@ func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 		t.Fatalf("read the rows of order-a: %v", err)
 	}
 	if len(stored) != 2 {
-		t.Fatalf("order-a has %d rows after the recompute, want PMOR-1's and PMOR-2's: %+v", len(stored), stored)
+		t.Fatalf("order-a has %d rows after the fill, want PMOR-1's and PMOR-2's: %+v", len(stored), stored)
 	}
 	for _, r := range stored {
 		if r.rank == nil || *r.rank != r.issueRank || r.createdAt == nil || !*r.createdAt {
-			t.Errorf("after the recompute, the row of %s stores rank %v (its issue's %s), creation time equal %v, want its issue's", r.key, r.rank, r.issueRank, r.createdAt)
+			t.Errorf("after the fill, the row of %s stores rank %v (its issue's %s), creation time equal %v, want its issue's", r.key, r.rank, r.issueRank, r.createdAt)
 		}
 	}
 	if stored[0].issueRank != "00000009" {
@@ -238,7 +238,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		}
 	}
 
-	db.locking.RetryBudget = threeAttempts
+	db.locking = threeAttempts
 	fake := underLocking(db, 0)
 	type attempt struct {
 		name   string
@@ -257,7 +257,7 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 			number := 0
 			err := db.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 				number++
-				_, err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
+				err := db.applyMigrationOnce(ctx, db.locking, migrations, migration)
 				attempted <- attempt{migration.Name, number, err}
 				return err
 			})
@@ -281,9 +281,9 @@ func requirePriorityMembersMigrationsBesideWrites(t *testing.T, ctx context.Cont
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $2::int[])
-		`, migrationLockKey, writers).Scan(&waits); err != nil {
-			t.Fatalf("read whether the runner's migration waits behind the writes: %v", err)
+			select exists (select 1 from pg_stat_activity where `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $1::int[])
+		`, writers).Scan(&waits); err != nil {
+			t.Fatalf("read whether a migration waits behind the writes: %v", err)
 		}
 		if waits {
 			return "a migration waits behind the writes of issues", true
@@ -464,9 +464,9 @@ func requireTheConcurrentBuildHoldsOffNoWrite(t *testing.T, build concurrentBuil
 		var pid int
 		if err := db.Pool.QueryRow(ctx, `
 			select coalesce((select pid from pg_stat_activity
-			                 where pid in (`+runnerBackend+`) and `+lockwaittest.Waiting+` and $2 = any(pg_blocking_pids(pid))
-			                 limit 1), 0)`, migrationLockKey, olderPID).Scan(&pid); err != nil {
-			t.Fatalf("read whether the runner's build waits behind the older write: %v", err)
+			                 where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
+			                 limit 1), 0)`, olderPID).Scan(&pid); err != nil {
+			t.Fatalf("read which backend waits behind the older write: %v", err)
 		}
 		return pid, pid != 0
 	})

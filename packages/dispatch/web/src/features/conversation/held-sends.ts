@@ -183,14 +183,10 @@ function refreshAfter(
     }
   }
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
-  return inInbox
-    ? holdReadThrough(
-        client,
-        mutationKey,
-        readInboxAfterSend(client, owner.kind !== "session"),
-        focus ?? null
-      )
-    : undefined;
+  if (inInbox) {
+    const read = readInboxAfterSend(client, owner.kind !== "session");
+    return holdReadThrough(client, mutationKey, read, focus ?? null);
+  }
 }
 
 export const keptAsk = shape.record({
@@ -297,7 +293,6 @@ export const keptReplyTo = shape.record({
     shape.array(shape.record({ target: shape.string, title: shape.string }))
   ),
   parentKind: shape.oneOf("ask", "comment", "message"),
-  questionDocument: shape.optional(shape.nullable(shape.string)),
   thread: shape.optional(shape.record({ delivery: keptDelivery, target: shape.string })),
   to: shape.optional(shape.string),
 });

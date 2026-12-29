@@ -511,10 +511,6 @@ func (r *holdRenewals) next(t *testing.T, at, following time.Time, what string) 
 type renewalTicks struct {
 	*clocktest.Fake
 	ticks testwait.Stream[renewalTick]
-
-	mu     sync.Mutex
-	loops  int
-	active map[*renewalTimer]time.Time
 }
 
 type renewalTick struct {
@@ -530,50 +526,19 @@ func (r renewalTick) String() string {
 }
 
 func watchRenewalTicks(tries *holdTries, intake *Intake) *renewalTicks {
-	intake.holdClock = tries.renewals
-	return tries.renewals
+	ticks := &renewalTicks{Fake: tries.clock}
+	intake.holdClock = ticks
+	return ticks
 }
 
 func (c *renewalTicks) NewTimer(d time.Duration) clock.Timer {
+	at := c.Now().Add(d)
+	timer := c.Fake.NewTimer(d)
 	if !madeForHoldRenewals() {
-		return c.Fake.NewTimer(d)
+		return timer
 	}
-	tick := renewalTick{at: c.Now().Add(d)}
-	timer := &renewalTimer{Timer: c.Fake.NewTimerAt(tick.at), ticks: c}
-	c.mu.Lock()
-	c.loops++
-	if c.active == nil {
-		c.active = map[*renewalTimer]time.Time{}
-	}
-	c.active[timer] = tick.at
-	c.mu.Unlock()
-	c.ticks.Add(tick)
-	return timer
-}
-
-func (c *renewalTicks) ticked(timer *renewalTimer, tick renewalTick) {
-	c.mu.Lock()
-	if _, ok := c.active[timer]; ok {
-		if tick.stopped {
-			delete(c.active, timer)
-		} else {
-			c.active[timer] = tick.at
-		}
-	}
-	c.mu.Unlock()
-	c.ticks.Add(tick)
-}
-
-func (c *renewalTicks) activeState() (loops, live int, earliest time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, at := range c.active {
-		if live == 0 || at.Before(earliest) {
-			earliest = at
-		}
-		live++
-	}
-	return c.loops, live, earliest
+	c.ticks.Add(renewalTick{at: at})
+	return renewalTimer{Timer: timer, ticks: c}
 }
 
 func madeForHoldRenewals() bool {
@@ -597,15 +562,15 @@ type renewalTimer struct {
 	ticks *renewalTicks
 }
 
-func (r *renewalTimer) ResetAt(at time.Time) bool {
+func (r renewalTimer) ResetAt(at time.Time) bool {
 	armed := r.Timer.ResetAt(at)
-	r.ticks.ticked(r, renewalTick{at: at})
+	r.ticks.ticks.Add(renewalTick{at: at})
 	return armed
 }
 
-func (r *renewalTimer) Stop() bool {
+func (r renewalTimer) Stop() bool {
 	stopped := r.Timer.Stop()
-	r.ticks.ticked(r, renewalTick{stopped: true})
+	r.ticks.ticks.Add(renewalTick{stopped: true})
 	return stopped
 }
 

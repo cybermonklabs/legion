@@ -144,6 +144,7 @@ const apiOrders = {
   oneProcess: ["api-while-held", "page-before-api"],
   twoProcesses: ["api-while-held", "page-before-api"],
 } as const;
+const aloneOrders = { oneProcess: ["alone"], twoProcesses: ["alone"] } as const;
 
 function deleting(words: readonly string[], more: Partial<Deletion> = {}): Deletion {
   return { boxes: more.boxes ?? [], marks: more.marks ?? [], words };
@@ -177,6 +178,10 @@ function itemFixture(kind: ItemKind, block: ListBlock, place: ItemPlace): Fixtur
       ...(siblings ? ["SIBAFTER"] : []),
     ],
   };
+}
+
+function wholeItem(kind: ItemKind, block: ListBlock): Deletion {
+  return { boxes: itemBoxes(kind, block), marks: itemMarks(block), words: itemWords(block) };
 }
 
 const deleteAlpha: WitnessStep = {
@@ -545,6 +550,133 @@ export const witnessCases: readonly WitnessCase[] = [
   ...listKindCases,
 ];
 
+function control(of: WitnessCase, id: string, steps: readonly WitnessStep[]): WitnessCase {
+  return {
+    ...of,
+    control: { id, of: of.id },
+    id: `control:${of.id}:${id}`,
+    line: 6,
+    orders: aloneOrders,
+    steps,
+  };
+}
+
+function aloneControls(of: WitnessCase): WitnessCase[] {
+  return of.steps.map((step) => control(of, `${step.writer}-alone`, [step]));
+}
+
+function caseNamed(id: string): WitnessCase {
+  const found = witnessCases.find((candidate) => candidate.id === id);
+  if (found === undefined) throw new Error(`the case table holds no case ${id}`);
+  return found;
+}
+
+function itemDeleteControls(of: WitnessCase, kind: ItemKind, block: ListBlock): WitnessCase[] {
+  const whole = wholeItem(kind, block);
+  return [
+    control(of, "delete-item-node", [
+      {
+        adds: [],
+        deletes: whole,
+        does: "selects the whole item as a node and presses Delete",
+        edit: { kind: "item-removed", text: "ALPHA" },
+        producers: ["item-node-selection-delete"],
+        writer: "A",
+      },
+    ]),
+    control(of, "delete-item-api", [
+      {
+        adds: [],
+        deletes: whole,
+        does: "deletes the item's block by its id as an agent",
+        edit: { kind: "item-removed", text: "ALPHA" },
+        producers: ["api-block-delete"],
+        writer: "api",
+      },
+    ]),
+  ];
+}
+
+const deleteWholeTable: WitnessStep = {
+  adds: [],
+  deletes: { boxes: [], marks: tableFixture.marks, words: tableFixture.words.slice(1) },
+  does: "selects the table node and presses Delete, or deletes the table block by id as an agent when the click does not select it",
+  edit: { kind: "table-removed", text: "H1" },
+  producers: ["table-node-selection-delete", "api-block-delete"],
+  writer: "A",
+};
+
+const deleteWholeList: WitnessStep = {
+  adds: [],
+  deletes: deleting(listFixture.words.slice(1)),
+  does: "selects the whole list and presses Delete",
+  edit: { kind: "list-removed", text: "KFIRST" },
+  producers: ["list-selection-delete"],
+  writer: "A",
+};
+
+const checkedItemsAlone = listBlocks.map(
+  (block) => [block, caseNamed(`L-checked-${block}-only`)] as const
+);
+
+export const witnessControls: readonly WitnessCase[] = [
+  ...checkedItemsAlone.flatMap(([block, shape]) => [
+    ...aloneControls(shape),
+    ...itemDeleteControls(shape, "checked", block),
+  ]),
+  ...listItemCases
+    .filter((item) => !checkedItemsAlone.some(([, shape]) => shape === item))
+    .flatMap(aloneControls),
+  ...apiDeleteCases.flatMap(aloneControls),
+  ...itemKinds.flatMap((kind) =>
+    itemDeleteControls(caseNamed(`A-${kind}-delete-p2`), kind, "bullet-list")
+  ),
+  ...tableCases.flatMap(aloneControls),
+  control(caseNamed("T-menu-delete-type"), "delete-table", [deleteWholeTable]),
+  ...cellCases.flatMap(aloneControls),
+  control(caseNamed("C-enter"), "delete-table", [deleteWholeTable]),
+  ...listKindCases.flatMap(aloneControls),
+  control(caseNamed("K-tab"), "delete-list-whole", [deleteWholeList]),
+  control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList]),
+];
+
+export const oneShapeControls: readonly WitnessCase[] = (() => {
+  const shapes = new Map<WitnessClass, string>();
+  for (const control of witnessControls) {
+    if (!shapes.has(control.className)) shapes.set(control.className, control.seed);
+  }
+  return witnessControls.filter((control) => shapes.get(control.className) === control.seed);
+})();
+
+export const twoProcessCiControls: readonly WitnessCase[] = (() => {
+  const firstWriterAlone = ["A-alone", "api-alone"];
+  const wholeContainerDelete = ["delete-item-node", "delete-table", "delete-list-whole"];
+  const classes = [...new Set(oneShapeControls.map((control) => control.className))];
+  return classes.flatMap((className) =>
+    [firstWriterAlone, wholeContainerDelete].map((ids) => {
+      const found = oneShapeControls.find(
+        (control) => control.className === className && ids.includes(control.control?.id ?? "")
+      );
+      if (found === undefined) {
+        throw new Error(`the one-shape controls of ${className} hold none of ${ids.join(", ")}`);
+      }
+      return found;
+    })
+  );
+})();
+
+export interface CaseOrder {
+  readonly case: WitnessCase;
+  readonly order: OrderId;
+}
+
+export const twoProcessCiCases: readonly CaseOrder[] = [
+  { case: caseNamed("C-enter"), order: "a-first" },
+  { case: caseNamed("A-plain-type-p2"), order: "api-while-held" },
+  { case: caseNamed("T-drag-empty-type"), order: "a-first" },
+  { case: caseNamed("L-plain-ordered-list-only"), order: "a-first" },
+];
+
 export interface RealStackControl {
   readonly id: "observer" | "store-gate";
   readonly seed: string;
@@ -555,4 +687,8 @@ export interface RealStackControl {
     readonly word: string;
   }[];
   readonly agent?: string;
+}
+
+export function ordersOf(witnessCase: WitnessCase, processes: 1 | 2): readonly OrderId[] {
+  return processes === 1 ? witnessCase.orders.oneProcess : witnessCase.orders.twoProcesses;
 }

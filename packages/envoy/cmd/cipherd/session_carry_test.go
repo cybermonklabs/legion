@@ -38,10 +38,9 @@ func TestASessionsGrantFollowsItToANewBox(t *testing.T) {
 	googleKey := google.PublishKey(t, "google-key")
 	ciphertest.SignIn(cluster, cluster.PublishKey(t, "signin-key"))
 
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(
+	broker := startBroker(t, brokerOptions{Env: append(
 		googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds),
-		"BROKER_SIGNIN_ISSUER="+cluster.URL(), giveUp)})
+		"BROKER_SIGNIN_ISSUER="+cluster.URL())})
 	requireHealthy(t, broker.Addr)
 
 	ctx := testwait.Context(t)
@@ -228,7 +227,7 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 	)
 	stored := writeTempFile(t, "memory-secrets.json",
 		[]byte(`{"secrets": [`+fakeSecret("example/agent-secrets/person-secret", fleetPerson, personSecretValue)+`]}`))
-	binary, giveUp := brokerGivingUp(t)
+	binary := buildBroker(t)
 	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 
 	type moving struct {
@@ -243,7 +242,6 @@ func TestAPairedAccountsPodEnrolsUnderItsPairsNameAndReadsItsGrant(t *testing.T)
 		t.Helper()
 		databaseURL := storetest.URL(t)
 		broker := startBroker(t, brokerOptions{Binary: binary, Env: append([]string{
-			giveUp,
 			"BROKER_DATABASE_URL=" + databaseURL,
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_PUBLIC_URL=http://127.0.0.1:0",

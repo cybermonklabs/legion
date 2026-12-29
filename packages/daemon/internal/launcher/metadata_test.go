@@ -698,7 +698,6 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 }
 
 func TestMetadataSuppliesCloudSDKDiscoveryFromConfiguredValues(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (servedMetadata).
 	t.Setenv("LEGION_METADATA_PROJECT_NUMBER", "123456789")
 	t.Setenv("LEGION_METADATA_INSTANCE_ID", "987654321")
 	t.Setenv("LEGION_METADATA_INSTANCE_ZONE", "projects/123456789/zones/us-central1-b")
@@ -719,7 +718,6 @@ func TestMetadataSuppliesCloudSDKDiscoveryFromConfiguredValues(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (servedMetadata).
 func TestMetadataDoesNotInventUnconfiguredInstanceValues(t *testing.T) {
 	for _, name := range []string{"LEGION_METADATA_PROJECT_NUMBER", "LEGION_METADATA_INSTANCE_ID", "LEGION_METADATA_INSTANCE_ZONE"} {
 		t.Setenv(name, "")
@@ -909,7 +907,7 @@ func (f *fleet) toldMetadata(generation uint64, env []string) string {
 	}); !got.OK {
 		f.t.Fatalf("start of generation %d = %#v; the launcher's log: %s", generation, got, f.stderr.String())
 	}
-	said := f.waitForRoleFile("tester", generation, f.roleTmp("tester", told))
+	said := f.waitForRoleFile(f.roleTmp("tester", told))
 	f.role("tester").stop(generation)
 	return said
 }
@@ -931,7 +929,6 @@ func TestMetadataLauncherServesAtItsAddressAndNamesItInItsOwnEnvironment(t *test
 func TestEveryGenerationIsToldTheMetadataAddressItsLauncherServes(t *testing.T) {
 	requireRoleNamespaces(t)
 	f := newMetadataFleet(t, "", "127.0.0.1:0")
-	f.role("tester").readInOrder()
 	address := servedMetadataAddress(t)
 	want := address + "|" + address
 	carried := []string{MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}
@@ -974,7 +971,6 @@ func TestMetadataThatCannotListenIsOffAndNamedNowhere(t *testing.T) {
 func TestEveryGenerationIsToldTheMetadataAddressOnlyByALauncherThatListens(t *testing.T) {
 	requireRoleNamespaces(t)
 	f := newMetadataFleet(t, "", takeAPort(t))
-	f.role("tester").readInOrder()
 	carried := []string{MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}
 	if got := f.toldMetadata(1, carried); got != "169.254.169.254|169.254.169.254" {
 		t.Errorf("a generation whose start command carried the node's address ran with %q, want it as carried", got)

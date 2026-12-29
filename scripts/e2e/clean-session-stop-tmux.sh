@@ -197,7 +197,7 @@ cleanup() {
     [ "$status" -ne 0 ] || { status=1 check=process-sweep; }
   }
   if [ -n "$database" ]; then
-    psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
+    psql "$pg_dsn" -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
       echo "could not drop database $database; drop it by hand" >&2
   fi
   rm -rf "$work"
@@ -366,7 +366,7 @@ clean_stop_recorded() {
 spawn_claim() {
   local spawned
   spawned=$(legion claims spawn --json --tree "$tree" --issue "$1" --role "$2" \
-    2>>"$evidence/logs/legion-cli.log") ||
+    --prompt-file "$work/role-prompt.md" 2>>"$evidence/logs/legion-cli.log") ||
     return 1
   printf '%s\n' "$spawned" >"$evidence/answers/spawn-$1-$2.json"
   jq -er .token <<<"$spawned"
@@ -561,7 +561,7 @@ await_start listener "$listener_pid" 60 "the Envoy listener to serve" serving "$
 note "the listener on 127.0.0.1:$listener_port judges records with a ${live_window} live window and a ${gone_horizon} gone horizon, against sessions that heartbeat every ${heartbeat_ms}ms"
 
 database=clean_session_stop_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
-psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
+psql "$pg_dsn" -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
   fail "could not create database $database in CLEAN_SESSION_STOP_PG_DSN"
 run_database_url database_url CLEAN_SESSION_STOP_PG_DSN "$pg_dsn" "$database" \
   "the run creates and drops a database there" || fail "$database_url"
@@ -600,6 +600,10 @@ runtime:
       XDG_DATA_HOME: "$state_dir/home/.local/share"
       XDG_STATE_HOME: "$state_dir/home/.local/state"
 EOF
+cat >"$work/role-prompt.md" <<'EOF'
+You are a role in a Legion proof of the daemon's clean session stop. You have no work to do. Reply
+to every message with the single word `ready`, run no tools, and wait.
+EOF
 claude_claim_dir=$state_dir/claude/legion-$ptoken-css-2-implementer
 (
   umask 077
@@ -619,7 +623,7 @@ start_kept daemon daemon_keeper LEGION_LISTEN_FD -- env -i PATH="$(legion_path "
 await_start daemon "$daemon_pid" 300 "the daemon to answer /healthz" \
   curl -fsS --max-time 5 "http://127.0.0.1:$daemon_port/healthz"
 note "the daemon serves on 127.0.0.1:$daemon_port, its private tmux server is legion-$ptoken under $work/tmux"
-note "$(jq -R -c 'fromjson? | objects | select(.msg == "legion daemon resolved Claude Code for the roles worker_backends puts on claude") | {claude, plugin}' \
+note "$(jq -R -c 'fromjson? | select(.msg == "legion daemon resolved Claude Code for the roles worker_backends puts on claude") | {claude, plugin}' \
   "$evidence/logs/daemon.log" | sed -n 1p)"
 echo "ok daemon"
 
@@ -627,7 +631,7 @@ check_clean_stop_of_an_omp_role() {
   local token session killed
   token=$(ensure_tree_root) ||
     refuse "the architect claim could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
-  wait_until 420 "the architect claim $token to be running" claim_is "$token" '.state == "running"' || return 1
+  wait_until 420 "the architect claim $token to be ready" claim_is "$token" '.state == "ready"' || return 1
   session=$(claim_field "$token" .session)
   [ -n "$session" ] && [ "$session" != null ] || refuse "the ready claim $token records no session" || return 1
   wait_until 120 "the architect's session to read live" state_is "$session" live || return 1
@@ -648,7 +652,7 @@ check_clean_stop_of_a_claude_role() {
   note "the tree's root claim is $root"
   token=$(spawn_claim CSS-2 implementer) ||
     refuse "the implementer claim could not be spawned: $(tail -c 300 "$evidence/logs/legion-cli.log")" || return 1
-  wait_until 600 "the implementer claim $token to be running" claim_is "$token" '.state == "running"' || return 1
+  wait_until 600 "the implementer claim $token to be ready" claim_is "$token" '.state == "ready"' || return 1
   session=$(claim_field "$token" .session)
   [ -n "$session" ] && [ "$session" != null ] || refuse "the ready claim $token records no session" || return 1
   [ "$(claim_field "$token" .sessionFile)" != null ] ||
@@ -662,12 +666,6 @@ check_clean_stop_of_a_claude_role() {
   wait_until 30 "the daemon to record its clean stop of $session" \
     clean_stop_recorded "$session" || return 1
   note "the daemon recorded the clean stop of $session: $stop_record"
-}
-
-control_answer=
-control_answered() {
-  control_answer=$(jq -c -R 'fromjson? | objects | select(.id == "control")' "$work/control.out" | sed -n 1p)
-  [ -n "$control_answer" ]
 }
 
 check_unseen_kill_waits_out_the_horizon() {
@@ -692,9 +690,10 @@ check_unseen_kill_waits_out_the_horizon() {
     refuse "the control session wrote no pid" || return 1
   wait_until 300 "the control session to print ready" grep -q '"type":"ready"' "$work/control.out" || return 1
   printf '%s\n' '{"type":"get_state","id":"control"}' >&"$control_fd"
-  wait_until 60 "the control session to answer get_state" control_answered || return 1
-  session=$(jq -r '.data.sessionId // empty' <<<"$control_answer")
-  [ -n "$session" ] || refuse "the control session named no id: $control_answer" || return 1
+  wait_until 60 "the control session to answer get_state" \
+    grep -q '"id":"control"' "$work/control.out" || return 1
+  session=$(jq -r -R 'fromjson? | select(.id == "control") | .data.sessionId' "$work/control.out" | sed -n 1p)
+  [ -n "$session" ] || refuse "the control session named no id" || return 1
   wait_until 180 "the control session to register live" state_is "$session" live || return 1
   registered=$(last_seen "$session") ||
     refuse "no last_seen for the control session while it is live" || return 1

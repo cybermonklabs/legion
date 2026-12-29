@@ -25,6 +25,10 @@ func init() {
 		answers: func(*testing.T) map[AnswerID]answerFixture {
 			return map[AnswerID]answerFixture{
 				AnswerRefusal: {bodies: []any{projectReleaseRefusalFixture()}},
+				AnswerAgentAction: {bodies: []any{
+					AgentActionResponse{State: "suspended", SuspendedBy: "project_release"},
+					AgentActionResponse{State: "working", SuspensionHeld: true, SuspensionHeldBy: "project_release"},
+				}},
 			}
 		},
 		exclusions: map[answerField]string{
@@ -40,7 +44,9 @@ func withGoldenProjectRelease(state State) State {
 }
 
 func projectReleaseRefusalFixture() PauseFailure {
-	return releasePausedFailure(&store.ProjectPausedError{Project: "legion", Pause: controllerPause(false)})
+	return releasePausedFailure(&store.ProjectPausedError{Project: "legion", Pause: controllerPause(false), Paused: true,
+		Held: []store.HeldPausePod{{Issue: "LEGION-208", Pause: 7, HeldAt: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC),
+			Claims: []claim.Token{"legion-legion-legion-208-implementer"}}}})
 }
 
 func TestProjectReleaseStateContractBoundary(t *testing.T) {
@@ -87,17 +93,15 @@ func TestProjectReleaseStateContractBoundary(t *testing.T) {
 func TestProjectReleaseRefusalContractBoundary(t *testing.T) {
 	t.Parallel()
 	refused := projectReleaseRefusalFixture()
-	if refused.Pause == nil {
-		t.Fatalf("the release's refusal %+v names no pause", refused)
-	}
 	at := entryNumber(projectReleaseContract)
-	for _, contract := range []int{pauseContract, at - 1, at} {
-		if served, _ := shapeAnswer(AnswerRefusal, refused, contract, contract); !reflect.DeepEqual(served, refused) {
-			t.Errorf("refusal at %d = %+v, want the release's whole refusal %+v", contract, served, refused)
-		}
+	older, _ := shapeAnswer(AnswerRefusal, refused, at-1, at-1)
+	behind, ok := older.(PauseFailure)
+	if !ok || len(behind.HeldPods) != 0 || behind.Failure != refused.Failure || behind.Pause != refused.Pause {
+		t.Errorf("refusal below the entry = %+v, want the same pause refusal without heldPods", older)
 	}
-	if older, _ := shapeAnswer(AnswerRefusal, refused, pauseContract-1, pauseContract-1); older != refused.Failure {
-		t.Errorf("refusal below pauseContract = %+v, want the Failure alone %+v", older, refused.Failure)
+	current, _ := shapeAnswer(AnswerRefusal, refused, at, at)
+	if !reflect.DeepEqual(current, refused) || len(refused.HeldPods) != 1 {
+		t.Errorf("refusal at the entry = %+v, want the original refusal with its one held pod: %+v", current, refused)
 	}
 }
 
@@ -106,13 +110,15 @@ func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 	roles := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 	claimRoles := append(slices.Clone(roles), claim.RoleController)
 	ends := []ReleasedClaimEnd{
-		ReleasedClaimEnd(supervise.StateQueued), "launch_uncertain",
+		ReleasedClaimEnd(supervise.StateQueued), ReleasedClaimEnd(supervise.StateLaunchUncertain),
 		ReleasedClaimEnd(supervise.StateLaunching), ReleasedClaimEnd(supervise.StateShimConnected),
 		ReleasedClaimEnd(supervise.StateRegistered), ReleasedClaimEnd(supervise.StateReady),
 		ReleasedClaimEnd(supervise.StateWorking), ReleasedClaimEnd(supervise.StateIdle),
-		ReleasedClaimEnd(supervise.StateFailed), "retired",
-		"unknown", "operator", "controller", "daemon", "exit", "released",
-		ReleasedClaimStopped,
+		ReleasedClaimEnd(supervise.StateFailed), ReleasedClaimEnd(supervise.StateRetired),
+		ReleasedClaimEnd(supervise.SuspendedByUnknown), ReleasedClaimEnd(supervise.SuspendedByOperator),
+		ReleasedClaimEnd(supervise.SuspendedByController), ReleasedClaimEnd(supervise.SuspendedByDaemon),
+		ReleasedClaimEnd(supervise.SuspendedByExit), ReleasedClaimEnd(supervise.SuspendedByReleased),
+		ReleasedClaimEnd(supervise.SuspendedByProjectRelease),
 		ReleasedClaimUnrecorded}
 	asked := make([]ReleasedAsk, 0, len(roles))
 	for _, role := range roles {
@@ -123,12 +129,12 @@ func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 		role := claimRoles[i%len(claimRoles)]
 		line := ReleasedClaim{Token: claim.Token(fmt.Sprintf("legion-values-values-%d-%s", i+1, role)),
 			Role: role, Session: fmt.Sprintf("ses_values_%d", i+1), Ended: ended,
-			BootStarts: ended == ReleasedClaimStopped}
+			BootStarts: ended == ReleasedClaimEnd(supervise.SuspendedByProjectRelease)}
 		if role != claim.RoleController {
 			line.Issue = fmt.Sprintf("VALUES-%d", i+1)
 		}
 		if ended == ReleasedClaimEnd(supervise.StateWorking) {
-			line.Detail = "not stopped by the release within the stop timeout of 20s after the later of its stop and the bound"
+			line.Detail = "not stored suspended within the stop timeout of 20s after the later of its stop and the bound"
 		}
 		claims = append(claims, line)
 	}
@@ -181,7 +187,7 @@ func goldenProjectRelease() ProjectReleaseResponse {
 					Asked: []ReleasedAsk{{Token: "legion-legion-legion-210-tester", Role: claim.RoleTester, Bound: true}}},
 				{Name: "legion-legion-legion-211", Kind: "issue", Issue: "LEGION-211", Outcome: ReleaseDeletedUnread},
 				{Name: "legion-legion-legion-212", Kind: "issue", Issue: "LEGION-212", Outcome: ReleaseLeft,
-					Reason: "the ask to its running roles could not be written"},
+					Reason: "an operator suspended its reviewer"},
 			},
 			Claims: []ReleasedClaim{
 				{Token: "legion-legion-controller", Role: claim.RoleController, Session: "ses_controller", Ended: "project_release", BootStarts: true},
@@ -190,9 +196,9 @@ func goldenProjectRelease() ProjectReleaseResponse {
 				{Token: "legion-legion-legion-209-implementer", Issue: "LEGION-209", Role: claim.RoleImplementer, Session: "ses_implementer",
 					Ended: "project_release", BootStarts: true},
 				{Token: "legion-legion-legion-210-tester", Issue: "LEGION-210", Role: claim.RoleTester, Session: "ses_tester",
-					Ended: "queued"},
+					Ended: "daemon"},
 				{Token: "legion-legion-legion-212-planner", Issue: "LEGION-212", Role: claim.RolePlanner, Session: "ses_planner",
-					Ended: "working", Detail: "not stopped by the release within 20s: it stands working"},
+					Ended: "working", Detail: "not stored suspended by operator within 20s: it stands working"},
 			},
 		},
 	}
@@ -219,8 +225,8 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 	want := projectReleaseWords{
 		Outcomes: []ReleaseOutcome{"waiting", "deleted_clean", "deleted_unread", "deleted_lost", "deleted_read_refused", "deleted", "left"},
 		EndedBy:  []store.ProjectReleaseEnder{"boot"},
-		Ended: []ReleasedClaimEnd{"queued", "launching", "shim_connected", "registered", "ready", "working", "idle",
-			"failed", "project_release", "unrecorded"},
+		Ended: []ReleasedClaimEnd{"queued", "launch_uncertain", "launching", "shim_connected", "registered", "ready", "working", "idle",
+			"failed", "retired", "unknown", "operator", "controller", "daemon", "exit", "released", "project_release", "unrecorded"},
 	}
 	if !reflect.DeepEqual(words, want) {
 		t.Fatalf("the project release's words = %q, want the wire words %q", words, want)
@@ -256,7 +262,7 @@ func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
 		Asked: []ReleasedAsk{{Token: "legion-legion-legion-213-checker", Role: "checker"}}})
 	release.Result.Claims = append(release.Result.Claims, ReleasedClaim{Token: "legion-legion-legion-213-checker",
 		Issue: "LEGION-213", Role: "checker", Session: "ses_checker",
-		Ended: ReleasedClaimStopped, BootStarts: true})
+		Ended: ReleasedClaimEnd(supervise.SuspendedByProjectRelease), BootStarts: true})
 	want, err := json.Marshal(release)
 	if err != nil {
 		t.Fatal(err)

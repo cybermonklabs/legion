@@ -12,7 +12,6 @@ report=${XML_OUTPUT_FILE:?Bazel sets XML_OUTPUT_FILE to the test report}
 table="${TEST_SRCDIR:?Bazel sets TEST_SRCDIR}/_main/packages/envoy/scripts/database-skips.sh"
 
 python3 - "$table" "$report" "$@" <<'PY'
-import json
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -63,14 +62,11 @@ if not match:
     unknown("cannot read EXPECTED_SKIPS")
 allowed = set()
 for line in match.group(1).splitlines():
-    try:
-        row = json.loads(line)
-    except ValueError:
-        row = None
-    if not isinstance(row, list) or len(row) != 3 or not all(isinstance(value, str) and value for value in row):
+    fields = line.split(maxsplit=2)
+    if len(fields) != 3 or not fields[2]:
         unknown(f"invalid EXPECTED_SKIPS line: {line!r}")
-    if row[0] == "github.com/sjawhar/envoy/internal/dispatch/api":
-        allowed.add(row[1])
+    if fields[0] == "github.com/sjawhar/envoy/internal/dispatch/api":
+        allowed.add(fields[1])
 expected = (allowed & selected) - excluded
 
 try:

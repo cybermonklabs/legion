@@ -74,13 +74,25 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 
 func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID string, count int) {
 	t.Helper()
-	memory.appendUpdates(t, artifactID, count, func(document *crdt.Doc, index int) error {
-		meta := document.GetMap("cold-read-memory")
+	versioned := docs.NewPgVersioned(memory.database)
+	loaded, err := versioned.Load(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("load compacted source for extra updates: %v", err)
+	}
+	document := crdt.New()
+	if err := crdt.ApplyUpdateV1(document, loaded.Update, nil); err != nil {
+		t.Fatalf("decode compacted source for extra updates: %v", err)
+	}
+	meta := document.GetMap("cold-read-memory")
+	for index := range count {
+		before := document.StateVector()
 		document.Transact(func(txn *crdt.Transaction) {
 			meta.Set(txn, fmt.Sprintf("update-%d", index), "x")
 		})
-		return nil
-	})
+		if _, err := versioned.AppendUpdate(context.Background(), artifactID, crdt.EncodeStateAsUpdateV1(document, before)); err != nil {
+			t.Fatalf("append cold-read memory update %d: %v", index, err)
+		}
+	}
 	if _, err := memory.database.Pool.Exec(context.Background(), `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("clear synthetic updates' settlement marker: %v", err)
 	}
@@ -92,7 +104,10 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
 	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 	appendColdReadMemoryUpdates(t, memory, artifactID, 4)
-	updates, _ := memory.storedLog(t, artifactID)
+	var updates int
+	if err := memory.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
+		t.Fatalf("count multi-update history: %v", err)
+	}
 	if updates < 2 {
 		t.Fatalf("multi-update history has %d row, want at least 2", updates)
 	}
@@ -726,98 +741,39 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
-type fullMarginPart string
-
-const (
-	fullMarginHeaviest           fullMarginPart = "heaviest"
-	fullMarginOther              fullMarginPart = "other"
-	fullMarginLast               fullMarginPart = "last"
-	fullMarginDelimiters         fullMarginPart = "delimiters"
-	fullMarginTablesAndLinks     fullMarginPart = "tables and links"
-	fullMarginBreaksAndFootnotes fullMarginPart = "breaks and footnotes"
-)
-
-func fullMarginPartOf(name string) fullMarginPart {
-	switch name {
-	case ")_", "a two-column table", "headings", "hard breaks of two spaces",
-		"HTML spans", "images", "empty list items", "empty footnote definitions":
-		return fullMarginHeaviest
-	case "list items":
-		return fullMarginOther
-	case "a_b*":
-		return fullMarginDelimiters
-	case "a four-column table", "autolinks":
-		return fullMarginTablesAndLinks
-	case "hard breaks of a backslash", "footnote references":
-		return fullMarginBreaksAndFootnotes
-	case "empty quotes":
-		return fullMarginLast
-	default:
-		return ""
-	}
-}
+var fullMarginLastBuilds = []string{"hard breaks of a backslash", "footnote references", "empty quotes"}
 
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginHeaviest, 8)
+	requireFullMarginMemoryBound(t, 0, false)
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginOther, 1)
+	requireFullMarginMemoryBound(t, 1, false)
 }
 
 func TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginLast, 1)
+	requireFullMarginMemoryBound(t, 1, true)
 }
 
-func TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginDelimiters, 1)
-}
-
-func TestFourColumnTablesAndAutolinksWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginTablesAndLinks, 2)
-}
-
-func TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
-	t.Parallel()
-	requireFullMarginMemoryBound(t, fullMarginBreaksAndFootnotes, 2)
-}
-
-func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
+func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 	t.Helper()
-	builds := heaviestAdmittedBuilds()
-	selected := builds[:0]
-	for _, build := range builds {
-		group := fullMarginPartOf(build.name)
-		if group == "" {
-			t.Fatalf("no full-margin test group for %q", build.name)
-		}
-		if group == part {
-			selected = append(selected, build)
+	var builds []admittedBuild
+	for index, build := range heaviestAdmittedBuilds() {
+		if index%2 == part && slices.Contains(fullMarginLastBuilds, build.name) == last {
+			builds = append(builds, build)
 		}
 	}
-	if len(selected) != want {
-		t.Fatalf("full-margin part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
-	}
-	var documentIndexSlot chan struct{}
-	if part == fullMarginHeaviest {
-		documentIndexSlot = make(chan struct{}, 2)
-		for range cap(documentIndexSlot) {
-			documentIndexSlot <- struct{}{}
-		}
+	if last && len(builds) != len(fullMarginLastBuilds) {
+		t.Fatalf("part %d of heaviestAdmittedBuilds holds %d of %q", part, len(builds), fullMarginLastBuilds)
 	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
-	for _, build := range selected {
+	for _, build := range builds {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
-			if part == fullMarginDelimiters {
-				requireLiveUploadSettles(t)
-			}
 			markdown, units, err := heaviestAdmitted(build)
 			if err != nil {
 				t.Fatal(err)
@@ -826,11 +782,9 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
 			}
 			shape := admittedShape{name: build.name, markdown: markdown}
-			stored := fullMarginStoredCopy(t, shape, documentIndexSlot)
+			stored := storedCopyForConsumer(t, shape)
 			noMarginDB, artifactID := stored.open(t)
-			if documentIndexSlot == nil {
-				dispatchSlots.reserve(t, 2)
-			}
+			dispatchSlots.reserve(t, 2)
 
 			group := atOnce(t)
 			var noMarginAnswer, fullMarginAnswer response
@@ -846,44 +800,33 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 
 			run := memorySnapshotRunKey(t)
 			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
+				writer := h.startWriter(t)
 				taken := 0
-				h.buildSnapshotFixture(t, documentIndexSlot, func(ctx context.Context, handler http.Handler) error {
-					for {
-						body, err := json.Marshal(map[string]any{
-							"body":       "a suggestion",
-							"anchor":     map[string]any{"artifact": artifactID, "quote": "word", "occurrence": taken},
-							"suggestion": map[string]string{"replace_with": replacement},
-						})
-						if err != nil {
-							return fmt.Errorf("encode the suggestion: %w", err)
-						}
-						answer := postMemoryFixture(ctx, handler, "/api/v1/issues/"+h.issue+"/comments", bytes.NewReader(body), "X-Dispatch-User", "alice")
-						if taken < 4 {
-							if answer.Code != http.StatusCreated {
-								return fmt.Errorf("suggestion %d answered %d %.300s, want 201", taken+1, answer.Code, answer.Body.Bytes())
-							}
-							taken++
-							continue
-						}
-						var refusal struct {
-							Code  string `json:"code"`
-							Error string `json:"error"`
-						}
-						const documentMarginLimit = "a document's margin holds at most 1 MiB (1048576 bytes)"
-						if answer.Code != http.StatusRequestEntityTooLarge || json.Unmarshal(answer.Body.Bytes(), &refusal) != nil ||
-							refusal.Code != "CAP_EXCEEDED" || !strings.Contains(refusal.Error, documentMarginLimit) {
-							return fmt.Errorf("suggestion %d answered %d %.300s, want 413 CAP_EXCEEDED naming %q", taken+1, answer.Code, answer.Body.Bytes(), documentMarginLimit)
-						}
-						return nil
+				for {
+					body, err := json.Marshal(map[string]any{
+						"body":       "a suggestion",
+						"anchor":     map[string]any{"artifact": artifactID, "quote": "word", "occurrence": taken},
+						"suggestion": map[string]string{"replace_with": replacement},
+					})
+					if err != nil {
+						t.Fatalf("encode the suggestion: %v", err)
 					}
-				})
+					answer := writer.send(t, http.MethodPost, "/api/v1/issues/"+h.issue+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
+					if answer.status == http.StatusCreated && taken < 8 {
+						taken++
+						continue
+					}
+					if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), "a document's margin holds at most 1 MiB") {
+						t.Fatalf("suggestion %d answered %d %.300s, want 201 until the margin's bound refuses one", taken+1, answer.status, answer.body)
+					}
+					break
+				}
+				writer.stop(t)
+				h.drainAfterSnapshotBuild(t, writer.base)
 				return taken
 			})
 			textDB, taken := margin.open(t)
 			group.waitFor(noMargin)
-			if documentIndexSlot != nil {
-				dispatchSlots.reserve(t, 2)
-			}
 			name := shape.name + " with a full margin"
 			fullMargin := &memoryWindow{
 				name: "full-margin edit", kind: liveHeapWindow, kill: true,

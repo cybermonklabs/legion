@@ -9,11 +9,10 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn as loopTurn } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
+import { until as waitUntil } from "@legion/test-fixtures/wait"
 import type {
   CommandRunInput,
   CommandRunResult,
@@ -436,7 +435,7 @@ async function finishedStep(): Promise<Extract<ModEvent, { kind: "step" }>> {
   const { server } = started()
   let draftAt: number | undefined
   for (;;) {
-    const next = await settled("a whole step event from the mod", server.events.next())
+    const next = await server.events.next()
     if (next.done === true) throw new Error("the link ended before the step was whole")
     if (next.value.kind !== "step") continue
     const { at, done } = next.value
@@ -452,7 +451,7 @@ async function finishedStep(): Promise<Extract<ModEvent, { kind: "step" }>> {
 async function rowReported(uuid: string): Promise<Extract<ModEvent, { kind: "append" }>> {
   const { server } = started()
   for (;;) {
-    const next = await settled(`the mod's append event of row ${uuid}`, server.events.next())
+    const next = await server.events.next()
     if (next.done === true) throw new Error("the link ended before the row arrived")
     if (next.value.kind === "append" && next.value.uuid === uuid) return next.value
   }
@@ -462,10 +461,7 @@ async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEv
   const { server } = started()
   const seen: ModEvent[] = []
   for (;;) {
-    const next = await settled(
-      "the mod's next event, on the way to the one awaited",
-      server.events.next(),
-    )
+    const next = await server.events.next()
     if (next.done === true) throw new Error("the link ended before the event arrived")
     seen.push(next.value)
     if (holds(next.value)) return seen
@@ -498,21 +494,6 @@ function message(
     message: kind === "card" ? { kind, text } : { kind, messageId: MESSAGE, text },
     ...(eventId === undefined ? {} : { eventId }),
   })
-}
-
-function status(text: string): Promise<ModCallResults["session.message"]> {
-  const { server } = started()
-  return server.request("session.message", {
-    content: [{ text, type: "text" }],
-    message: { kind: "status", text },
-  })
-}
-
-/** Sends a card after what came before it, and checks that its prompt is the first one since `sent`. */
-async function nextPromptIsCard(sent: number, text: string, turnId: string): Promise<void> {
-  expect(await message(text)).toEqual({ as: "prompt" })
-  await turn(turnId, 1)
-  expect(submits.slice(sent)).toEqual([{ asUser: false, text }])
 }
 
 async function turn(turnId: string, requests: number, inside?: () => Promise<void>): Promise<void> {
@@ -555,7 +536,7 @@ beforeAll(async () => {
   }
   const start = hooks.get("session.start") as SessionStartHook
   await start(engine, { cwd: directory, isInteractive: true }, async (e) => ({ cwd: e.cwd }))
-  await waitUntil("the mod's first poll of the link", () => server.connected())
+  while (!server.connected()) await Bun.sleep(5)
 }, 150_000)
 
 afterAll(async () => {
@@ -637,7 +618,7 @@ test("a message handed to a running turn is a row, reported as the row this plug
     { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-row" },
     async (e) => ({ text: e.answer }),
   )
-  expect(submits).toHaveLength(1)
+  await until("the prompt at the unread row", () => submits.length === 1)
   expect(submits[0]?.asUser).toBe(false)
   expect(promptLike(submits[0]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
@@ -659,7 +640,7 @@ test("the same event id handed over twice is written once, at once or later", as
     expect(await message(card, "evt-once")).toEqual(first)
     expect(appends.length).toBe(before + 1)
   })
-  expect(submits).toHaveLength(2)
+  await until("the prompt at the unread row", () => submits.length === 2)
   await turn("turn-after-once", 1)
 })
 
@@ -676,7 +657,7 @@ test("a row stored behind a prompt the session dropped is pointed at", async () 
   held.resolve()
   expect(await prompting).toEqual({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" })
 
-  expect(submits).toHaveLength(sent + 1)
+  await until("the prompt at the row the dropped prompt left", () => submits.length === sent + 1)
   expect(promptLike(submits[sent]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "card", text: behind }])),
   )
@@ -702,7 +683,7 @@ test("a row stored behind a prompt dropped while that row was being stored is po
   heldRow.resolve()
   expect((await storing).as).toBe("row")
 
-  expect(submits).toHaveLength(sent + 1)
+  await until("the prompt at the row the dropped prompt left", () => submits.length === sent + 1)
   expect(promptLike(submits[sent]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "card", text: behind }])),
   )
@@ -727,23 +708,6 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   await turn("turn-after-person", 1)
 })
 
-test("a status line to an idle session is a row, and no prompt goes out for it", async () => {
-  const sent = submits.length
-  const stored = appends.length
-  const line = "envoy:\n  notice: Envoy inbound unavailable\n  error: The operation timed out."
-
-  expect(await status(line)).toEqual({ as: "row", uuid: appendedRow(stored + 1) })
-  expect(appends[stored]).toEqual({ text: line, uuid: appendedRow(stored + 1) })
-  expect((await rowReported(appendedRow(stored + 1))).wrote).toBe("message")
-  await nextPromptIsCard(sent, "the first card after an idle status line", "turn-after-status")
-})
-test("a status line stored after a turn's last request is quoted by no prompt", async () => {
-  const sent = submits.length
-  await turn("turn-status-unread", 2, async () => {
-    expect((await status("envoy:\n  notice: Envoy inbound restored")).as).toBe("row")
-  })
-  await nextPromptIsCard(sent, "the first card after an unread status line", "turn-after-unread")
-})
 test("a subagent's turn inside the main turn is none of the main turn's", async () => {
   const { appended, engine, turnStart, turnComplete } = started()
   const sent = submits.length
@@ -797,7 +761,7 @@ test("a subagent's turn inside the main turn is none of the main turn's", async 
     { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-main" },
     async (e) => ({ text: e.answer }),
   )
-  expect(submits).toHaveLength(sent + 1)
+  await until("the prompt at the unread row", () => submits.length === sent + 1)
   expect(promptLike(submits[sent]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
   )
@@ -845,7 +809,7 @@ test("a subagent's step takes the session's pick and is still none of this sessi
     { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-pick" },
     async (e) => ({ text: e.answer }),
   )
-  expect(submits).toHaveLength(sent + 1)
+  await until("the prompt at the unread row", () => submits.length === sent + 1)
   expect(promptLike(submits[sent]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
   )
@@ -869,7 +833,7 @@ test("a person's message and the card its resend becomes are one write", async (
     expect(await message(words, "evt-person")).toEqual(written)
     expect(appends.length).toBe(stored + 1)
   })
-  expect(submits).toHaveLength(sent + 1)
+  await until("the prompt at the unread row", () => submits.length === sent + 1)
   expect(promptLike(submits[sent]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "person", messageId: MESSAGE, text: words }])),
   )
@@ -891,7 +855,6 @@ test("a prompt the session took is recorded, so the resend of its event writes n
 })
 
 test("a pointer prompt the engine holds past the row window still has its row stamped pointer", async () => {
-  useRowGuard(20_000)
   const card = "the deploy window moved to Thursday"
   const sent = submits.length
   const { engine, turnStart, turnComplete } = started()
@@ -906,7 +869,7 @@ test("a pointer prompt the engine holds past the row window still has its row st
     { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-slow" },
     async (e) => ({ text: e.answer }),
   )
-  expect(holdNextPrompt).toBeUndefined()
+  await until("the pointer submit to be in flight", () => holdNextPrompt === undefined)
   await hostClock.step(2_500)
   held.resolve()
   await until("the pointer submitted", () => submits.length === sent + 1)
@@ -973,11 +936,11 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   expect(
     (await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === old)).at(-1),
   ).toMatchObject({ stop: { token: old, withdrawn: [MESSAGE] } })
-  expect(dropNextPrompt).toBeUndefined()
+  await until("the host's stopped refusal of the pointer", () => dropNextPrompt === undefined)
   expect(submits.length).toBe(sent)
   expect((await server.request("session.state", undefined)).unread).toEqual([])
   await turn("person-resumed", 0)
-  expect(submits).toHaveLength(sent + 1)
+  await until("the original card was pointed at", () => submits.length === sent + 1)
   expect(submits[sent]?.text).toContain("unread agent card")
   expect(submits[sent]?.text).not.toContain(unread)
   await turn("person-reads-card", 1)
@@ -1028,9 +991,9 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
         expect(await armWithdrawal(turnId)).toEqual({ armed: true })
         transportBoundary = boundary
         const pendingState = server.request("session.state", undefined)
-        await settled("the requests poll reaching the held response", boundary.poll.promise)
+        await boundary.poll.promise
         await appendResponse(boundary.eventUuid)
-        await settled("the append event reaching the held event request", boundary.event.promise)
+        await boundary.event.promise
         cancellation.abort(new Error("user-cancel"))
         if (boundary.eventFailure !== undefined) failure.abort(new Error("event socket closed"))
         boundary.releaseEvent.resolve()
@@ -1098,7 +1061,7 @@ test("a natural or cancelled stop leaves the person's row in the watch until a r
           cancelled: true,
         })
     })
-    expect(submits).toHaveLength(sent + 1)
+    await until("the normal unread pointer", () => submits.length === sent + 1)
     expect(submits[sent]?.text).toContain(`restore ${turnId}`)
     expect(appends.length).toBe(stored + 1)
     expect((await server.request("session.state", undefined)).unread).toEqual([MESSAGE])
@@ -1596,7 +1559,7 @@ test("a command admitted before the proof deadline keeps the ordinary waiting re
       },
       { commandWaitingMs: 1 },
     )
-    await settled("the recovered command entering engine.command.run", entered.promise)
+    await entered.promise
     const prepared = delivery.calls.find(({ call }) => call === "composer.prepare")
     expect(prepared?.args).toMatchObject({ deadline: expect.any(Number) })
     const args = prepared?.args
@@ -1653,9 +1616,7 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
         },
         { leaveMarker: failure === "unprocessed marker" },
       )
-      if (failure === "lost admission reply") {
-        await settled("the lost admission's reply at the held boundary", held.reached.promise)
-      }
+      if (failure === "lost admission reply") await held.reached.promise
       await waitUntil(
         "the unanswered admission's failed delivery",
         () => delivery.posts.length === 1,
@@ -1737,7 +1698,7 @@ test.each(["ordinary", "recovered"] as const)(
         },
         { commandEchoMs: 1_000 },
       )
-      await settled("the command entering native execution", entered.promise)
+      await entered.promise
       const prepared = delivery.calls.find(
         ({ call }) => call === (kind === "recovered" ? "composer.prepare" : "command.run"),
       )?.args
@@ -1745,7 +1706,7 @@ test.each(["ordinary", "recovered"] as const)(
         throw new Error("the command has no token")
       }
       nativeOutput.resolve({})
-      await settled("the completed command's result at the held boundary", held.reached.promise)
+      await held.reached.promise
       const completed = await eventsThrough(
         (event) => event.kind === "command-complete" && event.token === prepared.token,
       )

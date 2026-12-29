@@ -143,9 +143,8 @@ type mintRig struct {
 	caPEM         string
 	trust         *x509.CertPool
 
-	mu       sync.Mutex
-	trouble  listingTrouble
-	machines []*requests.Machine
+	mu      sync.Mutex
+	trouble listingTrouble
 }
 
 // openSealer is the rig's sealer of Slack login chains, which leaves each pair as it is. The rig
@@ -332,9 +331,6 @@ func (r *mintRig) machine() *requests.Machine {
 		ProxyRoots:      func() string { return r.caPEM },
 	}
 	m.Chain = requests.NewChainVerifier(r.st, checkAudience, time.Minute, m.Policy)
-	r.mu.Lock()
-	r.machines = append(r.machines, m)
-	r.mu.Unlock()
 	return m
 }
 
@@ -446,12 +442,6 @@ type mintCount struct {
 }
 
 func (r *mintRig) count() mintCount {
-	r.mu.Lock()
-	machines := slices.Clone(r.machines)
-	r.mu.Unlock()
-	for _, m := range machines {
-		m.WaitGiveBacks()
-	}
 	c := mintCount{tokens: len(r.stand.tokenRequests()), revokes: len(r.stand.revokedTokens())}
 	for _, seen := range r.stand.service.Requests() {
 		if seen.Method == http.MethodGet && seen.Path == "/app/installations" {
@@ -888,9 +878,9 @@ func TestAReleaseOfAnAirlockNameCallsNoMinter(t *testing.T) {
 //     first call, where the proxy's read finds the grant ended, takes the entry out and mints
 //     nothing: neither is revoked, since its token is its scope's.
 //
-// The negative control is readRelease's mint and discard restored: the release's token is given
-// back rather than handed to the proxy, so the first row counts one revoke after the release where
-// it wants none, and the second counts the release's mint and revoke where it wants neither.
+// The negative control is readRelease's mint and discard restored: each release then mints and
+// revokes a token of its own, and the proxy's first call mints another, so the counts of the
+// first two rows fail.
 func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
@@ -949,6 +939,7 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 		r.release(t, unused.Machine, r.ask(t, unused.Machine, "AUTO_LEAN"), "AUTO_LEAN")
 		r.requireMints(t, before, 1, 0, "after the release, whose check minted")
 		unused.stop(t)
+		unused.WaitGiveBacks()
 		r.requireMints(t, before, 1, 0, "after the pod holding the unspent hand-off, its scope's token, stopped")
 	})
 
@@ -963,6 +954,7 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 		if err == nil && status == http.StatusOK {
 			t.Fatal("a call of the ended grant reached the repository; want it refused")
 		}
+		pod.WaitGiveBacks()
 		r.requireMints(t, before, 1, 0, "after the ended grant's first call, whose handed token is its scope's")
 		if pod.proxy.HoldsValues(grantID) {
 			t.Fatal("the pod's proxy still holds a value generation of the ended grant")
@@ -1068,9 +1060,8 @@ func TestAReleaseWhoseCheckMintsListsTheAppOnce(t *testing.T) {
 // A check's token never crosses pods either: the second pod's first call of a grant whose release
 // handed the first pod its check's token mints a token of its own.
 //
-// The negative control is readRelease's mint and discard restored: the release then mints a token
-// itself and gives it back, so the first count fails at one token request and one revoke where it
-// wants none.
+// The negative control is readRelease's mint and discard restored: the release then mints and
+// revokes a token itself, so the first count fails at two mints and one revoke.
 func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)

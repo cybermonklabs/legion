@@ -2,65 +2,28 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"sort"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestSearchLatencyOnCorpus(t *testing.T) {
 	t.Parallel()
-	handler, database, _, _ := newInteractionServer(t, nil)
-	seedSearchCorpus(t, handler)
-	for _, topic := range []string{
-		"Dispatch orchestration",
-		"Search ranking",
-		"Anchor relocation",
-		"Astrolabe calibration",
-		"Merge queue",
-		"Merge queue daemon",
-		"Legion review",
-		"Proof replay",
-		"Document versions",
-		"Smoke checks",
-		"Token rotation",
-	} {
-		for n := 1; n <= 4; n++ {
-			createSearchIssue(t, handler, "SRCH", fmt.Sprintf("%s report %d", topic, n),
-				topic+" records what changed between the first and second check.")
-		}
-	}
-	ctx := t.Context()
-	drainSearchItems(t, ctx, database)
-	buildCorpusSearchIndexes(t, ctx, database)
-	measureCorpusSearch(t, handler, true)
-}
-
-// The evaluation job explicitly supplies a disposable restored copy for the relative latency gate.
-func BenchmarkSearchLatencyOnRestoredCorpus(b *testing.B) {
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
 	if databaseURL == "" {
-		b.Fatal("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
+		t.Skip("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
 	}
-	handler := newRestoredCorpusSearchHandler(b, databaseURL)
-	for range b.N {
-		measureCorpusSearch(b, handler, false)
-	}
-}
 
-func measureCorpusSearch(t testing.TB, handler http.Handler, seeded bool) {
-	t.Helper()
+	handler := newCorpusSearchHandler(t, databaseURL)
 	terms := []string{
 		"dispatch",
 		"search",
@@ -75,10 +38,7 @@ func measureCorpusSearch(t testing.TB, handler http.Handler, seeded bool) {
 	}
 
 	for _, term := range terms {
-		warm := assertCorpusSearchOK(t, handler, term)
-		if seeded && len(decodeBody[displaymodel.SearchResponse](t, warm).Results) == 0 {
-			t.Fatalf("search %q: the seeded corpus returned no hits", term)
-		}
+		assertCorpusSearchOK(t, handler, term)
 	}
 
 	const rounds = 10
@@ -98,19 +58,20 @@ func measureCorpusSearch(t testing.TB, handler http.Handler, seeded bool) {
 	t.Logf("search latency over %d requests: p50=%v p95=%v max=%v", len(latencies), p50, p95, maximum)
 }
 
-func newRestoredCorpusSearchHandler(t testing.TB, databaseURL string) http.Handler {
+func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	t.Helper()
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open corpus database: %v", err)
 	}
-	storetest.WithTestDeadline(t, database)
 	testcleanup.Add(t, database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate corpus database: %v", err)
 	}
-	buildCorpusSearchIndexes(t, ctx, database)
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes on the corpus database: %v", err)
+	}
 
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
@@ -134,18 +95,10 @@ func newRestoredCorpusSearchHandler(t testing.TB, databaseURL string) http.Handl
 	return mux
 }
 
-func buildCorpusSearchIndexes(t testing.TB, ctx context.Context, database *store.Store) {
+func assertCorpusSearchOK(t *testing.T, handler http.Handler, term string) {
 	t.Helper()
-	if _, err := database.BuildSearchIndexes(ctx); err != nil {
-		t.Fatalf("build the search indexes on the corpus database: %v", err)
-	}
-}
-
-func assertCorpusSearchOK(t testing.TB, handler http.Handler, term string) *httptest.ResponseRecorder {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?"+url.Values{"q": {term}}.Encode(), nil, "alice")
+	response := searchRequest(t, handler, url.Values{"q": {term}}.Encode())
 	if response.Code != http.StatusOK {
 		t.Fatalf("search %q: status=%d body=%s", term, response.Code, response.Body.String())
 	}
-	return response
 }

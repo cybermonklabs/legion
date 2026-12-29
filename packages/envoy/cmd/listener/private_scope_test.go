@@ -139,7 +139,7 @@ func TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded(t *tes
 		return err == nil && entry.BrokerToken
 	})
 	m := &sessionRelays{sessions: rig.deps.sessions, private: private}
-	if got := m.privateWithholds("ses_unrecorded", bus.SessionMessage{Subject: privEvent, Data: nil}); got.action != frameDrop {
+	if got := m.privateWithholds("ses_unrecorded", bus.SessionMessage{Subject: privEvent}); got.action != frameDrop {
 		t.Errorf("after a registration with a token naming INFRA: action %d (%q), want a drop", got.action, got.reason)
 	}
 }

@@ -93,7 +93,8 @@ var roleProfileLegs = []roleProfileLegSpec{
 	{name: "rebuilt-overlay", profile: "rebuilt", copy: roleProfileCopyOverlay},
 	{name: "rebuilt-no-role-files", profile: "rebuilt", copy: roleProfileCopyNoFiles,
 		launches: []string{"controller", "sub-architect"}},
-	{name: "rebuilt-legion-role-files", profile: "rebuilt", copy: roleProfileCopyLegion},
+	{name: "rebuilt-legion-role-files", profile: "rebuilt", copy: roleProfileCopyLegion,
+		launches: []string{"controller", "sub-architect", "root-architect", "planner", "implementer", "reviewer"}},
 }
 
 type roleProfileRole struct {
@@ -129,19 +130,6 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 		booted = append(booted, leg)
 		leg.drive()
 	}
-	r.check("rebuilt-legion-role-files-covers-every-launch", func(c *roleProfileCheck) {
-		own := legs["rebuilt-legion-role-files"]
-		for _, role := range roleProfileRoles {
-			if !own.reads(role.slug) {
-				c.fail("Legion's repository leg did not select its %s launch", role.slug)
-				continue
-			}
-			if launch := own.claim(role.slug); launch.first() == nil {
-				c.failFor(launch, "no first model request in Legion's repository leg")
-			}
-		}
-	})
-	r.checkRepositoryLayerIsolation(legs["rebuilt-no-role-files"].claim("sub-architect"), legs["rebuilt-overlay"].claim("sub-architect"))
 	r.check("rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text", func(c *roleProfileCheck) {
 		r.replaceHoldsItsFile(c, legs["rebuilt-replace"], legs["rebuilt"])
 	})
@@ -694,9 +682,6 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 		if spec.launches != nil && !slices.Contains(spec.launches, role.slug) {
 			continue
 		}
-		if r.control == "legion-tester-launch-omitted" && spec.copy == roleProfileCopyLegion && role.role == claim.RoleTester {
-			continue
-		}
 		c := &roleProfileClaim{leg: l, roleProfileRole: role, tree: l.issue(1), backend: runtime.BackendOmp}
 		if role.role == claim.RoleController {
 			c.token = claim.ControllerToken(l.ptoken)
@@ -759,6 +744,9 @@ func (l *roleProfileLeg) drive() {
 	r.check(name+"-each-role-holds-its-repository-role-file", l.checkRepositoryRoles)
 	if l.spec.copy != roleProfileCopyNoFiles {
 		r.check(name+"-each-repository-role-file-follows-the-precedence-line", l.checkPrecedence)
+	}
+	if l.spec.copy == roleProfileCopyLegion {
+		r.check(name+"-each-role-takes-its-repository-guidance-from-its-legion-file", l.checkLegionGuidance)
 	}
 	r.check(name+"-each-role-lists-its-selected-skills", l.checkSkills)
 	r.check(name+"-each-role-offers-its-selected-task-agents", l.checkAgents)
@@ -1046,13 +1034,15 @@ func (l *roleProfileLeg) captureFresh() {
 	controller, sub := l.claim("controller"), l.claim("sub-architect")
 	r.check(name+"-the-controller-and-the-sub-architect-send-their-first-requests", func(c *roleProfileCheck) {
 		l.awaitFirst(c, controller, 0)
-		if l.awaitState(c, sub, supervise.StateReady, supervise.StateIdle) {
+		if l.awaitState(c, sub, "ready", "idle") {
 			mark := r.standin.last()
 			l.deliver(c, sub)
 			l.awaitFirst(c, sub, mark)
 		}
-		l.stopClaim(c, sub)
-		c.note("the controller runs on: the daemon's controller keeper starts the project's controller again after any stop")
+		l.suspend(c, sub)
+		if !l.reads("root-architect") {
+			l.suspend(c, controller)
+		}
 	})
 	if l.spec.readsSkills {
 		r.check(name+"-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference", l.controllerSkills)
@@ -1072,7 +1062,7 @@ func (l *roleProfileLeg) captureFresh() {
 		r.check(name+"-the-controller-hears-another-session-as-its-profile-says", func(c *roleProfileCheck) { l.switchMessage(c, controller, root) })
 	}
 	r.check(name+"-each-phase-worker-sends-its-first-request", func(c *roleProfileCheck) {
-		c.note("the controller and the root architect run on beside the phase workers: the keeper starts the controller again after a stop, and a tree's root claim refuses the operator's stop")
+		l.suspend(c, root)
 		for _, slug := range []string{"planner", "implementer", "tester", "reviewer", "merger", "retro"} {
 			if !l.reads(slug) {
 				continue
@@ -1083,8 +1073,9 @@ func (l *roleProfileLeg) captureFresh() {
 			if slug == "reviewer" && w.first() != nil && w.first().toolUse != "" {
 				l.awaitCount(c, w, 2)
 			}
-			l.stopClaim(c, w)
+			l.suspend(c, w)
 		}
+		l.suspend(c, controller)
 	})
 	if l.spec.loadSkill {
 		r.check(name+"-the-reviewer-loads-the-structure-audit-through-its-own-tool", l.reviewerLoad)
@@ -1115,7 +1106,7 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 				w.slug, w.token, w.backend, first.seq, len(first.req.systemBlocks()), len(first.req.Tools), first.req.Model, first.file)
 			return
 		}
-		if held = l.listed(w.token); held != nil && claimHeldIn(operatorClaimOf(held), supervise.StateFailed, nil) {
+		if held = l.listed(w.token); held != nil && held["state"] == string(supervise.StateFailed) {
 			break
 		}
 		time.Sleep(time.Second)
@@ -1140,32 +1131,24 @@ func (l *roleProfileLeg) awaitCount(c *roleProfileCheck, w *roleProfileClaim, n 
 	}
 }
 
-func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, states ...supervise.ClaimState) bool {
+func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, states ...string) bool {
 	bound := roleProfileFirstRequest[l.run.runtime]
 	deadline := time.Now().Add(bound)
 	var held map[string]any
 	for time.Now().Before(deadline) {
 		held = l.listed(w.token)
-		served := operatorClaimOf(held)
-		if slices.ContainsFunc(states, func(state supervise.ClaimState) bool { return claimHeldIn(served, state, nil) }) {
+		state, _ := held["state"].(string)
+		if slices.Contains(states, state) {
 			return true
 		}
-		if claimHeldIn(served, supervise.StateFailed, nil) {
+		if state == string(supervise.StateFailed) {
 			break
 		}
 		time.Sleep(time.Second)
 	}
 	shown, _ := json.Marshal(held)
-	c.failFor(w, "%s did not reach %v within %s; the daemon lists it %s", w.token, states, bound, shown)
+	c.failFor(w, "%s did not reach %s within %s; the daemon lists it %s", w.token, strings.Join(states, " or "), bound, shown)
 	return false
-}
-
-func operatorClaimOf(held map[string]any) api.OperatorClaim {
-	var served api.OperatorClaim
-	if body, err := json.Marshal(held); err == nil {
-		_ = json.Unmarshal(body, &served)
-	}
-	return served
 }
 
 func (l *roleProfileLeg) listed(token claim.Token) map[string]any {
@@ -1221,14 +1204,14 @@ func (l *roleProfileLeg) deliver(c *roleProfileCheck, w *roleProfileClaim) {
 	l.operator(c, w, "deliver", api.DeliverRequest{Task: "Role profile proof " + randomSuffix(l.run.t) + ": end your turn."})
 }
 
-func (l *roleProfileLeg) stopClaim(c *roleProfileCheck, w *roleProfileClaim) {
-	if !l.operator(c, w, "stop", nil) {
+func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
+	if !l.operator(c, w, "suspend", nil) {
 		return
 	}
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
-		served := operatorClaimOf(l.listed(w.token))
-		if state := served.State; claimHeldIn(served, supervise.StateQueued, nil) || claimHeldIn(served, supervise.StateFailed, nil) || state == "" {
+		state, _ := l.listed(w.token)["state"].(string)
+		if state == string(supervise.StateSuspended) || state == string(supervise.StateFailed) || state == "" {
 			if state != "" {
 				l.releaseCapturedIssue(w)
 			}
@@ -1236,7 +1219,7 @@ func (l *roleProfileLeg) stopClaim(c *roleProfileCheck, w *roleProfileClaim) {
 		}
 		time.Sleep(time.Second)
 	}
-	c.note("%s was not listed retired within 3m of the operator's stop; the next launch runs beside it", w.token)
+	c.note("%s was not listed suspended within 3m of the operator's suspend; the next launch runs beside it", w.token)
 }
 
 func (l *roleProfileLeg) releaseCapturedIssue(w *roleProfileClaim) {
@@ -1776,15 +1759,6 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 		paths := l.launchPaths(w)
 		rolePart := w.sent(l.composed(paths))
 		blocks := first.req.systemBlocks()
-		if w.role == claim.RoleController {
-			body, err := os.ReadFile(l.expected.Part("pod.md"))
-			if err != nil || len(body) == 0 {
-				r.t.Fatalf("read the issue prompt part pod.md: %v (%d bytes)", err, len(body))
-			}
-			if strings.Contains(first.req.systemText(), strings.TrimSpace(string(body))) {
-				c.failFor(w, "%s's first request contains the issue prompt part pod.md", w.token)
-			}
-		}
 		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w), !r.tmux && w.role != claim.RoleController)
 		w.result.Prompt = map[string]any{"systemBlocks": len(blocks), "roleBytes": len(rolePart), "roleSHA256": textDigest(rolePart), "parts": paths}
 		if err != nil {
@@ -2537,8 +2511,7 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 		}
 	}
 	{
-		composer := roleProfileComposer(t)
-		paths, err := composer.ControllerPromptPaths(true)
+		paths, err := roleProfileComposer(t).ControllerPromptPaths(true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2547,12 +2520,11 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 			t.Fatal(err)
 		}
 		e.controllerTexts = append(e.controllerTexts, text, ompPromptForm(text))
-		kept, err := replacedText(composer, claim.RoleController)
+		cut, err := workingWithLegionOf(text)
 		if err != nil {
-			t.Fatalf("the controller's shared parts: %v", err)
+			t.Fatalf("the controller's composition: %v", err)
 		}
-		kept = strings.TrimRight(kept, "\n")
-		e.controllerTexts = append(e.controllerTexts, kept, ompPromptForm(kept))
+		e.controllerTexts = append(e.controllerTexts, cut, ompPromptForm(cut))
 	}
 	return e
 }

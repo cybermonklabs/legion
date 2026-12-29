@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -161,15 +160,14 @@ func watchTasks(t *testing.T, kv jetstream.KeyValue) jetstream.KeyWatcher {
 
 func nextTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher) jetstream.KeyValueEntry {
 	t.Helper()
-	return testwait.Until(t, "the task bucket watch's next update", func() (jetstream.KeyValueEntry, bool) {
-		select {
-		case entry, ok := <-watcher.Updates():
-			require.True(t, ok, "the watch ended")
-			return entry, true
-		default:
-			return nil, false
-		}
-	})
+	select {
+	case entry, ok := <-watcher.Updates():
+		require.True(t, ok, "the watch ended")
+		return entry
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch delivered nothing within 10 s")
+		return nil
+	}
 }
 
 func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.KeyValueOp, want []byte, revision uint64) {

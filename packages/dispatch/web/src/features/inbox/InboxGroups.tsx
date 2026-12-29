@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { ListGroupRow } from "../../components/list/ListFrame";
+import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxGroup } from "./grouping";
 import type { InboxListRow } from "./list-row";
@@ -26,13 +27,17 @@ export function groupItems({
 }): ReactNode[] {
   const heading =
     group.label === undefined ? null : (
-      <ListGroupRow
-        expanded={!folded}
-        form="list"
-        key={`heading-${group.key}`}
-        label={`${group.label} (${group.rows.length})`}
-        onToggle={() => onToggleFold(group.key)}
-      />
+      <li className="pt-2" key={`heading-${group.key}`}>
+        {}
+        <h2 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
+          <DisclosureToggle
+            expanded={!folded}
+            label={`${group.label} (${group.rows.length})`}
+            onToggle={() => onToggleFold(group.key)}
+            textClassName={textMutedOnCanvas}
+          />
+        </h2>
+      </li>
     );
   return [
     heading,

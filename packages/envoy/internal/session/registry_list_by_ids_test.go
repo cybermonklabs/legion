@@ -4,14 +4,12 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 func TestSessionRegistryListByIDsSelectsOnlyNamedSessions(t *testing.T) {
 	t.Parallel()
-	clock := clocktest.New(time.Now())
-	registry := openBindingRegistry(t, setupNATS(t), WithSessionClock(clock.Now), WithSessionTTL(time.Hour),
+	clock := &heldClock{now: time.Now()}
+	registry := followingRegistry(t, WithSessionClock(clock.Now), WithSessionTTL(time.Hour),
 		WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute))
 	put := func(id string) {
 		t.Helper()
@@ -20,9 +18,9 @@ func TestSessionRegistryListByIDsSelectsOnlyNamedSessions(t *testing.T) {
 		}
 	}
 	put("gone")
-	clock.Advance(90 * time.Second)
+	clock.advance(90 * time.Second)
 	put("m_stalled")
-	clock.Advance(90 * time.Second)
+	clock.advance(90 * time.Second)
 	put("z_live")
 	put("a_live")
 	put("not_requested")

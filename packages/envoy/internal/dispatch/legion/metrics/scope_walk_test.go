@@ -344,18 +344,6 @@ func TestTheDepthOfAnIssueCountsAParentOutsideItsTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read INFRA-2 narrowly: %v", err)
 	}
-	if middle := narrow.Issues["INFRA-9"]; middle == nil || len(middle.Observed) != 0 {
-		t.Fatalf("the narrow read of INFRA-2 holds INFRA-9 as %+v, want it held without its observations, the parent outside the scope this test is about", middle)
-	}
-	if node, held := narrow.TreeNode("INFRA-1"); !held || !node.Legion {
-		t.Fatalf("the narrow read of INFRA-2 holds INFRA-1 as %+v (%t), want a Legion issue, so a parent step from INFRA-9 into it is one the walk takes", node, held)
-	}
-	if root := narrow.TreeRoot("INFRA-9"); root != "INFRA-10" {
-		t.Errorf("the narrow read of INFRA-2 puts INFRA-9 under %q, want the INFRA-10 the daemon named for it", root)
-	}
-	if got, want := narrow.Issues["INFRA-1"].Children, whole.Issues["INFRA-1"].Children; !slices.Equal(got, want) {
-		t.Errorf("INFRA-1's children = %v in the narrow read of INFRA-2 and %v in the whole read", got, want)
-	}
 	if scope := narrow.treeScopeKeys([]string{"INFRA-2"}); slices.Contains(scope, "INFRA-9") {
 		t.Fatalf("INFRA-2's scope %v holds INFRA-9, so the parent this test is about is no parent outside the scope", scope)
 	}

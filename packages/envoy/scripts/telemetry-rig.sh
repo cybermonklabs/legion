@@ -3,14 +3,7 @@ set -euo pipefail
 
 runs=(
   "TestOneRecord //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test"
-  "TestOneRecordThroughTheListenerPart1 //packages/envoy/cmd/listener:event_store_containers_test_part_1"
-  "TestOneRecordThroughTheListenerPart2 //packages/envoy/cmd/listener:event_store_containers_test_part_2"
-  "TestOneRecordThroughTheListenerPart3 //packages/envoy/cmd/listener:event_store_containers_test_part_3"
-  "TestOneRecordThroughTheListenerPart4 //packages/envoy/cmd/listener:event_store_containers_test_part_4"
-  "TestOneRecordThroughTheListenerPart5 //packages/envoy/cmd/listener:event_store_containers_test_part_5"
-  "TestOneRecordThroughTheListenerPart6 //packages/envoy/cmd/listener:event_store_containers_test_part_6"
-  "TestOneRecordThroughTheListenerPart7 //packages/envoy/cmd/listener:event_store_containers_test_part_7"
-  "TestOneRecordThroughTheListenerPart8 //packages/envoy/cmd/listener:event_store_containers_test_part_8"
+  "TestOneRecordThroughTheListener //packages/envoy/cmd/listener:event_store_containers_test"
   "TestGithubUseViewsGiveTheHandCount //packages/envoy/internal/dispatch/telemetry:telemetry_containers_3_test"
 )
 
@@ -98,7 +91,6 @@ done
 counts="$(
   awk -v names="${tests[*]}" '
     BEGIN { split(names, list, " "); for (i in list) wanted[list[i]] = 1 }
-    { sub(/^\026/, "") }
     /^--- (PASS|FAIL): / && ($3 in wanted) { seen[$3] = 1; if ($2 == "PASS:") pass++; else fail++ }
     END {
       for (name in wanted) if (!(name in seen)) missing = missing (missing == "" ? "" : " ") name

@@ -358,21 +358,14 @@ func requireCutAgrees(t *testing.T, name string, s mergewindow.Snapshot, whole m
 		cutAnswers[key] = a
 	}
 	cutEval := mergewindow.Evaluate(s, cutAnswers)
-	requireCutVerdicts(t, name, s, wholeEval, cutEval, func(n int) bool {
-		return slices.ContainsFunc(mergewindow.QuestionsOf(s, n), func(q conflicts.Question) bool { return unanswered[q] })
-	})
-	return cutEval
-}
-
-func requireCutVerdicts(t *testing.T, name string, s mergewindow.Snapshot, wholeEval, cutEval mergewindow.Evaluation, ownUnanswered func(int) bool) {
-	t.Helper()
 	for _, p := range s.PullRequests {
 		n := p.Number
 		_, got := verdictOf(t, cutEval.Heads, n)
 		_, full := verdictOf(t, wholeEval.Heads, n)
+		ownUnanswered := slices.ContainsFunc(mergewindow.QuestionsOf(s, n), func(q conflicts.Question) bool { return unanswered[q] })
 		switch {
 		case got.Kind == mergewindow.NotJudged:
-		case (got.Kind == mergewindow.Free || got.Kind == mergewindow.ConflictsWithBase) && ownUnanswered(n):
+		case ownUnanswered && (got.Kind == mergewindow.Free || got.Kind == mergewindow.ConflictsWithBase):
 			t.Fatalf("%s: #%d, a question of which has the deadline's error, is %v, a verdict only its own answers give", name, n, got.Kind)
 		case !reflect.DeepEqual(got, full):
 			t.Fatalf("%s: #%d is %+v, want not judged or the whole pass's %+v", name, n, got, full)
@@ -383,6 +376,7 @@ func requireCutVerdicts(t *testing.T, name string, s mergewindow.Snapshot, whole
 			t.Fatalf("%s: lists #%d as %v, which the whole pass does not", name, a.Number, a.Kind)
 		}
 	}
+	return cutEval
 }
 
 type askCase struct {
@@ -445,28 +439,19 @@ func runAskCase(t *testing.T, c askCase) {
 	room := capacity - ahead
 	e := &mergewindow.Evaluator{}
 	rng := rand.New(rand.NewPCG(uint64(len(c.name)), 12464))
-	whole := answer(c.s, c.edges...)
-	wholeEval := mergewindow.Evaluate(c.s, whole)
 	memo := mergewindow.Answers{}
-	cutAnswers := make(mergewindow.Answers, len(whole))
-	s := c.s
 	base := 0
-	var prepared mergewindow.PreparedAsk
 	lastJudged, firstJudged := map[int]int{}, map[int]int{}
 	sentAt := map[conflicts.Question]int{}
 	for pass := 1; pass <= c.passes; pass++ {
 		if pass == 1 || c.moveEvery > 0 && (pass-1)%c.moveEvery == 0 {
 			base++
-			s.BaseSHA = fmt.Sprintf("base %d", base)
-			prepared = mergewindow.PrepareAsk(s)
-			clear(memo)
-			clear(cutAnswers)
-			for k, a := range whole {
-				k.Base = s.BaseSHA
-				cutAnswers[k] = deadlineError(a.Question)
-			}
+			memo = mergewindow.Answers{}
 		}
-		order := prepared.Sequence(e, s.Repo, memo)
+		s := c.s
+		s.BaseSHA = fmt.Sprintf("base %d", base)
+		whole := answer(s, c.edges...)
+		order := mergewindow.AskSequence(e, s.Repo, s, memo)
 		sent := order[:min(len(order), c.budget+c.cut)]
 		reached := map[int]bool{}
 		if c.random {
@@ -475,32 +460,27 @@ func runAskCase(t *testing.T, c askCase) {
 			}
 		}
 		held := maps.Clone(memo)
-		for i, q := range sent {
-			k := key(s.BaseSHA, q)
-			a, needed := whole[key(c.s.BaseSHA, q)]
+		for k, q := range sent {
+			a := whole[key(s.BaseSHA, q)]
 			switch {
-			case c.random && !reached[i], !c.random && i >= c.budget-c.tail && i < len(sent)-c.tail:
+			case c.random && !reached[k], !c.random && k >= c.budget-c.tail && k < len(sent)-c.tail:
 				a = deadlineError(q)
 			case c.fail != nil && q == c.failing:
 				a = c.fail(q)
 			}
-			held[k] = a
+			held[key(s.BaseSHA, q)] = a
 			if a.Verdict != conflicts.VerdictError {
-				memo[k] = a
-				if needed {
-					cutAnswers[k] = a
-				}
+				memo[key(s.BaseSHA, q)] = a
 			}
 			if _, ok := sentAt[q]; !ok {
 				sentAt[q] = pass
 			}
 		}
-		prepared.Served(e, s.Repo, held, sent, len(order))
-		cutEval := mergewindow.Evaluate(s, cutAnswers)
-		requireCutVerdicts(t, fmt.Sprintf("%s, pass %d", c.name, pass), s, wholeEval, cutEval, func(n int) bool {
-			return slices.ContainsFunc(sets[n], func(q conflicts.Question) bool {
-				return cutAnswers[key(s.BaseSHA, q)].Verdict == conflicts.VerdictError
-			})
+		mergewindow.Served(e, s.Repo, s, held, sent, len(order))
+		needed := mergewindow.Needed(s)
+		requireCutAgrees(t, fmt.Sprintf("%s, pass %d", c.name, pass), s, whole, func(k int) bool {
+			_, ok := memo[key(s.BaseSHA, needed[k])]
+			return ok
 		})
 		for n, qs := range sets {
 			if !slices.ContainsFunc(qs, func(q conflicts.Question) bool { _, ok := memo[key(s.BaseSHA, q)]; return !ok }) {
@@ -523,7 +503,7 @@ func runAskCase(t *testing.T, c askCase) {
 		}
 	}
 	if c.random {
-		total := len(whole)
+		total := len(mergewindow.Needed(c.s))
 		bound := (total+c.budget-1)/c.budget + 1
 		if c.moveEvery != 0 || bound > c.passes {
 			return
@@ -568,7 +548,7 @@ func numbers1To(n int) []int {
 
 // The order a pass asks its questions in serves every subject (runAskCase): least recently served
 // first, a subject that fits the budget whole, a larger one split on its turn from where its last
-// turn ended.
+// turn ended. The random windows vary the budget, cuts, failing questions and base moves.
 func TestTheAskOrderServesEverySubject(t *testing.T) {
 	t.Parallel()
 	thirty := func() mergewindow.Snapshot {
@@ -675,38 +655,8 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	for _, c := range seeds {
 		t.Run(c.name, func(t *testing.T) { runAskCase(t, c) })
 	}
-}
-
-const (
-	randomAskWindows     = 120
-	randomAskWindowParts = 4
-)
-
-func TestTheAskOrderServesEverySubjectOfRandomWindowsPart1(t *testing.T) {
-	t.Parallel()
-	runRandomAskWindows(t, 0)
-}
-
-func TestTheAskOrderServesEverySubjectOfRandomWindowsPart2(t *testing.T) {
-	t.Parallel()
-	runRandomAskWindows(t, 1)
-}
-
-func TestTheAskOrderServesEverySubjectOfRandomWindowsPart3(t *testing.T) {
-	t.Parallel()
-	runRandomAskWindows(t, 2)
-}
-
-func TestTheAskOrderServesEverySubjectOfRandomWindowsPart4(t *testing.T) {
-	t.Parallel()
-	runRandomAskWindows(t, 3)
-}
-
-// Each part draws every window, so a window is the same whichever part runs it.
-func runRandomAskWindows(t *testing.T, part int) {
-	t.Helper()
 	rng := rand.New(rand.NewPCG(12464, 7964))
-	for r := range randomAskWindows {
+	for r := range 120 {
 		n := 3 + rng.IntN(12)
 		prs := queuedPulls(numbers1To(rng.IntN(40))...)
 		var queuedNumbers []int
@@ -748,9 +698,7 @@ func runRandomAskWindows(t *testing.T, part int) {
 			largest = max(largest, len(mergewindow.QuestionsOf(s, p.Number)))
 		}
 		c.passes = min(80, (n+len(queuedNumbers))*((largest+c.budget-1)/c.budget+2))
-		if r%randomAskWindowParts == part {
-			t.Run(c.name, func(t *testing.T) { runAskCase(t, c) })
-		}
+		t.Run(c.name, func(t *testing.T) { runAskCase(t, c) })
 	}
 }
 

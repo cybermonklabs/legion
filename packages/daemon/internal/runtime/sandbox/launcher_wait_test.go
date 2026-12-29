@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -331,47 +330,6 @@ func TestALaunchCountsItsProvisioningBoundFromTheFirstInitContainer(t *testing.T
 	g.autoStart.Store(false)
 	g.r.provisionBound = 3 * time.Second
 	g.launchProvisioningUntil(clocktest.New(rigNow), workerSpec(t), g.r.bootTimeout, time.Second, 5500*time.Millisecond)
-}
-
-func TestIssueBlockWorkPreservesTheSeedAllowanceAfterCheckout(t *testing.T) {
-	t.Parallel()
-	spec := workerSpec(t)
-	vm := testMicroVM()
-	vm.BlockWork = &BlockWork{Image: testWorkDiskImage, Issues: []string{spec.Issue}}
-	g := newRig(t, nil, withTestBootTimeout(), withOptions(func(o *Options) {
-		o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
-	}))
-	g.autoStart.Store(false)
-	g.r.provisionBound = 3 * time.Second
-	fc := clocktest.New(rigNow)
-	g.r.clock = fc
-	launch := &fakeClockLaunch{name: SandboxName(spec.Claim), result: make(chan error, 1)}
-	go func() { _, err := g.r.Spawn(g.ctx, spec); launch.result <- err }()
-	g.pendingPod(launch.name, pulling)
-	launch.began = fc.Now()
-	base := launch.began.Add(launcherBackstop(g.r.bootTimeout+workDiskSeedDeadline, g.r.bootTimeout, g.r.ProvisionBound()))
-	fc.AwaitArmedWhere(t, "the role-launcher wait", func(armed []time.Time) bool {
-		// Either bound reaches the runtime assertion below. Merely moving the backstop is insufficient.
-		return slices.ContainsFunc(armed, func(at time.Time) bool {
-			return at.Equal(base) || at.Equal(base.Add(workDiskSeedDeadline))
-		})
-	})
-	g.provisions(launch.name, initializing)
-	g.stepTo(fc, launch.began.Add(g.r.ProvisionBound()), launch.ended)
-	g.provisions(launch.name, func(p *corev1.Pod) {
-		p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{{
-			Name: workDiskSeed, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-		}}}
-	})
-	almostAtSeedLimit := g.r.ProvisionBound() + g.r.bootTimeout + workDiskSeedDeadline - recheckInterval
-	g.stepTo(fc, launch.began.Add(almostAtSeedLimit), launch.ended)
-	if launch.ended() {
-		t.Fatalf("the launcher stopped waiting while Lean was still seeding: %v", <-launch.result)
-	}
-	g.launcherConnects(spec.Claim, launch.name)
-	if err := testwait.Receive(t, "the launch after Lean seeding", launch.result); err != nil {
-		t.Fatalf("Spawn = %v after the launcher connected", err)
-	}
 }
 
 type fakeClockLaunch struct {

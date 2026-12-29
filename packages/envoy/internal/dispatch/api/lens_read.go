@@ -713,20 +713,16 @@ func (s *server) listLensesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address string, wholeChain bool, missing string) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if address == "" {
 		writeError(w, r, apicode.InvalidQuery, missing)
 		return
 	}
-	who, err := s.graphReader(r.Context(), actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	answer, err := readLenses(r.Context(), s.deps.Store.Pool, who.Reader(), address, wholeChain)
+	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), address, wholeChain)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

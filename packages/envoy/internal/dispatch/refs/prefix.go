@@ -6,7 +6,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,7 +34,6 @@ type Candidate struct {
 	EditedAt       *time.Time               `json:"edited_at,omitempty"`
 	DeletedAt      *time.Time               `json:"deleted_at,omitempty"`
 	DeletedBy      *model.Actor             `json:"deleted_by,omitempty"`
-	model.NamedDocument
 }
 
 type ErrPrefixAmbiguous struct {
@@ -48,11 +46,10 @@ func (e *ErrPrefixAmbiguous) Error() string {
 }
 
 type Viewer struct {
-	Human     bool
-	Session   string
-	Origins   text.Origins
-	Projects  model.Viewer
-	Documents bool
+	Human    bool
+	Session  string
+	Origins  text.Origins
+	Projects model.Viewer
 }
 
 type Scope struct {
@@ -75,13 +72,13 @@ func readPrefixCandidates(ctx context.Context, q store.Queryer, who model.Actor,
 	}
 	switch kind {
 	case "ask", "comment":
-		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer)
+		return itemPrefixCandidates(ctx, q, &who, kind, scope, prefix, viewer.Projects, viewer.Origins)
 	case "message":
 		return messagePrefixCandidates(ctx, q, &who, scope, prefix, viewer)
 	case "artifact":
-		return artifactPrefixCandidates(ctx, q, &who, scope, prefix, viewer)
+		return artifactPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Projects, viewer.Origins)
 	case "block":
-		return blockPrefixCandidates(ctx, q, &who, scope, prefix, viewer)
+		return blockPrefixCandidates(ctx, q, &who, scope, prefix, viewer.Projects, viewer.Origins)
 	}
 	return nil, nil
 }
@@ -115,22 +112,16 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 	return Candidate{}, false
 }
 
-func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
 	}
-	kind = registeredKind(kind)
 	table, column := "asks", "question"
 	if kind == "comment" {
 		table, column = "comments", "body"
 	}
 	var args queryArgs
-	documents := ""
-	if viewer.Documents {
-		args.reader(who)
-		documents = `, ` + candidateScopeColumns()[kind]
-	}
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
 	switch {
@@ -139,11 +130,11 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	case scope.Document != "":
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
-	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
+	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(reads, func(bound string) string {
 		return access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound)
 	})
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
-		       `+ItemKind(kind).postMarkColumns("item")+documents+`
+		       `+ItemKind(kind).postMarkColumns("item")+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
 		left join artifacts doc on doc.id = item.artifact_id
@@ -156,21 +147,14 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	var found []Candidate
 	for rows.Next() {
 		var id, project, slug, body string
-		var issueKey, named *string
+		var issueKey *string
 		var marks postMarks
-		targets := append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)
-		if viewer.Documents {
-			targets = append(targets, &named)
-		}
-		if err := rows.Scan(targets...); err != nil {
+		if err := rows.Scan(append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
-		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, viewer.Origins, marks)
+		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
 		if err != nil {
 			return nil, err
-		}
-		if viewer.Documents {
-			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
 		}
 		found = append(found, candidate)
 	}
@@ -183,11 +167,6 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		return nil, nil
 	}
 	var args queryArgs
-	documents := ""
-	if viewer.Documents {
-		args.reader(who)
-		documents = `, ` + candidateScopeColumns()["message"]
-	}
 	candidates := `select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
 			from messages m
 			where m.id >= ` + args.param(lower) + `::uuid and m.id <= ` + args.param(upper) + `::uuid`
@@ -221,7 +200,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		       )`
 	}
 	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
-		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+inConversation+documents+`
+		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+inConversation+`
 		from candidates c
 		left join issues i on i.key = c.issue_key
 		order by c.id`, args.values...)
@@ -232,14 +211,10 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	var found []Candidate
 	for rows.Next() {
 		var id, project, body string
-		var issueKey, named *string
+		var issueKey *string
 		var marks postMarks
 		var inThread bool
-		targets := append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &inThread)
-		if viewer.Documents {
-			targets = append(targets, &named)
-		}
-		if err := rows.Scan(targets...); err != nil {
+		if err := rows.Scan(append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &inThread)...); err != nil {
 			return nil, fmt.Errorf("scan the messages an id prefix names: %w", err)
 		}
 		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
@@ -249,21 +224,10 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		if issueKey == nil && !viewer.Human && !inThread {
 			candidate.FirstLine, candidate.FirstLineTree = "", nil
 		}
-		if viewer.Documents {
-			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
-		}
 		found = append(found, candidate)
 	}
 	return found, rows.Err()
 }
-
-var candidateScopeColumns = sync.OnceValue(func() map[string]string {
-	return map[string]string{
-		"ask":     ScopeColumn("ask", "item.id", "$1"),
-		"comment": ScopeColumn("comment", "item.id", "$1"),
-		"message": ScopeColumn("message", "c.id", "$1"),
-	}
-})
 
 func itemCandidate(kind, id string, issueKey *string, project, slug, body string, origins text.Origins, marks postMarks) (Candidate, error) {
 	candidate := Candidate{
@@ -286,7 +250,7 @@ func itemCandidate(kind, id string, issueKey *string, project, slug, body string
 	return candidate, nil
 }
 
-func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.Document != "" {
 		return nil, nil
@@ -297,7 +261,7 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 	if scope.IssueKey != "" {
 		scoped = ` and a.issue_key = ` + args.param(scope.IssueKey)
 	}
-	visible := args.andVisible(who, "artifact", `a.ref_key`) + args.andReads(viewer.Projects, func(bound string) string {
+	visible := args.andVisible(who, "artifact", `a.ref_key`) + args.andReads(reads, func(bound string) string {
 		return access.DocumentClause("a", bound)
 	})
 	rows, err := q.Query(ctx, `select `+documentColumns("a")+`, a.name
@@ -315,11 +279,7 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 		if err := rows.Scan(append(document.targets(), &name)...); err != nil {
 			return nil, fmt.Errorf("scan the documents an id prefix names: %w", err)
 		}
-		candidate := artifactCandidate(document, name, viewer.Origins)
-		if viewer.Documents {
-			candidate.NamedDocument = documentParentNamed(candidate.ID)
-		}
-		found = append(found, candidate)
+		found = append(found, artifactCandidate(document, name, origins))
 	}
 	return found, rows.Err()
 }
@@ -336,7 +296,7 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 	return candidate
 }
 
-func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
+func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	if scope.Document == "" || scope.IssueKey != "" || scope.Version < 0 || scope.Version > math.MaxInt32 {
 		return nil, nil
 	}
@@ -345,7 +305,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	var rows pgx.Rows
 	var err error
 	if scope.Version > 0 {
-		visible := args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(viewer.Projects, func(bound string) string {
+		visible := args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + args.andReads(reads, func(bound string) string {
 			return access.DocumentClause("a", bound)
 		})
 		version := args.param(scope.Version)
@@ -362,7 +322,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			visible+`
 			order by t.block_id limit `+prefixLimit, args.values...)
 	} else {
-		visible := args.andVisible(who, "block", `d.node_id`) + args.andReads(viewer.Projects, func(bound string) string {
+		visible := args.andVisible(who, "block", `d.node_id`) + args.andReads(reads, func(bound string) string {
 			return access.DocumentClause("a", bound)
 		})
 		rows, err = q.Query(ctx, `select d.block_id, d.excerpt, `+documentColumns("a")+`
@@ -383,11 +343,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		if err := rows.Scan(append([]any{&blockID, &body}, document.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the blocks an id prefix names in one document version: %w", err)
 		}
-		candidate := blockCandidate(blockID, body, document, viewer.Origins)
-		if viewer.Documents {
-			candidate.NamedDocument = documentParentNamed(*document.id)
-		}
-		found = append(found, candidate)
+		found = append(found, blockCandidate(blockID, body, document, origins))
 	}
 	return found, rows.Err()
 }
@@ -420,14 +376,10 @@ func (a *queryArgs) visible(who *model.Actor, kind, address string) string {
 	if who == nil {
 		return "true"
 	}
-	return VisibleKind(kind, address, a.reader(who))
-}
-
-func (a *queryArgs) reader(who *model.Actor) string {
 	if a.seen == "" {
 		a.seen = a.param(VisibilityArg(*who))
 	}
-	return a.seen
+	return VisibleKind(kind, address, a.seen)
 }
 
 func (a *queryArgs) andVisible(who *model.Actor, kind, address string) string {

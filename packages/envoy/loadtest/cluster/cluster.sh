@@ -7,7 +7,7 @@
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
-#                 [--browsertype-commit SHA] [--dispatch-memory 32Gi] [--attribute-spend]
+#                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
 #       Refuses, before it creates anything, a commit with no released or candidate image (naming
 #       the newest first-parent ancestor that has one), a --pg-major other than 18 or one that
 #       differs from production's dispatch/main.go databaseVersion, an image tag that does not resolve to a
@@ -75,13 +75,10 @@
 #       cores over 30 s in the sampler's cgroup reads); stops both, runs vacuum analyze and
 #       loadgen replay-checksum, and renames the database to dispatch_replay. Writes
 #       <run>/replay-prepared.json, and keeps the manifest as <run>/replay-manifest.json. A
-#       template of the same seed dump is reused. If the build holds any retired-fill creator,
-#       it refuses, before starting Dispatch, a restored seed whose fills are not confirmed
-#       finished, and refuses to reuse an unfinished template (README, The replay on the copy).
+#       template of the same seed dump is reused.
 #   cluster.sh replay --namespace NS NAME [--from 0] [--to 39m] [--typing [--typing-peers 2]
 #                     [--typing-rate 5] [--typing-docs 20]] [--open-docs M]
-#       The reset from dispatch_replay (refused without it, or, for builds holding any retired-fill
-#       creator, while its fills are not confirmed finished), the bundle into the runner, then
+#       The reset from dispatch_replay (refused without it), the bundle into the runner, then
 #       loadgen run -allow-foreign -source replay at rate 1 over the sub-window, then the step's
 #       after-work and loadgen codepaths beside the outage (11.1-13.8 cores, 13.8 GiB, the
 #       residual <run>/replay-residual.md: replay-residual.md's lines, then the seed check's anchors
@@ -136,12 +133,18 @@
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
 #
-# The deployment can set LOADTEST_BILLING_LABEL_KEY to attribute the copy's spend to a session.
-# up and all accept --attribute-spend to require that setting. With no key, the copy has no
-# billing label. With a key, the first nonempty OMP_SESSION_ID, DISPATCH_SESSION_ID or PI_SESSION_ID
-# supplies the label value. The run records the key and session in state.json, so later manifests
-# use the same label. Before it creates anything, up refuses an invalid key or session and a
-# request for attribution without a key or session.
+# The session label: every pod of the copy -- each Deployment's and StatefulSet's pod template and
+# the bare runner pod -- carries theorem.dev/omp-session=<session> (SESSION_LABEL) beside
+# dispatch-loadtest/run=<run id> and dispatch-loadtest/role, so the compute spend accounting
+# (agent_spend) charges its cost to the session that ran up. The session is the first of
+# OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, the order this
+# repository's builds Jobs take for their own (up_session). up records it in state.json (session),
+# and every render of a manifest takes it from there, so the pods a later command of the run makes
+# (db-size's Postgres, redeploy's Dispatch) carry the session that ran up, whoever runs them. up
+# refuses, before it creates anything, a value that is no Kubernetes label value (at most 63
+# characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit),
+# naming the variable. With none of the three set (a person running cluster.sh by hand), up says
+# so in one note, state.json records session null, and no pod carries the label.
 #
 # The stored-order checker: up builds a static envoy-dispatch from --dispatch-commit's own tree
 # (git archive of this checkout's git store, built in a scratch directory), so the checker's
@@ -160,7 +163,7 @@
 # Prebuilt binaries: a build is heavy work for the pod that drives the copy, so these variables let
 # the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
 # static loadgen, which up copies to the run's loadgen in place of its go build of ./loadtest, and
-# checks before the lock as it checks the one it builds (loadgen_mints, loadgen_finishes).
+# checks before the lock as it checks the one it builds (loadgen_mints).
 # LOADTEST_CLUSTER_FIXTUREBUCKETS names the static fixturebuckets command, which up copies instead
 # of building it to provision the copy's NATS.
 # LOADTEST_CLUSTER_CHECKER names a static envoy-dispatch built from the tree the checker would be
@@ -391,6 +394,7 @@ RUNNER_STOP_GRACE_SECONDS=120
 RUNNER_RUN_SLACK_SECONDS=900
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
+SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
@@ -521,16 +525,6 @@ valid() {
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
-    billing_label_key)
-      case $2 in
-        dispatch-loadtest/* | app.kubernetes.io/* | helm.sh/chart) return 1 ;;
-      esac
-      valid label_value "${2##*/}" || return 1
-      [[ $2 == */* ]] || return 0
-      local prefix=${2%/*}
-      [[ ${#prefix} -le 253 && $prefix =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ ]]
-      return
-      ;;
     rfc3339) re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' ;;
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
@@ -681,70 +675,39 @@ declare -A PLACEHOLDER_KIND=(
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
-  [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256
+  [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
 )
 
-BILLING_LABEL_MARKER='^([[:blank:]]*)[-A-Za-z0-9_.\/]+: __OMP_SESSION__$'
+LABEL_PLACEHOLDERS=" OMP_SESSION "
 
 render_manifest() {
   local file=$1 kv key value kind script="" out left
-  local billing_key="" session=""
   shift
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
-    case $key in
-      BILLING_LABEL_KEY) billing_key=$value; continue ;;
-      OMP_SESSION) session=$value; continue ;;
-    esac
     kind=${PLACEHOLDER_KIND[$key]:-}
     [ -n "$kind" ] || die "render: no placeholder $key"
+    if [[ $LABEL_PLACEHOLDERS == *" $key "* && -z $value ]]; then
+      script+="/__${key}__/d"$'\n'
+      continue
+    fi
     if ! valid "$kind" "$value"; then
       case $kind in hex | jwt) value='<redacted>' ;; esac
       die "render: $key value '$value' is not a valid $kind"
     fi
+    [[ $LABEL_PLACEHOLDERS != *" $key "* ]] || value=\"$value\"
     script+="s|__${key}__|${value}|g"$'\n'
   done
-  [[ -z $session ]] || valid label_value "$session" ||
-    die "render: OMP_SESSION value '$session' is not a valid label_value"
-  if [[ -n $billing_key ]]; then
-    valid billing_label_key "$billing_key" || die "render: '$billing_key' is not an available Kubernetes billing label key"
-    [[ -n $session ]] || die "render: billing label '$billing_key' requires a session"
-    script+="s|$BILLING_LABEL_MARKER|\\1\"$billing_key\": \"$session\"|"$'\n'
-  else
-    script+="/$BILLING_LABEL_MARKER/d"$'\n'
-  fi
-  out=$(sed -E -f - "$file" <<<"$script") || return 1
+  out=$(sed -f - "$file" <<<"$script")
   left=$(grep -o '__[A-Z][A-Z0-9_]*__' <<<"$out" | sort -u | tr '\n' ' ' || true)
   [ -z "$left" ] || die "render: $file still holds ${left% } once filled"
   printf '%s\n' "$out"
 }
 
-run_billing_label_key() {
-  local setting key
-  setting=$(state 'if has("billing_label_key") or (.session // "") == "" then "key=\(.billing_label_key // "")" else "legacy" end') ||
-    return 1
-  key=${setting#key=}
-  if [[ $setting == legacy ]]; then
-    key=${LOADTEST_BILLING_LABEL_KEY:-}
-    [[ -n $key ]] || {
-      note "$CMD: run $RUN already attributes spend and requires LOADTEST_BILLING_LABEL_KEY"
-      return 1
-    }
-  fi
-  [[ -z $key ]] || valid billing_label_key "$key" || {
-    note "$CMD: '$key' is not an available Kubernetes billing label key for run $RUN"
-    return 1
-  }
-  printf '%s\n' "$key"
-}
-
 manifest_values() {
-  local billing_key
-  billing_key=$(run_billing_label_key) || return 1
-  # shellcheck disable=SC2016 # $dispatch_memory and $billing_key are jq variables
-  jq -r --arg dispatch_memory "$DISPATCH_MEMORY_DEFAULT" --arg billing_key "$billing_key" \
-    '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
+  # shellcheck disable=SC2016 # $dispatch_memory is jq's variable
+  jq -r --arg dispatch_memory "$DISPATCH_MEMORY_DEFAULT" '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
@@ -756,8 +719,7 @@ manifest_values() {
     "PG_MAINTENANCE_WORK_MEM=\(.postgres.settings.maintenance_work_mem)",
     "PG_MAX_WAL_SIZE=\(.postgres.settings.max_wal_size)",
     "ACCOUNT_JWT=\(.secrets.account_token)",
-    "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)",
-    "BILLING_LABEL_KEY=\($billing_key)", "OMP_SESSION=\(.session // "")",
+    "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
     "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)"' "$STATE"
 }
@@ -768,11 +730,10 @@ require_own_issuer() {
 }
 
 apply_manifest() {
-  local name=$1 values=() input try err
+  local name=$1 values=() try err
   shift
   [ $# -gt 0 ] || set -- "${SSA[@]}"
-  input=$(manifest_values) || return 1
-  mapfile -t values <<<"$input"
+  mapfile -t values < <(manifest_values)
   err=$RUN_DIR/tmp/apply-$name.err
   mkdir -p -- "$RUN_DIR/tmp"
   for try in 1 2 3 4 5; do
@@ -1272,16 +1233,7 @@ copy_exec() {
 
 postgres_exec() { copy_exec postgres-0 postgres "the Postgres pod postgres-0" "$@"; }
 
-db_exists() {
-  local count
-  count=$(psql_at postgres "select count(*) from pg_database where datname = '$1'") ||
-    die "could not read whether the copy's Postgres holds database $1 (kubectl's or psql's words above)"
-  case $count in
-    0) return 1 ;;
-    1) return 0 ;;
-    *) die "could not tell whether the copy's Postgres holds database $1: its count in pg_database reads '$count', not 0 or 1" ;;
-  esac
-}
+db_exists() { [ "$(psql_at postgres "select count(*) from pg_database where datname = '$1'")" = 1 ]; }
 
 pg_has_table() { [ "$(psql_at "$1" "select to_regclass('public.$2') is not null")" = t ]; }
 
@@ -1585,13 +1537,6 @@ loadgen_mints() {
     die "up: the loadgen up would run ($1) answers no 'oidc-mint -sub <subject>=<file>', which mints the copy's token issuer once the lock is taken; give a loadgen built from a tree that has loadgen oidc-mint"
 }
 
-loadgen_finishes() {
-  local help
-  help=$("$1" seed-finish -h 2>&1 || true)
-  [[ $help == *-boot-fills* ]] ||
-    die "up: the loadgen up would run ($1) takes no 'seed-finish -boot-fills', which ends the seed of this copy; give a loadgen built from a tree that has it"
-}
-
 mint_identity() {
   local token key
   token=$(umask 077 && mktemp "$RUN_DIR/tmp/account-token.XXXXXX") || die "up: making a file for Dispatch's minted token failed"
@@ -1649,18 +1594,12 @@ check_dispatch_identity() {
 elapsed_since() { awk -v a="$1" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }'; }
 
 reset_copy() {
-  local template=${2:-dispatch_seed}
+  local record=$1 template=${2:-dispatch_seed} started t0 kv checksum=null
+  started=$(utc_now) t0=$EPOCHREALTIME
   if ! db_exists "$template"; then
     [ "$template" = "$REPLAY_TEMPLATE" ] && die "the copy's Postgres has no template database $template; cluster.sh replay-prepare first"
     die "the copy's Postgres has no template database $template; cluster.sh seed first"
   fi
-  reset_from_template "$1" "$template"
-}
-
-reset_from_template() {
-  local record=$1 template=$2 started t0 kv checksum=null
-  started=$(utc_now) t0=$EPOCHREALTIME
-  seed_template_check psql_at "$template" "$(commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)")"
   stop_copy
   psql_write postgres 'drop database if exists dispatch with (force)' >/dev/null || die "drop database dispatch failed"
   psql_write postgres "create database dispatch template $template" >/dev/null || die "create database dispatch from $template failed"
@@ -2425,9 +2364,8 @@ drive_sample_stop() {
 }
 
 drive_create() {
-  local dir=$1 seconds=$2 values=() input job ends_at
-  input=$(manifest_values) || return 1
-  mapfile -t values <<<"$input"
+  local dir=$1 seconds=$2 values=() job ends_at
+  mapfile -t values < <(manifest_values)
   job=$(render_manifest "$MANIFESTS/drive.yaml" "${values[@]}" "DRIVE_DEADLINE=$seconds") || return 1
   copy_is_ours "the drive's Job $DRIVE_JOB" || {
     note "refusing to create the drive's Job $DRIVE_JOB: the lock does not give this run the copy (above)"
@@ -2695,7 +2633,6 @@ open_docs_parse() {
   OPEN_DOCS=${OPT[open-docs]:-} OPEN_DOCS_GCP=""
   [ -n "$OPEN_DOCS" ] || return 0
   valid multiple "$OPEN_DOCS" || die "$CMD: --open-docs '$OPEN_DOCS' is not a whole number from 1 to 100"
-  run_billing_label_key >/dev/null || return 1
   OPEN_DOCS_GCP=$(gcp_project) || die_no_gcp_project "$CMD: --open-docs"
 }
 
@@ -2743,7 +2680,6 @@ open_docs_run() {
   local name=$1 multiple=$2 warmup=$3 duration=$4 rate=$5 dir=$RUN_DIR/steps/$1 gcp seconds wait_s verdict=0
   [ ! -e "$dir" ] || die "$dir exists: name another step, or remove it"
   [ -f "$RUN_DIR/seed.json" ] || die "no $RUN_DIR/seed.json: cluster.sh seed first (the drive seeds its issues into the seed's project $DRIVE_PROJECT)"
-  run_billing_label_key >/dev/null || return 1
   gcp=$(gcp_project) || die_no_gcp_project open-docs
   seconds=$(($(duration_seconds "$warmup") + $(duration_seconds "$duration") + DRIVE_DEADLINE_SLACK_SECONDS))
   ensure_daemons
@@ -3150,7 +3086,7 @@ replay_checksum() {
 
 # shellcheck disable=SC2016 # jq's variables
 QUIET_JQ='def secs: (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + ((capture("\\.(?<f>[0-9]+)Z$").f // "0") | "0." + . | tonumber);
-  [inputs | fromjson? | objects | select(.role == "dispatch" and .pod == $pod and .error == "" and .usage_usec != null)
+  [inputs | fromjson? | select(.role == "dispatch" and .pod == $pod and .error == "" and .usage_usec != null)
     | {t: (.at | secs), u: .usage_usec} | select(.t >= $since)] | sort_by(.t)
   | (last // empty) as $l | (map(select(.t <= $l.t - 30)) | last // empty) as $f
   | map(select(.t >= $f.t)) as $s
@@ -3177,16 +3113,20 @@ wait_dispatch_quiet() {
 }
 
 wait_block_index() {
-  local db=$1 counts='' pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
-  if pg_has_table "$db" document_block_versions; then counts="(select count(*) from document_block_versions where version is null)"; fi
-  if pg_has_table "$db" block_grammar_owed; then counts="${counts:+$counts+}(select count(*) from block_grammar_owed)"; fi
-  if [ -z "$counts" ]; then
+  local db=$1 parts=() sql pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
+  if pg_has_table "$db" document_block_versions; then parts+=("(select count(*) from document_block_versions where version is null)"); fi
+  if pg_has_table "$db" block_grammar_owed; then parts+=("(select count(*) from block_grammar_owed)"); fi
+  if ((${#parts[@]} == 0)); then
     note "database $db has no block-index backfill tables"
     return 0
   fi
+  sql="select $(
+    IFS=+
+    printf '%s' "${parts[*]}"
+  )"
   note "waiting for Dispatch's block-index backfill in $db (at most 3600 s)"
   while :; do
-    pending=$(psql_at "$db" "select $counts") || die "counting the block-index entries owed in $db failed"
+    pending=$(psql_at "$db" "$sql") || die "counting the block-index entries owed in $db failed"
     [ "$pending" != 0 ] || break
     ((EPOCHSECONDS - started < 3600)) || die "Dispatch still owes $pending block-index entries after 3600 s"
     if ((EPOCHSECONDS - logged >= 30)); then
@@ -3199,7 +3139,7 @@ wait_block_index() {
 }
 
 replay_prepare_start_dispatch() {
-  local seconds=$1 deadline
+  local seconds=$1 deadline col missing login rem
   copy_is_ours "deployment dispatch" ||
     die "refusing to scale deployment dispatch to 1 in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
   kube scale deployment dispatch --replicas 1 >/dev/null || die "kubectl could not scale deployment dispatch to 1"
@@ -3207,6 +3147,28 @@ replay_prepare_start_dispatch() {
   while :; do
     if kube rollout status deployment/dispatch --timeout=5s >/dev/null 2>&1; then
       return 0
+    fi
+    col=$(psql_at dispatch "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'projects' and column_name = 'default_assignee'" 2>/dev/null) || col=""
+    if [ "$col" = 1 ]; then
+      missing=$(psql_at dispatch "select string_agg(key, ', ' order by key) from projects where default_assignee is null" 2>/dev/null) || missing=""
+      if [ -n "$missing" ]; then
+        login=$(psql_at dispatch "select lower(email) from people order by email limit 1") ||
+          die "replay-prepare: reading people for migration 20261111210103 repair failed"
+        [ -n "$login" ] ||
+          die "replay-prepare: 20261111210103 refuses: no issue of these project(s), and no person who created them, names somebody who has signed in, so they name no default assignee: $missing; and the seed's people table has no row to name"
+        psql_write dispatch "update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null" >/dev/null ||
+          die "replay-prepare: setting projects.default_assignee on project(s) $missing failed"
+        note "replay-prepare: filled null projects.default_assignee on project(s) $missing with $login (migration 20261111210103_projects_default_assignee_not_null repair)"
+        copy_is_ours "deployment dispatch's pod" ||
+          die "refusing to delete deployment dispatch's pod in $NS: the lock does not give this run the copy (above)"
+        kube delete pod -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" --ignore-not-found --wait=false >/dev/null ||
+          note "replay-prepare: deleting the Dispatch pod to restart it at once failed; waiting for the deployment's rollout anyway"
+        rem=$((deadline - $(now)))
+        ((rem > 0)) || die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
+        kube_for $((rem + 60)) rollout status deployment/dispatch --timeout="${rem}s" >/dev/null ||
+          die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
+        return 0
+      fi
     fi
     (($(now) < deadline)) ||
       die "deployment dispatch was not ready within $seconds s (kubectl -n $NS describe deployment dispatch says why)"
@@ -3232,22 +3194,12 @@ replay_prepare_move_ids() {
   note "replay-prepare: moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and $left"
 }
 
-replay_fills_refusal() {
-  printf 'replay-prepare: %s %s\n' "$(retired_fills_refusal "$1")" \
-    "replay-prepare restores the manifest's seed dump into a new database each time, so finish the fills in a database restored from that dump, dump it, and give replay-prepare the manifest of the new dump (--manifest)"
-}
-
 replay_prepare_run() {
   local manifest=$1 from_dir=$2 rdir=$RUN_DIR/replay rec=$RUN_DIR/replay-prepared.json
   local dump_sha t0 total0=$EPOCHREALTIME
-  local build_versions
-  build_versions=$(commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)")
-  seed_reuse_check "$build_versions" "$(jq -er .seed.migration "$manifest")" "manifest $manifest" manifest
   dump_sha=$(jq -er .seed.dump_sha256 "$manifest")
   cp -- "$manifest" "$RUN_DIR/replay-manifest.json"
   if [ -f "$rec" ] && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$dump_sha" ] && db_exists "$REPLAY_TEMPLATE"; then
-    retired_fills_finished psql_at "$REPLAY_TEMPLATE" "$build_versions" || die "$(replay_fills_refusal "$REPLAY_TEMPLATE")"
-    seed_template_check psql_at "$REPLAY_TEMPLATE" "$build_versions"
     note "replay-prepare: the template $REPLAY_TEMPLATE of seed dump $dump_sha exists ($rec); reused"
     return 0
   fi
@@ -3290,8 +3242,6 @@ replay_prepare_run() {
   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
   want_before=$(jq -r .seed.migration "$manifest")
   [ "$before" = "$want_before" ] || die "the restored seed is at migration $before, the manifest says $want_before"
-  retired_fills_finished psql_at dispatch "$build_versions" || die "$(replay_fills_refusal dispatch)"
-  seed_template_check psql_at dispatch "$build_versions"
   replay_prepare_move_ids
   s_restore=$(elapsed_since "$t0")
 
@@ -3366,7 +3316,7 @@ replay_codepaths() {
 }
 
 run_replay() {
-  local name=$1 from=$2 to=$3 phase=$4 window build_versions
+  local name=$1 from=$2 to=$3 phase=$4 window
   valid step "$name" || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"
   valid offset "$from" || die "--from '$from' is not 0 or a whole number of s, m or h"
   valid duration "$to" || die "--to '$to' is not a whole number of s, m or h"
@@ -3375,9 +3325,6 @@ run_replay() {
   local dir=$RUN_DIR/steps/$name rec=$RUN_DIR/replay-prepared.json
   [ ! -e "$dir" ] || die "$dir exists: name another step, or remove it"
   { [ -f "$rec" ] && [ -f "$RUN_DIR/replay/bundle/bundle.meta.json" ]; } || die "no prepared replay ($rec and the bundle): cluster.sh replay-prepare first"
-  build_versions=$(commit_migration_versions "$REPO_DIR" "$(state .dispatch_commit)")
-  retired_fills_finished psql_at "$REPLAY_TEMPLATE" "$build_versions" ||
-    die "replay $name: the one-time fills that Dispatch no longer runs are not confirmed finished in template $REPLAY_TEMPLATE; run cluster.sh replay-prepare, which makes the template or says how to finish its seed"
   if [ -n "$OPEN_DOCS" ]; then
     OPEN_DOCS_PROJECT=$(jq -r '.project // empty' "$RUN_DIR/replay/bundle/state.json" 2>/dev/null || true)
     valid project "$OPEN_DOCS_PROJECT" ||
@@ -3576,7 +3523,7 @@ down_run() {
 
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "attribute-spend" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -3593,28 +3540,16 @@ up_exit() {
 
 up_session() {
   local name
-  RUN_BILLING_LABEL_KEY=${LOADTEST_BILLING_LABEL_KEY:-}
-  if [[ -n $RUN_BILLING_LABEL_KEY ]]; then
-    valid billing_label_key "$RUN_BILLING_LABEL_KEY" ||
-      die "up: LOADTEST_BILLING_LABEL_KEY '$RUN_BILLING_LABEL_KEY' is not an available Kubernetes label key"
-  elif [[ -n ${OPT[attribute-spend]:-} ]]; then
-    die "up: --attribute-spend requires a nonempty LOADTEST_BILLING_LABEL_KEY"
-  fi
   RUN_SESSION=""
   for name in OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID; do
     [ -n "${!name:-}" ] || continue
     valid label_value "${!name}" ||
-      die "up: $name '${!name}' is not a Kubernetes label value (at most 63 characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit); set $name to the session's id, or unset it"
+      die "up: $name '${!name}' is not a Kubernetes label value (at most 63 characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit), and every pod of the copy names the session that runs up in its $SESSION_LABEL label; set $name to the session's id, or unset it"
     RUN_SESSION=${!name}
-    break
+    note "the copy's pods carry $SESSION_LABEL=$RUN_SESSION ($name), so the compute spend accounting charges their cost to that session"
+    return 0
   done
-  if [[ -z $RUN_BILLING_LABEL_KEY ]]; then
-    note "LOADTEST_BILLING_LABEL_KEY is empty or unset, so the copy's pods carry no billing label"
-    return
-  fi
-  [[ -n $RUN_SESSION ]] ||
-    die "up: LOADTEST_BILLING_LABEL_KEY requires a session in OMP_SESSION_ID, DISPATCH_SESSION_ID or PI_SESSION_ID"
-  note "the copy's pods carry $RUN_BILLING_LABEL_KEY=$RUN_SESSION ($name) for spend attribution"
+  note "none of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID is set, so the copy's pods carry no $SESSION_LABEL label and the compute spend accounting charges their cost to no session"
 }
 
 up_run() {
@@ -3695,7 +3630,6 @@ up_run() {
     (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$CHECKER_TMP/loadgen" ./loadtest) || die "up: go build of loadgen failed"
   fi
   loadgen_mints "$CHECKER_TMP/loadgen"
-  loadgen_finishes "$CHECKER_TMP/loadgen"
 
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
@@ -3715,14 +3649,13 @@ up_run() {
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
     --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
-    --arg session "$RUN_SESSION" --arg billing_key "$RUN_BILLING_LABEL_KEY" --arg dispatch_memory "$dispatch_memory" \
+    --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
     --arg pg "$PG_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
       pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,
       session: (if $session == "" then null else $session end),
-      billing_label_key: (if $billing_key == "" then null else $billing_key end),
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
@@ -3801,9 +3734,8 @@ cmd_seed() {
 seed_run() {
   [ ! -f "$RUN_DIR/seed.json" ] || die "run $RUN is seeded already ($RUN_DIR/seed.json)"
   ! db_exists dispatch_seed || die "the copy's Postgres already holds the template database dispatch_seed"
-  local started t0 rc boot_fills
-  boot_fills=$(commit_boot_fills "$REPO_DIR" "$(state .dispatch_commit)") || exit 1
   ensure_daemons
+  local started t0 rc
   started=$(utc_now) t0=$EPOCHREALTIME
   wait_dispatch_healthy
   put_loadgen
@@ -3818,7 +3750,7 @@ seed_run() {
   rc=$(runner_wait seed-refs 5400)
   [ "$rc" = 0 ] || die "loadgen seed-refs ended with $rc; see $RUN_DIR/logs/seed-refs.log"
   endpoints seed-finish
-  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -boot-fills "$boot_fills" -timeout 15m
+  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 15m
   rc=$(runner_wait seed-finish 2400)
   [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc; see $RUN_DIR/logs/seed-finish.log"
   kube_read exec runner -c runner -- cat /work/seed.json >"$RUN_DIR/seed.json.tmp" || die "copying seed.json back failed"
@@ -3839,7 +3771,7 @@ cmd_step() {
   positional 2 "NAME FACTOR"
   use_run
   typing_parse
-  open_docs_parse || return 1
+  open_docs_parse
   local reads=false
   [ -z "${OPT[reads-only]:-}" ] || reads=true
   [ -z "${OPT[schedule]:-}" ] || [ -z "${OPT[duration]:-}" ] ||
@@ -3871,7 +3803,6 @@ cmd_db_size() {
   valid memory "${POS[1]}" || die "db-size: MEMORY '${POS[1]}' is not a whole number of Gi (for example 15Gi)"
   use_run
   require_own_issuer
-  run_billing_label_key >/dev/null || return 1
   ensure_daemons
   resize_postgres "${POS[0]}" "${POS[1]%Gi}"
 }
@@ -3879,18 +3810,13 @@ cmd_db_size() {
 cmd_redeploy() {
   parse "namespace run dispatch-commit" "" "$@"
   positional 0 "no positional arguments"
-  local commit=${OPT[dispatch-commit]:-} image has_seed=false
+  local commit=${OPT[dispatch-commit]:-} image
   [ -n "$commit" ] || die "redeploy: --dispatch-commit is required"
   valid commit "$commit" || die "redeploy: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   use_run
   require_own_issuer
-  run_billing_label_key >/dev/null || return 1
   prebuilt_valid LOADTEST_CLUSTER_CHECKER redeploy
   image=$(image_for_commit "$commit")
-  if db_exists dispatch_seed; then
-    has_seed=true
-    seed_template_check psql_at dispatch_seed "$(commit_migration_versions "$REPO_DIR" "$commit")"
-  fi
   ensure_daemons
   # shellcheck disable=SC2016 # $c and $i are jq's variables
   state_set '.dispatch_commit = $c | .images.dispatch = $i' --arg c "$commit" --arg i "$image"
@@ -3907,8 +3833,8 @@ cmd_redeploy() {
   elif [ "$(state '.stored_order.dispatch_commit // empty')" != "$commit" ]; then
     note "WARNING: the stored-order checker was built for dispatch commit $(state '.stored_order.dispatch_commit // "none"'), not $commit: its renderer may differ from this Dispatch's, so each step's stored-order.json records renderer_matches false"
   fi
-  if [ "$has_seed" = true ]; then
-    reset_from_template "$RUN_DIR/logs/redeploy-$commit-reset.json" dispatch_seed
+  if db_exists dispatch_seed; then
+    reset_copy "$RUN_DIR/logs/redeploy-$commit-reset.json"
   else
     start_copy
   fi
@@ -3942,7 +3868,7 @@ cmd_replay() {
   positional 1 "NAME"
   use_run
   typing_parse
-  open_docs_parse || return 1
+  open_docs_parse
   run_replay "${POS[0]}" "${OPT[from]:-0}" "${OPT[to]:-39m}" replay
 }
 
@@ -4036,7 +3962,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep attribute-spend" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in

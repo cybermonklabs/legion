@@ -15,9 +15,6 @@ const placeholderKey = "read-per-call"
 
 type SDK struct{}
 
-// PromptArrayField is the array of stateless input items this adapter emits.
-func (SDK) PromptArrayField() string { return "input" }
-
 func (SDK) Model(baseURL, modelID string, client *http.Client) provider.LanguageModel {
 	service := responses.NewResponseService(
 		openaiopt.WithHTTPClient(client), openaiopt.WithMaxRetries(0),

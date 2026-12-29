@@ -64,16 +64,25 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 		byName[m.Name]++
 	}
 	for _, role := range claim.Roles {
-		for path := range byPath {
-			if strings.HasPrefix(path, "/var/run/legion/roles/"+string(role)+"/") {
-				t.Errorf("the roles container has a Kubernetes mount under slot %s: %s", role, path)
+		dir := "/var/run/legion/roles/" + string(role)
+		for _, mount := range []struct {
+			path, volume string
+			readOnly     bool
+		}{
+			{dir + "/launcher", "launcher-" + string(role), true},
+			{dir + "/gh", "gh-" + string(role), true},
+			{dir + "/private", "private-" + string(role), false},
+			{dir + "/state", "state-" + string(role), false},
+			{dir + "/agent-secrets", "agent-secrets-key-" + string(role), false},
+		} {
+			if got, ok := byPath[mount.path]; !ok || got.Name != mount.volume || got.ReadOnly != mount.readOnly || got.SubPath != "" {
+				t.Errorf("the roles container mounts %+v at %s, want volume %s read-only %t", got, mount.path, mount.volume, mount.readOnly)
 			}
 		}
 	}
 	for path, volume := range map[string]string{
 		"/var/run/legion/roles/.homes": "role-homes", TreeRoot: issueVolume,
 		"/var/run/legion/home/.config": configVolume, AgentSecretsTokenDir: agentSecretsTokenVolume,
-		"/var/run/legion/roles": roleRuntimeVolume, "/var/run/legion/roles/.credentials": roleSecretsVolume,
 	} {
 		if got, ok := byPath[path]; !ok || got.Name != volume {
 			t.Errorf("the roles container mounts %+v at %s, want volume %s", got, path, volume)
@@ -151,7 +160,7 @@ func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 		t.Errorf("the controller is told %s=%q, want nothing", launcher.TestPGVariable, value)
 	}
 	refused := CheckPod(Pod{Env: map[string]string{launcher.TestPGVariable: "postgres://x@127.0.0.1:5433/postgres"}}, claim.Roles, nil,
-		testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, postgresStore, NoExchange, false)
+		testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, postgresStore, NoExchange)
 	if refused == nil || !strings.Contains(refused.Error(), launcher.TestPGVariable) {
 		t.Errorf("CheckPod with %s in the pod env = %v, want it refused", launcher.TestPGVariable, refused)
 	}
@@ -160,11 +169,8 @@ func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := off.podTemplate(launchOf(t, off, rootSpec(t))).Spec
-	unused := plain.Containers[0]
-	if slices.Contains(unused.Command, "--test-postgres") || slices.ContainsFunc(unused.VolumeMounts, func(m corev1.VolumeMount) bool {
-		return m.Name == testPGVolume || m.MountPath == TestPGDir
-	}) {
-		t.Errorf("a deployment that serves no test database renders %q and mounts %+v", unused.Command, unused.VolumeMounts)
+	if slices.Contains(plain.Containers[0].Command, "--test-postgres") || mountHolding(plain.Containers[0], TestPGDir) != nil {
+		t.Errorf("a deployment that serves no test database renders %q and the mount %+v", plain.Containers[0].Command, mountHolding(plain.Containers[0], TestPGDir))
 	}
 	if value := envValue(off.mainEnvironment(launchOf(t, off, rootSpec(t))), launcher.TestPGVariable); value != "" {
 		t.Errorf("a deployment that serves no test database tells its roles %s=%q", launcher.TestPGVariable, value)
@@ -278,7 +284,6 @@ func TestMicroVMLauncherReceivesOnlyOperatorMetadataInputs(t *testing.T) {
 }
 
 func TestMicroVMLauncherDoesNotGiveASeparateControllerTheWorkerGoogleAccount(t *testing.T) {
-	t.Parallel()
 	const account = "guest-worker@example-project.iam.gserviceaccount.com"
 	for _, separate := range []bool{true, false} {
 		opts := goldenOptions()
@@ -890,7 +895,7 @@ func TestCheckPodRefusesAMountARolesNamespaceHides(t *testing.T) {
 		"/var/run/legion/gh", "/var/run/legion/gh/x", "/var/run/legion/private", "/var/run/legion/state", "/var/run/legion/agent-secrets",
 		"/var/run/legion/home", "/var/run/legion/home/.config",
 	} {
-		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false); err == nil {
+		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err == nil {
 			t.Errorf("a mount at %s passed, want it refused", path)
 		}
 	}
@@ -898,7 +903,7 @@ func TestCheckPodRefusesAMountARolesNamespaceHides(t *testing.T) {
 		"/tmp/cache", "/var/tmp/cache", "/run/lock/operator", "/var/lock/operator", "/dev/shm/operator", "/run/shm/operator", "/home/legion/.cache/operator",
 		"/run/operator", "/var/run/operator",
 	} {
-		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false); err != nil {
+		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
 			t.Errorf("a mount at %s was refused: %v; role-init carries it back", path, err)
 		}
 	}
@@ -916,12 +921,12 @@ func TestCheckPodRefusesAMountAtOrUnderARolesOwnDevices(t *testing.T) {
 		"/dev/pts": "/dev/pts", "/dev/pts/operator": "/dev/pts", "/dev/mqueue": "/dev/mqueue", "/dev/mqueue/x": "/dev/mqueue",
 		"/dev/ptmx": "/dev/ptmx", "/proc": "/proc", "/proc/sys": "/proc", "/proc/self/fd": "/proc",
 	} {
-		err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false)
+		err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
 		if err == nil || !strings.Contains(err.Error(), "overlaps "+device+", which every role's namespace in an issue pod replaces with a filesystem of its own") {
 			t.Errorf("a mount at %s = %v, want it refused naming %s", path, err, device)
 		}
 	}
-	if err := CheckPod(mountAt("/dev/operator"), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false); err != nil {
+	if err := CheckPod(mountAt("/dev/operator"), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
 		t.Errorf("a mount at /dev/operator was refused: %v; role-init replaces nothing there", err)
 	}
 }

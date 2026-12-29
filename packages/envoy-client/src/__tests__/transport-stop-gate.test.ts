@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { settled } from "@legion/test-fixtures/wait";
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import {
@@ -174,7 +173,7 @@ describe("the stop gate", () => {
 
     const accepted = client.subscribe(REGISTRATION);
     const failed = refusal(client.subscribe(REGISTRATION));
-    await settled("both registration requests to reach the wire", bothOnTheWire.promise);
+    await bothOnTheWire.promise;
     stopping = true;
     for (const go of answers.splice(0)) go();
 

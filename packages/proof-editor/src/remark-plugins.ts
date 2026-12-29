@@ -1,3 +1,7 @@
+import { schemaCtx } from "@milkdown/core";
+import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
+import type { RemarkPluginRaw } from "@milkdown/kit/transformer";
+import { $remark } from "@milkdown/kit/utils";
 import type { Schema } from "@milkdown/prose/model";
 import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkFrontmatter from "remark-frontmatter";
@@ -28,7 +32,7 @@ type RawHtmlPolicy = RawHtml;
 
 type SoftBreakPolicy = SoftBreaks | "inline";
 
-export type TypedBlocksPolicy =
+type TypedBlocksPolicy =
   | { readonly mode: "none" }
   | {
       readonly mode: "readOnly";
@@ -47,9 +51,9 @@ export type TypedBlocksPolicy =
       readonly written?: boolean;
     };
 
-export type WithoutSchema<T> = T extends unknown ? Omit<T, "getSchema"> : never;
+type WithoutSchema<T> = T extends unknown ? Omit<T, "getSchema"> : never;
 
-export interface ParseRemarkOptions {
+interface ParseRemarkOptions {
   readonly rawHtml: RawHtmlPolicy;
   readonly softBreaks: SoftBreakPolicy;
   readonly typedBlocks: TypedBlocksPolicy;
@@ -150,7 +154,7 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
   }
 }
 
-export type RemarkPlugin = Extract<Pluggable, (...parameters: never[]) => unknown>;
+type RemarkPlugin = Extract<Pluggable, (...parameters: never[]) => unknown>;
 
 interface RemarkStep {
   readonly plugin: RemarkPlugin;
@@ -193,21 +197,42 @@ interface RemarkProcessor {
   use(plugins: PluggableList): unknown;
 }
 
-export function parseRemarkSteps(
-  options: ParseRemarkOptions
-): readonly { readonly plugin: RemarkPlugin; readonly option: unknown }[] {
-  return STEPS.map((step) => ({ plugin: step.plugin, option: optionOf(step, options) }));
-}
-
 export function applyParseRemarkPlugins<P extends RemarkProcessor>(
   processor: P,
   options: ParseRemarkOptions
 ): P {
-  processor.use(parseRemarkSteps(options).map(({ plugin, option }): Pluggable => [plugin, option]));
+  processor.use(STEPS.map((step): Pluggable => [step.plugin, optionOf(step, options)]));
   return processor;
 }
 
 export function applySerializerRemarkPlugins<P extends RemarkProcessor>(processor: P): P {
   processor.use(SERIALIZER_STEPS.map((step): Pluggable => [step.plugin, step.option]));
   return processor;
+}
+
+export function milkdownRemarkPlugins(
+  options: Omit<ParseRemarkOptions, "typedBlocks"> & {
+    readonly typedBlocks: WithoutSchema<TypedBlocksPolicy>;
+  }
+): MilkdownPlugin[] {
+  let editor: Ctx | undefined;
+  const editorSchema = (): Schema => {
+    if (editor === undefined) throw new Error("milkdownRemarkPlugins: no editor has loaded them");
+    return editor.get(schemaCtx);
+  };
+  const typedBlocks: TypedBlocksPolicy =
+    options.typedBlocks.mode === "none"
+      ? options.typedBlocks
+      : { ...options.typedBlocks, getSchema: editorSchema };
+  const policy: ParseRemarkOptions = { ...options, typedBlocks };
+  return STEPS.flatMap((step) =>
+    $remark(
+      step.plugin.name,
+      (ctx) => {
+        editor = ctx;
+        return step.plugin as RemarkPluginRaw<unknown>;
+      },
+      optionOf(step, policy)
+    )
+  );
 }

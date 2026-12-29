@@ -6,9 +6,7 @@
   "required": [
     "namespace",
     "cluster",
-    "placement_annotation_key",
     "service_account",
-    "no_identity_service_account",
     "job_name_prefix",
     "image",
     "class_selector_key",
@@ -34,20 +32,7 @@
       "maxLength": 63,
       "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
     },
-    "placement_annotation_key": {
-      "type": "string",
-      "description": "the build manager's exact lowercase ASCII pod-template annotation key for worker placement",
-      "minLength": 1,
-      "maxLength": 317
-    },
     "service_account": { "type": "string", "minLength": 1 },
-    "no_identity_service_account": {
-      "type": "string",
-      "description": "a Kubernetes ServiceAccount name",
-      "minLength": 1,
-      "maxLength": 253,
-      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
-    },
     "job_name_prefix": { "type": "string", "minLength": 1 },
     "image": {
       "type": "string",

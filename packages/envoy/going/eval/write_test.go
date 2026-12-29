@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -419,7 +418,7 @@ func seededServer(t *testing.T, database *store.Store) http.Handler {
 	if err != nil {
 		t.Fatalf("build the server: %v", err)
 	}
-	handler, background := routes.New(app, roles.All)
+	handler, background := routes.New(app)
 	t.Cleanup(background.Wait)
 	return handler
 }

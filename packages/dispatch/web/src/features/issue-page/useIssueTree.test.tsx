@@ -112,7 +112,7 @@ const issue: IssueDetails = {
   progress: { children: null, tasks: null },
   project: "CORE",
   rank: "U",
-  referenced_by_count: null,
+  referenced_by_count: 0,
   repo: null,
   resolved_repo: null,
   route: null,

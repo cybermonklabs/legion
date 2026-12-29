@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -23,7 +22,7 @@ func TestVerifiedSignInNamesReachThePeopleDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
 
 	for _, person := range []struct{ email, name, subject string }{

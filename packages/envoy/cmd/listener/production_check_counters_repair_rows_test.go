@@ -37,10 +37,7 @@ func runRepairCounterRows(t *testing.T) {
 		"filter lock budget ends", "filter update unanswered", "filter step finds no consumer",
 		"registration repair writes nothing",
 	} {
-		t.Run(site, func(t *testing.T) {
-			t.Parallel()
-			runRepairCounterSite(t, site)
-		})
+		t.Run(site, func(t *testing.T) { runRepairCounterSite(t, site) })
 	}
 }
 
@@ -112,7 +109,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 		m.beforeConsumerDelete = func(string) { prepare() }
 		m.beforeDeleteRepair = func(string) {
 			if strings.Contains(site, "already created") {
-				want, finding, _ := m.registeredTarget(ctx, r.deps, id, 0, repairAfterDelete)
+				want, finding, _ := m.registeredTarget(ctx, r.deps, id, 0)
 				if finding != registeredTargetBuilt {
 					t.Errorf("target before the competing create = %v", finding)
 					return
@@ -241,9 +238,7 @@ func counterFilterCause(t *testing.T, r *termWeightRig, site string, w *counterW
 		m.clock = fake
 		unlock := m.locks.lock(id)
 		done := make(chan error, 1)
-		go func() {
-			done <- m.storedFilterWrite(ctx, r.harness.registry, r.deps.sessions, id, filterAfterUnsubscribe)
-		}()
+		go func() { done <- m.storedFilterWrite(ctx, r.harness.registry, id, filterAfterUnsubscribe) }()
 		until := fake.Now().Add(sendRequestBound(sessionConsumerCallTimeout))
 		fake.AwaitArmedAt(t, "the filter's wait for the session lock", until)
 		fake.Set(until)
@@ -253,7 +248,7 @@ func counterFilterCause(t *testing.T, r *termWeightRig, site string, w *counterW
 		unlock()
 		return
 	}
-	err := m.storedFilterWrite(ctx, r.harness.registry, r.deps.sessions, id, filterAfterUnsubscribe)
+	err := m.storedFilterWrite(ctx, r.harness.registry, id, filterAfterUnsubscribe)
 	if site == "filter fence read fails" && !errors.Is(err, errFilterUnjudged) {
 		t.Errorf("filter fence = %v, want an unjudged write", err)
 	}

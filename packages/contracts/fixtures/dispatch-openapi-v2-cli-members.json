@@ -38,7 +38,12 @@
       ]
     }
   },
-  "GET /api/v2/delivery-rank": {
+  "GET /api/v2/delivery/measures": {
+    "x-cli": {
+      "no_command": "program-only:delivery"
+    }
+  },
+  "GET /api/v2/delivery/timeline": {
     "x-cli": {
       "bindings": [
         {
@@ -94,11 +99,6 @@
   "GET /api/v2/openapi": {
     "x-cli": {
       "no_command": "program-only:document"
-    }
-  },
-  "GET /api/v2/settings/delivery": {
-    "x-cli": {
-      "no_command": "program-only:delivery"
     }
   },
   "PATCH /api/v2/comments/{id}": {

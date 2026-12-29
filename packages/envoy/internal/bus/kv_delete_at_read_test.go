@@ -345,7 +345,7 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
+			if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
 			sent := &sentCount{}
@@ -361,7 +361,7 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 			} else if !refused && err != nil {
 				t.Errorf("delete: %v", err)
 			}
-			if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
+			if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
 			delivered := make(chan struct{})

@@ -1,23 +1,12 @@
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { type NatsConnection, StringCodec } from "nats";
 
 export type Json = Record<string, unknown>;
 
 export function note(line: string): void {
   console.log(`   ${line}`);
-}
-
-/**
- * Records that this run reported the case NAME, in the file `LEGION_E2E_CASE_RECEIPTS` names.
- * A run outside a build Job, where that name is unset, records nothing.
- */
-export function reportCase(name: string): void {
-  const receipts = process.env.LEGION_E2E_CASE_RECEIPTS;
-  if (receipts === undefined || receipts === "") return;
-  appendFileSync(receipts, `${name}\n`);
 }
 
 export async function dispatchCall(
@@ -126,20 +115,10 @@ export async function awaitDeliveryIntake(
   }
 }
 
-/** Every user of the machine can read a process's arguments, and only its owner its environment. */
-export function psqlTarget(databaseUrl: string): { url: string; env: NodeJS.ProcessEnv } {
-  const { url, password } = splitDatabaseUrl(databaseUrl);
-  return {
-    url,
-    env: password === undefined ? process.env : { ...process.env, PGPASSWORD: password },
-  };
-}
-
 export async function psql(databaseUrl: string, statement: string): Promise<string> {
-  const { url, env } = psqlTarget(databaseUrl);
   const child = Bun.spawn(
-    ["psql", url, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
-    { env, stderr: "pipe", stdout: "pipe" }
+    ["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
+    { stderr: "pipe", stdout: "pipe" }
   );
   const [code, stdout, stderr] = await Promise.all([
     child.exited,

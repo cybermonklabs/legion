@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,9 +34,9 @@ var (
 	ErrMembershipUnavailable = errors.New("push recipient's membership could not be confirmed")
 )
 
-func LeaseCallers() []string { return []string{holdName, holdName + " renewal"} }
-
-func Duties() []string { return []string{holdName} }
+func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
+	return callers.ForAll(holdName, holdName+" renewal")
+}
 
 type WaitingPair struct {
 	AskID, Login, ProjectKey   string

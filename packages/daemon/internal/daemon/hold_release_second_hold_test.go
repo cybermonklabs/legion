@@ -57,14 +57,7 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	hold(2)
 	go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
 	testwait.Eventually(t, "the first hold released", func() bool { return !admission.Held() })
-	testwait.Eventually(t, "the poll's closing pass after the first release", func() bool {
-		var closed bool
-		if err := pool.QueryRow(context.Background(), `select exists(select 1 from processed_events
-			where source = 'dispatch' and event_id like 'dispatch-position:CAPTURE:test-boot:closing:%')`).Scan(&closed); err != nil {
-			t.Fatalf("read the poll's closing pass: %v", err)
-		}
-		return closed
-	})
+	time.Sleep(50 * time.Millisecond)
 
 	release := reader.park()
 	hold(3)

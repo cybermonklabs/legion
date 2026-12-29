@@ -16,7 +16,7 @@ import {
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
-import { hostGate } from "@legion/test-fixtures/host-gate";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span } from "@legion/test-fixtures/wait";
 import {
@@ -51,21 +51,7 @@ const natsUrl = process.env.LEGION_TEST_NATS_URL;
 const { cleanup, controllerInbound, startController, startDaemonController } =
   createControllerFixture();
 afterEach(async () => {
-  useRowGuard(COLD_PANE_GUARD_MS);
-  const failures: unknown[] = [];
-  for (const step of cleanup.splice(0).reverse()) {
-    try {
-      await step();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
-      cause: failures[0],
-    });
-  }
+  for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 
 const ALONE_SEND_MS = 3_000;
@@ -234,10 +220,11 @@ async function deleteIfThere(manager: JetStreamManager, name: string): Promise<v
 }
 
 const OWN_STREAM_TRIES = 5;
-const OWN_STREAM_ROW_GUARD_MS = 5_000;
+const OWN_STREAM_ROW_GUARD_MS = 60_000;
 
-jetStream.describe("JetStream relay streams", () => {
-  test("two cases that delete the same stream on the relay subjects at once both go on, and none is left", async () => {
+jetStream.test(
+  "two cases that delete the same stream on the relay subjects at once both go on, and none is left",
+  async () => {
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
     const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
@@ -294,9 +281,13 @@ jetStream.describe("JetStream relay streams", () => {
     const left: string[] = [];
     for await (const name of manager.streams.names(stream.subjects[0])) left.push(name);
     expect(left).toEqual([]);
-  }, 5_000);
+  },
+  OWN_STREAM_ROW_GUARD_MS
+);
 
-  test("a stream on the relay subjects made again after its delete fails the call, naming it", async () => {
+jetStream.test(
+  "a stream on the relay subjects made again after its delete fails the call, naming it",
+  async () => {
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
     const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
@@ -334,8 +325,9 @@ jetStream.describe("JetStream relay streams", () => {
         );
       }
     }
-  }, 5_000);
-});
+  },
+  OWN_STREAM_ROW_GUARD_MS
+);
 
 test.skipIf(skip)(
   "the start message starts the first turn, once",

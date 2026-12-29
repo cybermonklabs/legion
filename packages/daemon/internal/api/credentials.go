@@ -76,7 +76,7 @@ func (s *server) grant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantRequest) {
-	machine, c, authenticated, err := s.claimForGrant(r.Context(), req.SessionID, req.Secret, req.Tree, req.Issue)
+	machine, authenticated, err := s.claimForGrant(r.Context(), req.SessionID, req.Secret, req.Tree, req.Issue)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: list claims to mint grant")
 		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
@@ -86,15 +86,8 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
 		return
 	}
+	c := machine.Claim()
 	if s.refuseIfStaleClaimFailure(w, r, c) {
-		return
-	}
-	now := machine.Claim()
-	if now.Generation != c.Generation {
-		s.refuseStaleGeneration(w, r, "grant", BootToken{Claim: c.Token, Generation: c.Generation}, now.Generation)
-		return
-	}
-	if s.refuseIfStaleClaimFailure(w, r, now) {
 		return
 	}
 	grant, err := s.grants.Mint(c)
@@ -106,13 +99,13 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
 }
 
-func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, supervise.Claim, bool, error) {
+func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, bool, error) {
 	current, found, err := s.supervisor.GrantClaim(ctx, issue, tree, sessionID)
 	if err != nil || !found {
-		return nil, supervise.Claim{}, false, err
+		return nil, false, err
 	}
-	m, held, ok := s.authenticated(current.Token, secret)
-	return m, held, ok, nil
+	m, _, ok := s.authenticated(current.Token, secret)
+	return m, ok, nil
 }
 
 func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
@@ -125,11 +118,11 @@ func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body
 		if id.SessionID == "" || id.Secret == "" {
 			return false
 		}
-		_, held, authenticated, err := s.claimForGrant(r.Context(), id.SessionID, id.Secret, id.Tree, id.Issue)
+		machine, authenticated, err := s.claimForGrant(r.Context(), id.SessionID, id.Secret, id.Tree, id.Issue)
 		if err != nil || !authenticated {
 			return false
 		}
-		return s.refuseIfStaleClaimFailure(w, r, held)
+		return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
 	case id.SessionID != "" || id.Secret != "":
 		return s.refuseIfStaleControllerSession(w, r, id.SessionID, id.Secret)
 	default:

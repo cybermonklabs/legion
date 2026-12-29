@@ -51,6 +51,9 @@ const (
 )
 
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	includeDeleted, ok := includeDeletedQuery(w, r)
 	if !ok {
 		return
@@ -211,10 +214,12 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, ok := s.admittedCaller(w, r)
-		if !ok {
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
+			handler(w, r)
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		reads, err := s.callerReadsIssue(r.Context(), actor, r.PathValue("key"))
 		refusal := err
 		switch {
@@ -312,17 +317,24 @@ func unstorableDocumentText[T string | []byte](field string, content T) *apiErro
 }
 
 func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) {
-	prepared := preparedArtifactUpload(r)
-	if prepared == nil {
-		prepared = &artifactUploadPreparation{}
-		defer prepared.close()
-		s.prepareArtifactUpload(w, r, prepared, artifactUploadMediaType(r))
-	}
-	if prepared.err != nil {
-		s.writeHandlerError(w, r, prepared.err)
+	r.Body = http.MaxBytesReader(w, r.Body, maxArtifactBlobSize+(1<<20))
+	requestType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		writeError(w, r, apicode.ArtifactInput, "invalid artifact input type")
 		return
 	}
-	input, ok := s.readPreparedArtifactUpload(w, r, prepared)
+
+	var input artifactUploadInput
+	var ok bool
+	switch requestType {
+	case "application/json":
+		input, ok = s.jsonArtifactUpload(w, r)
+	case "multipart/form-data":
+		input, ok = s.multipartArtifactUpload(w, r)
+	default:
+		writeError(w, r, apicode.ArtifactInput, "artifact input must be JSON or multipart")
+		return
+	}
 	if !ok {
 		return
 	}
@@ -375,35 +387,35 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	s.storeArtifact(w, r, input, actor, kind, target, answer)
 }
 
-func (s *server) jsonArtifactUpload(r *http.Request) (input artifactUploadInput, actorRead bool, err error) {
-	body, read, err := readJSONArtifactUpload(r.Body)
-	if err != nil {
-		return artifactUploadInput{}, false, err
-	}
-	logUndeclaredMembers(r, &body, read)
-	warnOfALoneCR(r, "name", body.Name)
-	input, err = jsonUploadInput(body)
-	input.supplied = body.Actor
-	return input, true, err
-}
-
-func readJSONArtifactUpload(source io.Reader) (body jsonArtifactUpload, raw []byte, err error) {
+func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (artifactUploadInput, bool) {
+	var body jsonArtifactUpload
 	var read bytes.Buffer
-	decoder := json.NewDecoder(io.TeeReader(source, &read))
+	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
 	if err := decoder.Decode(&body); err != nil {
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {
-			return body, nil, errUploadTooLarge
+			s.writeHandlerError(w, r, errUploadTooLarge)
+		} else {
+			writeError(w, r, apicode.InvalidJSON, "invalid JSON body")
 		}
-		return body, nil, errorf(apicode.InvalidJSON, "invalid JSON body")
+		return artifactUploadInput{}, false
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return body, nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+		writeError(w, r, apicode.InvalidJSON, "request body must contain one JSON value")
+		return artifactUploadInput{}, false
 	}
 	if refusal := unstorableJSON("", read.Bytes()); refusal != nil {
-		return body, nil, refusal
+		s.writeHandlerError(w, r, refusal)
+		return artifactUploadInput{}, false
 	}
-	return body, read.Bytes(), nil
+	logUndeclaredMembers(r, &body, read.Bytes())
+	warnOfALoneCR(r, "name", body.Name)
+	input, err := jsonUploadInput(body)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return artifactUploadInput{}, false
+	}
+	return input, true
 }
 
 func jsonUploadInput(body jsonArtifactUpload) (artifactUploadInput, error) {
@@ -427,108 +439,104 @@ func jsonUploadInput(body jsonArtifactUpload) (artifactUploadInput, error) {
 	}, nil
 }
 
-func multipartJSONField[T any](r *http.Request, field string) (*T, error) {
+func multipartJSONField[T any](s *server, w http.ResponseWriter, r *http.Request, field string) (*T, bool) {
 	raw := r.FormValue(field)
 	if raw == "" {
-		return nil, nil
+		return nil, true
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	var read T
 	if err := decoder.Decode(&read); err != nil {
-		return nil, errorf(apicode.InvalidJSON, "invalid multipart %s", field)
+		writeError(w, r, apicode.InvalidJSON, "invalid multipart "+field)
+		return nil, false
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return nil, errorf(apicode.InvalidJSON, "multipart %s must contain one JSON value", field)
+		writeError(w, r, apicode.InvalidJSON, "multipart "+field+" must contain one JSON value")
+		return nil, false
 	}
 	if refusal := unstorableJSON(field, []byte(raw)); refusal != nil {
-		return nil, refusal
+		s.writeHandlerError(w, r, refusal)
+		return nil, false
 	}
 	logUndeclaredMembers(r, &read, []byte(raw))
-	return &read, nil
+	return &read, true
 }
 
-func (s *server) multipartArtifactUpload(r *http.Request) (input artifactUploadInput, file multipart.File, actorRead bool, err error) {
-	var queryErr error
-	if r.Form == nil {
-		queryErr = r.ParseForm()
-	}
+func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request) (artifactUploadInput, bool) {
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
-		return artifactUploadInput{}, nil, false, multipartArtifactUploadError(err)
+		var tooLarge *http.MaxBytesError
+		var spool *fs.PathError
+		switch {
+		case errors.As(err, &tooLarge):
+			s.writeHandlerError(w, r, errUploadTooLarge)
+		case errors.Is(err, multipart.ErrMessageTooLarge):
+			writeError(w, r, apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
+		case errors.As(err, &spool):
+			s.writeHandlerError(w, r, fmt.Errorf("spool multipart upload: %w", err))
+		default:
+			writeError(w, r, apicode.ArtifactInput, "invalid multipart body: "+err.Error())
+		}
+		return artifactUploadInput{}, false
 	}
-	input, header, actorRead, err := multipartArtifactUploadInput(r, queryErr)
-	if err != nil {
-		return input, nil, actorRead, err
+	defer func() {
+		if err := r.MultipartForm.RemoveAll(); err != nil {
+			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
+		}
+	}()
+	if refusal := unstorableForm(r.MultipartForm.Value); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return artifactUploadInput{}, false
 	}
-	file, err = header.Open()
-	if err != nil {
-		return input, nil, actorRead, errorf(apicode.InvalidArtifact, "artifact file is required")
-	}
-	return input, file, actorRead, nil
-}
-
-func multipartArtifactUploadError(err error) error {
-	var tooLarge *http.MaxBytesError
-	var spool *fs.PathError
-	switch {
-	case errors.As(err, &tooLarge):
-		return errUploadTooLarge
-	case errors.Is(err, multipart.ErrMessageTooLarge):
-		return errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
-	case errors.As(err, &spool):
-		return fmt.Errorf("spool multipart upload: %w", err)
-	default:
-		return errorf(apicode.ArtifactInput, "invalid multipart body: %s", err.Error())
-	}
-}
-
-func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifactUploadInput, header *multipart.FileHeader, actorRead bool, err error) {
-	unstorable := unstorableForm(r.MultipartForm.Value)
-	if unstorable == nil {
-		input.supplied, err = multipartJSONField[model.Actor](r, "actor")
-		actorRead = err == nil
-	}
-	switch {
-	case queryErr != nil:
-		return input, nil, actorRead, multipartArtifactUploadError(queryErr)
-	case unstorable != nil:
-		return input, nil, false, unstorable
-	case err != nil:
-		return input, nil, false, err
+	supplied, read := multipartJSONField[model.Actor](s, w, r, "actor")
+	if !read {
+		return artifactUploadInput{}, false
 	}
 	if _, exists := r.MultipartForm.Value["primary"]; exists {
-		return input, nil, true, errorf(apicode.ArtifactInput, "primary is fixed at issue creation")
+		writeError(w, r, apicode.ArtifactInput, "primary is fixed at issue creation")
+		return artifactUploadInput{}, false
 	}
-	precondition, err := multipartJSONField[model.EditPrecondition](r, "precondition")
-	if err != nil {
-		return input, nil, true, err
+	precondition, read := multipartJSONField[model.EditPrecondition](s, w, r, "precondition")
+	if !read {
+		return artifactUploadInput{}, false
 	}
-	deleteCount, err := multipartJSONField[int64](r, "delete_count")
-	if err != nil {
-		return input, nil, true, err
+	deleteCount, read := multipartJSONField[int64](s, w, r, "delete_count")
+	if !read {
+		return artifactUploadInput{}, false
 	}
 	sentName := r.FormValue("name")
 	warnOfALoneCR(r, "name", sentName)
 	name := strings.TrimSpace(sentName)
-	files := r.MultipartForm.File["file"]
+	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {
-		return input, nil, true, errorf(apicode.ArtifactInput, "provide either a file or inline JSON content")
+		if err == nil {
+			_ = file.Close()
+		}
+		writeError(w, r, apicode.ArtifactInput, "provide either a file or inline JSON content")
+		return artifactUploadInput{}, false
 	}
-	if len(files) == 0 {
-		return input, nil, true, errorf(apicode.InvalidArtifact, "artifact file is required")
+	if err != nil {
+		writeError(w, r, apicode.InvalidArtifact, "artifact file is required")
+		return artifactUploadInput{}, false
 	}
-	header = files[0]
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, maxArtifactBlobSize+1))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return artifactUploadInput{}, false
+	}
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
 	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
 		name:         name,
+		content:      content,
 		precondition: precondition,
 		deleteCount:  deleteCount,
 		contentType:  contentType,
 		summary:      strings.TrimSpace(r.FormValue("summary")),
-		supplied:     input.supplied,
+		supplied:     supplied,
 		file:         true,
 		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
-	}, header, true, nil
+	}, true
 }
 
 func uploadContentType(declared, name string) string {
@@ -673,12 +681,15 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
-func (s *server) withDocumentWriter(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return r, false
+func (s *server) withDocumentWriter(r *http.Request) *http.Request {
+	if _, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !ok {
+		r = s.withResolvedCaller(r)
 	}
-	return r.WithContext(docs.WithPointerCaller(r.Context(), caller)), true
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return r
+	}
+	return r.WithContext(docs.WithPointerCaller(r.Context(), caller))
 }
 
 func (s *server) storeArtifact(
@@ -696,10 +707,7 @@ func (s *server) storeArtifact(
 		return
 	}
 	if kind == "doc" {
-		var ok bool
-		if r, ok = s.withDocumentWriter(w, r); !ok {
-			return
-		}
+		r = s.withDocumentWriter(r)
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	if kind == "doc" && s.deps.TestHooksEnabled {
@@ -811,6 +819,8 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// A file that becomes a document has no file text: search reads its Markdown from here
+		// (file_text holds a row for each artifact of kind file alone).
 		if err := queueExec(ledger, `delete from file_text where artifact_id = $1`, artifact.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -880,6 +890,12 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// A file's text is written here, from the bytes the upload holds, after the insert whose
+		// trigger owes it (migration 20261224024627) and in the same transaction, so a reader of
+		// file_text never waits on the extractor (store.ExtractFileTexts) for this build's uploads;
+		// the extractor reads the versions the release before this one inserts. An image has none,
+		// and so has a file an agent's conversation owns, whose version the trigger owes nothing:
+		// search reads the files of issues and projects alone.
 		if kind == "file" && target.Session == "" {
 			state, text := store.FileTextColumns(input.content)
 			if err := queueExec(ledger, store.WriteFileText, artifact.ID, version.Number, state, text); err != nil {
@@ -1013,6 +1029,9 @@ func (s *server) storeArtifact(
 }
 
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1055,6 +1074,9 @@ type outsideSchemaText struct {
 }
 
 func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFound func(error) error) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	withBlocks := r.URL.Query().Get("blocks") == "true"
 	var shape readShape
 	shape.flag("blocks", withBlocks)
@@ -1274,6 +1296,9 @@ func (s *server) documentDeleteCount(ctx context.Context, artifactID string) (*i
 }
 
 func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1338,6 +1363,9 @@ func describeBlocksFrom(blocks []model.ArtifactBlock, references map[string]mode
 }
 
 func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1419,6 +1447,9 @@ func parseVersionNumber(text string) (int, bool) {
 }
 
 func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	number, valid := parseVersionNumber(r.PathValue("number"))
 	if !valid {
 		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("version number must be from 1 to %d", maxIntegerColumn))
@@ -1594,6 +1625,9 @@ type createVersionInput struct {
 }
 
 func (s *server) createNamedVersion(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	var input createVersionInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1741,6 +1775,9 @@ type editArtifactResponse struct {
 }
 
 func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	var input editArtifactInput
 	body, err := decodeJSONBody(r, &input)
 	if err != nil {
@@ -1755,10 +1792,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	r, ok := s.withDocumentWriter(w, r)
-	if !ok {
-		return
-	}
+	r = s.withDocumentWriter(r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -1811,12 +1845,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	mutation := goingMutation(r.Context())
-	documentCtx, err = mutation.guardDocument(documentCtx, artifact)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
@@ -1883,10 +1911,19 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 			r.Context(), tx, routeName(r.Context()), *artifact.IssueKey, actor, adviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
 		)
 	}
+	if err := ledger.Commit(r.Context()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	release()
 	var version *model.Version
 	if written != nil {
 		version = &written.Version
 	}
+	if edit.Applied > 0 {
+		s.deps.Docs.ScheduleSettlement(artifact.ID)
+	}
+	s.publish(r.Context(), appendedEvents(published...)...)
 	unchanged := edit.Unchanged
 	if unchanged == nil {
 		unchanged = []int{}
@@ -1894,33 +1931,13 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	responsePayload := editArtifactResponse{
 		Applied:         edit.Applied,
 		Changed:         edit.Changed,
+		LostOps:         lostOps(ledger, artifact.ID),
 		Token:           edit.Token,
 		UnchangedOps:    unchanged,
 		Version:         version,
 		Written:         edit.Written,
 		UnguardedBlocks: edit.UnguardedBlocks,
 	}
-	var keep func(context.Context, pgx.Tx) error
-	if mutation != nil {
-		if version == nil {
-			s.writeHandlerError(w, r, errGoingMutation)
-			return
-		}
-		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.answerBody = goingValue(responsePayload)
-			return mutation.keep(ctx, tx, nil, http.StatusOK)
-		}
-	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	release()
-	if edit.Applied > 0 {
-		s.deps.Docs.ScheduleSettlement(artifact.ID)
-	}
-	s.publish(r.Context(), appendedEvents(published...)...)
-	responsePayload.LostOps = lostOps(ledger, artifact.ID)
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
@@ -2057,6 +2074,8 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 	}
 }
 
+// The version count is kept separately from the bounded set of version rows.
+// Probe the primary key for the latest and most recently reviewed versions.
 var latestArtifactVersionsStatement = `
 	select ` + versionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts
@@ -2324,7 +2343,7 @@ const (
 		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	projectDocumentReferencesSQL = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and session_id is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 )
 
 func (s *server) loadDocumentReferences(ctx context.Context, q queryer, target artifactTarget) ([]model.Artifact, error) {
@@ -2937,5 +2956,8 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 }
 
 func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hookQuiesceDocuments})
 }

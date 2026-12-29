@@ -1,6 +1,7 @@
 package api
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,4 +65,17 @@ func searchSplitValues(literals []string, vector string) []string {
 		}
 	}
 	return values
+}
+
+var searchSplitTextLiteral = regexp.MustCompile(`^'((?:[^']|'')*)'::text$`)
+
+func searchSplitLiterals(output []string) (kind, list string, ok bool) {
+	if len(output) < 2 {
+		return "", "", false
+	}
+	first, second := searchSplitTextLiteral.FindStringSubmatch(output[0]), searchSplitTextLiteral.FindStringSubmatch(output[1])
+	if first == nil || second == nil {
+		return "", "", false
+	}
+	return strings.ReplaceAll(first[1], "''", "'"), strings.ReplaceAll(second[1], "''", "'"), true
 }

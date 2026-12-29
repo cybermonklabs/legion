@@ -22,25 +22,6 @@ func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 	return newWindow(s).stackLending()
 }
 
-// EvaluateJudged is Evaluate without render's publication of a base-settled run as a conflict
-// with the default branch (window.judgedOnly): the verdicts and admissions the window judged, for
-// the tests that compare them with what it publishes.
-func EvaluateJudged(s Snapshot, a Answers) Evaluation {
-	w := newWindow(s)
-	w.judgedOnly = true
-	return w.evaluate(a)
-}
-
-// JournalVerdicts is the verdict the decision journal records for each pull request of e
-// (decisionsOf), by pull request number, for those tests.
-func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
-	verdicts := map[int]string{}
-	for _, d := range decisionsOf(s, e) {
-		verdicts[d.number] = d.verdict
-	}
-	return verdicts
-}
-
 var StoreStackLending = storeStackLending
 
 const (
@@ -49,30 +30,13 @@ const (
 	CreateHeld  = createHeld
 )
 
-type PreparedAsk struct {
-	base string
-	sets []subjectQuestions
-}
-
-func PrepareAsk(s Snapshot) PreparedAsk {
-	return PreparedAsk{base: s.BaseSHA, sets: newWindow(s).subjectSets()}
-}
-
-func (p PreparedAsk) Sequence(e *Evaluator, repo string, known Answers) []conflicts.Question {
-	return e.askSequence(repo, p.sets, func(q conflicts.Question) bool {
-		_, ok := known[ConflictKey{Base: p.base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-		return ok
-	})
-}
-
-func (p PreparedAsk) Served(e *Evaluator, repo string, answers Answers, sent []conflicts.Question, planned int) {
-	e.served(repo, p.base, p.sets, answers, sent, len(sent) < planned)
-}
-
 // AskSequence is the questions a pass of repo by e sends for s, in the order it sends them
 // (askSequence), known being the answers the pass already holds at s.BaseSHA, for those tests.
 func AskSequence(e *Evaluator, repo string, s Snapshot, known Answers) []conflicts.Question {
-	return PrepareAsk(s).Sequence(e, repo, known)
+	return e.askSequence(repo, newWindow(s).subjectSets(), func(q conflicts.Question) bool {
+		_, ok := known[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok
+	})
 }
 
 // FirstTier is the numbers of the subjects of s in a pass's first tier (askSequence), in the order
@@ -92,7 +56,7 @@ func FirstTier(s Snapshot) []int {
 // (served), as the pass that sent AskSequence's questions does, for those tests. A pass that sent
 // fewer than it planned is one its send-stop cut, as the deadline cuts a pass (ask).
 func Served(e *Evaluator, repo string, s Snapshot, answers Answers, sent []conflicts.Question, planned int) {
-	PrepareAsk(s).Served(e, repo, answers, sent, planned)
+	e.served(repo, s.BaseSHA, newWindow(s).subjectSets(), answers, sent, len(sent) < planned)
 }
 
 // Ask is a pass of e asking the conflict worker (ask) every question s needs, with token and the
@@ -103,10 +67,6 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 	defer cancel()
 	answers, _ := e.ask(ctx, s.Repo, token, by, newWindow(s), &passCost{})
 	return answers
-}
-
-func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
-	e.memo(repo, base).answers = answers
 }
 
 // Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.

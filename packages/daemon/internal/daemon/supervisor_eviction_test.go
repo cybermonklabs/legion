@@ -6,107 +6,59 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func issueRowPhase(status string) string {
-	if record.LeftWorkflowForGood(status) {
-		return "done"
-	}
-	return "implementing"
-}
-
-func putIssueRow(t testing.TB, pool *store.Pool, project, tree, key, status string) {
-	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ($1, $2, $3, $1, $4, 1, $5, 'm', 1)`, key, tree, project, issueRowPhase(status), status)
-		return err
-	}); err != nil {
-		t.Fatalf("write the issue %s at %s: %v", key, status, err)
-	}
-}
-
-func moveIssueRow(t testing.TB, pool *store.Pool, key, status string) {
-	t.Helper()
-	var moved int64
-	err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update issues set status = $2, phase = $3 where key = $1`, key, status, issueRowPhase(status))
-		moved = tag.RowsAffected()
-		return err
-	})
-	if err != nil || moved != 1 {
-		t.Fatalf("move the issue %s to %s: %d rows, %v", key, status, moved, err)
-	}
-}
-
-func TestSupervisorEvictsEachCleanOverClaim(t *testing.T) {
+func TestSupervisorEvictsEachCleanRetirement(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	st := openClaimsStore(t, pool)
 	r := newIssueRig(t)
-	onTheClaimsStore(r.sup, st, false)
-	const tree = "LEGION-998"
-	if _, err := st.OpenTreeLifecycle(r.ctx, r.project, tree, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatal(err)
-	}
 	for i := range 100 {
 		issue := fmt.Sprintf("LEGION-%d", 10000+i)
-		putIssueRow(t, pool, "LEGION", tree, issue, "in_progress")
 		token, err := claim.NewToken(r.project, issue, claim.RoleTester)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, release, created, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: tree, Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued})
+		m, release, created, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 		if err != nil || !created {
 			t.Fatalf("create %s: created=%t err=%v", token, created, err)
 		}
-		if c := m.Claim(); supervise.ClaimOver(&c) {
-			t.Fatalf("UNKNOWN: %s is over as created, on an issue in the workflow, so its stop cannot show what makes it over", token)
-		}
-		moveIssueRow(t, pool, issue, record.DoneStatus)
-		if err := m.Handle(r.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
+		if err := m.Handle(r.ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
 			t.Fatal(err)
 		}
 		release()
 		if got := r.sup.count(); got != 0 {
-			t.Fatalf("after the stop of over claim %d the supervisor retains %d machines", i, got)
+			t.Fatalf("after retirement %d the supervisor retains %d machines", i, got)
 		}
 		if _, ok := r.sup.supervisedMember(token); ok {
-			t.Fatalf("over token %s still has an inbox", token)
+			t.Fatalf("retired token %s still has an inbox", token)
 		}
-		if err := m.Handle(r.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); !errors.Is(err, supervise.ErrEvicted) {
+		if err := m.Handle(r.ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrEvicted) {
 			t.Fatalf("stale machine returned %v, want ErrEvicted", err)
 		}
 	}
 }
 
-func TestMachineOfReturnsAnOverClaimWithoutRememberingIt(t *testing.T) {
+func TestMachineOfReturnsRetiredWithoutRememberingIt(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	st := openClaimsStore(t, pool)
+	db := newObservedRig(t)
 	r := newIssueRig(t)
-	onTheClaimsStore(r.sup, st, false)
+	r.sup.store, r.sup.deps.Store = db.claims, db.claims
 	ctx := context.Background()
 	token, err := claim.NewToken(r.project, "LEGION-881", claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)
 	}
-	putIssueRow(t, pool, "LEGION", "LEGION-881", "LEGION-881", "in_progress")
-	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-881", Issue: "LEGION-881", Role: claim.RoleTester,
-		Session: "session-kept", SessionFile: "/sessions/kept.jsonl", Failure: "kept failure", FailureCause: supervise.CauseDied})
+	if err := db.claims.PutClaim(ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-881", Issue: "LEGION-881", Role: claim.RoleTester, State: supervise.StateRetired, Session: "session-kept", SessionFile: "/sessions/kept.jsonl", Failure: "kept failure", FailureCause: supervise.CauseDied}); err != nil {
+		t.Fatal(err)
+	}
 	m, release, found, err := r.sup.MachineOf(ctx, token)
 	if err != nil || !found || m == nil || release == nil {
 		t.Fatalf("MachineOf: machine=%v found=%t err=%v", m, found, err)
 	}
-	if got := m.Claim(); !supervise.ClaimOver(&got) {
-		t.Errorf("state = %s, over = %t, want queued and over", got.State, got.Over)
+	if got := m.Claim().State; got != supervise.StateRetired {
+		t.Errorf("state = %s, want retired", got)
 	}
 	type createdClaim struct {
 		machine *supervise.Machine
@@ -116,12 +68,12 @@ func TestMachineOfReturnsAnOverClaimWithoutRememberingIt(t *testing.T) {
 	}
 	created := make(chan createdClaim, 1)
 	go func() {
-		other, releaseOther, wasCreated, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-881", Issue: "LEGION-881", Role: claim.RoleTester, State: supervise.StateQueued})
+		other, releaseOther, wasCreated, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-881", Issue: "LEGION-881", Role: claim.RoleTester, State: supervise.StateQueued}, "")
 		created <- createdClaim{other, releaseOther, wasCreated, err}
 	}()
-	other := <-created
+	other := testwait.Receive(t, "the Create on the pinned retired claim", created)
 	if other.err != nil || other.created || other.machine != m || other.release == nil {
-		t.Fatalf("Create on a pinned over claim: machine=%p want %p, created=%t err=%v", other.machine, m, other.created, other.err)
+		t.Fatalf("Create on a pinned retired claim: machine=%p want %p, created=%t err=%v", other.machine, m, other.created, other.err)
 	}
 	release()
 	if got := r.sup.count(); got != 1 {
@@ -135,7 +87,7 @@ func TestMachineOfReturnsAnOverClaimWithoutRememberingIt(t *testing.T) {
 		t.Errorf("lookup retained %d machines after both releases, want none", got)
 	}
 	if _, ok := r.sup.supervisedMember(token); ok {
-		t.Error("the released over lookup retained an inbox")
+		t.Error("the released retired lookup retained an inbox")
 	}
 	_, _, found, err = r.sup.MachineOf(ctx, "legion-legion-legion-882-tester")
 	if err != nil || found {
@@ -143,20 +95,21 @@ func TestMachineOfReturnsAnOverClaimWithoutRememberingIt(t *testing.T) {
 	}
 }
 
-func TestConcurrentCreateAndLookupShareOnePinnedOverMachine(t *testing.T) {
+func TestConcurrentCreateAndLookupShareOnePinnedRetiredMachine(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	st := openClaimsStore(t, pool)
+	db := newObservedRig(t)
 	r := newIssueRig(t)
-	onTheClaimsStore(r.sup, st, false)
+	r.sup.store, r.sup.deps.Store = db.claims, db.claims
 	ctx := context.Background()
 	token, err := claim.NewToken(r.project, "LEGION-883", claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)
 	}
-	putIssueRow(t, pool, "LEGION", "LEGION-883", "LEGION-883", "in_progress")
-	stored := putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-883", Issue: "LEGION-883", Role: claim.RoleTester,
-		Session: "kept", SessionFile: "/sessions/kept.jsonl", Failure: "kept failure", FailureCause: supervise.CauseDied})
+	stored := supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-883", Issue: "LEGION-883", Role: claim.RoleTester,
+		State: supervise.StateRetired, Session: "kept", SessionFile: "/sessions/kept.jsonl", Failure: "kept failure", FailureCause: supervise.CauseDied}
+	if err := db.claims.PutClaim(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
 	type result struct {
 		machine *supervise.Machine
 		release func()
@@ -172,7 +125,7 @@ func TestConcurrentCreateAndLookupShareOnePinnedOverMachine(t *testing.T) {
 			<-start
 			if create {
 				m, release, created, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: r.project, Tree: stored.Tree,
-					Issue: stored.Issue, Role: stored.Role, State: supervise.StateQueued})
+					Issue: stored.Issue, Role: stored.Role, State: supervise.StateQueued}, "")
 				results <- result{m, release, err, !created, true}
 				return
 			}
@@ -185,7 +138,7 @@ func TestConcurrentCreateAndLookupShareOnePinnedOverMachine(t *testing.T) {
 	var releases []func()
 	var heldCreate func()
 	for range workers {
-		got := <-results
+		got := testwait.Receive(t, "a concurrent Create or lookup", results)
 		if got.release != nil {
 			if got.create && heldCreate == nil {
 				heldCreate = got.release
@@ -218,6 +171,6 @@ func TestConcurrentCreateAndLookupShareOnePinnedOverMachine(t *testing.T) {
 	}
 	heldCreate()
 	if got := r.sup.count(); got != 0 {
-		t.Errorf("the released over claim retained %d machines", got)
+		t.Errorf("the released retired claim retained %d machines", got)
 	}
 }

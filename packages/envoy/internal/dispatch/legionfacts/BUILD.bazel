@@ -98,6 +98,7 @@ go_test(
         "touched_scope_farm_test.go",
         "tree_scope_agreement_test.go",
         "warm_pass_oracle_test.go",
+        "warm_reads_farm_test.go",
         "whole_project_pass_test.go",
         "widened_columns_test.go",
         "workflow_feed_test.go",

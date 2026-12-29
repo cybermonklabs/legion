@@ -25,9 +25,6 @@ import type {
 import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { ClaimChip } from "../../components/list/holder";
-import { PriorityEditor } from "../../components/list/priority";
-import { StatusSelectPill } from "../../components/list/status";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
@@ -38,11 +35,15 @@ import {
   bgTransparent,
   borderStrongHover,
   focusBorder,
+  hasFocusVisibleRing,
+  statusPill,
+  statusPillDot,
   surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
+  borderDefault,
   borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
@@ -62,14 +63,14 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
-import { referencesQuery } from "../refs/reference-target";
+import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
+import { ClaimChip } from "./ClaimChip";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
@@ -77,6 +78,7 @@ import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
+import { PriorityEditor } from "./PriorityControl";
 import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
@@ -340,8 +342,6 @@ export function IssueHeader({
       : null;
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const referencesPanelId = useId();
-  const referencesRead = useQuery({ ...referencesQuery(issueReference), enabled: false });
-  const referencesListed = listedEdges(referencesRead.data?.edges, issueReference, false)?.length;
   const titleId = useId();
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
@@ -403,18 +403,21 @@ export function IssueHeader({
     {
       id: "referenced-by",
       label: "Referenced by",
-      value: (
-        // biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged
-        <button
-          aria-controls={referencesPanelId}
-          aria-expanded={referencesOpen}
-          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-          onClick={() => setReferencesOpen((open) => !open)}
-          type="button"
-        >
-          {referencesListed === undefined ? "Referenced by" : `Referenced by (${referencesListed})`}
-        </button>
-      ),
+      value:
+        issue.referenced_by_count === 0 ? (
+          <span className={textMutedOnSurface}>0</span>
+        ) : (
+          <button
+            aria-controls={referencesPanelId}
+            aria-expanded={referencesOpen}
+            aria-label={`Referenced by (${issue.referenced_by_count})`}
+            className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+            onClick={() => setReferencesOpen((open) => !open)}
+            type="button"
+          >
+            {issue.referenced_by_count}
+          </button>
+        ),
     },
     {
       id: "parent",
@@ -588,31 +591,37 @@ export function IssueHeader({
         >
           <div className={headerGroup} data-testid="issue-state">
             {}
-            <StatusSelectPill status={shownStatus}>
-              {(label) => (
-                <MultiSelect
-                  ariaDisabled={statusHeld}
-                  chevron={false}
-                  emptyMessage="No status matches that."
-                  label="Status"
-                  marks={statusMarks(shownStatus)}
-                  mode="single"
-                  onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
-                  onPick={(picked) => {
-                    if (!statusHeld && picked !== shownStatus) requestStatus(picked);
-                  }}
-                  open={statusOpen}
-                  optionLabel={statusText}
-                  options={selectableStatuses}
-                  searchLabel="Search statuses"
-                  triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
-                  triggerDescribedBy={statusSaving ? statusSavingId : undefined}
-                  value={shownStatus}
-                >
-                  {label}
-                </MultiSelect>
-              )}
-            </StatusSelectPill>
+            <span
+              className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
+            >
+              <MultiSelect
+                ariaDisabled={statusHeld}
+                chevron={false}
+                emptyMessage="No status matches that."
+                label="Status"
+                marks={statusMarks(shownStatus)}
+                mode="single"
+                onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
+                onPick={(picked) => {
+                  if (!statusHeld && picked !== shownStatus) requestStatus(picked);
+                }}
+                open={statusOpen}
+                optionLabel={statusText}
+                options={selectableStatuses}
+                searchLabel="Search statuses"
+                triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
+                triggerDescribedBy={statusSaving ? statusSavingId : undefined}
+                value={shownStatus}
+              >
+                <span className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
+                  />
+                  {statusText(shownStatus)}
+                </span>
+              </MultiSelect>
+            </span>
             <PriorityEditor
               disabled={isClosed || updateIssue.isPending}
               issueKey={issue.key}

@@ -99,7 +99,7 @@ dm_row() {
       rm -rf "$copy"
       mkdir -p "$copy"
       cp "$check" "$copy/operator-token-minters.sh"
-      cp -r --no-preserve=mode "$(dirname "$check")/operator-token-minters" "$copy/"
+      cp -r "$(dirname "$check")/operator-token-minters" "$copy/"
       sed -i '/^live_iam dm$/d' "$copy/operator-token-minters/step-gke-iam.sh"
       ! grep -qx 'live_iam dm' "$copy/operator-token-minters/step-gke-iam.sh" || fail "the test could not take the step out of its copy"
       run_script="$copy/operator-token-minters.sh" run

@@ -3,7 +3,6 @@
 package daemon
 
 const statesMergeWindowStack = "merge-window"
-const statesWindowCIJob = "ci"
 
 func init() {
 	registerStatesStack(statesMergeWindowStack, startStatesMergeWindow)
@@ -17,8 +16,6 @@ func startStatesMergeWindow(r *statesProof) {
 	legion.github = newRankWindowGitHub(r.t, legion.repo, legion.base)
 	infra.github = newRankWindowGitHub(r.t, infra.repo, infra.base)
 	infra.github.repoID = 2
-	legion.github.requiredCheck = statesWindowCIJob
-	infra.github.requiredCheck = statesWindowCIJob
 	legion.github.others = []*rankWindowGitHub{infra.github}
 	r.github.window = legion.github
 	worker := legion.startWorker()

@@ -204,8 +204,7 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 	emptyRef := issueRef + "/artifact/" + empty.Artifact.Slug
 	node := readNode(t, handler, emptyRef)
 	if node.Kind != "artifact" || node.ID != empty.Artifact.ID ||
-		node.Parent == nil || *node.Parent != (model.NodeParent{Kind: "issue", ID: issue.Key, Ref: issueRef,
-		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true})}) {
+		node.Parent == nil || *node.Parent != (model.NodeParent{Kind: "issue", ID: issue.Key, Ref: issueRef}) {
 		t.Fatalf("the new document's node = %#v with parent %s, want an artifact whose parent is the issue", node, factsOf(node))
 	}
 	links := graphEdges(t, handler, url.Values{"from": {emptyRef}})

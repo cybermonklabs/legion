@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { rm, stat, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -13,13 +13,21 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { waitFor } from "./channel-session-harness"
 import { startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
-import { connectedBeforeTheDeadline, pastTheDeadline, toolAnswer, toolList } from "./mcp-connect"
+import {
+  connectedBeforeTheDeadline,
+  connectedToServer,
+  pastTheDeadline,
+  toolAnswer,
+} from "./mcp-connect"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { natsGate } from "./nats-gate"
 import { ROW_TIMEOUT_MS } from "./reopen-server"
+import { rowStarted, untilTheGuard } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+
+beforeEach(rowStarted)
 
 let rowEnd = new AbortController()
 afterEach(() => {
@@ -133,7 +141,10 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
     await connectedBeforeTheDeadline(client, transport, stderr)
     await untilStarted()
 
-    const { tools } = await toolList(client)
+    const { tools } = await settled(
+      "the server's tool list",
+      client.listTools(undefined, { timeout: pastTheDeadline() }),
+    )
     expect(tools.map(({ name }) => name)).toEqual(envoyToolSpecs.map(({ name }) => name))
     expect(advertised.length).toBeGreaterThan(0)
     for (const modes of advertised) expect(modes).toEqual([])
@@ -153,7 +164,7 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
       await mod.stop()
     }
     const instructions = client.getInstructions() ?? ""
-    expect(instructions).toContain("run `dispatch` in Bash")
+    expect(instructions).toContain("`dispatch` command")
     expect(instructions).not.toContain("Dispatch tools")
 
     await expect(
@@ -367,7 +378,7 @@ test(
     const whoami = () =>
       client
         .callTool({ name: "envoy_whoami", arguments: {} }, undefined, {
-          timeout: pastTheDeadline(),
+          timeout: untilTheGuard(ROW_TIMEOUT_MS),
         })
         .then(
           () => "answered",
@@ -377,7 +388,7 @@ test(
     const state = () => `the tool last said: ${answer}; the server's stderr: ${stderr}`
 
     try {
-      await connectedBeforeTheDeadline(client, transport, () => stderr)
+      await connectedToServer(client, transport, () => stderr, ROW_TIMEOUT_MS)
       await waitFor(
         async () => {
           answer = await whoami()
@@ -394,12 +405,8 @@ test(
         "the session's subscriptions to reach NATS",
         state,
       )
-      expect(
-        await settled("the tool's answer once NATS has the subscriptions", whoami()),
-      ).toContain("Envoy channel server is still starting")
-      expect(
-        await settled("the tool's next answer before the session's start is released", whoami()),
-      ).not.toContain("could not connect")
+      expect(await whoami()).toContain("Envoy channel server is still starting")
+      expect(await whoami()).not.toContain("could not connect")
 
       held.resolve()
       await waitFor(

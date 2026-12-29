@@ -8,7 +8,7 @@ The Claude Code backend proof sources it after [`lib/rig.sh`](./rig.md#librigsh)
 . "$root/scripts/e2e/lib/workflow.sh"     # sourced, never run
 ```
 
-The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_url` (the daemon's Postgres, which [`lib/tmux-deployment.sh`](./tmux-deployment.md#libtmux-deploymentsh)'s `start_postgres` or `lib/rig-services.sh`'s `start_docker_postgres` starts), and sources [`lib/rig-services.sh`](./rig-services.md#librig-servicessh), through whose `pg_dsn` `db_value` reads that Postgres with `psql`.
+The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_container` (the daemon's Postgres).
 It defines `note` and `fail`, and the runtime seam, the only reads that depend on where an agent runs:
 
 | seam | the caller's definition |
@@ -28,7 +28,7 @@ A child carries neither, since it runs under its root's tree.
 `require_proof_human` is the proof human's precondition, which every stage proof that writes to GitHub as the proof human runs in `prerequisites` before its first `gh` call.
 It asks the driver's `gh` which account it acts as, through GraphQL's `viewer` with `GH_REPO` naming `repo` (the owner the dotfiles shim routes by):
 an App installation token answers `viewer` with the App's bot login, where REST's `GET /user` refuses one (403, "Resource not accessible by integration").
-Unless the answer is the proof App's bot login, which the library holds fixed in `proof_human_login` (a proof App of another login, or one GitHub renamed, needs that line changed), it fails the check in one line:
+Unless the answer is `sjawhar-agent[bot]` it fails the check in one line:
 the account it found ("no account" when `gh` gave none, and why when it gave no answer within the probe's 60 s), the requirement (the operator's own Oh My Pi session, not a Legion pane, or a Legion issue pod with `LEGION_E2E_PROOF_HUMAN_SECRET` naming the proof human's broker proxy profile, with no personal `GH_TOKEN` in its environment), and whatever `gh` wrote to stderr, where the shim names an inherited `GH_TOKEN`.
 
 `read_app_logins` proves the run's two role Apps against GitHub and reads the bot login of each, as GitHub names it today, and every check that names an App compares with it:

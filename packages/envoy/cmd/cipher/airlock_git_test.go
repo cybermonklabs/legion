@@ -229,11 +229,14 @@ func lsRemote(t *testing.T, dir string, environ []string) {
 }
 
 type gitStandInProxy struct {
-	tunnels       *tunnelStandIn
+	listener      net.Listener
 	leaf          *tls.Certificate
 	askCredential bool
+	done          sync.WaitGroup
 
 	mu          sync.Mutex
+	closed      bool
+	conns       map[net.Conn]bool
 	connects    []string
 	connectAuth []bool
 	credentials [][2]string
@@ -255,20 +258,61 @@ func startGitStandInProxy(t *testing.T, authority *proxyrulestest.Authority, ask
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &gitStandInProxy{tunnels: newTunnelStandIn(listener), askCredential: askCredential}
+	p := &gitStandInProxy{listener: listener, askCredential: askCredential, conns: map[net.Conn]bool{}}
 	if authority != nil {
 		if p.leaf, _, err = authority.Leaf([]string{"github.com"}); err != nil {
 			listener.Close()
 			t.Fatal(err)
 		}
 	}
-	p.tunnels.start(t, p.tunnel)
+	p.done.Add(1)
+	go p.serve()
+	t.Cleanup(p.close)
 	return p
 }
 
-func (p *gitStandInProxy) url() string { return "http://" + p.tunnels.listener.Addr().String() }
+func (p *gitStandInProxy) url() string { return "http://" + p.listener.Addr().String() }
+
+func (p *gitStandInProxy) serve() {
+	defer p.done.Done()
+	for {
+		conn, err := p.listener.Accept()
+		if err != nil {
+			return
+		}
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			conn.Close()
+			return
+		}
+		p.conns[conn] = true
+		p.done.Add(1)
+		p.mu.Unlock()
+		go func() {
+			defer p.done.Done()
+			p.tunnel(conn)
+			p.mu.Lock()
+			delete(p.conns, conn)
+			p.mu.Unlock()
+		}()
+	}
+}
+
+func (p *gitStandInProxy) close() {
+	p.mu.Lock()
+	p.closed = true
+	for conn := range p.conns {
+		conn.Close()
+	}
+	p.mu.Unlock()
+	p.listener.Close()
+	p.done.Wait()
+}
 
 func (p *gitStandInProxy) tunnel(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Minute))
 	reader := bufio.NewReader(conn)
 	var request *http.Request
 	for {
@@ -289,94 +333,13 @@ func (p *gitStandInProxy) tunnel(conn net.Conn) {
 		}
 	}
 	if request.Method != http.MethodConnect || p.leaf == nil {
-		refuseTunnel(conn)
+		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return
 	}
-	tunnelTo(conn, reader, *p.leaf, func(request *http.Request) string {
-		username, password, ok := request.BasicAuth()
-		if !ok {
-			return "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"stand-in\"\r\nContent-Length: 0\r\n\r\n"
-		}
-		p.mu.Lock()
-		p.credentials = append(p.credentials, [2]string{username, password})
-		p.mu.Unlock()
-		return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
-	})
-}
-
-type tunnelStandIn struct {
-	listener net.Listener
-	done     sync.WaitGroup
-	open     sync.WaitGroup
-
-	mu     sync.Mutex
-	closed bool
-	conns  map[net.Conn]bool
-}
-
-func newTunnelStandIn(listener net.Listener) *tunnelStandIn {
-	return &tunnelStandIn{listener: listener, conns: map[net.Conn]bool{}}
-}
-
-func (s *tunnelStandIn) start(t *testing.T, handle func(net.Conn)) {
-	t.Helper()
-	s.done.Add(1)
-	go s.serve(handle)
-	t.Cleanup(s.close)
-}
-
-func (s *tunnelStandIn) serve(handle func(net.Conn)) {
-	defer s.done.Done()
-	for {
-		conn, err := s.listener.Accept()
-		if err != nil {
-			return
-		}
-		s.mu.Lock()
-		if s.closed {
-			s.mu.Unlock()
-			conn.Close()
-			return
-		}
-		s.conns[conn] = true
-		s.done.Add(1)
-		s.open.Add(1)
-		s.mu.Unlock()
-		go func() {
-			defer s.done.Done()
-			defer s.open.Done()
-			_ = conn.SetDeadline(time.Now().Add(time.Minute))
-			handle(conn)
-			conn.Close()
-			s.mu.Lock()
-			delete(s.conns, conn)
-			s.mu.Unlock()
-		}()
-	}
-}
-
-func (s *tunnelStandIn) settle() { s.open.Wait() }
-
-func (s *tunnelStandIn) close() {
-	s.mu.Lock()
-	s.closed = true
-	for conn := range s.conns {
-		conn.Close()
-	}
-	s.mu.Unlock()
-	s.listener.Close()
-	s.done.Wait()
-}
-
-func refuseTunnel(conn net.Conn) {
-	_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-}
-
-func tunnelTo(conn net.Conn, reader *bufio.Reader, leaf tls.Certificate, answer func(*http.Request) string) {
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		return
 	}
-	secure := tls.Server(bufferedConn{conn, reader}, &tls.Config{Certificates: []tls.Certificate{leaf}})
+	secure := tls.Server(bufferedConn{conn, reader}, &tls.Config{Certificates: []tls.Certificate{*p.leaf}})
 	requests := bufio.NewReader(secure)
 	for {
 		request, err := http.ReadRequest(requests)
@@ -384,7 +347,14 @@ func tunnelTo(conn net.Conn, reader *bufio.Reader, leaf tls.Certificate, answer 
 			return
 		}
 		_, _ = io.Copy(io.Discard, request.Body)
-		if _, err := io.WriteString(secure, answer(request)); err != nil {
+		answer := "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"stand-in\"\r\nContent-Length: 0\r\n\r\n"
+		if username, password, ok := request.BasicAuth(); ok {
+			p.mu.Lock()
+			p.credentials = append(p.credentials, [2]string{username, password})
+			p.mu.Unlock()
+			answer = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+		}
+		if _, err := io.WriteString(secure, answer); err != nil {
 			return
 		}
 	}

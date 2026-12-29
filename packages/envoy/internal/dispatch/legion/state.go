@@ -181,8 +181,7 @@ type Slot struct {
 // Claim is one role's claim, in the one field Dispatch observes: where it is in its life
 // (supervise.ClaimState).
 type Claim struct {
-	State  string `json:"state"`
-	InTurn *bool  `json:"inTurn,omitempty"`
+	State string `json:"state"`
 }
 
 // Worker is one phase worker of an issue, keyed by its role in Issue.Workers.
@@ -215,8 +214,7 @@ const (
 	FieldSettings = "settings"
 	// ClaimFieldPrefix starts the field of one role's claim state: `claim.architect`,
 	// `claim.implementer`.
-	ClaimFieldPrefix  = "claim."
-	InTurnFieldPrefix = "in_turn."
+	ClaimFieldPrefix = "claim."
 )
 
 // The phases the daemon reports, which is what a FieldPhase observation holds
@@ -259,13 +257,6 @@ func JSONString(raw []byte) string {
 	}
 	return value
 }
-
-func InTurnObserved(value []byte) bool {
-	var inTurn bool
-	return json.Unmarshal(value, &inTurn) == nil && inTurn
-}
-
-func WorkingObserved(value []byte) bool { return JSONString(value) == claimWorking }
 
 // AdmissionKey is the issue key every project-level observation is written under — the admission
 // block and the settings: the empty string, which no issue key can be
@@ -321,17 +312,11 @@ func (s State) Observations() []Observation {
 		}
 		add(FieldSlot, slotValue(issue.Slot))
 		add(FieldWaitingOn, waitingOnValue(issue.WaitingOn))
-		addClaim := func(role string, claim Claim) {
-			add(ClaimFieldPrefix+role, claimValue(claim.State))
-			if claim.InTurn != nil {
-				add(InTurnFieldPrefix+role, inTurnValue(claim.InTurn))
-			}
-		}
 		if issue.Architect != nil {
-			addClaim("architect", *issue.Architect)
+			add(ClaimFieldPrefix+"architect", claimValue(issue.Architect.State))
 		}
 		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			addClaim(role, issue.Workers[role].Claim)
+			add(ClaimFieldPrefix+role, claimValue(issue.Workers[role].Claim.State))
 		}
 	}
 	return observations
@@ -381,8 +366,6 @@ func waitingOnValue(waitingOn json.RawMessage) json.RawMessage {
 
 // claimValue is one role's claim state, `null` for a claim that names none.
 func claimValue(state string) json.RawMessage { return encodeValue(optional(state)) }
-
-func inTurnValue(inTurn *bool) json.RawMessage { return encodeValue(inTurn) }
 
 // admissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.

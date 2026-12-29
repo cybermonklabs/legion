@@ -15,11 +15,9 @@ import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { DEVICE_LOGIN_COMMAND } from "@legion/cipher-client/token-errors";
 import { BROKER_REQUEST_REASON_MAX, DISPATCH_SIGN_IN_SCOPES } from "@legion/contracts";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
 import { runDispatchCli } from "../dispatch-cli";
 import { dispatchSettings } from "../dispatch-config";
 import { loginHelp } from "../dispatch-login-command";
@@ -175,7 +173,6 @@ test("a second dispatch login --device names the earlier login's credential, whi
 });
 
 test("of two dispatch login --device at once, the one kept second names the other's credential", async () => {
-  useRowGuard(HANG_GUARD_MS);
   const first = broker({ credentialId: "cred-first-1" });
   const second = broker({ credentialId: "cred-second-1" });
   const file = path.join(tempDir(), "legion", "device-login.json");
@@ -187,7 +184,7 @@ test("of two dispatch login --device at once, the one kept second names the othe
   const argv = ["login", "--device", "--person", PERSON];
   const secondWaits = Promise.withResolvers<void>();
   const one = dispatch(argv, env(first.url), async () => {
-    await settled("second dispatch login to reach its approval wait", secondWaits.promise);
+    await secondWaits.promise;
   });
   const two = dispatch(argv, env(second.url), async () => {
     secondWaits.resolve();
@@ -342,9 +339,10 @@ test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, an
   }
   expect(stub.authorizations).toHaveLength(0);
   expect(DISPATCH_SIGN_IN_SCOPES).not.toContain("settings");
-  const scopeHelp = loginHelp().split("  --scope <list>\n")[1]?.split("\n  --reason")[0] ?? "";
-  const listedScopes = [...scopeHelp.matchAll(/^ {8}([a-z0-9-]+) {2,}/gm)].map((match) => match[1]);
-  expect(listedScopes).toEqual([...DISPATCH_SIGN_IN_SCOPES]);
+  const scopeFlag = loginHelp().split("\n").indexOf("  --scope <list>");
+  expect(loginHelp().split("\n")[scopeFlag + 1]).toBe(
+    "      Create a Dispatch sign-in for the comma-separated scopes person, p0, issue-create, or none. Omit it for a machine login."
+  );
 });
 
 test("dispatch login --device --scope says when the broker serves no Dispatch sign-in", async () => {
@@ -509,7 +507,11 @@ const DEVICE_LOGIN_FILE_MODULE = Bun.resolveSync(
 );
 const TOKEN_CLIENT_MODULE = Bun.resolveSync("@legion/cipher-client/token-client", import.meta.dir);
 
-async function tradeTwiceAtOnce(brokerUrl: string, file: string, lock: "file" | "refresh-only") {
+async function tradeTwiceAtOnce(
+  brokerUrl: string,
+  file: string,
+  lock: "file" | "none" | "refresh-only"
+) {
   const child = path.join(moduleDirectory(), "trade.ts");
   writeFileSync(
     child,
@@ -533,6 +535,7 @@ const control = (describe, read) => ({
 });
 const subjects = {
   file: identity,
+  none: control("a device login traded with no lock", () => readOrRefresh(async () => true)),
   "refresh-only": control("a device login whose lock covers its refresh alone", () =>
     withDeviceLoginLock(file, readOrRefresh)
   ),
@@ -563,10 +566,7 @@ client.close();
   const nextLine = async (at: number): Promise<string> => {
     const reader = readers[at] as (typeof readers)[number];
     while (!(buffers[at] ?? "").includes("\n")) {
-      const { value, done } = await settled(
-        `child ${at} to send its ready or result line`,
-        reader.read()
-      );
+      const { value, done } = await reader.read();
       if (done) throw new Error(`child ${at} exited before its line: ${buffers[at]}`);
       buffers = buffers.map((text, index) =>
         index === at ? text + new TextDecoder().decode(value) : text
@@ -598,7 +598,6 @@ function presented(refreshes: readonly { form: URLSearchParams }[]): Map<string,
 }
 
 test("two processes trading at once spend the device login's refresh token once", async () => {
-  useRowGuard(HANG_GUARD_MS);
   const stub = broker({ refreshOverlapMs: 2_000 });
   const written = await loginFile(stub.url);
   const outcomes = await tradeTwiceAtOnce(stub.url, written.path, "file");
@@ -611,8 +610,14 @@ test("two processes trading at once spend the device login's refresh token once"
   ]);
 });
 
+test("control: with no lock, the two processes spend one refresh token twice", async () => {
+  const stub = broker({ refreshesBeforeAnswer: 2 });
+  const written = await loginFile(stub.url);
+  await tradeTwiceAtOnce(stub.url, written.path, "none");
+  expect(presented(stub.refreshes).get(written.refreshToken)).toBe(2);
+});
+
 test("a process refreshes the login only once another's trade of it is answered", async () => {
-  useRowGuard(HANG_GUARD_MS);
   const stub = broker({ accessSeconds: 30, tradeHoldMs: 2_000 });
   const written = await loginFile(stub.url);
   const outcomes = await tradeTwiceAtOnce(stub.url, written.path, "file");
@@ -623,7 +628,6 @@ test("a process refreshes the login only once another's trade of it is answered"
 });
 
 test("control: with a lock around the refresh alone, the second refresh revokes the first trade's token", async () => {
-  useRowGuard(HANG_GUARD_MS);
   const stub = broker({ accessSeconds: 30, refreshesBeforeTrade: 2 });
   const written = await loginFile(stub.url);
   const outcomes = await tradeTwiceAtOnce(stub.url, written.path, "refresh-only");

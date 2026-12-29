@@ -104,7 +104,7 @@ const issue: IssueDetails = {
   progress: { children: null, tasks: null },
   project: "CORE",
   rank: "U",
-  referenced_by_count: null,
+  referenced_by_count: 0,
   repo: null,
   resolved_repo: null,
   route: null,
@@ -492,7 +492,7 @@ test("a decision's document is the one the read names, before the issue read lis
   const listed = nodesInOrder(root).find(
     (node) => node.reference === `dispatch://${KEY}/spec#b-listed`
   );
-  expect(listed?.source).toEqual({ document: spec.id, id: spec.id, issue: KEY, kind: "artifact" });
+  expect(listed?.source).toEqual({ id: spec.id, issue: KEY, kind: "artifact" });
 });
 
 test("a person's comment on a decision block a person decided asks no change of it", () => {

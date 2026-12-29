@@ -219,83 +219,29 @@ func (e *extraction) standardTypes(ctx context.Context) types.Importer {
 	})
 }
 
-func standardExportsEnv(environ []string, cacheProg bool) []string {
-	blocked := map[string]bool{"GOCACHEPROG": !cacheProg, "GOOS": true, "GOARCH": true, "GOEXPERIMENT": true, "GOROOT": true}
-	env := make([]string, 0, len(environ)+8)
-	for _, setting := range environ {
+func (e *extraction) standardExports(ctx context.Context) map[string]string {
+	e.standardUnavailable = false
+	blocked := map[string]bool{"GOCACHEPROG": true, "GOOS": true, "GOARCH": true, "GOEXPERIMENT": true, "GOROOT": true}
+	env := make([]string, 0, len(os.Environ())+8)
+	for _, setting := range os.Environ() {
 		name, _, _ := strings.Cut(setting, "=")
 		if !blocked[name] {
 			env = append(env, setting)
 		}
 	}
-	return append(env, "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
+	env = append(env, "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
 		"GOENV=off", "GOFLAGS=", "GO111MODULE=off", "CGO_ENABLED=0")
-}
-
-func exportsOnDisk(exports map[string]string) bool {
-	for _, file := range exports {
-		if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
-			return false
-		}
-	}
-	return true
-}
-
-func seedcacheHelper(environ []string) bool {
-	values := map[string]string{}
-	for _, setting := range environ {
-		name, value, _ := strings.Cut(setting, "=")
-		values[name] = value
-	}
-	return values["GOCACHEPROG"] != "" && values["GOCACHEPROG"] == values["SEEDCACHE_GOCACHEPROG"]
-}
-
-func (e *extraction) standardExports(ctx context.Context) map[string]string {
-	environ := os.Environ()
-	cacheProg := seedcacheHelper(environ)
-	exports, failed, unavailable := e.listStandardExports(ctx, standardExportsEnv(environ, cacheProg))
-	if cacheProg && (unavailable || failed || !exportsOnDisk(exports)) {
-		exports, _, unavailable = e.listStandardExports(ctx, standardExportsEnv(environ, false))
-	}
-	e.standardUnavailable = unavailable
-	return exports
-}
-
-func decodeStandardExports(out []byte) (exports map[string]string, failed bool, err error) {
-	exports = map[string]string{}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for {
-		var pkg struct {
-			ImportPath, Export string
-			Standard           bool
-			Error              *struct{ Err string }
-		}
-		err = dec.Decode(&pkg)
-		if err == io.EOF {
-			return exports, failed, nil
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		if pkg.Error != nil {
-			failed = true
-		}
-		if pkg.Standard && filepath.IsAbs(pkg.Export) {
-			exports[pkg.ImportPath] = pkg.Export
-		}
-	}
-}
-
-func (e *extraction) listStandardExports(ctx context.Context, env []string) (exports map[string]string, failed, unavailable bool) {
 	rootCmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
 	rootCmd.Env = env
 	rawRoot, err := rootCmd.Output()
 	if err != nil {
-		return nil, false, true
+		e.standardUnavailable = true
+		return nil
 	}
 	root := strings.TrimSpace(string(rawRoot))
 	if !filepath.IsAbs(root) {
-		return nil, false, true
+		e.standardUnavailable = true
+		return nil
 	}
 	var pkgs []string
 	for p := range e.names {
@@ -311,20 +257,36 @@ func (e *extraction) listStandardExports(ctx context.Context, env []string) (exp
 		}
 	}
 	if len(pkgs) == 0 {
-		return nil, false, false
+		return nil
 	}
 	slices.Sort(pkgs)
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-e", "-export", "-json", "--"}, pkgs...)...)
 	cmd.Dir, cmd.Env = root, env
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, false, true
+		e.standardUnavailable = true
+		return nil
 	}
-	exports, failed, err = decodeStandardExports(out)
-	if err != nil {
-		return nil, false, true
+	exports := map[string]string{}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg struct {
+			ImportPath, Export string
+			Standard           bool
+		}
+		err := dec.Decode(&pkg)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			e.standardUnavailable = true
+			return nil
+		}
+		if pkg.Standard && filepath.IsAbs(pkg.Export) {
+			exports[pkg.ImportPath] = pkg.Export
+		}
 	}
-	return exports, failed, false
+	return exports
 }
 
 func (e *extraction) typeConfig(ctx context.Context, standard types.Importer) types.Config {

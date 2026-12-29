@@ -52,7 +52,7 @@ var setStatusRoute = statusWriteRoute{name: "set_status", callersReading: true, 
 	return fmt.Sprintf("The status write of %[1]s at sequence %[2]d did not land: %[2]d is not %[1]s's last_seq in Dispatch, "+
 		"because %[1]s changed after the reading at that sequence or %[2]d is not a sequence of %[1]s. "+
 		"Dispatch showed another sequence before the write, or refused the write, so nothing was written. "+
-		"Read %[1]s again (dispatch api --path '/api/v1/issues/%[1]s?referenced_by_count=none'), decide again, and call with its last_seq.", reading.Key, reading.LastSeq)
+		"Read %[1]s again (dispatch api --path /api/v1/issues/%[1]s), decide again, and call with its last_seq.", reading.Key, reading.LastSeq)
 }}
 
 var rerunChildRoute = statusWriteRoute{name: "rerun_child", changed: func(reading dispatch.Issue) string {

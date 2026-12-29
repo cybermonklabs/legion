@@ -837,12 +837,9 @@ describe("with no host", () => {
     expect(broker.trades).toHaveLength(0);
   });
 
-  test.each([
-    ["a session", sessionEnvironment],
-    ["a job", jobEnvironment],
-  ] as const)(
-    "reservation --dry-run cannot disclose the request body of %s",
-    async (_caller, environment) => {
+  test.each([sessionEnvironment, jobEnvironment])(
+    "reservation --dry-run cannot disclose the request body",
+    async (environment) => {
       const broker = stubBroker(300);
       const server = stubDispatch();
       const canary = "unprinted_reservation_dry_run_canary_123456";
@@ -1071,7 +1068,7 @@ test("dispatch --help lists dispatch api, and dispatch api --help gives its flag
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
   expect(all.stdout).toMatch(
-    /\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/
+    /\n {2}api +Send one request of a route of Dispatch's HTTP API under \/api\/v1, /
   );
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);

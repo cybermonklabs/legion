@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The skill-scenario rig adds the forward-only and forward-owner scenarios, their scorer, the path check and the count of returns.
+  Control construction keeps exact-once text cuts and records each manifest's inputs.
+  Acceptance-return, ancestor-take-back and lane-label controls use the rules in the current instruction set.
+  A missing control manifest reports UNKNOWN before profiling or launching an agent.
+time: 2026-11-28T20:15:41Z
+custom:
+    Issue: pr6110

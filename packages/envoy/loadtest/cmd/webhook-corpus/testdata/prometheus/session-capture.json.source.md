@@ -63,6 +63,7 @@ The real-listener controls ran only after the baseline raw answer was saved, so 
 
 These controls test the listener's Slack classification and signature checks.
 No octokit/webhooks schema validation is claimed for Slack.
+`TestAMixFileIsBuiltFromAReading` derives pair and histogram expectations from this answer, then generates a corpus from its mix.
 The adjacent negative-control copy tests refusal of one missing action label and acceptance after that label is restored.
 A production reading and its regenerated corpus remain separate work.
 

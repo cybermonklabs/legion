@@ -30,23 +30,81 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if err := req.validate(); err != nil {
 		return Result{}, err
 	}
-	c, err := newCaller(callSpec{
-		model: req.Model, system: req.System, history: req.History, input: req.Input,
-		noCache: req.NoCache, final: req.Final, outputTokens: req.Bounds.OutputTokens, time: req.Bounds.Time,
-		cacheSystem: req.CacheSystem, session: req.Session,
-		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
-		onText: req.OnText, onPartial: req.OnPartial, onStep: req.OnStep, onWait: req.OnWait,
-		log: req.Log, clock: req.Clock, base: req.base,
-	})
+	kind := req.Model.Endpoint.Kind
+	history, err := toProvider(req.History, kind)
+	if err != nil {
+		return Result{}, fmt.Errorf("agentloop: the request's history: %w", err)
+	}
+	input, err := toProvider(req.Input, kind)
+	if err != nil {
+		return Result{}, fmt.Errorf("agentloop: the request's input: %w", err)
+	}
+	messages := append(history, input...)
+
+	c := cmp.Or[Clock](req.Clock, clock.Real())
+	end := c.Now().Add(req.Bounds.Time)
+	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, c, end)
+	transport.session = req.Session
+	if req.base != nil {
+		transport.base = req.base
+	}
+	transport.deployment, transport.streamLimit = deploymentOf(req.Model), req.StreamLimit
+	model, options, err := languageModel(req, transport.client())
 	if err != nil {
 		return Result{}, err
 	}
-	r := &run{
-		caller: c, req: req, bound: req.Bounds.Calls,
-		indexes: make(map[string]int, len(req.Tools)), next: req.FirstToolIndex + 1,
-		unforced: refusesForcedToolUse(c.kind, req.Model.ID),
+	historyMarks := 3
+	if req.CacheSystem {
+		historyMarks = 2
 	}
-	opts := slices.Concat(c.opts, []aisdk.StreamOption{aisdk.WithPrepareStep(r.prepareStep)})
+	if !req.NoCache {
+		switch {
+		case anthropicKind(kind):
+			markAnthropicHistory(messages, len(history), historyMarks)
+		case kind == OpenAIResponses:
+			markOpenAIHistory(messages, len(history))
+		}
+	}
+
+	r := &run{
+		req: req, kind: kind, history: len(history), bound: req.Bounds.Calls,
+		indexes: make(map[string]int, len(req.Tools)), next: req.FirstToolIndex + 1,
+		unforced: refusesForcedToolUse(kind, req.Model.ID),
+	}
+	if req.OnWait != nil {
+		transport.onWait = func(until time.Time) {
+			r.callback("OnWait", func() error {
+				req.OnWait(until)
+				return nil
+			})
+		}
+	}
+	opts := []aisdk.StreamOption{
+		aisdk.WithMaxOutputTokens(req.Bounds.OutputTokens),
+		aisdk.WithProviderOptions(options),
+		aisdk.WithMaxRetries(0),
+		aisdk.WithPrepareStep(r.prepareStep),
+		aisdk.OnStepFinish(r.stepFinished),
+	}
+	if readsRawChunks(kind) {
+		opts = append(opts, aisdk.WithIncludeRawChunks())
+	}
+	if req.System != "" {
+		system := aisdk.SystemModelMessage{Content: req.System}
+		if req.CacheSystem && !req.NoCache && anthropicKind(kind) {
+			system.ProviderOptions = withOption(nil, anthropicSDK().CacheMark())
+		}
+		opts = append(opts, aisdk.WithSystemMessages(system))
+	}
+	if req.Final != nil {
+		final, err := finalOutput(req.Final)
+		if err != nil {
+			return Result{}, err
+		}
+		final.limit, final.over = req.ReplyLimit, r.pastReplyLimit
+		opts = append(opts, aisdk.WithOutput(final))
+		r.final = final
+	}
 	set, err := r.toolSet()
 	if err != nil {
 		return Result{}, err
@@ -55,20 +113,42 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		opts = append(opts, aisdk.WithTools(set))
 	}
 
-	runCtx, cancel := c.clock.WithTimeout(ctx, req.Bounds.Time)
+	runCtx, cancel := c.WithTimeout(ctx, req.Bounds.Time)
 	defer cancel()
-	c.cancel = cancel
-	messages := c.messages
+	r.cancel = cancel
 	for {
-		stream := r.ask(runCtx, opts, messages)
+		stream := r.ask(runCtx, model, opts, messages)
 		result := r.result()
-		r.native(result.Steps)
-		end, err := c.ended(ctx, runCtx, stream, len(result.Steps) > r.before, "run", req.Bounds.Time)
-		result.Fault, result.Detail, result.Status, result.RetryAfter = end.fault, end.detail, end.status, end.retryAfter
-		if err != nil {
-			return result, err
+		r.native(&result)
+		failure := r.failure()
+		switch {
+		case transport.overLimit():
+			result.Fault, result.Detail = FaultTooLarge, fmt.Sprintf("a model call's response passed its limit of %d bytes", req.StreamLimit)
+		case r.replyOverLimit.Load():
+			result.Fault, result.Detail = FaultTooLarge, fmt.Sprintf("a model call's reply passed its limit of %d bytes", req.ReplyLimit)
 		}
-		if end.fault == "" {
+		switch {
+		case failure != nil:
+			return result, failure
+		case result.Fault == FaultTooLarge:
+		case ctx.Err() != nil:
+			return result, fmt.Errorf("agentloop: %w", ctx.Err())
+		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+			result.Fault, result.Detail = FaultTime, fmt.Sprintf("the run went past %s", req.Bounds.Time)
+		case transport.contentFiltered() && (stream.Err() != nil || len(result.Steps) == r.before):
+			result.Fault, result.Status = FaultContentFilter, transport.failedStatus()
+			result.Detail = fmt.Sprintf("the provider's content filter refused the call with %d", result.Status)
+			if words := transport.contentFilterWords(); words != "" {
+				result.Detail += " (" + words + ")"
+			} else if err := stream.Err(); err != nil {
+				result.Detail += ": " + transport.failure(err).Error()
+			}
+		case stream.Err() != nil:
+			result.Fault, result.Detail = FaultProviderError, transport.failure(stream.Err()).Error()
+			result.Status, result.RetryAfter = transport.failedStatus(), transport.namedWait()
+		case len(result.Steps) == r.before:
+			result.Fault, result.Detail = FaultProviderError, "the model made no reply"
+		default:
 			r.finish(&result, stream)
 		}
 		cutAgain, outOfForm := r.callAgain(runCtx, result), r.outOfForm(runCtx, result)
@@ -92,8 +172,8 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 }
 
-func (r *run) ask(ctx context.Context, opts []aisdk.StreamOption, messages []provider.Message) *aisdk.StreamTextResult {
-	stream := aisdk.StreamText(ctx, r.model, slices.Concat([]aisdk.StreamOption{
+func (r *run) ask(ctx context.Context, model provider.LanguageModel, opts []aisdk.StreamOption, messages []provider.Message) *aisdk.StreamTextResult {
+	stream := aisdk.StreamText(ctx, model, slices.Concat([]aisdk.StreamOption{
 		aisdk.WithModelMessages(messages...),
 		aisdk.WithStopWhen(aisdk.StepCountIs(r.bound - r.before)),
 	}, opts)...)
@@ -133,60 +213,56 @@ func (req Request) validate() error {
 	if req.Bounds.Time <= 0 || req.Bounds.Calls <= 0 || req.Bounds.OutputTokens <= 0 {
 		return errors.New("agentloop: the request has no time, call or output token bound")
 	}
-	if err := callable(req.Model); err != nil {
+	if err := req.Model.validate(); err != nil {
 		return err
+	}
+	if kind := req.Model.Endpoint.Kind; !sdkLinked(kind) {
+		return fmt.Errorf("agentloop: this binary links no SDK for the %s protocol: a binary that runs it imports github.com/sjawhar/envoy/agentloop/protocols, which registers it", kind)
 	}
 	if req.Check != nil && req.Final == nil {
 		return errors.New("agentloop: the request checks a final object it does not ask for")
 	}
 	named := make(map[string]bool, len(req.Tools))
 	for _, t := range req.Tools {
-		if err := rememberToolName(named, t.Name, "registered"); err != nil {
-			return err
-		}
-		if t.Run == nil {
+		switch {
+		case t.Name == "":
+			return errors.New("agentloop: a tool has no name")
+		case t.Run == nil:
 			return fmt.Errorf("agentloop: tool %s runs nothing", t.Name)
+		case named[t.Name]:
+			return fmt.Errorf("agentloop: tool %s is registered twice", t.Name)
 		}
+		named[t.Name] = true
 	}
 	return nil
 }
 
-func callable(model Model) error {
-	if err := model.validate(); err != nil {
-		return err
-	}
-	if kind := model.Endpoint.Kind; !sdkLinked(kind) {
-		return fmt.Errorf("agentloop: this binary links no SDK for the %s protocol: a binary that runs it imports github.com/sjawhar/envoy/agentloop/protocols, which registers it", kind)
-	}
-	return nil
-}
-
-func languageModel(m Model, client *http.Client) (provider.LanguageModel, provider.ProviderOption, error) {
-	endpoint := m.Endpoint
+func languageModel(req Request, client *http.Client) (provider.LanguageModel, provider.ProviderOption, error) {
+	endpoint := req.Model.Endpoint
 	switch endpoint.Kind {
 	case AnthropicMessages:
 		sdk := anthropicSDK()
-		return sdk.Model(endpoint.BaseURL, m.ID, client), sdk.Options(m.Effort), nil
+		return sdk.Model(endpoint.BaseURL, req.Model.ID, client), sdk.Options(req.Model.Effort), nil
 	case OpenAIResponses:
 		sdk := responsesSDK()
-		return sdk.Model(endpoint.BaseURL, m.ID, client), sdk.Options(openaiEffort(m.Effort)), nil
+		return sdk.Model(endpoint.BaseURL, req.Model.ID, client), sdk.Options(openaiEffort(req.Model.Effort)), nil
 	case OpenAIChat:
-		model := openaicompatible.New(m.ID,
+		model := openaicompatible.New(req.Model.ID,
 			openaicompatible.WithBaseURL(endpoint.BaseURL), openaicompatible.WithAPIKey(placeholderKey),
 			openaicompatible.WithHTTPClient(client), openaicompatible.WithIncludeUsage(true),
 			openaicompatible.WithStructuredOutputs(true))
-		return model, chatOptions(m.Effort), nil
+		return model, chatOptions(req.Model.Effort), nil
 	case AzureAnthropic:
 		deployment := endpoint.Deployment
 		if deployment == "" {
-			deployment = m.ID
+			deployment = req.Model.ID
 		}
 		sdk := anthropicSDK()
-		model, err := sdk.AzureModel(endpoint.BaseURL, m.ID, deployment, endpoint.Token, client)
+		model, err := sdk.AzureModel(endpoint.BaseURL, req.Model.ID, deployment, endpoint.Token, client)
 		if err != nil {
 			return nil, nil, fmt.Errorf("agentloop: the %s endpoint: %w", endpoint.Kind, err)
 		}
-		return model, sdk.Options(m.Effort), nil
+		return model, sdk.Options(req.Model.Effort), nil
 	default:
 		return nil, nil, fmt.Errorf("agentloop: the loop makes no run on the %s protocol", endpoint.Kind)
 	}
@@ -207,48 +283,18 @@ func finalOutput(final json.RawMessage) (*finalPartials, error) {
 	return &finalPartials{Output: out}, nil
 }
 
-type callSpec struct {
-	model          Model
-	system         string
-	history, input []Message
-	prefix         *RequestPrefix
-	noCache        bool
-	cacheSystem    bool
-	session        string
-	final          json.RawMessage
-	outputTokens   int
-	time           time.Duration
-	streamLimit    int64
-	replyLimit     int
-	onText         func(delta string) error
-	onPartial      func(call int, snapshot json.RawMessage) error
-	onStep         func(Step) error
-	onWait         func(until time.Time)
-	log            *slog.Logger
-	clock          Clock
-	base           http.RoundTripper
-	blocks         bool
-	places         bool
-}
+type run struct {
+	req    Request
+	kind   Kind
+	calls  []rawCall
+	cancel context.CancelFunc
 
-type caller struct {
-	kind        Kind
-	raw, blocks bool
-	transport   *modelTransport
-	model       provider.LanguageModel
-	opts        []aisdk.StreamOption
-	messages    []provider.Message
-	history     int
-	at          []int
-	clock       Clock
-	price       Price
-	replyLimit  int
-	onText      func(delta string) error
-	onPartial   func(call int, snapshot json.RawMessage) error
-	onStep      func(Step) error
-	calls       []rawCall
-	cancel      context.CancelFunc
-	final       *finalPartials
+	history                   int
+	before, asked, cut, bound int
+	required                  []string
+	oneOf                     string
+	unforced                  bool
+	final                     *finalPartials
 
 	mu     sync.Mutex
 	steps  []Step
@@ -256,125 +302,14 @@ type caller struct {
 	reason provider.FinishReason
 	failed error
 
-	replied        int
-	replyOverLimit atomic.Bool
-}
-
-func newCaller(spec callSpec) (*caller, error) {
-	kind := spec.model.Endpoint.Kind
-	var history, input []provider.Message
-	var historyAt, inputAt []int
-	var err error
-	if spec.prefix == nil {
-		history, historyAt, err = toProvider(spec.history, kind, spec.places)
-	} else {
-		history, err = spec.prefix.convert(make([]provider.Message, 0, len(spec.history)+len(spec.input)), spec.history, 0)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("agentloop: the request's history: %w", err)
-	}
-	if spec.prefix == nil {
-		input, inputAt, err = toProvider(spec.input, kind, spec.places)
-	} else {
-		input, err = spec.prefix.convert(history[len(history):], spec.input, len(spec.history))
-	}
-	if err != nil {
-		return nil, fmt.Errorf("agentloop: the request's input: %w", err)
-	}
-	messages := append(history, input...)
-	var at []int
-	if spec.places {
-		for i, p := range inputAt {
-			if p >= 0 {
-				inputAt[i] = p + len(history)
-			}
-		}
-		at = append(historyAt, inputAt...)
-	}
-
-	clk := cmp.Or[Clock](spec.clock, clock.Real())
-	transport := newModelTransport(spec.model.Endpoint, spec.final, spec.log, clk, clk.Now().Add(spec.time))
-	transport.session = spec.session
-	if spec.base != nil {
-		transport.base = spec.base
-	}
-	transport.deployment, transport.streamLimit = deploymentOf(spec.model), spec.streamLimit
-	model, options, err := languageModel(spec.model, transport.client())
-	if err != nil {
-		return nil, err
-	}
-	cacheSystem := spec.cacheSystem && !spec.noCache && anthropicKind(kind)
-	if !spec.noCache {
-		switch {
-		case anthropicKind(kind):
-			historyMarks := 3
-			if cacheSystem {
-				historyMarks--
-			}
-			markAnthropicHistory(messages, len(history), historyMarks)
-		case kind == OpenAIResponses:
-			markOpenAIHistory(messages, len(history), spec.prefix != nil)
-		}
-	}
-
-	blocks := spec.blocks && anthropicKind(kind)
-	c := &caller{
-		kind: kind, raw: readsRawChunks(kind) || blocks, blocks: blocks,
-		transport: transport, model: model, messages: messages, history: len(history), clock: clk,
-		at:    at,
-		price: spec.model.Price, replyLimit: spec.replyLimit,
-		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
-	}
-	if spec.onWait != nil {
-		transport.onWait = func(until time.Time) {
-			c.callback("OnWait", func() error {
-				spec.onWait(until)
-				return nil
-			})
-		}
-	}
-	c.opts = []aisdk.StreamOption{
-		aisdk.WithMaxOutputTokens(spec.outputTokens),
-		aisdk.WithProviderOptions(options),
-		aisdk.WithMaxRetries(0),
-		aisdk.OnStepFinish(c.stepFinished),
-	}
-	if c.raw {
-		c.opts = append(c.opts, aisdk.WithIncludeRawChunks())
-	}
-	if spec.system != "" && cacheSystem {
-		c.opts = append(c.opts, aisdk.WithSystemMessages(aisdk.SystemModelMessage{
-			Content: spec.system, ProviderOptions: withOption(nil, anthropicSDK().CacheMark()),
-		}))
-	} else if spec.system != "" {
-		c.opts = append(c.opts, aisdk.WithSystem(spec.system))
-	}
-	if spec.final != nil {
-		final, err := finalOutput(spec.final)
-		if err != nil {
-			return nil, err
-		}
-		final.limit, final.over = spec.replyLimit, c.pastReplyLimit
-		c.opts = append(c.opts, aisdk.WithOutput(final))
-		c.final = final
-	}
-	return c, nil
-}
-
-type run struct {
-	*caller
-	req Request
-
-	before, asked, cut, bound int
-	required                  []string
-	oneOf                     string
-	unforced                  bool
-
 	order callOrder
 
 	numbering sync.Mutex
 	indexes   map[string]int
 	next      int
+
+	replied        int
+	replyOverLimit atomic.Bool
 }
 
 func readsRawChunks(kind Kind) bool {
@@ -383,92 +318,75 @@ func readsRawChunks(kind Kind) bool {
 
 type rawCall struct {
 	items   []json.RawMessage
-	content AnthropicContent
-	unread  error
 	refusal []byte
 }
 
-func (c rawCall) native() []json.RawMessage {
-	if c.content != nil {
-		return c.content.Blocks()
-	}
-	return c.items
-}
-
-func (c *caller) drain(stream *aisdk.StreamTextResult) {
+func (r *run) drain(stream *aisdk.StreamTextResult) {
 	partials := make(chan struct{})
 	go func() {
 		defer close(partials)
 		for tagged := range stream.PartialOutputStream() {
-			if c.onPartial == nil || c.failure() != nil {
+			if r.req.OnPartial == nil || r.failure() != nil {
 				continue
 			}
 			call, snapshot := untag(tagged)
-			c.callback("OnPartial", func() error { return c.onPartial(call, snapshot) })
+			r.callback("OnPartial", func() error { return r.req.OnPartial(call, snapshot) })
 		}
 	}()
 	for part := range stream.FullStream() {
 		switch part := part.(type) {
 		case aisdk.StreamStartStep:
-			var call rawCall
-			if c.blocks {
-				call.content = anthropicSDK().Content()
-			}
-			c.calls = append(c.calls, call)
-			c.replied = 0
+			r.calls = append(r.calls, rawCall{})
+			r.replied = 0
 		case aisdk.StreamRaw:
-			c.readRaw(part.RawValue)
+			r.readRaw(part.RawValue)
 		case aisdk.StreamReasoningDelta:
-			c.reply(len(part.Text))
+			r.reply(len(part.Text))
 		case aisdk.StreamToolInputDelta:
-			c.reply(len(part.Delta))
+			r.reply(len(part.Delta))
 		case aisdk.StreamTextDelta:
-			c.reply(len(part.Text))
-			if c.onText == nil || c.failure() != nil {
+			r.reply(len(part.Text))
+			if r.req.OnText == nil || r.failure() != nil {
 				continue
 			}
-			c.callback("OnText", func() error { return c.onText(part.Text) })
+			r.callback("OnText", func() error { return r.req.OnText(part.Text) })
 		}
 	}
 	<-partials
 }
 
-func (c *caller) reply(bytes int) {
-	c.replied += bytes
-	if c.replyLimit > 0 && c.replied > c.replyLimit {
-		c.pastReplyLimit()
+func (r *run) reply(bytes int) {
+	r.replied += bytes
+	if r.req.ReplyLimit > 0 && r.replied > r.req.ReplyLimit {
+		r.pastReplyLimit()
 	}
 }
 
-func (c *caller) pastReplyLimit() {
-	if !c.replyOverLimit.Swap(true) {
-		c.cancel()
+func (r *run) pastReplyLimit() {
+	if !r.replyOverLimit.Swap(true) {
+		r.cancel()
 	}
 }
 
-func (c *caller) callback(name string, call func() error) {
+func (r *run) callback(name string, call func() error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("agentloop: a callback panicked", "callback", name, "panic", recovered, "stack", string(debug.Stack()))
-			c.fail(fmt.Errorf("agentloop: the %s callback panicked: %v", name, recovered))
+			r.fail(fmt.Errorf("agentloop: the %s callback panicked: %v", name, recovered))
 		}
 	}()
 	if err := call(); err != nil {
-		c.fail(err)
+		r.fail(err)
 	}
 }
 
-func (c *caller) readRaw(raw json.RawMessage) {
-	if len(c.calls) == 0 || len(raw) == 0 {
+func (r *run) readRaw(raw json.RawMessage) {
+	if len(r.calls) == 0 || len(raw) == 0 {
 		return
 	}
-	call := &c.calls[len(c.calls)-1]
-	switch {
-	case call.content != nil:
-		if err := call.content.Add(raw); err != nil && call.unread == nil {
-			call.unread = err
-		}
-	case c.kind == OpenAIResponses:
+	call := &r.calls[len(r.calls)-1]
+	switch r.kind {
+	case OpenAIResponses:
 		var event struct {
 			Type string          `json:"type"`
 			Item json.RawMessage `json:"item"`
@@ -476,7 +394,7 @@ func (c *caller) readRaw(raw json.RawMessage) {
 		if json.Unmarshal(raw, &event) == nil && event.Type == "response.output_item.done" {
 			call.items = append(call.items, event.Item)
 		}
-	case c.kind == OpenAIChat:
+	case OpenAIChat:
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
@@ -496,19 +414,19 @@ func (c *caller) readRaw(raw json.RawMessage) {
 	}
 }
 
-func (c *caller) fail(err error) {
-	c.mu.Lock()
-	if c.failed == nil {
-		c.failed = err
+func (r *run) fail(err error) {
+	r.mu.Lock()
+	if r.failed == nil {
+		r.failed = err
 	}
-	c.mu.Unlock()
-	c.cancel()
+	r.mu.Unlock()
+	r.cancel()
 }
 
-func (c *caller) failure() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.failed
+func (r *run) failure() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.failed
 }
 
 func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResult, error) {
@@ -532,7 +450,7 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceRequired}
 	}
 	messages := state.Messages
-	if r.marksNewest(r.req.NoCache, messages) {
+	if anthropicKind(r.kind) && !r.req.NoCache && len(messages) > 0 {
 		messages = slices.Clone(messages)
 		sdk := anthropicSDK()
 		for i := afterHistory(messages, r.history); i < len(messages); i++ {
@@ -551,10 +469,6 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 	return result, nil
 }
 
-func (c *caller) marksNewest(noCache bool, messages []provider.Message) bool {
-	return anthropicKind(c.kind) && !noCache && len(messages) > 0
-}
-
 func afterHistory(messages []provider.Message, history int) int {
 	after := history
 	for _, m := range messages {
@@ -566,25 +480,25 @@ func afterHistory(messages []provider.Message, history int) int {
 	return after
 }
 
-func (c *caller) stepFinished(state aisdk.OnStepFinishState) {
+func (r *run) stepFinished(state aisdk.OnStepFinishState) {
 	step := Step{
-		Blocks: blocksOf(state.Content, c.kind),
-		Usage:  priced(state.Usage, c.price),
+		Blocks: blocksOf(state.Content, r.kind),
+		Usage:  priced(state.Usage, r.req.Model.Price),
 		Finish: string(state.FinishReason.Unified),
 		Model:  state.Response.ModelID,
 	}
-	c.mu.Lock()
-	c.steps = append(c.steps, step)
-	c.text, c.reason = state.Text, state.FinishReason
-	c.mu.Unlock()
-	if c.replyLimit > 0 && replyBytes(step.Blocks) > c.replyLimit {
-		c.pastReplyLimit()
+	r.mu.Lock()
+	r.steps = append(r.steps, step)
+	r.text, r.reason = state.Text, state.FinishReason
+	r.mu.Unlock()
+	if r.req.ReplyLimit > 0 && replyBytes(step.Blocks) > r.req.ReplyLimit {
+		r.pastReplyLimit()
 		return
 	}
-	if c.onStep == nil || c.failure() != nil {
+	if r.req.OnStep == nil || r.failure() != nil {
 		return
 	}
-	c.callback("OnStep", func() error { return c.onStep(step) })
+	r.callback("OnStep", func() error { return r.req.OnStep(step) })
 }
 
 func replyBytes(blocks []Block) int {
@@ -600,129 +514,78 @@ func replyBytes(blocks []Block) int {
 	return bytes
 }
 
-func (c *caller) result() Result {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	result := Result{Text: c.text, Steps: slices.Clone(c.steps)}
-	for _, step := range c.steps {
+func (r *run) result() Result {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	result := Result{Text: r.text, Steps: slices.Clone(r.steps)}
+	for _, step := range r.steps {
 		result.Usage = SumUsage(result.Usage, step.Usage)
 	}
 	return result
 }
 
-func (c *caller) lastReason() provider.FinishReason {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.reason
-}
-
-type ending struct {
-	fault      Fault
-	detail     string
-	status     int
-	retryAfter time.Duration
-}
-
-func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextResult, replied bool, what string, bound time.Duration) (ending, error) {
-	var end ending
-	switch {
-	case c.transport.overLimit():
-		end.fault, end.detail = FaultTooLarge, fmt.Sprintf("a model call's response passed its limit of %d bytes", c.transport.streamLimit)
-	case c.replyOverLimit.Load():
-		end.fault, end.detail = FaultTooLarge, fmt.Sprintf("a model call's reply passed its limit of %d bytes", c.replyLimit)
-	}
-	if failure := c.failure(); failure != nil {
-		return end, failure
-	}
-	switch {
-	case end.fault == FaultTooLarge:
-	case ctx.Err() != nil:
-		return end, fmt.Errorf("agentloop: %w", ctx.Err())
-	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
-		end.fault, end.detail = FaultTime, fmt.Sprintf("the %s went past %s", what, bound)
-	case c.transport.contentFiltered() && (stream.Err() != nil || !replied):
-		end.fault, end.status = FaultContentFilter, c.transport.failedStatus()
-		end.detail = fmt.Sprintf("the provider's content filter refused the call with %d", end.status)
-		if words := c.transport.contentFilterWords(); words != "" {
-			end.detail += " (" + words + ")"
-		} else if err := stream.Err(); err != nil {
-			end.detail += ": " + c.transport.failure(err).Error()
-		}
-	case stream.Err() != nil:
-		end.fault, end.detail = FaultProviderError, c.transport.failure(stream.Err()).Error()
-		end.status, end.retryAfter = c.transport.failedStatus(), c.transport.namedWait()
-	case !replied:
-		end.fault, end.detail = FaultProviderError, "the model made no reply"
-	}
-	return end, nil
-}
-
-func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, string) {
-	if c.raw {
-		if len(c.calls) < steps {
-			return FaultProviderError, fmt.Sprintf("%d model calls finished but %d sent their chunks", steps, len(c.calls))
-		}
-		for _, call := range c.calls[:steps] {
-			if call.unread != nil {
-				return FaultProviderError, fmt.Sprintf("a model call's content blocks could not be read from its chunks: %v", call.unread)
-			}
-		}
-	}
-	switch c.kind {
-	case OpenAIResponses:
-		if refused(c.calls[steps-1].items) {
-			return FaultRefusal, "the last reply is a refusal"
-		}
-	case OpenAIChat:
-		if refusal := c.calls[steps-1].refusal; len(refusal) > 0 {
-			return FaultRefusal, fmt.Sprintf("the last reply is a refusal: %.500q", refusal)
-		}
-	}
-	reason := c.lastReason()
-	switch reason.Unified {
-	case provider.FinishReasonLength:
-		return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the %s's output token bound at %d",
-			reason.Raw, what, outputTokens)
-	case provider.FinishReasonContentFilter:
-		if reason.Raw == "refusal" {
-			return FaultRefusal, fmt.Sprintf("the provider stopped the last reply: %s", reason.Raw)
-		}
-		return FaultContentFilter, fmt.Sprintf("the provider's content filter stopped the last reply: %s", reason.Raw)
-	case provider.FinishReasonError:
-		return FaultProviderError, fmt.Sprintf("the last reply ended in an error: %s", reason.Raw)
-	}
-	return "", ""
-}
-
-func finalValue(stream *aisdk.StreamTextResult, text string) (json.RawMessage, Fault, string) {
-	if err := stream.OutputError(); err != nil {
-		return nil, FaultMalformed, fmt.Sprintf("%v: %.500q", err, text)
-	}
-	value, ok := stream.OutputValue().(json.RawMessage)
-	if !ok {
-		return nil, FaultMalformed, fmt.Sprintf("the last reply is no object of the form: %.500q", text)
-	}
-	return value, "", ""
-}
-
 func (r *run) finish(result *Result, stream *aisdk.StreamTextResult) {
-	if result.Fault, result.Detail = r.replyFault(len(result.Steps), "run", r.req.Bounds.OutputTokens); result.Fault != "" {
+	r.mu.Lock()
+	reason := r.reason
+	r.mu.Unlock()
+	if readsRawChunks(r.kind) && len(r.calls) < len(result.Steps) {
+		result.Fault, result.Detail = FaultProviderError,
+			fmt.Sprintf("%d model calls finished but %d sent their chunks", len(result.Steps), len(r.calls))
 		return
 	}
-	if r.lastReason().Unified == provider.FinishReasonToolCalls {
+	switch r.kind {
+	case OpenAIResponses:
+		if refused(r.calls[len(result.Steps)-1].items) {
+			result.Fault, result.Detail = FaultRefusal, "the last reply is a refusal"
+			return
+		}
+	case OpenAIChat:
+		if refusal := r.calls[len(result.Steps)-1].refusal; len(refusal) > 0 {
+			result.Fault, result.Detail = FaultRefusal, fmt.Sprintf("the last reply is a refusal: %.500q", refusal)
+			return
+		}
+	}
+	switch reason.Unified {
+	case provider.FinishReasonLength:
+		result.Fault, result.Detail = FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the run's output token bound at %d",
+			reason.Raw, r.req.Bounds.OutputTokens)
+		return
+	case provider.FinishReasonContentFilter:
+		if reason.Raw == "refusal" {
+			result.Fault, result.Detail = FaultRefusal, fmt.Sprintf("the provider stopped the last reply: %s", reason.Raw)
+			return
+		}
+		result.Fault, result.Detail = FaultContentFilter, fmt.Sprintf("the provider's content filter stopped the last reply: %s", reason.Raw)
+		return
+	case provider.FinishReasonError:
+		result.Fault, result.Detail = FaultProviderError, fmt.Sprintf("the last reply ended in an error: %s", reason.Raw)
+		return
+	case provider.FinishReasonToolCalls:
 		result.Fault, result.Detail = FaultCalls, fmt.Sprintf("the last of %d model calls still called a tool", r.bound)
 		return
 	}
 	if r.req.Final == nil {
 		return
 	}
-	result.Value, result.Fault, result.Detail = finalValue(stream, result.Text)
+	if err := stream.OutputError(); err != nil {
+		result.Fault, result.Detail = FaultMalformed, fmt.Sprintf("%v: %.500q", err, result.Text)
+		return
+	}
+	value, ok := stream.OutputValue().(json.RawMessage)
+	if !ok {
+		result.Fault, result.Detail = FaultMalformed, fmt.Sprintf("the last reply is no object of the form: %.500q", result.Text)
+		return
+	}
+	result.Value = value
 }
 
-func (c *caller) native(steps []Step) {
-	for i := range steps {
-		if i < len(c.calls) {
-			steps[i].Native = c.calls[i].native()
+func (r *run) native(result *Result) {
+	if r.kind != OpenAIResponses {
+		return
+	}
+	for i := range result.Steps {
+		if i < len(r.calls) {
+			result.Steps[i].Native = r.calls[i].items
 		}
 	}
 }

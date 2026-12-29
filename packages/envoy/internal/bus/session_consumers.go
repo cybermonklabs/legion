@@ -54,8 +54,8 @@ const (
 	// floor, since the reaper's pass and the sweep's own period come on top of the horizon; one
 	// that derives nothing keeps the hour, under which the server may remove a consumer the
 	// sweep would have recorded, and such a session comes back at the first message the stream
-	// still holds on any of its own subjects (SessionOwnSubjects), or at the stream's first
-	// sequence if its interest row was stopped (create).
+	// still holds on its own agent subject, or at the stream's first sequence if its interest row
+	// was stopped (create).
 	SessionConsumerInactiveThreshold = 1 * time.Hour
 )
 
@@ -145,7 +145,7 @@ func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, log
 	if err != nil {
 		return nil, err
 	}
-	if err := natsversion.ConnectedListenerRefusal(context.Background(), client.Connection()); err != nil {
+	if err := natsversion.ConnectedRefusal(context.Background(), client.Connection()); err != nil {
 		client.Close()
 		return nil, fmt.Errorf("bus: session consumers: %w", err)
 	}
@@ -860,49 +860,16 @@ func sessionConsumerTarget(sessionID string, subjects []string) (string, []strin
 	if err != nil {
 		return "", nil, err
 	}
-	filters := SessionConsumerFilters(SessionOwnSubjects(sessionID), subjects)
+	filters := SessionConsumerFilters(subjects)
 	if len(filters) == 0 {
 		return "", nil, fmt.Errorf("bus: no filter subject for the consumer of session %q", sessionID)
 	}
 	return name, filters, nil
 }
 
-// SessionConsumerFilters is the filter subjects of the consumer of a session whose own subjects are
-// own (SessionOwnSubjects) and that follows follows. The follows and the session's agent subject,
-// each in every form (contracts.TopicForms), are reduced to filters that do not overlap
-// (ReduceFilterSubjects), and the per-session forms join them as they are, less any filter that
-// another contains. A follow may overlap a form in part, which the server takes: it refuses only a
-// filter that another contains, and delivers a message two filters match once.
-func SessionConsumerFilters(own, follows []string) []string {
-	joined := joinedSessionFilters(own, follows, false)
-	filters := make([]string, len(joined))
-	for index, filter := range joined {
-		filters[index] = filter.subject
-	}
-	return filters
-}
-
-func joinedSessionFilters(own, follows []string, track bool) []filterSubject {
-	var perSessionForms []string
-	listed := slices.Clone(follows)
-	for _, subject := range own {
-		if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-			listed = append(listed, subject)
-		} else {
-			perSessionForms = append(perSessionForms, subject)
-		}
-	}
-	forms, fedBy := sessionConsumerForms(listed, track)
-	joined := reduceFilters(forms, fedBy)
-	for _, subject := range perSessionForms {
-		form := filterSubject{subject: subject, tokens: strings.Split(subject, ".")}
-		if slices.ContainsFunc(joined, func(filter filterSubject) bool { return TokensContain(filter.tokens, form.tokens) }) {
-			continue
-		}
-		joined = append(slices.DeleteFunc(joined, func(filter filterSubject) bool { return TokensContain(form.tokens, filter.tokens) }), form)
-	}
-	slices.SortFunc(joined, func(a, b filterSubject) int { return strings.Compare(a.subject, b.subject) })
-	return joined
+func SessionConsumerFilters(subjects []string) []string {
+	forms, _ := sessionConsumerForms(subjects, false)
+	return ReduceFilterSubjects(forms)
 }
 
 type ReducedSessionFilter struct {
@@ -910,21 +877,19 @@ type ReducedSessionFilter struct {
 	Fed     []string
 }
 
-// SessionConsumerReduction is SessionConsumerFilters, each filter with the follows whose forms it
-// holds, or holds merged.
-func SessionConsumerReduction(own, follows []string) []ReducedSessionFilter {
-	joined := joinedSessionFilters(own, follows, true)
-	if len(joined) == 0 {
+func SessionConsumerReduction(subjects []string) []ReducedSessionFilter {
+	forms, fedBy := sessionConsumerForms(subjects, true)
+	if len(forms) == 0 {
 		return nil
 	}
-	filters := make([]ReducedSessionFilter, len(joined))
-	for index, filter := range joined {
+	reduced := reduceFilters(forms, fedBy)
+	filters := make([]ReducedSessionFilter, len(reduced))
+	for index, filter := range reduced {
 		slices.Sort(filter.fed)
-		names := make([]string, 0, len(filter.fed))
-		for _, subject := range slices.Compact(filter.fed) {
-			if subject < len(follows) {
-				names = append(names, follows[subject])
-			}
+		fed := slices.Compact(filter.fed)
+		names := make([]string, len(fed))
+		for at, subject := range fed {
+			names[at] = subjects[subject]
 		}
 		filters[index] = ReducedSessionFilter{Subject: filter.subject, Fed: names}
 	}
@@ -1059,7 +1024,7 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 			}
 			continue
 		}
-		pending, err := s.pendingOutsideFilters(ctx, name, subject, filters, from)
+		pending, err := s.pendingOn(ctx, name, subject, from)
 		if err != nil {
 			return nil, err
 		}
@@ -1071,31 +1036,18 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 }
 
 func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (uint64, error) {
-	pending, _, err := s.pendingOn(ctx, name, []string{subject}, from)
-	if err != nil || pending == 0 {
-		return 0, err
-	}
-	var shared []string
+	pending, err := s.pendingOn(ctx, name, subject, from)
 	for _, filter := range filters {
+		if err != nil || pending == 0 {
+			break
+		}
 		if overlap := filterIntersection(subject, filter); overlap != "" {
-			shared = append(shared, overlap)
+			var retained uint64
+			retained, err = s.pendingOn(ctx, name, overlap, from)
+			pending -= min(pending, retained)
 		}
 	}
-	if len(shared) == 0 {
-		return pending, nil
-	}
-	retained, counted, err := s.pendingOn(ctx, name, withoutContained(shared), from)
-	if err != nil || !counted {
-		return 0, err
-	}
-	return pending - min(pending, retained), nil
-}
-
-func withoutContained(subjects []string) []string {
-	distinct := slices.Compact(slices.Sorted(slices.Values(subjects)))
-	return slices.DeleteFunc(slices.Clone(distinct), func(subject string) bool {
-		return slices.ContainsFunc(distinct, func(other string) bool { return other != subject && SubjectContains(other, subject) })
-	})
+	return pending, err
 }
 
 func filterIntersection(a, b string) string {
@@ -1118,30 +1070,30 @@ func filterIntersection(a, b string) string {
 
 const passedOverConsumerPrefix = "p-"
 
-func (s *SessionConsumers) pendingOn(ctx context.Context, name string, subjects []string, from uint64) (pending uint64, counted bool, err error) {
+func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) (uint64, error) {
 	counter := passedOverConsumerPrefix + strings.TrimPrefix(name, sessionConsumerPrefix)
-	info, err := s.createUnlessFaulted(ctx, counter, jetstream.ConsumerConfig{
+	info, err := s.upsert(ctx, counter, jetstream.ConsumerConfig{
 		Name:              counter,
-		FilterSubjects:    subjects,
+		FilterSubject:     subject,
 		DeliverPolicy:     jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq:       max(from, 1),
 		AckPolicy:         jetstream.AckNonePolicy,
 		InactiveThreshold: time.Minute,
 		MemoryStorage:     true,
-	})
+	}, "create")
 	if err != nil {
 		if errors.Is(err, ErrRequestLostWithConnection) {
-			return 0, false, err
+			return 0, err
 		}
 		s.logger.Warn("bus: the messages a session consumer's filter change passes over on a subject could not be counted",
-			slog.String("consumer", name), slog.String("subject", strings.Join(subjects, " ")), slog.String("error", err.Error()))
-		return 0, false, nil
+			slog.String("consumer", name), slog.String("subject", subject), slog.String("error", err.Error()))
+		return 0, nil
 	}
 	if _, err := s.delete(ctx, counter); err != nil {
 		s.logger.Warn("bus: the consumer that counted a subject's messages was not deleted; the server removes it once it is idle",
 			slog.String("consumer", counter), slog.String("error", err.Error()))
 	}
-	return info.NumPending, true, nil
+	return info.NumPending, nil
 }
 
 func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []string) (jetstream.ConsumerConfig, bool) {
@@ -1172,10 +1124,10 @@ type consumerStart struct {
 // rather than a pending one a restart left (RestartAtFloor). A sequence of 0 starts it at the floor the
 // session's resume record holds (SessionResumeSubject) plus one; when the stream holds no record
 // of this stream's own identity, at the stream's first sequence if the session's stored interest
-// row was stopped, otherwise at the first sequence the stream holds on any of the session's own
-// subjects (SessionOwnSubjects, firstOwnMessage); and when it holds none of those either, at the
-// sequence after the stream's last, which delivers what the stream stores from then on, as
-// DeliverNew does (Ensure).
+// row was stopped, otherwise at the first sequence the stream holds on the session's own agent
+// subject in either form (firstOwnMessage); and when it holds none of those either, at the sequence
+// after the stream's last, which delivers what the stream stores from then on, as DeliverNew does
+// (Ensure).
 //
 // A stopped session starts at the stream's first sequence so it gets messages stored on its kept
 // topics while it was away. A resume record and a message expire at the same age, so when the
@@ -1235,12 +1187,13 @@ type consumerStart struct {
 // (jetstream.ErrConsumerExists, which Ensure then updates) - writes neither, so each line is one
 // create the server confirmed.
 //
-// Each own subject is one session's alone and no message can be stored there before the session id
+// An agent subject is one session's alone and no message can be stored there before the session id
 // exists, so that start reaches back no further than the session itself and hands it what was
-// stored for it before it could register: a message published while its NATS connection was down,
-// one that raced its first registration, or a copy on one of its per-session forms stored before
-// anything reached its agent subject. A session whose consumer was deleted and whose resume record
-// still matches the stream starts at that floor plus one and is handed nothing it had acked.
+// stored for it before it could register - a message published while its NATS connection was down,
+// or one that raced its first registration - which is what sjawhar/legion#2720's sweep delivered
+// before this release removed the sweep (dispatch://INFRA-771). A session whose consumer was
+// deleted and whose resume record still matches the stream starts at that floor plus one and is
+// handed nothing it had acked.
 func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (SessionConsumerStart, error) {
 	planned, err := s.planCreate(ctx, sessionID, name, filters, start)
 	if err != nil {
@@ -1325,21 +1278,17 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 	return start, err
 }
 
-func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
+	s, name := c.s, c.Start.Name
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()
 	if fault != nil {
 		if err := fault(name); err != nil {
-			return nil, err
+			return SessionConsumerStart{}, err
 		}
 	}
-	return s.upsert(ctx, name, config, "create")
-}
-
-func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
-	s, name := c.s, c.Start.Name
-	info, err := s.createUnlessFaulted(ctx, name, c.config)
+	info, err := s.upsert(ctx, name, c.config, "create")
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -1363,39 +1312,14 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	return start, nil
 }
 
-// SessionOwnSubjects is every filter subject that carries sessionID's own messages: its agent
-// subject in either form and the four per-session forms under any project or repository. Each form
-// is written from its prefix, since its builder refuses the wildcards a filter holds, and the two
-// envoy lanes are among them whether or not the deployed stream captures them.
-func SessionOwnSubjects(sessionID string) []string {
-	subjects := make([]string, 0, 6)
-	subjects = append(subjects, contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))...)
-	return append(subjects,
-		native.DispatchAgentPrefix+"*."+sessionID,
-		native.GithubMergeStatePrefix+sessionID+".>",
-		native.BrokerWakePrefix+sessionID,
-		native.NoticePrefix+"*."+sessionID,
-	)
-}
-
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
-	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
-	return FirstStoredOf(SessionOwnSubjects(sessionID), none, func(subject string) (StoredMessage, error) {
-		return s.client.NextStoredMessage(ctx, subject, 1)
-	})
-}
-
-// FirstStoredOf is the lowest of none and the sequences of the messages read answers for subjects,
-// each read once. A read that answers nats.ErrMsgNotFound adds no sequence; any other error ends
-// it, wrapped with the subject read.
-func FirstStoredOf(subjects []string, none uint64, read func(subject string) (StoredMessage, error)) (uint64, error) {
 	first := none
-	for _, subject := range subjects {
-		switch stored, err := read(subject); {
+	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
+		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {
 		case err == nil:
 			first = min(first, stored.Sequence)
 		case !errors.Is(err, nats.ErrMsgNotFound):
-			return 0, fmt.Errorf("read %s: %w", subject, err)
+			return 0, err
 		}
 	}
 	return first, nil

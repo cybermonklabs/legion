@@ -349,7 +349,7 @@ def _episode_digest(output):
         return file_digest(stream, 'sha256').hexdigest()
 
 
-def _prepare_sources(args, output):
+def _prepare_sources(args, output, *, dispatch_get=None):
     checkpoint = output / 'prepare-episodes.json'
     identity = dict(start=args.start, end=args.end, commit=_source_commit(),
                     adjudicator_route=os.environ.get('ANALYSIS_ADJUDICATOR_MODEL'))
@@ -364,7 +364,8 @@ def _prepare_sources(args, output):
         return list(episode_index(output).values()), inputs
 
     started = datetime.now(timezone.utc).isoformat()
-    receipt = pull_words(args.start, args.end, output)
+    receipt = (pull_words(args.start, args.end, output, get=dispatch_get) if dispatch_get is not None
+               else pull_words(args.start, args.end, output))
     if any(status != 'read' for status in receipt.sources.values()) or not receipt.kept:
         raise SourceError('UNKNOWN: no usable message corpus; see pull-receipt.json')
     prior = json.loads((output / 'prior-dispatch.json').read_text())

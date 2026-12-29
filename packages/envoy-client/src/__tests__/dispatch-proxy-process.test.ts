@@ -291,6 +291,31 @@ const SIGNAL_SCRIPT = [
   "",
 ].join("\n");
 
+function startFailures(
+  pod: Environment,
+  refusedUrl: string,
+  dispatchUrl: string,
+  tokenFile: string,
+  taken: string
+): readonly { readonly what: string; readonly env: Environment; readonly socket?: string }[] {
+  return [
+    { what: "no DISPATCH_TOKEN_BROKER", env: { ...pod, DISPATCH_TOKEN_BROKER: undefined } },
+    { what: "DISPATCH_TOKEN_BROKER empty", env: { ...pod, DISPATCH_TOKEN_BROKER: "" } },
+    {
+      what: "a DISPATCH_TOKEN_FILE and no DISPATCH_TOKEN_BROKER",
+      env: { ...pod, DISPATCH_TOKEN_BROKER: undefined, DISPATCH_TOKEN_FILE: tokenFile },
+    },
+    { what: "no DISPATCH_HOST", env: { ...pod, DISPATCH_HOST: undefined } },
+    { what: "no DISPATCH_SESSION_ID", env: { ...pod, DISPATCH_SESSION_ID: undefined } },
+    { what: "no AGENT_SECRETS_URL", env: { ...pod, AGENT_SECRETS_URL: undefined } },
+    {
+      what: "a first trade the broker refuses for good",
+      env: podProxyEnvironment(refusedUrl, dispatchUrl),
+    },
+    { what: "a socket path that exists", env: pod, socket: taken },
+  ];
+}
+
 function bearerFile(): { readonly path: string; readonly bearer: string } {
   const bearer = fixtureSecret("dsp");
   const path = join(makeDirectory(), "dispatch-token");
@@ -478,93 +503,60 @@ test(
   TEST_MAIN_GUARD_MS
 );
 
-type Exit = (pod: Environment, what: string) => Promise<void>;
+test(
+  "prints the exit line on every exit of a run: a signal, a command that cannot run, and each start failure",
+  async () => {
+    useRowGuard(LONG_ROW_GUARD_MS);
+    const broker = stubBroker(3600);
+    const dispatch = stubDispatch();
+    const refusing = refusingBroker();
+    const pod = podProxyEnvironment(broker.url, dispatch.url);
 
-async function exitsOnASignal(pod: Environment): Promise<void> {
-  const ready = join(makeDirectory("ready"), "ready");
-  const signalled = spawnProxy(pod, (done) => [
-    "bash",
-    "-c",
-    `touch "$1"; ${DONE_LOOP}`,
-    done,
-    ready,
-  ]);
-  await untilAccepting(signalled);
-  await untilMade(ready, signalled);
-  signalled.child.kill("SIGTERM");
-  const killed = await exitOf(signalled);
-  expect({ code: killed.code, last: lastLine(killed.stderr) }).toEqual({
-    code: 128 + 15,
-    last: exitLine(0, 1, 0),
-  });
-  expect(existsSync(signalled.socket)).toBe(false);
-}
-
-async function exitsWithoutItsCommand(pod: Environment): Promise<void> {
-  const cannot = spawnProxy(pod, () => ["dispatch-proxy-test-no-such-command"]);
-  const missing = await exitOf(cannot);
-  expect({ code: missing.code, last: lastLine(missing.stderr) }).toEqual({
-    code: 127,
-    last: exitLine(0, 1, 0),
-  });
-  expect(existsSync(cannot.socket)).toBe(false);
-}
-
-function failsToStart(change: (pod: Environment) => Environment, taken?: () => string): Exit {
-  return async (pod, what) => {
-    const env = change(pod);
-    const socket = taken?.();
-    const marker = join(makeDirectory(), "ran");
-    const run = spawnProxy(env, () => ["touch", marker], socket === undefined ? {} : { socket });
-    const { code, stderr } = await exitOf(run);
-    expect({ what, code, last: lastLine(stderr) }).toEqual({
-      what,
-      code: 2,
-      last: exitLine(0, 0, 0),
+    const ready = join(makeDirectory("ready"), "ready");
+    const signalled = spawnProxy(pod, (done) => [
+      "bash",
+      "-c",
+      `touch "$1"; ${DONE_LOOP}`,
+      done,
+      ready,
+    ]);
+    await untilAccepting(signalled);
+    await untilMade(ready, signalled);
+    signalled.child.kill("SIGTERM");
+    const killed = await exitOf(signalled);
+    expect({ code: killed.code, last: lastLine(killed.stderr) }).toEqual({
+      code: 128 + 15,
+      last: exitLine(0, 1, 0),
     });
-    expect(existsSync(marker), what).toBe(false);
-    if (socket === undefined) expect(existsSync(run.socket), what).toBe(false);
-    else expect(readFileSync(socket, "utf-8")).toBe("kept\n");
-  };
-}
+    expect(existsSync(signalled.socket)).toBe(false);
 
-function takenSocketPath(): string {
-  const taken = socketPath();
-  writeFileSync(taken, "kept\n");
-  return taken;
-}
+    const cannot = spawnProxy(pod, () => ["dispatch-proxy-test-no-such-command"]);
+    const missing = await exitOf(cannot);
+    expect({ code: missing.code, last: lastLine(missing.stderr) }).toEqual({
+      code: 127,
+      last: exitLine(0, 1, 0),
+    });
+    expect(existsSync(cannot.socket)).toBe(false);
 
-const EXITS: readonly (readonly [what: string, exits: Exit])[] = [
-  ["a signal", exitsOnASignal],
-  ["a command that cannot run", exitsWithoutItsCommand],
-  [
-    "no DISPATCH_TOKEN_BROKER",
-    failsToStart((pod) => ({ ...pod, DISPATCH_TOKEN_BROKER: undefined })),
-  ],
-  ["DISPATCH_TOKEN_BROKER empty", failsToStart((pod) => ({ ...pod, DISPATCH_TOKEN_BROKER: "" }))],
-  [
-    "a DISPATCH_TOKEN_FILE and no DISPATCH_TOKEN_BROKER",
-    failsToStart((pod) => ({
-      ...pod,
-      DISPATCH_TOKEN_BROKER: undefined,
-      DISPATCH_TOKEN_FILE: bearerFile().path,
-    })),
-  ],
-  ["no DISPATCH_HOST", failsToStart((pod) => ({ ...pod, DISPATCH_HOST: undefined }))],
-  ["no DISPATCH_SESSION_ID", failsToStart((pod) => ({ ...pod, DISPATCH_SESSION_ID: undefined }))],
-  ["no AGENT_SECRETS_URL", failsToStart((pod) => ({ ...pod, AGENT_SECRETS_URL: undefined }))],
-  [
-    "a first trade the broker refuses for good",
-    failsToStart((pod) => ({ ...pod, AGENT_SECRETS_URL: refusingBroker().url })),
-  ],
-  ["a socket path that exists", failsToStart((pod) => pod, takenSocketPath)],
-];
-
-test.each(EXITS)("prints the exit line on every exit of a run: %s", async (what, exits) => {
-  const broker = stubBroker(3600);
-  const dispatch = stubDispatch();
-  await exits(podProxyEnvironment(broker.url, dispatch.url), what);
-});
+    const taken = socketPath();
+    writeFileSync(taken, "kept\n");
+    const failures = startFailures(pod, refusing.url, dispatch.url, bearerFile().path, taken);
+    for (const { what, env, socket } of failures) {
+      const marker = join(makeDirectory(), "ran");
+      const run = spawnProxy(env, () => ["touch", marker], socket === undefined ? {} : { socket });
+      const { code, stderr } = await exitOf(run);
+      expect({ what, code, last: lastLine(stderr) }).toEqual({
+        what,
+        code: 2,
+        last: exitLine(0, 0, 0),
+      });
+      expect(existsSync(marker), what).toBe(false);
+      if (socket === undefined) expect(existsSync(run.socket), what).toBe(false);
+    }
+    expect(readFileSync(taken, "utf-8")).toBe("kept\n");
+  },
+  LONG_ROW_GUARD_MS
+);
 
 test(
   "prints no credential",

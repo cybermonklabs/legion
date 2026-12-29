@@ -869,14 +869,6 @@ func largeListTail(items int) string {
 	return b.String()
 }
 
-func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
-	t.Helper()
-	prev.launch(t)
-	curr.launch(t)
-	waitTwoBuildHealthy(t, prev.process)
-	waitTwoBuildHealthy(t, curr.process)
-}
-
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -888,7 +880,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", currBinary, "")
 	dispatchSlots.reserve(t, 2)
-	startExcerptPair(t, prev, curr)
+	prev.start(t)
+	curr.start(t)
 
 	targetProject := uniqueProjectKey(t, "EXT")
 	holderProject := uniqueProjectKey(t, "EXH")
@@ -1411,10 +1404,12 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantBlockID:     true,
 	})
 
-	stop(t, prev.process, curr.process)
+	prev.stop(t)
+	curr.stop(t)
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
-	startExcerptPair(t, prev, curr)
+	prev.start(t)
+	curr.start(t)
 	prev.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	curr.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
@@ -1473,10 +1468,10 @@ func compareBothBuildsOnShared(
 	t.Helper()
 	withHiddenDocuments(t, citingRefKey, func() {
 		t.Run(stage, func(group *testing.T) {
-			for index, target := range targets {
+			for _, target := range targets {
 				query := url.Values{"to": {"dispatch://" + target}, "kind": {"mentions"}}
 				for _, login := range []string{dispatchTestLogin, excerptHiddenReader} {
-					group.Run(fmt.Sprintf("target %d/%s", index+1, login), func(t *testing.T) {
+					group.Run(target+"/"+login, func(t *testing.T) {
 						t.Parallel()
 						prevAns := readBothReferencesRoutes(t, stage+" / "+prevName+" / "+target, prev, login, query)
 						currAns := readBothReferencesRoutes(t, stage+" / "+currName+" / "+target, curr, login, query)

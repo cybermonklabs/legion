@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:          http.MethodPost,
 	Pattern:         "/api/v1/comments/{id}/resolve",
-	Caller:          callerRule{Kind: callerSignedIn},
+	Auth:            authAny,
 	Sight:           sightPath,
 	Description:     "Resolve a comment thread.",
 	Handler:         (*server).resolveComment,

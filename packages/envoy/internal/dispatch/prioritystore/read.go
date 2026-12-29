@@ -39,16 +39,10 @@ func AdvancesMemberWalk(children string, depthCap int) string {
 const AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
 			and live.state = '` + StateLive + `'`
 
-func AdvancesChainOf(chain string) string { return advancesChainWhere(chain, "") }
-
-func AdvancesChainSeenOf(chain string) string {
-	return advancesChainWhere(chain, "\n\t\twhere c.seen_open")
-}
-
-func advancesChainWhere(chain, where string) string {
+func AdvancesChainOf(chain string) string {
 	return `advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth
-		from ` + chain + ` c` + where + `
+		from ` + chain + ` c
 	)`
 }
 

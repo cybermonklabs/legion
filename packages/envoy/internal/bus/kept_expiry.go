@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const KeptRoleWindowMax = 3 * time.Hour
@@ -28,10 +27,6 @@ type Keep struct {
 	Since    time.Time
 	Receipts bool
 	Receipt  KeptReceipt
-	Origin   string
-	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
-	// header took it past the server's max payload, and is given that copy. No header carries it.
-	OriginDropped func(contracts.Envelope)
 }
 
 const (
@@ -53,13 +48,8 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 	return Keep{For: keepFor, Key: key}
 }
 
-func ForwardKeep(origin string, keep Keep) Keep {
-	keep.Origin = origin
-	return keep
-}
-
-func KeepOf(subject string, header nats.Header) Keep {
-	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
+func KeepOf(header nats.Header) Keep {
+	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true"}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -70,17 +60,7 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
-	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && originHeaderTrusted(subject) {
-		keep.Origin = origin
-	}
 	return keep
-}
-
-func originHeaderTrusted(subject string) bool {
-	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
-		return session != "" && !strings.Contains(session, ".")
-	}
-	return ListenerOwnLaneOf(subject) != ""
 }
 
 func (k Keep) header() nats.Header {
@@ -91,9 +71,9 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() {
 		if header == nil {
-			header = make(nats.Header, 6)
+			header = make(nats.Header, 5)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
@@ -105,9 +85,6 @@ func (k Keep) header() nats.Header {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
 			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
 			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
-		}
-		if k.Origin != "" {
-			header.Set(native.HeaderOriginSubject, k.Origin)
 		}
 	}
 	return header

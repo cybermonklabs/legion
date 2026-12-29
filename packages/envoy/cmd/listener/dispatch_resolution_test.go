@@ -394,7 +394,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	}
 	config = wireTestRoleForwarder(t, config)
 	delivery, err := connectSessionDelivery([]string{testnats.URL(t)},
-		inactiveThresholdFor(d.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), d.client, config.logger, heldClient(t)...)
+		inactiveThresholdFor(d.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), d.client, config.logger)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}

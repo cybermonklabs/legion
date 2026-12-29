@@ -8,20 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func nameSearchHitDocuments(results []displaymodel.SearchResult) {
-	for index := range results {
-		scope := model.TextScope{Named: true}
-		if results[index].Kind == "artifact" {
-			scope.Document = results[index].ID
-		}
-		results[index].NamedDocument = model.NamedDocumentOf(scope)
-	}
-}
-
-func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor, results []displaymodel.SearchResult, reader *displayTreeReader) error {
+func (s *server) attachAskStates(ctx context.Context, q queryer, results []displaymodel.SearchResult, reader *displayTreeReader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
 	for index := range results {
@@ -34,8 +23,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 		return nil
 	}
 
-	rows, err := q.Query(ctx, searchAskStatesQuery,
-		askIDs, refs.VisibilityArg(who))
+	rows, err := q.Query(ctx, `select `+docs.AskColumns+`, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`, askIDs)
 	if err != nil {
 		return fmt.Errorf("load search ask states: %w", err)
 	}
@@ -43,8 +31,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 	var resolvedIDs []string
 	for rows.Next() {
 		var nodeAnswer []byte
-		var scope *string
-		ask, err := docs.ScanAsk(rows, &nodeAnswer, &scope)
+		ask, err := docs.ScanAsk(rows, &nodeAnswer)
 		if err != nil {
 			return fmt.Errorf("scan search ask state: %w", err)
 		}
@@ -63,7 +50,6 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 			Resolution: newAskResolutionWithTree(ask.Resolution, reader),
 		}
 		result.Author = &ask.Author
-		result.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load search ask states: %w", err)
@@ -83,7 +69,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 	return nil
 }
 
-func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results []displaymodel.SearchResult) error {
+func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.SearchResult) error {
 	indexByItem := map[[2]string]int{}
 	var commentIDs, messageIDs []string
 	for index, result := range results {
@@ -100,7 +86,12 @@ func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results 
 	if len(indexByItem) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, searchHitAuthorsQuery, commentIDs, messageIDs, refs.VisibilityArg(who))
+	rows, err := q.Query(ctx, `
+		select 'comment', id::text, author
+		from comments where id = any($1::uuid[])
+		union all
+		select 'message', id::text, author from messages where id = any($2::uuid[])
+	`, commentIDs, messageIDs)
 	if err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)
 	}
@@ -108,24 +99,14 @@ func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results 
 	for rows.Next() {
 		var kind, id string
 		var author model.Actor
-		var scope *string
-		if err := rows.Scan(&kind, &id, &author, &scope); err != nil {
+		if err := rows.Scan(&kind, &id, &author); err != nil {
 			return fmt.Errorf("scan search hit author: %w", err)
 		}
 		result := &results[indexByItem[[2]string{kind, id}]]
 		result.Author = &author
-		result.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)
 	}
 	return nil
 }
-
-var searchAskStatesQuery = `select ` + docs.AskColumns + `, ` + asks.NodeAnswerColumn("a") + `, ` + askReaderScopeColumn(2) + ` from asks a where a.id = any($1::uuid[])`
-
-var searchHitAuthorsQuery = `
-		select 'comment', c.id::text, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c where c.id = any($1::uuid[])
-		union all
-		select 'message', m.id::text, m.author, ` + refs.ScopeColumn("message", "m.id", "$3") + ` from messages m where m.id = any($2::uuid[])
-	`

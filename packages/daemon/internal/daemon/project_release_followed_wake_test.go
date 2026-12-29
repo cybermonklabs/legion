@@ -48,7 +48,7 @@ func queuedStarts(t *testing.T, pool *store.Pool, issue string) []queuedStart {
 func TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
-	c := r.seedRole(supervise.StateQueued, claim.RoleArchitect)
+	c := r.seed(supervise.StateSuspended)
 	r.report(c, intake.ListenerWakeFollowed)
 	if starts := queuedStarts(t, r.pool, c.Issue); len(starts) != 1 || starts[0].request.WakeKind != pods.WakeFollowedTopic ||
 		starts[0].request.Role != c.Role {
@@ -57,9 +57,7 @@ func TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage(t *testing.T) {
 	}
 	runStarts := func(release *projectRelease, now func() time.Time) {
 		runner := &outbox{log: quietLogger(), pool: r.pool, records: r.records, supervisor: r.sup, trees: r.st,
-			project: "legion", dispatchProject: "LEGION", now: now, release: release,
-			tokens: outboxTokens{}, stateDir: r.stateDir, acts: r.runner.acts,
-			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
+			project: "legion", dispatchProject: "LEGION", now: now, release: release}
 		rows, err := runner.listDue(t.Context(), c.Issue, []record.OutboxKind{record.OutboxKindSupervise}, now().UTC())
 		if err != nil {
 			t.Fatalf("list the due start rows of %s: %v", c.Issue, err)
@@ -79,8 +77,8 @@ func TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage(t *testing.T) {
 	if !ok {
 		t.Fatalf("%s is not supervised", c.Token)
 	}
-	if got := machine.Claim(); got.State != supervise.StateQueued {
-		t.Fatalf("the claim while the release holds is %s, want it still queued", got.State)
+	if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByReleased {
+		t.Fatalf("the claim while the release holds is %s by %q, want it still released", got.State, got.SuspendedBy)
 	}
 	if launches := r.rt.launches(); len(launches) != 0 {
 		t.Fatalf("the runtime launched %v while the release holds, want nothing", launches)

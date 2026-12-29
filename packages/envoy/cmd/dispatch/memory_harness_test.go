@@ -104,9 +104,8 @@ func (h *memoryHarness) tryWaitForSettled(ctx context.Context, testName, artifac
 }
 
 const memoryTestCollectEnv = "DISPATCH_MEMORY_TEST_COLLECT_ON_SIGNAL"
-const memoryTestMeasureGCEnv = "DISPATCH_MEMORY_TEST_MEASURE_GOGC"
 
-var collectedLine = regexp.MustCompile(`memory test: collection (\d+) found (\d+) bytes live at GOGC=(-?\d+)\n`)
+var collectedLine = regexp.MustCompile(`memory test: collection (\d+) found (\d+) bytes live\n`)
 
 type memoryServer struct {
 	command       *exec.Cmd
@@ -138,28 +137,18 @@ func init() {
 }
 
 func collectOnSignal() {
-	measureGC, _ := strconv.Atoi(os.Getenv(memoryTestMeasureGCEnv))
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGUSR1)
 	go func() {
-		samples := []metrics.Sample{
-			{Name: "/gc/cycles/total:gc-cycles"},
-			{Name: "/gc/heap/live:bytes"},
-			{Name: "/gc/gogc:percent"},
-		}
+		samples := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}, {Name: "/gc/heap/live:bytes"}}
 		for range signals {
-			if measureGC > 0 {
-				debug.SetGCPercent(measureGC)
-				measureGC = 0
-			}
 			debug.FreeOSMemory()
 			for {
 				metrics.Read(samples)
 				number, live := samples[0].Value.Uint64(), samples[1].Value.Uint64()
-				gcPercent := int(samples[2].Value.Uint64())
 				metrics.Read(samples[:1])
 				if samples[0].Value.Uint64() == number {
-					fmt.Fprintf(os.Stderr, "memory test: collection %d found %d bytes live at GOGC=%d\n", number, live, gcPercent)
+					fmt.Fprintf(os.Stderr, "memory test: collection %d found %d bytes live\n", number, live)
 					break
 				}
 			}
@@ -297,8 +286,7 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	}); err != nil {
 		return err
 	}
-	collected, _, err := p.tryCollect()
-	if err != nil {
+	if _, _, err := p.tryCollect(); err != nil {
 		return err
 	}
 	idle, err := p.tryResident("VmRSS")
@@ -308,10 +296,8 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 	p.idle = idle
 	p.endMu.Lock()
 	p.readyAt = time.Now()
-	bootGC := p.gogc
-	p.gogc = strconv.Itoa(collected.gcPercent)
 	p.endMu.Unlock()
-	t.Logf("memory server start: pid=%d test=%s db=%s healthz=%s idle=%dMiB gogc=%d godebug=%s boot_gc_pct=%s", p.pid, p.testName, p.dbName, healthzDur.Round(time.Millisecond), p.idle>>20, collected.gcPercent, p.godebug, bootGC)
+	t.Logf("memory server start: pid=%d test=%s db=%s healthz=%s idle=%dMiB gogc=%s godebug=%s", p.pid, p.testName, p.dbName, healthzDur.Round(time.Millisecond), p.idle>>20, p.gogc, p.godebug)
 	if p.prepareWindow != nil {
 		return p.prepareWindow()
 	}
@@ -319,9 +305,8 @@ func (p *memoryServer) awaitReady(t *testing.T) error {
 }
 
 type collection struct {
-	number    int
-	live      int64
-	gcPercent int
+	number int
+	live   int64
 }
 
 type owedBeforeStart struct {
@@ -351,20 +336,20 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 
 func (h *memoryHarness) drainBeforeStart(t *testing.T, port string) {
 	t.Helper()
-	documents, items, itemBlocks, texts := h.drainOwed(t, "http://127.0.0.1:"+port, nil)
+	documents, items, itemBlocks, texts := h.drainOwed(t, "http://127.0.0.1:"+port)
 	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
 		t.Name(), documents, items, itemBlocks, texts, 0)
 }
 
-func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string, documentIndexSlot chan struct{}) {
+func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string) {
 	t.Helper()
 	began := time.Now()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin, documentIndexSlot)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
 	t.Logf("block index after a snapshot build (%s): indexed %d documents, %d items, %d item blocks, %d texts in %s",
 		t.Name(), documents, items, itemBlocks, texts, time.Since(began))
 }
 
-func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	owed := h.readOwed(t)
 	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
@@ -376,10 +361,7 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot
 		h.settleOwed(t, service)
 	}
 	if owed.documents+owed.items+owed.itemBlocks+owed.texts > 0 {
-		if owed.documents == 0 {
-			documentIndexSlot = nil
-		}
-		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service, documentIndexSlot)
+		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
 	}
 	left := h.readOwed(t)
 	remaining := left.settlements + left.documents + left.items + left.itemBlocks + left.texts
@@ -449,21 +431,10 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 	return pending
 }
 
-func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
 	t.Helper()
-	deadline := time.Now().Add(120 * time.Second)
 	ctx := context.Background()
-	if documentIndexSlot != nil {
-		queued := time.Now()
-		testwait.Receive(t, "the owed document block index slot", documentIndexSlot)
-		ctx = testwait.Context(t)
-		began := time.Now()
-		defer func() {
-			t.Logf("owed document block index ended after %s", time.Since(began))
-			documentIndexSlot <- struct{}{}
-		}()
-		t.Logf("owed document block index started after %s waiting for the slot", began.Sub(queued))
-	}
+	deadline := time.Now().Add(120 * time.Second)
 	var cursors docs.BlockIndexCursors
 	liveAheadTicks := 0
 	for {
@@ -484,14 +455,14 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service,
 			liveAheadTicks++
 			if liveAheadTicks > 1 {
 				t.Fatalf("the block index is owed documents whose stored text is ahead of their latest version, which nothing in this test process settles: %s",
-					strings.Join(h.owedDocumentNames(ctx), "; "))
+					strings.Join(h.owedDocumentNames(t), "; "))
 			}
 		} else {
 			liveAheadTicks = 0
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the block index was still owed %d documents, %d items, %d item blocks and %d texts two minutes into the drain: %s",
-				tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts, strings.Join(h.owedDocumentNames(ctx), "; "))
+				tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts, strings.Join(h.owedDocumentNames(t), "; "))
 		}
 		if indexed == 0 {
 			time.Sleep(100 * time.Millisecond)
@@ -499,8 +470,9 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service,
 	}
 }
 
-func (h *memoryHarness) owedDocumentNames(ctx context.Context) []string {
-	rows, err := h.database.Pool.Query(ctx, `
+func (h *memoryHarness) owedDocumentNames(t *testing.T) []string {
+	t.Helper()
+	rows, err := h.database.Pool.Query(context.Background(), `
 		select owed.artifact_id::text, pending.marked_at
 		from document_block_versions owed
 		left join doc_settlements_pending pending on pending.artifact_id = owed.artifact_id
@@ -508,7 +480,7 @@ func (h *memoryHarness) owedDocumentNames(ctx context.Context) []string {
 		order by owed.artifact_id
 	`)
 	if err != nil {
-		return []string{fmt.Sprintf("could not read the documents owed a block index: %v", err)}
+		t.Fatalf("read the documents owed a block index: %v", err)
 	}
 	defer rows.Close()
 	var names []string
@@ -516,7 +488,7 @@ func (h *memoryHarness) owedDocumentNames(ctx context.Context) []string {
 		var artifactID string
 		var markedAt *time.Time
 		if err := rows.Scan(&artifactID, &markedAt); err != nil {
-			return []string{fmt.Sprintf("could not read a document owed a block index: %v", err)}
+			t.Fatalf("read a document owed a block index: %v", err)
 		}
 		if markedAt == nil {
 			names = append(names, artifactID+" owing no settlement")
@@ -525,7 +497,7 @@ func (h *memoryHarness) owedDocumentNames(ctx context.Context) []string {
 		names = append(names, fmt.Sprintf("%s marked at %s", artifactID, markedAt.Format(time.RFC3339Nano)))
 	}
 	if err := rows.Err(); err != nil {
-		return []string{fmt.Sprintf("could not read the documents owed a block index: %v", err)}
+		t.Fatalf("read the documents owed a block index: %v", err)
 	}
 	return names
 }
@@ -657,11 +629,7 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 			if err != nil {
 				return "", false, fmt.Errorf("read the collection's live heap %q: %w", logged[at[4]:at[5]], err)
 			}
-			gcPercent, err := strconv.Atoi(logged[at[6]:at[7]])
-			if err != nil {
-				return "", false, fmt.Errorf("read the collection's GOGC %q: %w", logged[at[6]:at[7]], err)
-			}
-			reported = collection{number: number, live: live, gcPercent: gcPercent}
+			reported = collection{number: number, live: live}
 			return "", true, nil
 		}
 		select {

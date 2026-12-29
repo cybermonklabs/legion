@@ -3,7 +3,6 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -82,12 +80,7 @@ func (r *issueResults) unreadable(issue string) {
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
-	return newVerdictRigOn(t, storetest.Open(t))
-}
-
-func newVerdictRigOn(t *testing.T, database *store.Store) *verdictRig {
-	t.Helper()
-	h := mergewindowtest.NewHarness(t, database)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}, rejected: map[string]bool{}}, base: h.Origin.SHA("main")}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage}, Stagings: r.store, Results: r.results.at}
 	h.Evaluator.Bot = mergebot.View{Bot: bot, Store: r.store}
@@ -385,12 +378,6 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 // R3), while that prerequisite's pull request, as a member of a group in flight, still holds it.
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
-
-	t.Run("cold_700_without_statistics", func(t *testing.T) {
-		const onlyLimitOnTheRealClock = 90 * time.Second
-		noLimit := eventWork{passes: math.Inf(1), blocks: math.Inf(1), rows: math.Inf(1)}
-		runVerdictTime(t, verdictTimeNumbers(), true, onlyLimitOnTheRealClock, 0, noLimit)
-	})
 
 	t.Run("an open pull request with no approval gets a verdict", func(t *testing.T) {
 		t.Parallel()
@@ -773,28 +760,6 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 			t.Fatalf("a pass after a comment judged the repository (%d judgements, %d before); want none", got, judged)
 		}
 		r.requireHeld(t, "after a comment", 2, 1)
-	})
-
-	t.Run("a journal row of a judged input is decided without another judgement", func(t *testing.T) {
-		t.Parallel()
-		r, holder := holderAndHeld(t)
-		judged := r.judgements()
-		if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
-			"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "1", "head_sha": holder,
-			"updated_at": r.h.Clock.Now().Format(time.RFC3339Nano),
-		}, nil, ""); err != nil {
-			t.Fatalf("journal the push of #1's judged head: %v", err)
-		}
-		r.pass(false)
-		if got := r.judgements(); got != judged {
-			t.Errorf("a pass after a journal row of a judged input judged the repository (%d judgements, %d before); want none", got, judged)
-		}
-		var verdict string
-		var decided bool
-		if err := r.h.Store.Pool.QueryRow(t.Context(), `select verdict, decided_at is not null from merge_window_events
-			where repo = $1 and kind = 'push' and number = 1 and head = $2`, mergewindowtest.Repo, holder).Scan(&verdict, &decided); err != nil || !decided || verdict != "free" {
-			t.Errorf("the journal row of #1's judged head: verdict %q, decided %t, %v; want it decided as free", verdict, decided, err)
-		}
 	})
 
 	t.Run("only a design gate changes", func(t *testing.T) {

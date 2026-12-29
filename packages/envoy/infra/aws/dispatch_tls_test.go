@@ -4,7 +4,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -37,10 +36,6 @@ func dispatchTLSURL(t *testing.T, children map[string]pulumitest.Registration) s
 	}
 	var credentials map[string]string
 	require.NoError(t, json.Unmarshal([]byte(value.StringValue()), &credentials))
-	withoutPassword, err := url.Parse(credentials["database_url"])
-	require.NoError(t, err)
-	withoutPassword.User = url.User(credentials["username"])
-	require.Equal(t, withoutPassword.String(), credentials["database_url_without_password"], "the two URLs differ in the password alone")
 	return credentials["database_url"]
 }
 

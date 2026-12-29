@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,16 +26,18 @@ func requireSearchViewer(viewer model.Viewer) error {
 }
 
 func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
 	return actor, true
 }
 
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
 	}
 	viewer, err := s.viewerAt(r.Context(), actor)
@@ -62,9 +65,13 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	return true
 }
 
+// now, it hands the request to hidden, the answer of a hidden document (withinSeenDocument), and
+// again. withinSeenDocument asks it for a route the sight gate admits every full member to whose
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	r = s.withResolvedCaller(r)
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return r, false
 	}
 	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
@@ -93,17 +100,17 @@ func viewerReads(viewer model.Viewer, project string) bool {
 }
 
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
-	caller, _, ok := admittedCallerOf(r)
-	if !ok {
-		return model.Viewer{}, errNoAdmittedCaller
+	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	if err != nil {
+		return model.Viewer{}, err
 	}
 	return s.viewerAt(r.Context(), caller)
 }
 
 func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
-	caller, _, ok := admittedCallerOf(r)
-	if !ok {
-		return nil, errNoAdmittedCaller
+	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	if err != nil {
+		return nil, err
 	}
 	return access.CredentialArgument(caller)
 }
@@ -114,19 +121,6 @@ func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer
 
 func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	return s.requestViewer(withRequestViewer(ctx, caller))
-}
-
-func (s *server) graphReader(ctx context.Context, caller model.Actor) (model.Actor, error) {
-	ctx = withRequestViewer(ctx, caller)
-	viewer, err := s.requestViewer(ctx)
-	if err != nil {
-		return model.Actor{}, err
-	}
-	if held, carried := viewerFrom(ctx); carried {
-		viewer = held
-	}
-	caller.Viewer = &viewer
-	return caller, nil
 }
 
 func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
@@ -169,9 +163,6 @@ var errNoRequestViewer = errors.New("api: the caller's projects were read on a r
 var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
 
 func withRequestViewer(ctx context.Context, caller model.Actor) context.Context {
-	if caller.Act != nil && goingMutation(ctx) != nil {
-		caller = goingVisibilityActor(caller)
-	}
 	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
 		if access.ResolvesAlike(carried.caller, caller) {
 			return ctx
@@ -210,7 +201,10 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 }
 
 func (s *server) requestReader(r *http.Request) model.Actor {
-	actor, _, _ := admittedCallerOf(r)
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		return model.Actor{}
+	}
 	return actor
 }
 

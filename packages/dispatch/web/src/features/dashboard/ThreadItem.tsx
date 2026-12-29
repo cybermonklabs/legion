@@ -20,7 +20,6 @@ import type {
   MessageWithTrees,
   MyReplyRow,
 } from "../../api/types";
-import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { newestAttempt } from "../agents/exchange-delivery";
@@ -39,6 +38,7 @@ import { CachedNaming } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
+import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
@@ -171,7 +171,7 @@ function ReplyThread({
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
       key={post.id}
-      source={textSourceOf(parentKind, post.id, post.issue_key, post.question_document)}
+      source={textSourceOf(parentKind, post.id, post.issue_key)}
     />
   );
   return (
@@ -217,7 +217,6 @@ function ReplyThread({
             excerpt: "",
             id: root.id,
             parentKind,
-            questionDocument: root.question_document,
             ...(thread === undefined ? {} : { thread }),
           }}
           standing
@@ -346,7 +345,7 @@ function AskThreadItem({
               <EntryView
                 entry={{ ...reply, tree: reply.body_tree }}
                 key={reply.id}
-                source={textSourceOf("comment", reply.id, reply.issue_key, reply.question_document)}
+                source={textSourceOf("comment", reply.id, reply.issue_key)}
               />
             ))}
           </ol>

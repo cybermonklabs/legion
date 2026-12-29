@@ -24,20 +24,15 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
-	opts := make([]store.OpenOption, 0, 4+len(extra))
-	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes))
+func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
+	var opts []store.OpenOption
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
-	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
-}
-
-func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers))
+	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +60,7 @@ func (startup *startupState) openDatabase() {
 
 	var database *store.Store
 	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot, startup.leaseCallers)
+		database = openStepDatabase(ctx, boot)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -75,12 +70,8 @@ func (startup *startupState) openDatabase() {
 		case <-ctx.Done():
 			startup.exitBoot()
 		}
-		if _, err := database.DecideSearchRanking(ctx); err != nil {
-			slog.Error("dispatch: decide how keyword search ranks", "error", err)
-			startup.exitBoot()
-		}
 	} else {
-		database, err = openServerStore(ctx, boot, startup.leaseCallers)
+		database, err = openServerStore(ctx, boot)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
@@ -89,10 +80,6 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
-	}
-	if err := settleSearchRanking(ctx, database); err != nil {
-		slog.Error("dispatch: settle how keyword search ranks", "error", err)
-		startup.exitBoot()
 	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
@@ -111,7 +98,7 @@ func (startup *startupState) openDatabase() {
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 	}
 
 	if boot.CreateStaged {
@@ -152,8 +139,10 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
-			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
+			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
+			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
+			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
@@ -259,11 +248,20 @@ func explainMigrateError(err error) error {
 		return nil
 	}
 	s := store.ReadSQLState(err)
-	if s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`) {
+	switch {
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
+			err,
+		)
+	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
+		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
+		return fmt.Errorf(
+			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
+				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
+				"cloudsql.enable_pg_textsearch to on - not something retrying the migration fixes)",
 			err,
 		)
 	}

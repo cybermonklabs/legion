@@ -55,8 +55,6 @@ func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhil
 			t.Parallel()
 			reg, _, _, _ := clockedColdRegistry(t)
 			const role, a, b = "rollback-race", "ses_rollback_race_a", "ses_rollback_race_b"
-			registerBeforeClaim(t, reg, a, "machine")
-			registerBeforeClaim(t, reg, b, "machine")
 			if _, _, err := reg.SetRole(a, "machine", role, false); err != nil {
 				t.Fatal(err)
 			}
@@ -105,8 +103,6 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 	t.Parallel()
 	reg, _, _, _ := clockedColdRegistry(t)
 	const role, a, b = "rollback-race-contended", "ses_rollback_race_a", "ses_rollback_race_b"
-	registerBeforeClaim(t, reg, a, "machine")
-	registerBeforeClaim(t, reg, b, "machine")
 	if _, _, err := reg.SetRole(a, "machine", role, false); err != nil {
 		t.Fatal(err)
 	}
@@ -186,9 +182,6 @@ func TestASoftClaimThatLosesToAWriteItsLeaderHasNotStoredNamesTheWinner(t *testi
 	t.Parallel()
 	reg, _, _, _ := clockedColdRegistry(t)
 	const role, seed, winner, loser = "soft-unstored-win", "ses_unstored_seed", "ses_unstored_winner", "ses_unstored_loser"
-	for _, session := range []string{seed, winner, loser} {
-		registerBeforeClaim(t, reg, session, "machine")
-	}
 	if _, _, err := reg.SetRole(seed, "machine", role, false); err != nil {
 		t.Fatal(err)
 	}

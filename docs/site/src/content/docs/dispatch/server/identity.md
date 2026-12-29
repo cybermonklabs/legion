@@ -17,7 +17,8 @@ title: Identity
   A partial set is still half a sign-in and refuses the boot, naming every setting it misses (`checkSignInSettings`).
   Dev sign-in (`DISPATCH_DEV_SIGNIN`, below) sets none of these either and keeps its cookies: it mints them itself.
 
-  Each process whose roles include `api` reads the issuer's discovery document in the background from boot, on the [service-account issuer's schedule](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials), and an issuer that cannot be reached refuses nothing: until the document has been read, `/auth/start` and the callback answer `503 SIGNIN_UNAVAILABLE`, and the rest of Dispatch serves.
+  The issuer's discovery document is read in the background from boot, on the [service-account issuer's schedule](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials), and an issuer that cannot be reached refuses nothing:
+  until the document has been read, `/auth/start` and the callback answer `503 SIGNIN_UNAVAILABLE`, and the rest of Dispatch serves.
   A callback whose code exchange the issuer's token endpoint answers `5xx`, `408` or `429`, whatever OAuth error its body names, answers with a body cut off before it arrives whole, or does not answer, or whose ID token cannot be checked because the issuer's key set cannot be read, is `503 SIGNIN_UNAVAILABLE` too: that closed set is the issuer down.
   Every other answer is the endpoint answering, and the sign-in fails `502`: a `4xx` with or without an OAuth error, a `2xx` that names an error or holds no token, and a `3xx`.
   A sign-in in flight (its state, its nonce, the page it returns to and when it lapses, ten minutes after it started) travels in the browser's `dispatch_oauth_state` cookie, signed under a key derived from the current signing key for that purpose alone, and no process keeps it:
@@ -118,7 +119,6 @@ title: Identity
   Only an assertion IAP signed counts as expired: one past its `exp` whose ES256 signature IAP's key set verifies, for this audience, with an `exp` and an `iat` that hold, and whose person the rule admits (`oidc.IAPExpiredError`, `identity.ErrCredentialExpired`).
   An expired assertion that is wrong in any other way (a signature IAP's keys do not verify, another key id, RS256, an account the rule refuses, no `iat`) is refused for that, with its WARN line, as a fresh one is: the verifier checks the algorithm, signature, issuer and audience first, with go-oidc's own expiry check off, and reads `exp`, `iat` and `nbf` itself only from a payload that passed them.
   A key set that cannot be read reaches no verdict, and the request is `503 SIGNIN_UNAVAILABLE`.
-  A key-set read that fails because the request ended, by its client's close or its own deadline, is the exception: the verifier reports it as `oidc.ErrCancelled`, not as an issuer it cannot reach, so the request is `401 NO_IDENTITY`, with the `IAP assertion refused` WARN line, not `503`.
   An unsafe request that carries an assertion is held to the origin of the address its `Host` names as one with a session cookie is (`enforceCookieOrigin`, `403 ORIGIN_REFUSED`), since a browser sends IAP's cookie with another site's request and IAP adds an assertion to it.
   Dispatch runs no sign-in of its own, so `/auth/start` answers `503 SIGNIN_UNCONFIGURED`, and `POST /auth/logout` signs nobody out of IAP: the next request carries IAP's next assertion.
 

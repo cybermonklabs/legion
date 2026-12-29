@@ -286,7 +286,6 @@ func TestTheImageProbeRequiresTheRolePromptsReferences(t *testing.T) {
 }
 
 func TestTheImageProbeResolvesARelativePluginRoot(t *testing.T) {
-	// Not parallel: it changes the whole process's working directory.
 	f := newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
 	home := imageHome(t, contractCurrent)
 	t.Chdir(home)
@@ -626,7 +625,7 @@ func TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe(t *testing.T) {
 			home := imageHome(t, testCase.legion)
 			claudeRoot := capabilitiestest.ClaudeRoot(t, testCase.claude)
 			names := promptrefs.New()
-			names.Text("roles/planner.md", []byte(testCase.prompt))
+			names.Text("roles/core/planner.md", []byte(testCase.prompt))
 			var logged bytes.Buffer
 
 			err := ProbeImage(context.Background(), ImageProbe{

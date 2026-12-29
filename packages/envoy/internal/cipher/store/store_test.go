@@ -34,11 +34,10 @@ var testAdminPool = sync.OnceValues(func() (*testdb.AdminPool, error) {
 
 func TestMigrateIsIdempotent(t *testing.T) {
 	ctx := context.Background()
-	opened, err := Open(ctx, testDatabaseURL(t))
+	s, err := Open(ctx, testDatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := withTestDeadline(t, opened)
 	defer s.Pool.Close()
 	for range 2 {
 		if err := s.Migrate(ctx); err != nil {

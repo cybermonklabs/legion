@@ -19,8 +19,7 @@ var Analyzer = &analysis.Analyzer{
 }
 
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/events/broker.go":               {"lockEventOwner"},
-	"internal/dispatch/store/issue_last_event_fill.go": {"writeIssueLastEventIDs"},
+	"internal/dispatch/events/broker.go": {"lockEventOwner"},
 }
 
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
@@ -81,7 +80,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.writeIssueLastEventIDs): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}

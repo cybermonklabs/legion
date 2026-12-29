@@ -43,7 +43,7 @@ func (p *Provider) validityNow() time.Time {
 // unchanged where it is not. now is a reading of the provider's clock (validityNow) taken after
 // every check of the token and of its person's hold: IntrospectAs takes one for its one answer, and
 // IntrospectBatch one for every position of its call. A reading taken after the checks keeps the
-// answer within MaxValidFor, the token's expiry less ValidForSkew and the not-held deadline from
+// answer within MaxValidFor, the token's expiry less validForSkew and the not-held deadline from
 // that reading, and the holder counts it from its own send, which came before any of them.
 func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Introspection {
 	if !answer.Active {
@@ -53,11 +53,13 @@ func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Intro
 	return answer
 }
 
+const validForSkew = time.Second
+
 func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	if answer.ExpiresAt == 0 || answer.NotHeldUntil == oauthwire.NotHeldUntilPassed {
 		return 0
 	}
-	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-oauthwire.ValidForSkew).Sub(now))
+	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-validForSkew).Sub(now))
 	if answer.NotHeldUntil != 0 {
 		left = min(left, time.Unix(answer.NotHeldUntil, 0).Sub(now))
 	}
@@ -169,7 +171,6 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 		answer.Act = claims.Act
 	}
 	answer.Session, answer.Person, answer.Service, answer.Machine = claims.Session, claims.Person, claims.Service, claims.Machine
-	answer.ActorUID, answer.Owner, answer.BindingGeneration = claims.ActorUID, claims.Owner, claims.BindingGeneration
 	answer.PersonPod = claims.PersonPod
 	if claims.PersonPod {
 		answer.SandboxUID = claims.SandboxUID

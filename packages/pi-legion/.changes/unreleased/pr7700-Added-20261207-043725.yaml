@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The controller's `legion` tool has the operation `confirm_pod_release` (`issue`, `pod_uid`, `reason`, `confirmed_by`, `source`).
+  An older daemon answers the operation's route 404, and the tool says so.
+  The tool's description states the operation's conditions: when to run it, what it records, the daemon's refusals and what ends a confirmation.
+time: 2026-12-07T04:37:25Z
+custom:
+    Issue: pr7700

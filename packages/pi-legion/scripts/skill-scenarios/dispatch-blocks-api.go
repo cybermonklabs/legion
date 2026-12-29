@@ -57,7 +57,7 @@ func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byt
 	_, pattern, _ := strings.Cut(route, " ")
 	request := httptest.NewRequest(http.MethodPost, pattern, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	request = request.WithContext(skillScenariosCarryCaller(request.Context(), resolvedCaller{}))
+	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{}))
 	answer := httptest.NewRecorder()
 	handler(answer, request)
 	return answer.Code, answer.Header(), answer.Body.Bytes(), nil
@@ -123,12 +123,15 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 	request := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
 	request.Header.Set("Content-Type", contentType)
 	answer := httptest.NewRecorder()
+	request.Body = http.MaxBytesReader(answer, request.Body, maxArtifactBlobSize+(1<<20))
 	var input artifactUploadInput
 	read, multipart := false, false
 	switch requestType, _, err := mime.ParseMediaType(contentType); {
-	case err == nil && (requestType == "application/json" || requestType == "multipart/form-data"):
-		multipart = requestType == "multipart/form-data"
-		input, read = skillScenariosUploadInput(answer, request, multipart)
+	case err == nil && requestType == "application/json":
+		input, read = (&server{}).jsonArtifactUpload(answer, request)
+	case err == nil && requestType == "multipart/form-data":
+		multipart = true
+		input, read = (&server{}).multipartArtifactUpload(answer, request)
 	default:
 		(&server{}).uploadArtifactFor(answer, request, artifactTarget{})
 	}
@@ -153,7 +156,7 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 			if inHandler {
 				retry := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
 				retry.Header.Set("Content-Type", contentType)
-				retry = retry.WithContext(skillScenariosCarryCaller(retry.Context(), resolvedCaller{human: true}))
+				retry = retry.WithContext(context.WithValue(retry.Context(), resolvedCallerKey{}, resolvedCaller{human: true}))
 				answer := httptest.NewRecorder()
 				(&server{}).uploadArtifactFor(answer, retry, artifactTarget{})
 				upload.TextRefusal = &skillScenariosRefused{Status: answer.Code, Body: answer.Body.Bytes()}

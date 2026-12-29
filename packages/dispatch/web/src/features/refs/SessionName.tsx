@@ -7,7 +7,6 @@ import {
 import type { MouseEventHandler, ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
-import { relativeTimeLabel } from "../../components/list/relative-time";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import {
   focusVisibleRing,
@@ -22,6 +21,7 @@ import {
 } from "../../theme/shell-classes";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
 import { buildAgentLivePath } from "./page-routes";
+import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
 
 type SessionActor = Actor & { kind: "session" };

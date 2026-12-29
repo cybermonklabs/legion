@@ -133,11 +133,3 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 	}
 	return stored, nil
 }
-
-func storedMessageOn(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
-	stored, err := readStoredAt(ctx, reader, subject, seq)
-	if err == nil && stored.Subject != subject {
-		err = fmt.Errorf("the stream holds sequence %d on %s, not %s", seq, stored.Subject, subject)
-	}
-	return stored, err
-}

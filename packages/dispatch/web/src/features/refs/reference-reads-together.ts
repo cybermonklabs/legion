@@ -381,11 +381,3 @@ export function ReadTogether({
     createElement(FirstWaveMountedContext.Provider, { value: firstWaveMounted }, children)
   );
 }
-
-export function IndependentReadTogether({ children }: { children: ReactNode }): ReactNode {
-  return createElement(
-    PageReadsTogetherContext.Provider,
-    { value: undefined },
-    createElement(ReadTogether, { children, waiting: false })
-  );
-}

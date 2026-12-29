@@ -6,8 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/commitid"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -29,24 +27,11 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *
 	return task + reviewround.RoundSentence(row.ReviewedHead)
 }
 
-const reviewCleanupTask = "\n\n**Neutral cleanup: permission to push.** Read `repos/<owner>/<repo>/rules/branches/<base>` before pushing. " +
-	"Do not push if a `pull_request` rule sets `require_last_push_approval` or `repos/<owner>/<repo>/branches/<base>` shows `protection.enabled`. " +
-	"The repository's `permissions` field does not show the GitHub App's grant. " +
-	"If you cannot push, leave the fix in a review thread. Quote the command and any refusal.\n\n" +
-	"**Publish neutral cleanup.** Commit and push in the task's working copy only if its starting commit is `LEGION_REVIEW_HEAD`. " +
-	"Use the directory `<copy>` and branch `<branch>` from the task's `Working copy:` line. " +
-	"Set the bookmark with `jj -R \"<copy>\" bookmark set <branch> -r @-`. " +
-	"Push with `jj -R \"<copy>\" git push --remote origin --bookmark <branch>`. " +
-	"If either command refuses, report the refusal without forcing it. " +
-	"Use the same procedure if an empty commit is needed for the pull request to carry the pushed head. " +
-	"Compare GitHub's `headRefOid` with the pushed bookmark. If GitHub still names the old head, wait to submit. " +
-	"Review or hand off the new head only after Legion records it."
-
 func namingReviewHead(task, head, other string) string {
 	switch {
-	case commitid.Valid(head):
+	case reviewround.IsHead(head):
 		return task + reviewround.CommitSentence(head)
-	case commitid.Valid(other):
+	case reviewround.IsHead(other):
 		return task + reviewround.AnotherAgentsSentence(other)
 	}
 	return task

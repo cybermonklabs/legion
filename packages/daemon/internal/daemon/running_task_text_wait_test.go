@@ -104,8 +104,7 @@ func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	r.personSetsChildDone(child)
 	r.waitPhase(phase.Implementing)
 	merged := mergedDuringTheWait(r.key, child, number)
-	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
-	holdsTextThen(t, "returned implementer", takeText(implementer), two, merged+guidance, one)
+	holdsTextThen(t, "returned implementer", takeText(implementer), two, merged, one)
 
 	stored := r.entryTask(claim.RoleImplementer)
 	sender := &workflowRuntime{pool: r.st.Pool(), records: r.records}
@@ -136,8 +135,7 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	r.personSetsChildDone(child)
 	r.waitPhase(phase.Implementing)
 	task := takeText(implementer)
-	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
-	holdsTextThen(t, "returned implementer", task, two, guidance, one)
+	holdsTextThen(t, "returned implementer", task, two, "", one)
 	if strings.Contains(task, mergedOpening(r.key)) {
 		t.Fatalf("the returned implementer's task = %q, want no sentence naming a child of %s that merged during the wait", task, r.key)
 	}
@@ -173,8 +171,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Merging)
 	r.on(waiting)
-	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
-	holdsTextThen(t, "implementer given the slot", takeText(r.worker(claim.RoleImplementer)), two, guidance, one)
+	holdsTextThen(t, "implementer given the slot", takeText(r.worker(claim.RoleImplementer)), two, "", one)
 }
 
 func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {

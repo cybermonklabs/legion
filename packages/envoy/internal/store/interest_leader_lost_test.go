@@ -25,14 +25,13 @@ func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *
 	return relay, conn, openRegistry(t, conn, WithRequestWait(client.RequestWait()))
 }
 
-func TestAnInterestDeregistrationLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
+func TestAnInterestDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	t.Parallel()
 	const (
-		holder = "ses_interest_deregistration_lost"
+		holder = "ses_interest_delete_leader_lost"
 		role   = "reviewer"
 	)
-	relay, conn, registry := relayedRegistry(t, "$KV."+bus.InterestBucket+"."+holder)
-	registerBeforeClaim(t, registry, holder, "test-machine")
+	relay, conn, registry := relayedRegistry(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.InterestBucket)
 	if _, _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
@@ -41,55 +40,17 @@ func TestAnInterestDeregistrationLostWithItsConnectionFailsAtTheDropNotAtItsBoun
 		return err
 	}
 
-	relay.RequireLost(t, conn, "the write of "+holder+"'s row with no topics", bus.ErrRequestLostWithConnection, deregister)
+	relay.RequireLost(t, conn, "the delete of "+holder+"'s interest record", bus.ErrRequestLostWithConnection, deregister)
 
 	again := testwait.Context(t)
 	if claim, err := registry.RoleClaim(again, role); err != nil || claim.Revision != 0 {
-		t.Fatalf("%s's claim after the deregistration whose write was lost = %+v, %v; want it released, so the request lost was the row's write", role, claim, err)
+		t.Fatalf("%s's claim after the deregistration whose delete was lost = %+v, %v; want it released, so the request lost was the record's delete", role, claim, err)
 	}
 	if err := deregister(again); err != nil {
 		t.Fatalf("the deregistration of %s again after the reconnect: %v", holder, err)
 	}
-	if record, _, err := registry.RefreshAt(again, holder); err != nil || record.SessionID != holder || len(record.Topics) != 0 {
-		t.Fatalf("%s's interest record after the deregistration made again = %+v, %v; want its row with no topics", holder, record, err)
-	}
-}
-
-// A bucket read whose direct get answers a value that is no row of the session, and whose read of
-// the key again from the stream's leader is lost with its connection, answers
-// ErrInterestRefusedUnread beside that loss, and never ErrMalformedInterest: the leader may hold a
-// row this build decodes, and a removal of every topic deletes a record it reads as malformed
-// (removeInterestTopics). The relay drops the leader read (bus.KeyValue.ReadStored); the direct get
-// goes on another subject. Read again once the link is back, the same key answers
-// ErrMalformedInterest from the leader, so the value the lost read met was one rowOf refuses.
-func TestARefusedValueWhoseLeaderReadIsLostIsNoMalformedRow(t *testing.T) {
-	t.Parallel()
-	const sessionID = "ses_interest_refused_unread"
-	relay, conn, registry := relayedRegistry(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.InterestBucket)
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	kv, err := js.KeyValue(bus.InterestBucket)
-	if err != nil {
-		t.Fatalf("open the interest bucket: %v", err)
-	}
-	if _, err := kv.Put(sessionID, []byte("{no interest row")); err != nil {
-		t.Fatalf("store an undecodable value under %s: %v", sessionID, err)
-	}
-	var lost error
-	relay.RequireLost(t, conn, "the read of "+sessionID+"'s row whose leader read the relay drops", bus.ErrRequestLostWithConnection, func(ctx context.Context) error {
-		_, _, lost = registry.RefreshAt(ctx, sessionID)
-		return lost
-	})
-	if !errors.Is(lost, ErrInterestRefusedUnread) {
-		t.Errorf("the read whose leader read was lost answered %v, want %v", lost, ErrInterestRefusedUnread)
-	}
-	if errors.Is(lost, ErrMalformedInterest) {
-		t.Errorf("the read whose leader read was lost answered %v, which a removal reads as a record to delete", lost)
-	}
-	if _, _, err := registry.RefreshAt(testwait.Context(t), sessionID); !errors.Is(err, ErrMalformedInterest) {
-		t.Fatalf("the read of %s again once the link is back answered %v, want %v", sessionID, err, ErrMalformedInterest)
+	if record, _, err := registry.RefreshAt(again, holder); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("%s's interest record after the deregistration made again = %+v, %v; want %v", holder, record, err, natsgo.ErrKeyNotFound)
 	}
 }
 

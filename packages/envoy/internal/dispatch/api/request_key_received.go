@@ -88,8 +88,9 @@ var (
 )
 
 func (s *server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")

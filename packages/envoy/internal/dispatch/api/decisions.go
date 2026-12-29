@@ -159,26 +159,23 @@ func artifactMissing(err error) bool {
 	return apiErr.code == apicode.ArtifactNotFound || apiErr.code == apicode.ArtifactReferenceAmbiguous
 }
 
-var specOpenQuestionsQuery = `
-		select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(3) + ` ` + inboxsql.AskReadFrom + `
-		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
-		  and exists (
-			select 1 from document_blocks d
-			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any($4::text[]))
-		order by a.created_at, a.id
-	`
-
 func (s *server) specOpenQuestions(
 	ctx context.Context, who model.Actor, key, specID string, reader *displayTreeReader,
 ) ([]issueAskRow, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, specOpenQuestionsQuery, key, specID, refs.VisibilityArg(who), pmdoc.WaitingTypes())
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select `+inboxsql.AskReadColumns+` `+inboxsql.AskReadFrom+`
+		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
+		  and exists (
+			select 1 from document_blocks d
+			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any($3::text[]))
+		order by a.created_at, a.id
+	`, key, specID, pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, err
 	}
 	questions := []issueAskRow{}
-	var scope *string
 	for rows.Next() {
-		ask, reply, err := scanAskRead(rows, &scope)
+		ask, reply, err := scanAskRead(rows)
 		if undecodable, ok := errors.AsType[*docs.UndecodableAskError](err); ok {
 			s.log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
 				"ask", undecodable.AskID, "issue", key, "err", err)
@@ -191,7 +188,6 @@ func (s *server) specOpenQuestions(
 		if ask.State != "open" {
 			continue
 		}
-		ask.Scope = model.ScopeNamed(scope)
 		questions = append(questions, issueAskRow{Ask: ask, LastReply: reply})
 	}
 	rows.Close()

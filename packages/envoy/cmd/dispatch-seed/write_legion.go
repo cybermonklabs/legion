@@ -47,7 +47,7 @@ const (
 	roleReviewer    = "reviewer"
 )
 
-var legionClaimWords = []string{"starting", "running", "queued"}
+var legionClaimStates = []string{"launching", "shim_connected", "registered", "ready", "working", "suspended", "retired"}
 
 var legionPhaseCycle = []string{
 	legion.PhaseAdmitted, legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting,
@@ -375,7 +375,8 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 			role := claim * len(legionRoles) / claims
 			first := ceilDiv(role*claims, len(legionRoles))
 			last := ceilDiv((role+1)*claims, len(legionRoles))
-			field, value = claimObservation(legionRoles[role], claim-first, last-first)
+			field = legion.ClaimFieldPrefix + legionRoles[role]
+			value = strconv.Quote(claimState(claim-first, last-first))
 			claim++
 		}
 		rows = append(rows, []any{project, key, field, value, at})
@@ -386,14 +387,16 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 	return rows
 }
 
-func claimObservation(role string, at, total int) (field, value string) {
+func claimState(at, total int) string {
 	switch {
 	case total > 1 && at == total-1:
-		return legion.ClaimFieldPrefix + role, strconv.Quote(legionClaimWords[2])
-	case at < 2:
-		return legion.ClaimFieldPrefix + role, strconv.Quote(legionClaimWords[at])
+		return legionClaimStates[6]
+	case at < 4:
+		return legionClaimStates[at]
+	case (at-4)%2 == 0:
+		return legionClaimStates[4]
 	default:
-		return legion.InTurnFieldPrefix + role, strconv.FormatBool((at-2)%2 == 0)
+		return legionClaimStates[5]
 	}
 }
 

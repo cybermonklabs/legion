@@ -11,13 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -25,7 +21,7 @@ import (
 func filteredQueryAtEdge(t *testing.T, handler http.Handler, path, sessionID, project string) *httptest.ResponseRecorder {
 	t.Helper()
 	caller := ciphertoken.Caller{Session: sessionID, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}}
-	ctx := withEdgeHold(withBrokerCaller(testwait.Context(t), caller), logging.New("test"))
+	ctx := withEdgeHold(withBrokerCaller(t.Context(), caller), logging.New("test"))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 	return response
@@ -63,10 +59,7 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 			if test.ready == "session" {
 				servable = rig.sessions.Servable
 			}
-			testwait.Until(t, "the "+test.ready+" copy to finish reading", func() (error, bool) {
-				err := servable()
-				return err, err == nil
-			})
+			testwait.Eventually(t, "the "+test.ready+" copy to finish reading", func() bool { return servable() == nil })
 			assertListRefilling(t, rig.get(path))
 		})
 	}
@@ -80,11 +73,11 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 	register(t, d, "z_live", session.SessionEntry{MachineID: "test-machine", Title: "reviewer", Dir: "/test/work", Projects: []string{"OTHER"}})
 	register(t, d, "not_named", session.SessionEntry{MachineID: "test-machine", Title: "writer", Dir: "/elsewhere", Projects: []string{"OUT"}})
 
-	handler := sessionsHandler(d.clk(), d.registry, d.sessions, nil, nil)
+	handler := sessionsHandler(d.registry, d.sessions, nil, nil)
 	check := func(requestPath string, want ...string) []listenerwire.SessionInfo {
 		t.Helper()
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, requestPath, nil))
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, requestPath, nil))
 		rows := readFilteredQuery[[]listenerwire.SessionInfo](t, response.Result(), requestPath, http.StatusOK)
 		got := make([]string, 0, len(rows))
 		for _, row := range rows {
@@ -114,46 +107,10 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 	}
 }
 
-func TestTheSessionListEndsAnEdgeCallersConfirmingReadsAfterTwoSecondsInAll(t *testing.T) {
-	t.Parallel()
-	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	d, _ := stalledSessionsRigOn(t, relay.URL())
-	for _, sessionID := range []string{"a_live", "b_live"} {
-		register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"OUT"}})
-	}
-	fake := clocktest.New(time.Unix(0, 0))
-	d.clock = fake
-	routes := v1Routes(t, d)
-
-	const asked = "GET /v1/sessions at the edge"
-	held, release := newRelease(t)
-	relay.HoldNext(held)
-	limit := fake.Now().Add(2 * time.Second)
-	caller := ciphertoken.Caller{Session: "a_live", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"OUT"}}
-	request := httptest.NewRequestWithContext(withEdgeHold(withBrokerCaller(t.Context(), caller), logging.New("test")), http.MethodGet, "/v1/sessions", nil)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		routes.ServeHTTP(response, request)
-		answered <- response
-	}()
-	testnats.AwaitSent(t, relay, 1, asked, answered)
-	fake.AwaitArmedAt(t, "the limit of the reads that confirm both sessions", limit)
-	fake.Advance(time.Second)
-	relay.Arm(1)
-	release()
-	testnats.AwaitSent(t, relay, 1, asked, answered)
-	if armed := fake.Armed(); !slices.EqualFunc(armed, []time.Time{limit}, time.Time.Equal) {
-		t.Fatalf("during the second read, 1 s after the first began, the limits armed end at %v, want %v alone", armed, limit)
-	}
-	fake.Advance(time.Second)
-	wantWriteBusUnanswered(t, asked, testwait.Receive(t, asked+" to answer 2 s after its first read began", answered))
-}
-
 func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
-	handler := sessionsHandler(clock.Real(), d.registry, d.sessions, nil, nil)
+	handler := sessionsHandler(d.registry, d.sessions, nil, nil)
 	get := func(path string) *http.Response {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

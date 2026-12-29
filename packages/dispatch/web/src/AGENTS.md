@@ -2,7 +2,7 @@
 
 ## Layout
 
-1. A component that shows several elements in a row puts them in named groups, in a fixed order.
+1. A component that shows several elements in a row names its groups, in a fixed order, in its doc comment.
    Each element is in one group.
 
 2. When a row is too narrow, a whole group moves to the next line.

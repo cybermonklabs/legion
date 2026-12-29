@@ -305,11 +305,7 @@ func LoadNative(dir string) (NativeEvidence, error) {
 				return n, fmt.Errorf("%s: job %q lists %d steps and ci.yaml's %s has %d", dir, j.Name, len(listed), key, len(steps))
 			}
 			for i, s := range steps {
-				expected := s.Label
-				if s.nativeLabel != "" {
-					expected = s.nativeLabel
-				}
-				if !strings.HasPrefix(s.Label, "uses ") && !strings.HasPrefix(s.Label, "run ") && expected != listed[i].Label {
+				if !strings.HasPrefix(s.Label, "uses ") && !strings.HasPrefix(s.Label, "run ") && s.Label != listed[i].Label {
 					return n, fmt.Errorf("%s: job %q step %d is %q, and ci.yaml's is %q", dir, j.Name, i+1, listed[i].Label, s.Label)
 				}
 				job.Steps = append(job.Steps, NativeStep{Label: s.Label, Conclusion: listed[i].Conclusion})

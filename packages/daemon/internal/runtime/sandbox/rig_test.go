@@ -290,10 +290,8 @@ type fakeStore struct {
 	closed          map[string]bool
 	running         map[string]runningClaim
 	homes           map[string]string
-	live            map[claim.Token]bool
+	unretired       map[claim.Token]bool
 	claims          []supervise.Claim
-	over            map[claim.Token]bool
-	claimsRead      func(context.Context) error
 	shownTrees      map[string]bool
 	agents          map[string]map[claim.Agent]claim.Role
 	planErr         error
@@ -345,7 +343,7 @@ type runningClaim struct{ tree, claim string }
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
-		live: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
+		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
 		gatewayClasses: map[string]runtime.GatewayClass{},
 	}
 }
@@ -420,10 +418,6 @@ func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Ag
 	return maps.Clone(s.agents[issue]), nil
 }
 
-func (*fakeStore) RunningTaskBranches(context.Context, string, string) ([]string, error) {
-	return nil, nil
-}
-
 func (s *fakeStore) planReadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -442,32 +436,17 @@ func (s *fakeStore) plan(issue string, agents map[claim.Agent]claim.Role) {
 	s.agents[issue] = agents
 }
 
-func (s *fakeStore) ClaimLive(_ context.Context, token claim.Token) (bool, error) {
+func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.live[token], nil
+	return s.unretired[token], nil
 }
 
-func (s *fakeStore) IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error) {
+func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.read = append(s.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
-	if s.claimsRead != nil {
-		if err := s.claimsRead(ctx); err != nil {
-			return nil, err
-		}
-	}
 	return issueClaimsOf(s.claims, project, issue), nil
-}
-
-func (s *fakeStore) failIssueClaims(err error) {
-	s.onIssueClaims(func(context.Context) error { return err })
-}
-
-func (s *fakeStore) onIssueClaims(read func(context.Context) error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.claimsRead = read
 }
 
 func (s *fakeStore) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {
@@ -494,7 +473,7 @@ func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject 
 	}
 	var keys []string
 	for _, c := range s.claims {
-		shown := !s.over[c.Token] || s.shownTrees[c.Tree]
+		shown := c.State != supervise.StateRetired || s.shownTrees[c.Tree]
 		if c.Project == project && shown && len(c.Issue) >= atLeast && !slices.Contains(keys, c.Issue) {
 			keys = append(keys, c.Issue)
 		}
@@ -506,13 +485,13 @@ func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject 
 func (s *fakeStore) admit(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.live[token] = true
+	s.unretired[token] = true
 }
 
-func (s *fakeStore) forget(token claim.Token) {
+func (s *fakeStore) retire(token claim.Token) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.live, token)
+	delete(s.unretired, token)
 }
 
 func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {
@@ -669,7 +648,6 @@ type rig struct {
 	readsWorkspace        bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
-	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
 }
@@ -744,10 +722,6 @@ func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWo
 
 func withHeldStops(release <-chan struct{}) rigOption {
 	return func(g *rig, _ *Options) { g.heldStops = release }
-}
-
-func withLauncherStops(stopped func(claim.Token, shimwire.LauncherStop)) rigOption {
-	return func(g *rig, _ *Options) { g.launcherStops = stopped }
 }
 
 func testLaunchers() *launchers { return volumeLaunchers(nil) }
@@ -859,6 +833,11 @@ func sandboxTrackerWatch(g *rig, a k8stesting.Action) (watch.Interface, error) {
 
 func heldDeletion(event watch.Event) bool { return event.Type == watch.Deleted }
 
+func heldReleaseRecord(event watch.Event) bool {
+	u, ok := event.Object.(*unstructured.Unstructured)
+	return ok && event.Type == watch.Modified && recordsRelease(u, u.GetUID())
+}
+
 func withHeldPodEvents(release <-chan struct{}, hold func(watch.Event) bool) rigOption {
 	return func(g *rig, _ *Options) {
 		g.kube.PrependWatchReactor("pods", func(a k8stesting.Action) (bool, watch.Interface, error) {
@@ -944,7 +923,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	g := &rig{
 		t: t, spanWaits: true, conns: fake.NewConns(),
-		dyn: newDynamic(t, dynamicObjects...), kube: kubefake.NewSimpleClientset(kubeObjects...),
+		dyn: newDynamic(t, dynamicObjects...), kube: kubefake.NewClientset(kubeObjects...),
 	}
 	g.autoStart.Store(true)
 	start := rigNow
@@ -1764,8 +1743,6 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 			state.LastExit = &shimwire.LauncherExit{Generation: stopped, Code: 143, Signal: "terminated"}
 		}
 		return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, OK: true}, state}, false
-	case shimwire.LauncherRefreshGitHub:
-		return []shimwire.Frame{shimwire.LauncherRefreshGitHubResult{ID: command.ID, OK: true}}, false
 	}
 	return nil, false
 }
@@ -1814,7 +1791,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
-			case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherRefreshGitHub:
+			case shimwire.LauncherStart, shimwire.LauncherStop:
 				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
 					select {
 					case <-holdStart:
@@ -1824,9 +1801,6 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
 					<-g.heldStops
-				}
-				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
-					g.launcherStops(token, stop)
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {

@@ -8,7 +8,6 @@ import {
   repeatedParam,
   useAddressFields,
 } from "../../lib/page-address";
-
 export interface IssueFiltersState {
   readonly labels: readonly string[];
   readonly search: string;

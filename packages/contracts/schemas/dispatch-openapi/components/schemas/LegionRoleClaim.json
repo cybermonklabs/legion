@@ -1,8 +1,5 @@
 {
   "properties": {
-    "in_turn": {
-      "type": "boolean"
-    },
     "role": {
       "type": "string"
     },
@@ -12,8 +9,7 @@
   },
   "required": [
     "role",
-    "state",
-    "in_turn"
+    "state"
   ],
   "type": "object"
 }

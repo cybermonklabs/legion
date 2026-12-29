@@ -708,7 +708,7 @@ func Write(log *slog.Logger, r Reading) {
 	}
 	attrs = append(attrs, slog.Bool("before_reset", r.BeforeReset))
 	if r.Error != "" {
-		attrs = append(attrs, slog.String("error", Clip(r.Error)))
+		attrs = append(attrs, slog.String("error", errorText(r.Error)))
 	} else {
 		attrs = append(attrs, bucketAttrs(Core, r.Core)...)
 		attrs = append(attrs, bucketAttrs(GraphQL, r.GraphQL)...)
@@ -727,7 +727,7 @@ func Write(log *slog.Logger, r Reading) {
 
 const ErrorLimit = 1024
 
-func Clip(value string) string {
+func errorText(value string) string {
 	value = strings.ToValidUTF8(value, "\uFFFD")
 	if len(value) <= ErrorLimit {
 		return value

@@ -33,8 +33,6 @@ const (
 	PodUpdateNotRecorded
 	PodUpdateBusy
 	PodUpdatePauseHeld
-	PodUpdateAdmissionConflict
-	PodUpdateDiskIncompatible
 )
 
 type PodUpdateRefused struct {
@@ -61,10 +59,6 @@ func podUpdateRefusal(refusal PodUpdateRefusal) (int, string) {
 		return http.StatusServiceUnavailable, "POD_UPDATE_BUSY"
 	case PodUpdatePauseHeld:
 		return http.StatusConflict, "POD_HELD_BY_PAUSE"
-	case PodUpdateAdmissionConflict:
-		return http.StatusConflict, "POD_UPDATE_ADMISSION_CONFLICT"
-	case PodUpdateDiskIncompatible:
-		return http.StatusConflict, "POD_UPDATE_DISK_INCOMPATIBLE"
 	default:
 		return http.StatusInternalServerError, "POD_UPDATE_FAILED"
 	}
@@ -121,7 +115,7 @@ func (s *server) issuePodUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "POD_UPDATE_FAILED", err.Error())
 		return
 	}
-	s.log.Info("api: "+callerName(supervise.AskedByController)+" asked for the replacement of an issue's pod",
+	s.log.Info("api: "+callerName(supervise.SuspendedByController)+" asked for the replacement of an issue's pod",
 		"issue", req.Issue, "round", answer.Round, "opened", answer.Opened, "reasons", answer.Reasons, "status", http.StatusOK)
 	s.writeAnswer(w, r, AnswerPodUpdate, http.StatusOK, answer)
 }

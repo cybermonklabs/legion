@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -76,12 +75,12 @@ const myRepliesDismissedCut = `
 		limit $5`
 
 var (
-	myRepliesPageQuery          = myRepliesPage + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
-	myRepliesInboxPageQuery     = myRepliesPage + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
+	myRepliesPageQuery          = myRepliesPage + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
+	myRepliesInboxPageQuery     = myRepliesPage + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
 	myRepliesDismissedPageQuery = myRepliesPage + inboxsql.MyRepliesDismissed + myRepliesVisible +
-		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
+		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
 	myRepliesDismissedFromQuery = myRepliesPage + inboxsql.MyRepliesDismissed + myRepliesVisible + myRepliesDismissedCursor +
-		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$8")
+		myRepliesDismissedCut + myRepliesPageRows + inboxsql.MyRepliesPageRest
 )
 
 const (
@@ -100,24 +99,12 @@ func dismissedAbove(markColumn, idColumn string, first int) string {
 }
 
 func myRepliesDismissedForwardQuery(before *myRepliesCursor) string {
-	if before != nil {
-		return myRepliesDismissedForwardBelow
-	}
-	return myRepliesDismissedForwardFrom
-}
-
-var (
-	myRepliesDismissedForwardFrom  = myRepliesDismissedForward(false)
-	myRepliesDismissedForwardBelow = myRepliesDismissedForward(true)
-)
-
-func myRepliesDismissedForward(below bool) string {
 	query, next := myRepliesPage+inboxsql.MyRepliesDismissed+myRepliesVisible, 6
-	if below {
+	if before != nil {
 		query, next = query+myRepliesDismissedCursor, 8
 	}
 	return query + dismissedAbove("u.dismissed_at", "u.thread_id", next) + myRepliesDismissedForwardCut +
-		myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$"+strconv.Itoa(next+2))
+		myRepliesPageRows + inboxsql.MyRepliesPageRest
 }
 
 func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
@@ -366,9 +353,10 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
 	var credential model.Actor
 	if wantReply || after != nil {
-		var admitted bool
-		if credential, _, admitted = admittedCallerOf(r); !admitted {
-			return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
+		var err error
+		credential, _, err = s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
+		if err != nil {
+			return displaymodel.MyRepliesResponse{}, err
 		}
 	}
 
@@ -422,8 +410,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			}
 			response.Total += total
 		}
-		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, replyArgs)
+		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after))
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}
@@ -611,14 +598,13 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 	var readThrough time.Time
 	var projectKey string
 	var version int64
-	var rootScope, replyScope *string
 	if err := scanned.Scan(
 		&row.ThreadID, &row.Kind, &row.Ref,
 		&issueKey, &issueTitle, &project, &slug, &name,
 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope,
+		&row.DismissedAt, &version, &rootAuthor, &askType,
 	); err != nil {
 		return displaymodel.MyReplyRow{}, false, fmt.Errorf("scan my reply: %w", err)
 	}
@@ -665,8 +651,6 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 		row.Anchor = &value
 	}
 	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
-	row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(rootScope))
-	row.Reply.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(replyScope))
 	return row, answerWrite, nil
 }
 

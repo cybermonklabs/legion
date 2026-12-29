@@ -1,11 +1,15 @@
 import {
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
 } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";
@@ -13,6 +17,7 @@ import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
@@ -20,7 +25,7 @@ import { issueOfRoute, parseNodeReference } from "../refs/routes";
 import { blockTextScope, type TaskCommentScope } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
-import { useFollowInPlace } from "../refs/useFollowInPlace";
+import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
@@ -185,6 +190,30 @@ function dropDirectiveLines(root: HTMLElement): void {
       block.hidden = true;
   }
 }
+
+function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
+  const navigate = useNavigate();
+  const here = useLocation();
+  const workspace = useContext(AgentWorkspaceNavigation);
+  const current = `${here.pathname}${here.search}${here.hash}`;
+  return useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      if (event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
+      const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
+      if (!(anchor instanceof HTMLAnchorElement) || !event.currentTarget.contains(anchor)) return;
+      if (!opensInThisTab(anchor)) return;
+      const url = new URL(anchor.href, window.location.href);
+      if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return;
+      event.preventDefault();
+      if (openStandaloneAgentPath(workspace, anchor, url.pathname, url.search, url.hash)) return;
+      const path = `${url.pathname}${url.search}${url.hash}`;
+      navigate(path, { replace: path === current });
+    },
+    [current, navigate, workspace]
+  );
+}
+
+const SERVER_ROOT = /^\/(?:api|v1|auth|ws|healthz|assets)(?:\/|$)/u;
 
 export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, iframe, [tabindex]";
 

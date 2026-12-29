@@ -456,12 +456,10 @@ export function useAskAnswerForm({
     onSettled: () => {
       submitGuard.release();
     },
-    onSuccess: (written, press, focus) => {
+    onSuccess: (updatedAsk, press, focus) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       settlePress(press.at);
       const changed = changesAnswer(press);
-      const updatedAsk =
-        written === null ? null : { ...written, question_document: press.ask.question_document };
       if (drawnFor(press)) {
         justAnsweredByReader.current = true;
         replacing.current = undefined;
@@ -482,13 +480,7 @@ export function useAskAnswerForm({
               : {
                   ...current,
                   answers: [...(current.answers ?? []), changedAnswer],
-                  ask: {
-                    ...updatedAsk,
-                    question_document:
-                      updatedAsk.question_document === undefined
-                        ? current.ask.question_document
-                        : updatedAsk.question_document,
-                  },
+                  ask: updatedAsk,
                 }
           );
         }

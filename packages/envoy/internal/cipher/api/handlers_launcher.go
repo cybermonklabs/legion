@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -45,18 +44,17 @@ type tokenLoginResponse struct {
 // (machine.Service's VerifyServiceToken, then TokenLogin). The account's one launcher credential
 // moves to the request's key and the token's expiry. Every token login spends its source address's bucket before
 // the token is verified (refuseAddress), so no flood of tokens, forged or real, costs the broker a
-// verification (and a fetch of the issuer's keys) past that bucket; a verified login then spends its
-// own and its account's (refuseLogin, LauncherLimits). The pair is the device-code route's, address then login.
+// verification (and a fetch of the issuer's keys) past that bucket; a verified account then spends a
+// bucket of its own too (refuseAccount). The pair is the device-code route's, address then login.
 // A login whose token verified and that the broker then could not complete (5xx, such as one the
-// database was away for) gives back every bucket it spent. A token check that reaches no verdict because the
+// database was away for) gives back both buckets. A token check that reaches no verdict because the
 // issuer, the person's pod cluster, or the roster is unavailable gives back its address's request,
 // the one bucket it reached. These logins retry through the outage, and the broker decided nothing
 // about them; spending their requests would leave the first login after the outage refused 429.
 // An unreadable issuer key set is fetched at most once per FailureSpacing (oidc.Keys), however
 // many tokens arrive. Every other answer keeps what its login spent: a refused credential (any
-// 4xx), since the limits exist to slow guessing, any other 5xx before the token verified,
-// since the address's bucket guards the verifier's fetches of the issuer's keys, and a check or
-// login that fails after its caller hung up. So a token the
+// 4xx), since the limits exist to slow guessing, and any other 5xx before the token verified,
+// since the address's bucket guards the verifier's fetches of the issuer's keys. So a token the
 // check refuses keeps its address's request whatever else is down, the database included.
 // A token that has expired is 401 TOKEN_EXPIRED, one that does not verify 401 TOKEN_INVALID, one
 // that lives longer than an hour from its issue 401 TOKEN_TOO_LONG_LIVED, one whose account
@@ -66,7 +64,7 @@ type tokenLoginResponse struct {
 // holds 409 KEY_HOLDS_LIVE_CREDENTIAL, a key a live read token is bound to 409
 // KEY_BINDS_READ_TOKEN, and a broker that trusts no Kubernetes token issuer answers 404
 // TOKEN_LOGIN_OFF. An unavailable issuer, person's pod cluster, or roster answers 503 with
-// Retry-After, not a final refusal, and a login whose caller hung up 503 REQUEST_ENDED.
+// Retry-After, not a final refusal.
 func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	recorder := answer.FromContext(r.Context())
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
@@ -81,9 +79,6 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	login := s.deps.MachineLogin
 	account, err := login.VerifyServiceToken(r.Context(), body.Token)
 	if err != nil {
-		if tokenLoginEnded(w, r) {
-			return
-		}
 		writeTokenLoginRefusal(w, err)
 		if errors.Is(err, oidc.ErrIssuerUnavailable) || errors.Is(err, podperson.ErrClusterUnavailable) || errors.Is(err, podperson.ErrRosterUnavailable) {
 			giveBackAddress()
@@ -91,17 +86,14 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
-	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
+	giveBackAccount, refused := s.launcherLimiter.refuseAccount(w, account.Subject)
 	if refused {
 		return
 	}
 	cred, err := login.TokenLogin(r.Context(), account, body.Request)
 	if err != nil {
-		if tokenLoginEnded(w, r) {
-			return
-		}
 		if writeTokenLoginRefusal(w, err) {
-			giveBackLogin()
+			giveBackAccount()
 			giveBackAddress()
 		}
 		return
@@ -109,18 +101,9 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tokenLoginResponse{CredentialID: cred.ID, ExpiresAt: cred.ExpiresAt})
 }
 
-func tokenLoginEnded(w http.ResponseWriter, r *http.Request) bool {
-	if !errors.Is(r.Context().Err(), context.Canceled) {
-		return false
-	}
-	answer.FromWriter(w).NoteCallerEnded()
-	writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the token login finished; send it again")
-	return true
-}
-
 // writeTokenLoginRefusal answers a token login's refusal with the code tokenLogin documents, and
 // reports couldNotComplete when it answered 5xx, which decided nothing about the login. tokenLogin
-// gives back every bucket it spent on that report only after the token has verified. Before then it gives
+// gives back both buckets on that report only after the token has verified. Before then it gives
 // back the address's request only for an unavailable issuer, person's pod cluster, or roster;
 // any other 5xx keeps it.
 func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete bool) {

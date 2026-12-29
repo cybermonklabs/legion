@@ -14,10 +14,9 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
   sendRoute:
     "dispatch api's write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
 };
-const KEYED_PUT: ClientMethod = "acceptCommentDelivery";
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST, PATCH and comment take keyed, every POST and PATCH answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH keyed and answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
@@ -53,8 +52,8 @@ test("every DispatchClient method reaches Dispatch through its one request funct
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });
       for (const { method, key } of requests) {
         if (
-          name === KEYED_PUT ||
-          ((method === "POST" || method === "PATCH") && UNKEYED[name as ClientMethod] === undefined)
+          (method === "POST" || method === "PATCH") &&
+          UNKEYED[name as ClientMethod] === undefined
         ) {
           expect({ name, method, key }).toEqual({
             name,

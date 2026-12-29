@@ -11,7 +11,8 @@ func TestWhyStateIsServedOnTheIssueThatCarriesOne(t *testing.T) {
 	t.Parallel()
 	state := State{Issues: map[string]Issue{
 		"LEGION-208": {Key: "LEGION-208", Phase: phase.Implementing, Status: "in_progress",
-			Why: &WhyView{State: WhyBlocked, Reason: "It waits on its open Dispatch children: LEGION-301."}},
+			Why: &WhyView{State: WhyClaimStopped,
+				Reason: "Its phase is implementing and the implementer's claim is stranded at failed, so nothing will wake it."}},
 		"LEGION-209": {Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"},
 	}}
 	encoded, err := json.Marshal(state)
@@ -28,7 +29,7 @@ func TestWhyStateIsServedOnTheIssueThatCarriesOne(t *testing.T) {
 	if !carried {
 		t.Fatalf("LEGION-208 is served no why: %s", encoded)
 	}
-	want := `{"state":"blocked","reason":"It waits on its open Dispatch children: LEGION-301."}`
+	want := `{"state":"claim_stopped","reason":"Its phase is implementing and the implementer's claim is stranded at failed, so nothing will wake it."}`
 	if string(raw) != want {
 		t.Errorf("LEGION-208's why = %s, want %s", raw, want)
 	}

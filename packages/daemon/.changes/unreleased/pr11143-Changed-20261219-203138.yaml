@@ -1,0 +1,37 @@
+kind: Changed
+body: |-
+  `register_plan` answers `409 PLAN_REFUSED` to new plan input in which an implementation task has
+  no step that checks its work, where it took such a plan before and the task reached done with no
+  attestation recorded. A step checks a task where it is a testing or review step after the task's
+  last step of the type implementation (never `acceptance:owner` or a step of the key `owner`), or
+  such a step of a task that needs it and implements nothing. New input is a new plan (a plan given
+  before the issue's work over one only earlier owners gave among them), or a later version that
+  adds such a task, changes one (its steps, text, needs or merges, or a role its steps name), or
+  takes away the step or the task that checked an existing task. The reason names the task and how
+  to fix the plan: `task <id> has no step that attests its work: add a tester or reviewer step
+  after its last step of the type implementation, <role> at step <n>, or a task that needs <id>
+  with a tester or reviewer step and no step of the type implementation.` The daemon logs one line
+  of each such refusal, event `plan_refused_unattested`, naming the issue, its run, the document,
+  the version, each such task and its reason. Legion judges this rule when it records the version,
+  after register_plan's other checks: a plan that both breaks one of those checks and leaves a task
+  unchecked gets the other refusal first and this one when it is given again. A step the version
+  keeps as Legion stored it is judged at the type its role had when it was stored, as the engine
+  judges it when it runs; only a step the version writes takes its role's type now. For an issue
+  whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`
+  instead, as any version that changes more than the text of the task `default` is. Each refusal
+  records nothing.
+
+  Stored input is not refused: a give again of the version in force, and a later version that
+  leaves such a task of the plan in force as it was (a task the version does not change, unchecked
+  there too), are taken as before. The daemon logs one Warn line for each, event
+  `plan_would_refuse`, naming the issue, its run, the document, the version, each such task and the
+  reason, the first 20 such tasks named and the rest counted in `left_out`. A project's
+  `default_steps` that check nothing, such as `[implementer]`, still load; boot logs, and
+  `legion config check` prints, a warning naming the key and the step to add after the last step of
+  the type implementation. Legion's own default steps, and `[implementer, reviewer]`, raise none.
+
+  The sentence that heads the plan guidance in each owner's prompt, which said Legion refuses no
+  plan for a step it lacks, now says it refuses a plan for its own rules alone.
+time: 2026-12-19T20:31:38Z
+custom:
+  Issue: pr11143

@@ -43,9 +43,10 @@ func (s *session) transpiles() *tlaCache {
 }
 
 type tlaModule struct {
-	ready chan struct{}
-	dir   string
-	err   error
+	mu   sync.Mutex
+	done bool
+	dir  string
+	err  error
 
 	runsMu sync.Mutex
 	runs   int
@@ -88,23 +89,23 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 	cache.mu.Lock()
 	m, ok := cache.modules[key]
 	if !ok {
-		m = &tlaModule{ready: make(chan struct{})}
+		m = &tlaModule{}
 		if cache.modules == nil {
 			cache.modules = make(map[tlaKey]*tlaModule)
 		}
 		cache.modules[key] = m
 	}
 	cache.mu.Unlock()
-	if ok {
-		<-m.ready
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.done {
 		return m, checker.Output{}, m.err
 	}
 	target, ran, err := q.transpile(ctx, dir, file, module, limit)
 	if ran.TimedOut() {
 		err = fmt.Errorf("%s; raise depths.%s.exhaustive.timeouts.transpile", err, s.options.Depth)
 	}
-	m.dir, m.err = target, err
-	close(m.ready)
+	m.done, m.dir, m.err = true, target, err
 	return m, ran, err
 }
 
@@ -130,19 +131,13 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 	if ctx.Err() != nil {
 		return "", checker.Output{}, fmt.Errorf("%s", limitDetail(ctx, "interrupted"))
 	}
-	release, out := q.session.holdSlots(ctx, 1, true)
+	release, out := q.session.holdSlots(ctx, 1)
 	if release == nil {
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
 	defer release()
 	deadline := time.Now().Add(limit)
 	server := q.session.apalacheServer()
-	if q.session.isolateJava {
-		log := server.log
-		server = newApalacheServer()
-		server.log = log
-		defer server.stop()
-	}
 	proc, err := server.endpoint(ctx, q, deadline, limit)
 	if err != nil {
 		out := checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
@@ -198,8 +193,6 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	cfg := tlaProperties + "INVARIANT " + c.op + "\n"
 	if c.temporal {
 		cfg = tlaProperties + "PROPERTY " + c.op + "\n"
-	} else if q.bounds.View != "" {
-		cfg += "VIEW " + q.bounds.View + "\n"
 	}
 	main, config := filepath.Join(m.dir, name+".tla"), filepath.Join(m.dir, name+".cfg")
 	defer func() {
@@ -221,10 +214,5 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, tlcCollector, "-Djava.io.tmpdir=" + meta, statisticsOptInDomain,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
-	release, out := q.session.holdSlots(ctx, q.workers, true)
-	if release == nil {
-		return out
-	}
-	defer release()
-	return q.session.captureHeld(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit})
+	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)
 }

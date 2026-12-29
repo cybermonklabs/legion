@@ -152,29 +152,29 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	}
 }
 
-func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) (weighed, superseded []string, err error) {
+func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
 	weighed, viewErr := r.weighedRoles(sessionID, topics)
+	var superseded []string
 	for _, role := range weighed {
 		_, err := r.releaseRoleClaim(ctx, sessionID, role, release)
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	if viewErr != nil {
-		tried, scannedSuperseded, err := r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
+		scanned, err := r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		weighed = append(weighed, tried...)
-		superseded = append(superseded, scannedSuperseded...)
+		superseded = append(superseded, scanned...)
 		slices.Sort(superseded)
 	}
-	return weighed, superseded, nil
+	return superseded, nil
 }
 
-func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) (tried, superseded []string, err error) {
+func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) ([]string, error) {
 	r.logger().Info("role registry fell back to a scan of the role bucket to release a session's claims; its claim view cannot be served",
 		slog.String("session_id", sessionID),
 		slog.String("reason", viewErr.Error()),
@@ -191,8 +191,9 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 	defer refusedKeys.report(r.logger(), sessionID)
 	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
-		return nil, nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
+		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
 	}
+	var superseded []string
 	for _, scanned := range claims {
 		role := scanned.Role
 		if slices.Contains(weighed, role) {
@@ -200,7 +201,6 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		}
 		if err := r.roles().RefusesRead(role); err != nil {
 			refusedKeys.met(role, err)
-			tried = append(tried, role)
 			continue
 		}
 		if scanned.Err != nil {
@@ -216,11 +216,10 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		tried = append(tried, role)
 	}
-	return tried, superseded, nil
+	return superseded, nil
 }
 
 type claimsLeft struct {

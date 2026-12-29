@@ -60,8 +60,5 @@ required_cases_check = rule(
             allow_single_file = True,
         ),
     },
-    doc = "A Go test's check that its declared cases passed, in a run narrowed by no " +
-          "test-name filter. A sharded run may also pass one -test.skip that lists other whole " +
-          "tests of the binary; an unsharded run may not, because the skip is judged against " +
-          "the inventory of the binary's tests that only a shard's run lists.",
+    doc = "A Go test's check that its declared cases passed, in a run no test-name filter narrowed.",
 )

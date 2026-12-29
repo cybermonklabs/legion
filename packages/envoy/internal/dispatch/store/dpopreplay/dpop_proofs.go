@@ -39,21 +39,10 @@ func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	return false, nil
 }
 
-func (d *DPoPProofs) Sweep(ctx context.Context, stop func() bool) (int64, error) {
-	const batch = 1000
-	var deleted int64
-	for !stop() {
-		tag, err := d.pool.Exec(ctx, `delete from dpop_proofs where ctid in (
-			select ctid from dpop_proofs where expires_at <= coalesce($2::timestamptz, now()) limit $1
-		)`, batch, d.judgeAt)
-		if err != nil {
-			return deleted, fmt.Errorf("sweep DPoP proofs: %w", err)
-		}
-		rows := tag.RowsAffected()
-		deleted += rows
-		if rows < batch {
-			break
-		}
+func (d *DPoPProofs) Sweep(ctx context.Context) (int64, error) {
+	tag, err := d.pool.Exec(ctx, `delete from dpop_proofs where expires_at <= coalesce($1::timestamptz, now())`, d.judgeAt)
+	if err != nil {
+		return 0, fmt.Errorf("sweep DPoP proofs: %w", err)
 	}
-	return deleted, nil
+	return tag.RowsAffected(), nil
 }

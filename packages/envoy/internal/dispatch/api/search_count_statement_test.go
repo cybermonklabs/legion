@@ -52,10 +52,10 @@ func presentPageStatement(parameters searchParameters, meaning bool) string {
 	case until:
 		return statements.meaningJoinedUntil
 	case several:
-		statement, _ := meaningStatementForSeveral(statements, parameters.filtered())
+		statement, _ := meaningStatementForSeveral(statements, true, parameters.filtered())
 		return statement
 	}
-	statement, _ := meaningStatementFor(statements, parameters.project, parameters.filtered())
+	statement, _ := meaningStatementFor(statements, parameters.project, true, parameters.filtered())
 	return statement
 }
 
@@ -173,11 +173,11 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 				}
 				page := presentPageStatement(parameters, row.meaning)
 				got := readStatementAnswer(t, ctx, database, page,
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read, true), nil)
+					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read), nil)
 				inside := read
 				inside.matched = nil
 				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning),
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), inside, true), nil)
+					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), inside), nil)
 				if want.total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}
@@ -202,10 +202,10 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 		wrong := *read.matched + 1
 		read.matched = &wrong
 		page := presentPageStatement(parameters, false)
-		got := readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read, true), nil)
+		got := readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read), nil)
 		read.matched = nil
 		want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, false),
-			searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read, true), nil)
+			searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read), nil)
 		if slices.Equal(got.rows, want.rows) || got.total != want.total+1 {
 			t.Errorf("with a count one more the page answers total %d, with its count inside %d: want one more, and the comparison to see it",
 				got.total, want.total)
@@ -307,7 +307,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 				t.Fatalf("run the capped count: %v", err)
 			}
-			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read, true)...)
+			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
 			if err != nil {
 				t.Fatalf("run the page statement: %v", err)
 			}

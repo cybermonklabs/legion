@@ -40,9 +40,6 @@ type checkWordsMemo struct {
 func (m *checkWordsMemo) annotate(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) error {
 	for index := range check.Results {
 		result := &check.Results[index]
-		if result.CheckWordsMoved != nil {
-			continue
-		}
 		moved, err := m.checkWordsMoved(ctx, q, check, result)
 		if err != nil {
 			return err
@@ -102,7 +99,17 @@ func (m *checkWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer,
 		if err != nil && !errors.As(err, &unreadable) {
 			return "", err
 		}
-		texts = checkTextsOfTree(tree)
+		if tree != nil {
+			markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+			if err == nil {
+				texts = make(map[string]string)
+				for _, offset := range offsets {
+					if offset.Type == "check" {
+						texts[offset.ID] = markdown[offset.From:offset.To]
+					}
+				}
+			}
+		}
 		if m.snapshots == nil {
 			m.snapshots = make(map[checkWordsSnapshot]map[string]string)
 		}
@@ -112,23 +119,6 @@ func (m *checkWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer,
 		return text, nil
 	}
 	return "", nil
-}
-
-func checkTextsOfTree(tree *pmdoc.Node) map[string]string {
-	if tree == nil {
-		return nil
-	}
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		return nil
-	}
-	texts := make(map[string]string)
-	for _, offset := range offsets {
-		if offset.Type == "check" {
-			texts[offset.ID] = markdown[offset.From:offset.To]
-		}
-	}
-	return texts
 }
 
 func equalCheckWords(before, after string) bool {

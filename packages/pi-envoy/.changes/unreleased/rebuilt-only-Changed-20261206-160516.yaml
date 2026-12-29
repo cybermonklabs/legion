@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Apply the current inbound policy to every Legion controller through the shared role bridge.
+  Preserve startup-boundary composition and receipt handling. Dispatch routing names only
+  the current work-record and writing skills, with no legacy skill fallback.
+time: 2026-12-06T16:05:16Z

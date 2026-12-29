@@ -205,13 +205,9 @@ type fakeGitHub struct {
 	bodies    map[string]string
 	server    *httptest.Server
 
-	mu       sync.Mutex
-	commits  map[string][]map[string]any
-	refused  string
-	recorded fakeGitHubReads
-}
-
-type fakeGitHubReads struct {
+	mu          sync.Mutex
+	commits     map[string][]map[string]any
+	refused     string
 	requests    int
 	listReads   int
 	listPasses  int
@@ -239,18 +235,9 @@ func (g *fakeGitHub) refuse(sha string) {
 	g.refused = sha
 }
 
-func (g *fakeGitHub) reads() fakeGitHubReads {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	reads := g.recorded
-	reads.bodyReads = slices.Clip(reads.bodyReads)
-	reads.commitReads = slices.Clip(reads.commitReads)
-	return reads
-}
-
 func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
-	g.recorded.requests++
+	g.requests++
 	g.mu.Unlock()
 	want := ""
 	if g.token != "" {
@@ -275,12 +262,12 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			page, _ = strconv.Atoi(query.Get("page"))
 		}
 		g.mu.Lock()
-		g.recorded.listReads++
+		g.listReads++
 		if page == 1 {
-			g.recorded.listPasses++
+			g.listPasses++
 		}
 		pages := g.pages
-		if passPages, ok := g.passPages[g.recorded.listPasses]; ok {
+		if passPages, ok := g.passPages[g.listPasses]; ok {
 			pages = passPages
 		}
 		g.mu.Unlock()
@@ -303,14 +290,14 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.mu.Lock()
-		g.recorded.bodyReads = append(g.recorded.bodyReads, number)
+		g.bodyReads = append(g.bodyReads, number)
 		g.mu.Unlock()
 		n, _ := strconv.Atoi(number)
 		_ = json.NewEncoder(w).Encode(map[string]any{"number": n, "state": "closed", "body": body})
 	case strings.HasPrefix(r.URL.Path, "/repos/"+survivalRepo+"/commits/") && path.Base(r.URL.Path) == "pulls":
 		sha := path.Base(path.Dir(r.URL.Path))
 		g.mu.Lock()
-		g.recorded.commitReads = append(g.recorded.commitReads, sha)
+		g.commitReads = append(g.commitReads, sha)
 		pulls, refused := append([]map[string]any{}, g.commits[sha]...), sha == g.refused
 		g.mu.Unlock()
 		if refused {

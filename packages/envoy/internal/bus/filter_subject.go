@@ -27,12 +27,10 @@ func CanFilterOn(topic string) bool {
 }
 
 func SubjectContains(pattern, subject string) bool {
-	return TokensContain(strings.Split(pattern, "."), strings.Split(subject, "."))
+	return tokensContain(strings.Split(pattern, "."), strings.Split(subject, "."))
 }
 
-// TokensContain is SubjectContains on subjects already split on their dots, for a caller that
-// compares one subject with many.
-func TokensContain(patternTokens, subjectTokens []string) bool {
+func tokensContain(patternTokens, subjectTokens []string) bool {
 	for index, patternToken := range patternTokens {
 		if patternToken == ">" {
 			return index < len(subjectTokens)
@@ -111,9 +109,9 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 			switch {
 			case !tokensOverlap(a.tokens, b.tokens):
 				j++
-			case TokensContain(a.tokens, b.tokens):
+			case tokensContain(a.tokens, b.tokens):
 				subjects = slices.Delete(subjects, j, j+1)
-			case TokensContain(b.tokens, a.tokens):
+			case tokensContain(b.tokens, a.tokens):
 				subjects = slices.Delete(subjects, i, i+1)
 				j = i + 1
 			default:

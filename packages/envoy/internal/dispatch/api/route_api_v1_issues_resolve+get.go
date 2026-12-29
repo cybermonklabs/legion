@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/resolve",
-	Caller:      callerRule{Kind: callerSignedIn},
+	Auth:        authAny,
 	Sight:       sightUntilPrivate,
 	Description: "Resolve ?ref=<KEY | owner/repo#n> to an issue key.",
 	Handler:     (*server).resolveIssue,

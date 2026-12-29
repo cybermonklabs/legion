@@ -106,9 +106,7 @@ type Config struct {
 	// each one carries its account's service (BROKER_VM_SERVICES), the pins (BROKER_VM_PROJECTS
 	// and BROKER_VM_INSTANCES) and, where the two settings name them, the person and the project
 	// or the job's projects, and the session.
-	Machines           []GoogleEntry
-	ActorPilot         *exchange.ActorPilot
-	actorPilotAudience string
+	Machines []GoogleEntry
 	// BROKER_VM_SERVICES: the VM services, whitespace-separated name=<service account email>
 	// entries, such as example-service=example-fleet@example-project.iam.gserviceaccount.com. A name
 	// is lowercase letters, digits and hyphens, at most 64, not shared; the account is a user-managed
@@ -185,8 +183,8 @@ func (p *Provider) TokenTypes() []identity.TokenType {
 	machine := identity.TokenType{Name: SubjectTokenType, Tolerance: tolerance, Launcher: identity.LauncherMachine}
 	person := identity.TokenType{Name: PersonTokenType, Tolerance: tolerance, Actor: ActorTokenTypeMachine, Launcher: identity.LauncherSignIn}
 	actor := identity.TokenType{Name: ActorTokenTypeMachine, Tolerance: tolerance, ActorOnly: true}
-	if audience := p.config.exchangeAudience(); audience != "" {
-		p.configure(&machine, audience)
+	if p.config.Audience != "" {
+		p.configure(&machine, p.config.Audience)
 	}
 	if p.config.PersonAudience != "" {
 		p.configure(&person, p.config.PersonAudience)

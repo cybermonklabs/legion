@@ -68,7 +68,6 @@ type FetchedRun struct {
 	HeadSHA             string
 	HeadCommitAt        time.Time
 	StartedAt           time.Time
-	RunStartedAt        *time.Time
 	CreatedAt           time.Time
 	CompletedAt         *time.Time
 	Conclusion          *string
@@ -100,13 +99,11 @@ type ReferencedWorkflow struct {
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
 // id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
 // job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
-// where GitHub sent none. RunAttempt is the attempt of the run GitHub says the job belongs to, 0
-// where it sent none.
+// where GitHub sent none.
 type FetchedJob struct {
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
-	RunAttempt  int
 	Status      string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
@@ -196,7 +193,6 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	}
 	if item.RunStartedAt != nil {
 		run.StartedAt = *item.RunStartedAt
-		run.RunStartedAt = item.RunStartedAt
 	}
 	if item.Status == "completed" {
 		completedAt := item.UpdatedAt
@@ -359,7 +355,6 @@ type jobItem struct {
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
-	RunAttempt  int        `json:"run_attempt"`
 	Status      string     `json:"status"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
@@ -451,7 +446,7 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, RunAttempt: j.RunAttempt, Status: j.Status,
+			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}
@@ -473,10 +468,9 @@ func checkRunOf(checkRunURL string) int64 {
 
 // FetchedArtifact is one artifact of a run, as GitHub's artifacts listing names it. Digest is
 // GitHub's `sha256:<hex>` of the artifact's zip, empty where it names none (GitHub's schema lets it
-// be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none, and
-// HeadSHA that run's commit (workflow_run.head_sha), empty where it names none. CreatedAt is when
-// GitHub says the artifact was made, zero where it names none. ReadArtifactFile asks for the zip's
-// download by the artifact's id under the client's own API base.
+// be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none.
+// ReadArtifactFile asks for the zip's download by the artifact's id under the client's own API
+// base.
 type FetchedArtifact struct {
 	ID          int64
 	Name        string
@@ -484,22 +478,18 @@ type FetchedArtifact struct {
 	Digest      string
 	Expired     bool
 	RunID       int64
-	HeadSHA     string
-	CreatedAt   time.Time
 }
 
 type artifactsPayload struct {
 	TotalCount int `json:"total_count"`
 	Artifacts  []struct {
-		ID          int64     `json:"id"`
-		Name        string    `json:"name"`
-		SizeInBytes int64     `json:"size_in_bytes"`
-		Digest      string    `json:"digest"`
-		Expired     bool      `json:"expired"`
-		CreatedAt   time.Time `json:"created_at"`
+		ID          int64  `json:"id"`
+		Name        string `json:"name"`
+		SizeInBytes int64  `json:"size_in_bytes"`
+		Digest      string `json:"digest"`
+		Expired     bool   `json:"expired"`
 		WorkflowRun struct {
-			ID      int64  `json:"id"`
-			HeadSHA string `json:"head_sha"`
+			ID int64 `json:"id"`
 		} `json:"workflow_run"`
 	} `json:"artifacts"`
 }
@@ -525,7 +515,7 @@ func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
 	for i, a := range payload.Artifacts {
 		artifacts[i] = FetchedArtifact{
 			ID: a.ID, Name: a.Name, SizeInBytes: a.SizeInBytes, Digest: a.Digest, Expired: a.Expired,
-			RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA, CreatedAt: a.CreatedAt,
+			RunID: a.WorkflowRun.ID,
 		}
 	}
 	return artifacts, payload.TotalCount, nil

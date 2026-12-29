@@ -15,7 +15,7 @@ import (
 
 func TestASuccessorThatWouldNotEndLaterInsertsNothing(t *testing.T) {
 	t.Parallel()
-	rig := newGrantProtocolRig(t, false, buildBroker(t))
+	rig := newGrantProtocolRig(t, false)
 	fixed, setClock, pods := protocolHoldClock(t, rig)
 	rig.pods = pods
 	first := protocolGranted(t, rig.pods, rig.pod, "CONCURRENT_KEY", 3600, "")

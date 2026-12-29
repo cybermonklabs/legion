@@ -37,7 +37,8 @@ func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("register %s: %v", recorded, err)
 			}
-			if _, err := harness.registry.Upsert(store.Interest{SessionID: elsewhere, MachineID: "other-machine"}, []string{contracts.LegacyAgentSubject(elsewhere)}); err != nil {
+			if _, err := harness.registry.Upsert(store.Interest{SessionID: elsewhere, MachineID: "other-machine"},
+				[]string{contracts.LegacyAgentSubject(elsewhere)}); err != nil {
 				t.Fatalf("register %s through another listener: %v", elsewhere, err)
 			}
 

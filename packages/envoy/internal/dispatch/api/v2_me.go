@@ -104,8 +104,9 @@ type meV2 struct {
 }
 
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	r, viewer, resolved, err := s.requestViewerOf(r)
@@ -130,12 +131,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, required, err := s.signInRequired(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	me.SignInRequired = required
+	_, me.SignInRequired = s.signInRequired(r)
 	WriteJSON(w, http.StatusOK, me)
 }
 

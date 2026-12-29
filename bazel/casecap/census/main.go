@@ -29,24 +29,6 @@ type request struct {
 	Race     bool
 }
 
-// answer carries the request's label with its names, so a reader pairs the two by name rather
-// than by the position of a line in a stream it did not write. Absent holds every other case of
-// the request's files with the reason this target does not run it, so that a reader can hold the
-// binary's own listing to this answer: a name in neither list is one this census never saw.
-type answer struct {
-	Label  string
-	Names  []string
-	Absent []absent
-}
-
-// absent is a case the target does not run. OtherShard says that its shard is the reason, which the
-// binary's own listing as that shard confirms.
-type absent struct {
-	Name       string
-	Reason     string
-	OtherShard bool
-}
-
 type parsed struct {
 	tests, fuzz, examples []string
 	constraint            string
@@ -176,7 +158,7 @@ func matches(patterns []*regexp.Regexp, name string) bool {
 	return false
 }
 
-func collect(req request, cache map[string]parsed, matched map[string]bool) ([]string, []absent, error) {
+func collect(req request, cache map[string]parsed, matched map[string]bool) ([]string, error) {
 	ctx := build.Default
 	ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = "linux", req.Arch, true
 	ctx.BuildTags = append(ctx.BuildTags, req.Tags...)
@@ -185,13 +167,13 @@ func collect(req request, cache map[string]parsed, matched map[string]bool) ([]s
 	}
 	run, err := topPatterns(req.Run, false)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	skip, err := topPatterns(req.Skip, true)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	found, left, seen := []string{}, []absent{}, map[string]bool{}
+	found, seen := []string{}, map[string]bool{}
 	index := 0
 	config := req.Arch + "\x00" + strings.Join(ctx.BuildTags, "\x00") + "\x00"
 	for _, file := range req.Files {
@@ -200,7 +182,7 @@ func collect(req request, cache map[string]parsed, matched map[string]bool) ([]s
 		if !known {
 			match, err = ctx.MatchFile(filepath.Dir(file), filepath.Base(file))
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			matched[matchKey] = match
 		}
@@ -211,52 +193,41 @@ func collect(req request, cache map[string]parsed, matched map[string]bool) ([]s
 		if !inCache {
 			p, err = source(file)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			cache[file] = p
 		}
-		// A --tagged wrapper runs the tests of the files that carry exactly its build
-		// constraint, unless the target names the tests it runs itself.
 		eligible := req.ExactTag == "" || req.ExactTag == p.constraint || req.Run != ""
-		add := func(name string, inShard bool) error {
+		add := func(name string) error {
+			if !eligible || (len(run) > 0 && !matches(run, name)) || matches(skip, name) {
+				return nil
+			}
 			if seen[name] {
 				return fmt.Errorf("ambiguous Go case %s", name)
 			}
 			seen[name] = true
-			reason := ""
-			switch {
-			case !inShard:
-				reason = fmt.Sprintf("it is in another shard: this target runs shard %d of %d", req.Shard, req.Shards)
-			case !eligible:
-				reason = fmt.Sprintf("the build constraint of %s is %q and this target runs the tests of the files tagged %q", file, p.constraint, req.ExactTag)
-			case len(run) > 0 && !matches(run, name):
-				reason = fmt.Sprintf("-test.run %s does not match it", req.Run)
-			case matches(skip, name):
-				reason = fmt.Sprintf("-test.skip %s matches it", req.Skip)
-			default:
-				found = append(found, name)
-				return nil
-			}
-			left = append(left, absent{Name: name, Reason: reason, OtherShard: !inShard})
+			found = append(found, name)
 			return nil
 		}
 		for _, name := range p.tests {
-			inShard := req.Shards <= 1 || index%req.Shards == req.Shard
+			selected := req.Shards <= 1 || index%req.Shards == req.Shard
 			index++
-			if err := add(name, inShard); err != nil {
-				return nil, nil, err
+			if selected {
+				if err := add(name); err != nil {
+					return nil, err
+				}
 			}
 		}
 		// The rules_go generator partitions only testing.InternalTest, not examples or fuzz.
 		for _, group := range [][]string{p.fuzz, p.examples} {
 			for _, name := range group {
-				if err := add(name, true); err != nil {
-					return nil, nil, err
+				if err := add(name); err != nil {
+					return nil, err
 				}
 			}
 		}
 	}
-	return found, left, nil
+	return found, nil
 }
 
 func main() {
@@ -270,12 +241,12 @@ func main() {
 		if err == io.EOF {
 			return
 		}
-		names, left := []string{}, []absent{}
+		var names []string
 		if err == nil {
-			names, left, err = collect(req, cache, matched)
+			names, err = collect(req, cache, matched)
 		}
 		if err == nil {
-			err = e.Encode(answer{Label: req.Label, Names: names, Absent: left})
+			err = e.Encode(names)
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", req.Label, err)

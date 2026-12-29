@@ -1,15 +1,10 @@
-import type {
-  IssueMapCard,
-  IssueMapHead,
-  IssueMapLane,
-  IssueMapOutside,
-  IssueMapResponse,
-} from "@legion/contracts";
+import type { IssueMapCard, IssueMapHead, IssueMapLane, IssueMapResponse } from "@legion/contracts";
+
+import { statusText } from "../project/board-model";
 
 export interface CardWords {
   readonly joins: ReadonlySet<string>;
   readonly lines: readonly string[];
-  readonly outside: readonly IssueMapOutside[];
 }
 
 function laneCards(lane: IssueMapLane): readonly (IssueMapHead | IssueMapCard)[] {
@@ -22,7 +17,7 @@ export function drawnCards(
   return (answer?.lanes ?? []).flatMap(laneCards);
 }
 
-function add<T>(into: Map<string, T[]>, key: string, value: T): void {
+function add(into: Map<string, string[]>, key: string, value: string): void {
   const held = into.get(key);
   if (held === undefined) into.set(key, [value]);
   else held.push(value);
@@ -37,9 +32,10 @@ export function issueMapWords(
     add(after, arrow.to, arrow.from);
     add(unblocks, arrow.from, arrow.to);
   }
-  const outside = new Map<string, IssueMapOutside[]>();
+  const outside = new Map<string, string[]>();
   for (const issue of answer?.outside ?? []) {
-    for (const key of issue.waited_on_by ?? []) add(outside, key, issue);
+    const line = `Waits on ${issue.key} ${issue.title} · ${statusText(issue.status)}`;
+    for (const key of issue.waited_on_by ?? []) add(outside, key, line);
   }
   const words = new Map<string, CardWords>();
   for (const card of drawnCards(answer)) {
@@ -52,15 +48,11 @@ export function issueMapWords(
         ...(waitsOn.length === 0 ? [] : [`After ${waitsOn.join(", ")}`]),
         ...(unblocked.length === 0 ? [] : [`Unblocks ${unblocked.join(", ")}`]),
         ...(loop.length === 0 ? [] : [`In a loop with ${loop.join(", ")}`]),
+        ...(outside.get(card.key) ?? []),
       ],
-      outside: outside.get(card.key) ?? [],
     });
   }
   return words;
-}
-
-export function waitsOnLead(issue: IssueMapOutside): string {
-  return `Waits on ${issue.key} ${issue.title} · `;
 }
 
 export function tooManyToDrawLine(cards: number): string {

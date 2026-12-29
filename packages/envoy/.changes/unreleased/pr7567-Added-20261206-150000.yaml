@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Scalar token introspection now includes explicit `valid_for` seconds on every active answer,
+  including held answers. The duration is at most eight seconds, ends no later than the token's
+  expiry minus a one-second skew margin or its not-held deadline, and is rounded down. Unknown
+  expiry, an exhausted deadline and positive subsecond durations produce an explicit zero.
+  Inactive answers and unavailable hold checks keep their existing outcomes. Existing response
+  members, OAuth validation and credential lifetimes do not change. A test-only script builds
+  the verifier of an actual release, the previous one or an explicit release that production
+  serves, for compatibility checks against the candidate broker, without building Dispatch or its
+  web assets. Strict-reader enforcement is not part of this release.
+time: 2026-12-06T15:00:00Z
+custom:
+  Issue: pr7567

@@ -23,14 +23,14 @@ var goingItemTextQuery = `with wanted as (
     from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
-       null::text, null::text, null::int, null::text[], null::text, null::text, null::text
+       null::text, null::text, null::int, null::text, null::text, null::text
   from wanted w
   join lateral (select ` + versions.TextOf("a") + ` as markdown from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
   join lateral (select b.text from document_block_texts b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
  where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0
 union all
 select 'issue', i.key, null, i.status, i.assignee,
-       children.open, children.elsewhere,
+       (select count(*)::int from issues c where c.parent_key = i.key and c.status <> 'done'),
        i.claimed_by->>'kind', i.claimed_by->>'id',
        (select string_agg('#' || p.number || coalesce(' (' || p.state || ')', ''), ', ' order by p.number desc)
                  filter (where p.place <= 10)
@@ -49,17 +49,10 @@ select 'issue', i.key, null, i.status, i.assignee,
                          where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p)
   from wanted w
   join issues i on i.key = w.id
-  cross join lateral (
-    select count(*)::int as open, array_agg(c.key) filter (where c.project_key <> i.project_key) as elsewhere
-      from issues c where c.parent_key = i.key and c.status <> 'done' and ` + access.ProjectClause("c.project_key", "$5") + `
-  ) children
  where w.kind = 'issue'`
 
-// goingItemText is the text of each hit that the model is given, and the keys of the issues of
-// other projects that an issue's count of open children counts. viewer is the asking reader's: a
-// child that they may not read is not counted.
-func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (texts map[string]going.Body, counted []string, err error) {
-	texts = map[string]going.Body{}
+func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, error) {
+	texts := map[string]going.Body{}
 	var kinds, ids, blocks []string
 	for _, hit := range hits {
 		if strings.TrimSpace(hit.Snippet) != "" {
@@ -70,22 +63,20 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 		}
 	}
 	if len(ids) == 0 {
-		return texts, nil, nil
+		return texts, nil
 	}
-	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer))
+	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var kind, id string
 		var passage, status, assignee, claimKind, claimID, pulls *string
 		var openChildren *int32
-		var elsewhere []string
-		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &elsewhere, &claimKind, &claimID, &pulls); err != nil {
-			return nil, nil, err
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimKind, &claimID, &pulls); err != nil {
+			return nil, err
 		}
-		counted = append(counted, elsewhere...)
 		key := going.Hit{Kind: kind, ID: id}.Key()
 		switch {
 		case kind == "issue":
@@ -101,9 +92,9 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return texts, counted, nil
+	return texts, nil
 }
 
 func issueFields(status, assignee string, openChildren int, claimKind, claimID, pulls string) string {

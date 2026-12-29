@@ -585,7 +585,12 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 }
 
 func finishesItsOwnRow(row record.OutboxRow) bool {
-	return row.Kind == record.OutboxKindIssueBundle
+	if row.Kind != record.OutboxKindIssueBundle {
+		return false
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	check, ok := payload.(record.IssueWorkspaceCheck)
+	return err == nil && ok && check.LeftPodClose()
 }
 
 func (r *outbox) warnHeld(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {

@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, onTestFinished, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, onTestFinished, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
@@ -6,7 +6,6 @@ import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
-import { settled } from "@legion/test-fixtures/wait";
 import { claimFirstTurnBoundMs, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS } from "./claim-first-turn-bound";
 import { createLegionDaemonClient } from "./daemon-client";
 import {
@@ -254,43 +253,6 @@ test("stopping the host cancels a registration waiting for the daemon", async ()
   expect(refused.capabilities).toEqual([]);
 });
 
-test("a registration the daemon keeps refusing gives up at the host's register budget, logs it and stops", async () => {
-  const { host, steps, lines } = claimHost({
-    register: () => {
-      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
-    },
-    overrides: { registerRetryBudgetMs: 50 },
-  });
-
-  await bootLegionClaim(host);
-
-  expect(steps).toEqual([`claims/register ${JSON.stringify(registration)}`, "stop"]);
-  expect(lines).toEqual([
-    "claims/register could not reach the daemon; waiting for it to answer",
-    "claims/register did not answer within 50 ms; exiting so the daemon launches it again",
-  ]);
-});
-
-test("a host that sets no register budget gives the daemon 20 s to answer, then stops", async () => {
-  const budget = new AbortController();
-  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(budget.signal);
-  onTestFinished(() => timeout.mockRestore());
-  const { host, steps, lines } = claimHost({
-    register: () => {
-      budget.abort();
-      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
-    },
-  });
-
-  await bootLegionClaim(host);
-
-  expect(timeout.mock.calls).toEqual([[20_000]]);
-  expect(steps).toEqual([`claims/register ${JSON.stringify(registration)}`, "stop"]);
-  expect(lines).toEqual([
-    "claims/register did not answer within 20000 ms; exiting so the daemon launches it again",
-  ]);
-});
-
 for (const status of [403, 503]) {
   test(`a ${status} at claims/register after the host's signal aborted writes nothing on the host's log`, async () => {
     const stopping = new AbortController();
@@ -483,7 +445,7 @@ test("a host that stops while a 503 claim waits to be made again claims no more 
   const booted = await bootLegionClaim(host);
 
   firstTurn()?.();
-  await settled("the first role claim to reach claimRole", firstClaim.promise);
+  await firstClaim.promise;
   stopping.abort();
   await booted.claimed;
 

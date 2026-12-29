@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const scriptTimeout = 2 * time.Minute
@@ -21,6 +19,8 @@ func scriptContext(t testing.TB) context.Context {
 	return ctx
 }
 
+const deadlineMargin = 30 * time.Second
+
 func untilTheTestDeadline(t testing.TB) context.Context {
 	t.Helper()
 	deadline, ok := t.(interface{ Deadline() (time.Time, bool) })
@@ -31,24 +31,19 @@ func untilTheTestDeadline(t testing.TB) context.Context {
 	if !set {
 		return t.Context()
 	}
-	ctx, cancel := context.WithDeadline(t.Context(), at.Add(-testwait.Margin()))
+	ctx, cancel := context.WithDeadline(t.Context(), at.Add(-deadlineMargin))
 	t.Cleanup(cancel)
 	return ctx
 }
 
 func shellCommand(t testing.TB, args ...string) *exec.Cmd {
 	t.Helper()
-	return shellCommandIn(t, scriptContext(t), scriptTimeout.String()+", or "+testwait.Margin().String()+" before go test's -timeout", args...)
+	return shellCommandIn(t, scriptContext(t), scriptTimeout.String()+", or "+deadlineMargin.String()+" before go test's -timeout", args...)
 }
 
 func shellCommandUntilTheTestDeadline(t testing.TB, args ...string) *exec.Cmd {
 	t.Helper()
-	return shellCommandIn(t, untilTheTestDeadline(t), testwait.Margin().String()+" before go test's -timeout", args...)
-}
-
-func shellCommandUntilTheTestEnds(t testing.TB, args ...string) *exec.Cmd {
-	t.Helper()
-	return shellCommandIn(t, t.Context(), "the test's end", args...)
+	return shellCommandIn(t, untilTheTestDeadline(t), deadlineMargin.String()+" before go test's -timeout", args...)
 }
 
 func shellCommandIn(t testing.TB, ctx context.Context, bound string, args ...string) *exec.Cmd {
@@ -85,23 +80,4 @@ func scriptHead(args []string) string {
 
 func killedBySignal(cmd *exec.Cmd) bool {
 	return cmd.ProcessState != nil && !cmd.ProcessState.Exited()
-}
-
-// A shell this package starts stops testwait's margin before the test binary's deadline, which
-// falls with -test.timeout, not a fixed 30 s, which takes the second half of a 60 s target's
-// budget. A binary with no deadline bounds no shell.
-func TestAShellIsBoundByTestwaitsMargin(t *testing.T) {
-	t.Parallel()
-	bound, bounded := untilTheTestDeadline(t).Deadline()
-	at, set := t.Deadline()
-	if !set {
-		if bounded {
-			t.Errorf("a test binary with no deadline bounded its shells at %s", bound.Format(time.RFC3339Nano))
-		}
-		return
-	}
-	if want := at.Add(-testwait.Margin()); !bounded || !bound.Equal(want) {
-		t.Errorf("a shell stops at %s (bounded: %t), want %s, testwait's margin of %s before the test binary's deadline",
-			bound.Format(time.RFC3339Nano), bounded, want.Format(time.RFC3339Nano), testwait.Margin())
-	}
 }

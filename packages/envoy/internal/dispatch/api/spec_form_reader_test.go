@@ -6,9 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -48,7 +46,7 @@ func requireFormRows(t *testing.T, tree specFormTree, rows []formRow) {
 
 func TestTheFormJudgesTheBlocksAndTheTextsThatThePersonReads(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	requireFormRows(t, tree, []formRow{
 		{name: "a requirement in a block quote",
 			spec: "> :::requirement{#quoted}\n> Dispatch keeps each comment. Dispatch indexes each comment. Dispatch shows each comment.\n> :::\n",
@@ -77,7 +75,7 @@ func TestTheFormJudgesTheBlocksAndTheTextsThatThePersonReads(t *testing.T) {
 
 func TestEachHardFindingOfSteLintRefusesTheRequest(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	requireFormRows(t, tree, []formRow{
 		{name: "two quoted stops, 26 words for ste-lint",
 			spec: ":::requirement{#quote}\nDispatch shows the person each question of each issue with the label \"Open.\" " +
@@ -96,7 +94,7 @@ func TestEachHardFindingOfSteLintRefusesTheRequest(t *testing.T) {
 
 func TestThePersonRuleReadsTheNameOfOnePerson(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	seedPeople(t, tree.database, "will.hart@example.com", "sam.page@example.com")
 	requireFormRows(t, tree, []formRow{
 		{name: "two name pieces of two people",
@@ -116,7 +114,7 @@ func TestThePersonRuleReadsTheNameOfOnePerson(t *testing.T) {
 
 func TestTheReferenceRulesJudgeTheNameOfATerm(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	requireFormRows(t, tree, []formRow{
 		{name: "a term named by a link",
 			spec: "## Terms\n\n- **dispatch://ACME-12**: One record of a request.\n",
@@ -172,7 +170,7 @@ var formContainers = []struct {
 
 func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	const statement = "Dispatch keeps each [record](https://example.com/Web.Config) in `Web.Config`. Dispatch reads each record. Dispatch shows each record."
 	const claim = "Legion merges each [change](https://example.com/guide#12), as `#`12 says."
 	for _, container := range formContainers {

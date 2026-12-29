@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  A kept session message that went stale before any walk ended it now reaches its sender as a dead letter, as every other ended session copy does; before, the listener ended it with no notice.
+custom:
+  Issue: INFRA-8837

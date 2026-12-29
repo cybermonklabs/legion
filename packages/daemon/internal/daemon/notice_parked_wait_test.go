@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
@@ -23,7 +22,8 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 		waited string
 		level  string
 	}{
-		{"a launch the wake pacing parks", true, "waits for %s's launch, which the wake pacing holds until", "DEBUG"},
+		{"a launch the wake pacing parks", true, "a notice of LEGION-1 waits for its architect's launch, which the wake pacing holds until", "DEBUG"},
+		{"a released pod the row's wake brings back", false, "a notice of LEGION-1 waits for the released pod of LEGION-1's architect to come back", "WARN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -38,21 +38,23 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 				sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, time.Hour)
 			}
 			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
-			waited := fmt.Sprintf(tc.waited, token)
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
-				Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"})
+				Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
+				SuspendedBy: supervise.SuspendedByReleased, Session: "ses-architect", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 			if err != nil {
-				t.Fatalf("create the architect's queued claim: %v", err)
+				t.Fatalf("create the released architect's claim: %v", err)
 			}
 			if tc.parked {
-				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil && !wait.OnlyRoutine(err) {
-					t.Fatalf("start the architect's queued claim: %v", err)
+				if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: "a wake of the released architect"}); err != nil {
+					t.Fatalf("resume the released architect: %v", err)
 				}
 				if held := machine.View(); held.State != supervise.StateLaunching || held.Locator != nil ||
 					held.WakeWaiting == nil || held.WakeWaiting.Kind != supervise.WakeLaunch {
 					t.Fatalf("the architect is %s recording %+v with wake %+v, want it launching with no process under the resume the pacing parked",
 						held.State, held.Locator, held.WakeWaiting)
 				}
+			} else if err := trees.PutClaim(ctx, machine.Claim()); err != nil {
+				t.Fatalf("record the released architect's claim: %v", err)
 			}
 			publisher := &holderPublisher{}
 			logs := &syncBuffer{}
@@ -70,9 +72,9 @@ func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 			}
 			waits := linesOf(t, logs, "outbox row waits")
 			if len(waits) != 1 || waits[0]["level"] != tc.level || !strings.Contains(fmt.Sprint(waits[0]["error"]), errNoticeWaits.Error()) ||
-				!strings.Contains(fmt.Sprint(waits[0]["error"]), waited) {
+				!strings.Contains(fmt.Sprint(waits[0]["error"]), tc.waited) {
 				t.Fatalf("the notice logged %v at attempt %d, want one wait at %s, held for its architect and naming %q:\n%s",
-					waits, waitWarnAttempts, tc.level, waited, logs.String())
+					waits, waitWarnAttempts, tc.level, tc.waited, logs.String())
 			}
 			if attempts, _ := publisher.snapshot(); attempts != 0 {
 				t.Fatalf("the waiting notice published %d times, want none", attempts)

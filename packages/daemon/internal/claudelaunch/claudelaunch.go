@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type Paths struct {
@@ -120,16 +118,6 @@ func Environment(configDir string) []string {
 		env = append(env, feature+"=1")
 	}
 	return env
-}
-
-// HoldModelRoute returns env with Claude Code told that its host manages its model route, where env holds the
-// role's key: Claude Code then takes the address, a proxy and the key from env and from no settings file.
-// It runs no apiKeyHelper then, so an env without a key stays as it is: the role may have only the helper.
-func HoldModelRoute(env []string) []string {
-	if shimwire.EnvValue(env, "ANTHROPIC_API_KEY") == "" {
-		return env
-	}
-	return append(slices.Clone(env), "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1")
 }
 
 const SessionVariable = "LEGION_CLAUDE_SESSION_ID"

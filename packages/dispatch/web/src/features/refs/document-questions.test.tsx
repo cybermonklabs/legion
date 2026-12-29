@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -62,30 +62,8 @@ beforeEach(() => {
   restoreAskReads = () => getAsk.mockRestore();
 });
 
-function spyQuestions(questions: ReferenceQuestions): Mock<typeof api.getReferenceQuestions> {
+function spyQuestions(questions: ReferenceQuestions) {
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(questions);
-  restore = () => getReferenceQuestions.mockRestore();
-  return getReferenceQuestions;
-}
-
-const SPEC_MAP: ReferenceQuestions = {
-  document: "spec-1",
-  questions: [{ ask: "ask-spec", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-spec" }],
-};
-const DESIGN_MAP: ReferenceQuestions = {
-  document: "design-1",
-  questions: [{ ask: "ask-design", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-design" }],
-};
-
-function spyDocuments(bound: Readonly<Record<string, string>>) {
-  const maps: Record<string, ReferenceQuestions> = { "design-1": DESIGN_MAP, "spec-1": SPEC_MAP };
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
-    async (kind, id) => {
-      const map = maps[kind === "artifact" ? id : (bound[id] ?? "")];
-      if (map === undefined) throw new Error(`no map for ${kind} ${id}`);
-      return structuredClone(map);
-    }
-  );
   restore = () => getReferenceQuestions.mockRestore();
   return getReferenceQuestions;
 }
@@ -107,12 +85,7 @@ function linked(container: HTMLElement): string[] {
   );
 }
 
-const documentText: TextSource = {
-  document: "doc-1",
-  id: "doc-1",
-  issue: "CORE-1",
-  kind: "artifact",
-};
+const documentText: TextSource = { id: "doc-1", issue: "CORE-1", kind: "artifact" };
 
 test("a `#id` whose block the document's latest version no longer declares stays plain text", async () => {
   spyQuestions({
@@ -137,14 +110,14 @@ test("a `#id` whose block the document's latest version no longer declares stays
   }
 });
 
-test("a comment's `#id` resolves against the document its read names, not its issue's spec", async () => {
-  const getReferenceQuestions = spyDocuments({ "comment-1": "design-1" });
-  const source: TextSource = {
+test("a comment's `#id` resolves against the document it is anchored to, not its issue's spec", async () => {
+  const getReferenceQuestions = spyQuestions({
     document: "design-1",
-    id: "comment-1",
-    issue: "CORE-1",
-    kind: "comment",
-  };
+    questions: [
+      { ask: "ask-design", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-design" },
+    ],
+  });
+  const source: TextSource = { id: "comment-1", issue: "CORE-1", kind: "comment" };
   const view = render(
     withQueries(
       <MarkdownBody taskComments={WHOLE_TEXT} markdown="Holding on #q2 for now." source={source} />
@@ -155,35 +128,26 @@ test("a comment's `#id` resolves against the document its read names, not its is
     await waitFor(() =>
       expect(linked(view.container)).toEqual(["dispatch://CORE-1/ask/ask-design"])
     );
-    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "design-1"]]);
+    expect(getReferenceQuestions).toHaveBeenCalledWith("comment", "comment-1");
   } finally {
     view.unmount();
   }
 });
 
-test("two texts whose reads name one document read its map once", async () => {
-  const getReferenceQuestions = spyDocuments({});
-  const comment: TextSource = {
-    document: "spec-1",
-    id: "comment-1",
-    issue: "CORE-1",
-    kind: "comment",
-  };
-  const message: TextSource = {
-    document: "spec-1",
-    id: "message-1",
-    issue: "CORE-1",
-    kind: "message",
-  };
+test("two texts of one source read the question map once", async () => {
+  const getReferenceQuestions = spyQuestions({
+    document: "doc-1",
+    questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
+  });
   const view = render(
     withQueries(
       <>
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown="See #q2 for the rollout."
-          source={comment}
+          source={documentText}
         />
-        <MarkdownBody taskComments={WHOLE_TEXT} markdown="And #q2 again." source={message} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="And #q2 again." source={documentText} />
       </>
     )
   );
@@ -191,97 +155,11 @@ test("two texts whose reads name one document read its map once", async () => {
   try {
     await waitFor(() =>
       expect(linked(view.container)).toEqual([
-        "dispatch://CORE-1/ask/ask-spec",
-        "dispatch://CORE-1/ask/ask-spec",
+        "dispatch://CORE-1/ask/ask-2",
+        "dispatch://CORE-1/ask/ask-2",
       ])
     );
-    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "spec-1"]]);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a text whose read names no document reads no question map and links no `#id`", async () => {
-  const getReferenceQuestions = spyDocuments({ "comment-1": "design-1" });
-  const source: TextSource = { document: null, id: "comment-1", issue: "CORE-1", kind: "comment" };
-  const view = render(
-    withQueries(
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Holding on #q2 for now." source={source} />
-    )
-  );
-
-  try {
-    await waitFor(() => expect(view.container).toHaveTextContent("Holding on #q2 for now."));
-    expect(linked(view.container)).toEqual([]);
-    expect(getReferenceQuestions).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a text no read named reads its source's binding, then the document it names", async () => {
-  const getReferenceQuestions = spyDocuments({ "comment-1": "design-1" });
-  const source: TextSource = {
-    document: undefined,
-    id: "comment-1",
-    issue: "CORE-1",
-    kind: "comment",
-  };
-  const view = render(
-    withQueries(
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Holding on #q2 for now." source={source} />
-    )
-  );
-
-  try {
-    await waitFor(() =>
-      expect(linked(view.container)).toEqual(["dispatch://CORE-1/ask/ask-design"])
-    );
-    expect(getReferenceQuestions.mock.calls).toEqual([
-      ["comment", "comment-1"],
-      ["artifact", "design-1"],
-    ]);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a live-only text drawn twice and drawn again reads its source's binding once", async () => {
-  const getReferenceQuestions = spyDocuments({ "message-1": "spec-1" });
-  const source: TextSource = {
-    document: undefined,
-    id: "message-1",
-    issue: "CORE-1",
-    kind: "message",
-  };
-  const page = (words: string) => (
-    <>
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown={words} source={source} />
-      <MarkdownBody taskComments={WHOLE_TEXT} markdown={words} source={source} />
-    </>
-  );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(withQueries(page("See #q2 for the rollout."), queryClient));
-
-  try {
-    await waitFor(() =>
-      expect(linked(view.container)).toEqual([
-        "dispatch://CORE-1/ask/ask-spec",
-        "dispatch://CORE-1/ask/ask-spec",
-      ])
-    );
-    view.rerender(withQueries(page("See #q2 for the rollout, again."), queryClient));
-    await waitFor(() => expect(view.container).toHaveTextContent("for the rollout, again."));
-    await waitFor(() =>
-      expect(linked(view.container)).toEqual([
-        "dispatch://CORE-1/ask/ask-spec",
-        "dispatch://CORE-1/ask/ask-spec",
-      ])
-    );
-    expect(getReferenceQuestions.mock.calls).toEqual([
-      ["message", "message-1"],
-      ["artifact", "spec-1"],
-    ]);
+    expect(getReferenceQuestions).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
   }
@@ -349,12 +227,7 @@ test("a source whose text belongs to no document leaves its `#id` as plain text"
     new ApiError(404, { code: "NOT_FOUND", error: "the text of message m belongs to no document" })
   );
   restore = () => getReferenceQuestions.mockRestore();
-  const source: TextSource = {
-    document: undefined,
-    id: "message-1",
-    issue: "CORE-1",
-    kind: "message",
-  };
+  const source: TextSource = { id: "message-1", issue: "CORE-1", kind: "message" };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     withQueries(

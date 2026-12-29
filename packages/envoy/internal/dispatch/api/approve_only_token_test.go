@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 func approveOnlyAnswer(jkt string) ciphertoken.Introspection {
@@ -186,25 +185,6 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	}
 	t.Logf("walked %d rows of the table (test hooks in), GET %s and GET /ws/doc/{room}: %d on the approve list, %d for caller introspection, %d refused",
 		walked, liveSocketPattern, listed, introspection, walked-listed-introspection+2)
-}
-
-func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
-	t.Parallel()
-	rig := newApproveOnlyRig(t, testServerOptions{})
-	const room = "/ws/doc/00000000-0000-0000-0000-000000000001"
-	api := rig.send(t, rig.approveOnly, http.MethodGet, room, nil)
-	if !refusedAsApproveOnly(api) || gateRefusalOf(api).Error == "" {
-		t.Fatalf("the API refuses the approve-only token %d %s; want 403 %s with its explanation", api.Code, api.Body.String(), contracts.DispatchApproveOnlyToken)
-	}
-	deps := rig.deps
-	deps.ProcessRoles = roles.Of(roles.Rooms)
-	mux := http.NewServeMux()
-	register(mux, t.Context(), deps)
-	answer := httptest.NewRecorder()
-	mux.ServeHTTP(answer, rig.caller.presenting(t, http.MethodGet, room, rig.approveOnly, nil))
-	if !refusedAsApproveOnly(answer) || gateRefusalOf(answer) != gateRefusalOf(api) {
-		t.Fatalf("a rooms process refuses the approve-only token %d %s; want the API's %s", answer.Code, answer.Body.String(), api.Body.String())
-	}
 }
 
 // TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute walks every /api/v2 row the approve list

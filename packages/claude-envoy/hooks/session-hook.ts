@@ -83,10 +83,9 @@ const OpenAsksInput = z.object({
 })
 const DispatchFirstInput = z.object({
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
-  session_id: z.string().optional(),
   cwd: z.string().optional(),
 })
-const AnswersInput = DispatchFirstInput.extend({ session_id: z.string().min(1) })
+const AnswersInput = z.object({ session_id: z.string().min(1), ...DispatchFirstInput.shape })
 
 const ANSWERS_BY_MS = SESSION_ANSWERS_DEADLINE_MS
 const ANSWERS_LEAST_WAIT_MS = 150
@@ -249,11 +248,7 @@ async function dispatchFirst(raw: unknown): Promise<void> {
     input.cwd ?? process.cwd(),
   )
   const chosen = sessionConfigFile(HOST, process.env)
-  const { dispatch } = await sessionDispatchSettings(chosen, process.env, {
-    cwd: directory,
-    session: input.session_id,
-  })
-  if (!dispatch.enabled) {
+  if (!(await sessionDispatchSettings(chosen, process.env, { cwd: directory })).dispatch.enabled) {
     return
   }
   const pluginRoot = configuredValue(process.env["CLAUDE_PLUGIN_ROOT"])
@@ -550,7 +545,7 @@ async function answersRefresh(session: string, cwd: string): Promise<void> {
     if (takeReaderLock(lock)) {
       try {
         const file = sessionConfigFile(HOST, process.env)
-        const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd, session })) ?? null
+        const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd })) ?? null
         const { dispatch } = await sessionDispatchSettings(file, process.env, { cwd, session })
         const [read, openAsksRead] = await Promise.all([
           readSessionAnswers({

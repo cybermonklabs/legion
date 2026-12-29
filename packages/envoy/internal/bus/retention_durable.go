@@ -15,12 +15,9 @@ import (
 
 const retentionDurablePrefix = "keep-to-max-age-g"
 
-// Grants protect generations through g32 because listeners and their issuer can run different builds.
-var RetentionDurable = RetentionDurableName(streamConfigGeneration)
+var RetentionDurable = retentionDurableName(streamConfigGeneration)
 
-var NextRetentionDurable = RetentionDurableName(streamConfigGeneration + 1)
-
-func RetentionDurableName(generation int) string {
+func retentionDurableName(generation int) string {
 	return retentionDurablePrefix + strconv.Itoa(generation)
 }
 
@@ -81,7 +78,7 @@ func consumerFilters(cfg nats.ConsumerConfig) []string {
 func olderRetentionDurables(ctx context.Context, js nats.JetStreamContext) ([]*nats.ConsumerInfo, error) {
 	var older []*nats.ConsumerInfo
 	for generation := 1; generation < streamConfigGeneration; generation++ {
-		name := RetentionDurableName(generation)
+		name := retentionDurableName(generation)
 		info, err := js.ConsumerInfo(Stream, name, nats.Context(ctx))
 		if errors.Is(err, nats.ErrConsumerNotFound) {
 			continue

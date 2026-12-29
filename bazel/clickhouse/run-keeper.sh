@@ -16,7 +16,6 @@ cat > "$dir/conf.d/zz-service.xml" <<'XML'
         <log_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_LOG"/>
         <snapshot_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_SNAPSHOTS"/>
         <coordination_settings>
-            <min_time_between_fsyncs_ms>0</min_time_between_fsyncs_ms>
             <force_sync>false</force_sync>
         </coordination_settings>
         <raft_configuration>

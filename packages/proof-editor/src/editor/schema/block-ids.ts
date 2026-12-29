@@ -1,9 +1,31 @@
+import type { Ctx } from "@milkdown/kit/ctx";
 import type {
   DOMOutputSpec,
   Node as ProseMirrorNode,
   TagParseRule,
 } from "@milkdown/kit/prose/model";
 import type { NodeSchema } from "@milkdown/kit/transformer";
+import type { $NodeSchema } from "@milkdown/kit/utils";
+import {
+  blockquoteSchema,
+  bulletListSchema,
+  headingSchema,
+  hrSchema,
+  htmlSchema,
+  orderedListSchema,
+  paragraphSchema,
+} from "@milkdown/preset-commonmark";
+import {
+  extendListItemSchemaForTask,
+  footnoteDefinitionSchema,
+  tableCellSchema,
+  tableHeaderRowSchema,
+  tableHeaderSchema,
+  tableRowSchema,
+  tableSchema,
+} from "@milkdown/preset-gfm";
+import { codeBlockSchemaExt } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
+import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { withDomAttributes } from "./dom-attributes";
 import { uuidV4 } from "./uuid";
 
@@ -72,24 +94,28 @@ export function withBlockIdSpec(spec: NodeSchema): NodeSchema {
   };
 }
 
-export const BLOCK_ID_NODES = [
-  "code_block",
-  "frontmatter",
-  "paragraph",
-  "heading",
-  "blockquote",
-  "bullet_list",
-  "ordered_list",
-  "list_item",
-  "hr",
-  "html",
-  "table",
-  "table_header_row",
-  "table_row",
-  "table_cell",
-  "table_header",
-  "footnote_definition",
-] as const;
+function extend<T extends string>(schema: $NodeSchema<T>): $NodeSchema<T> {
+  return schema.extendSchema((prev) => (ctx: Ctx) => withBlockIdSpec(prev(ctx)));
+}
+
+export const blockIdSchemas = [
+  codeBlockSchemaExt,
+  frontmatterSchema,
+  paragraphSchema,
+  headingSchema,
+  blockquoteSchema,
+  bulletListSchema,
+  orderedListSchema,
+  extendListItemSchemaForTask,
+  hrSchema,
+  htmlSchema,
+  tableSchema,
+  tableHeaderRowSchema,
+  tableRowSchema,
+  tableCellSchema,
+  tableHeaderSchema,
+  footnoteDefinitionSchema,
+].map(extend);
 
 export function withBlockIds(
   doc: ProseMirrorNode,

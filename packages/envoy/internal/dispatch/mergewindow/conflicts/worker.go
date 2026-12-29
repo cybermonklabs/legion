@@ -201,7 +201,6 @@ type handler struct {
 	clock          deadlineClock
 	observePut     func(k int, kept bool)
 	stall          time.Duration
-	pause          func(req Request)
 }
 
 type deadlineClock interface {
@@ -255,17 +254,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
-const repoPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`
+var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
 var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func CheckRepo(repo string) error {
-	_, err := ParseRepo(repo)
+	_, err := parseRepo(repo)
 	return err
 }
 
-func ParseRepo(repo string) (string, error) {
-	if !regexp.MustCompile(repoPattern).MatchString(repo) {
+func parseRepo(repo string) (string, error) {
+	if !repoRule.MatchString(repo) {
 		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
 	return repo, nil
@@ -282,7 +281,7 @@ func parseConflicts(req Request) (Request, error) {
 	if len(req.Questions) > maxQuestions {
 		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
 	}
-	repo, err := ParseRepo(req.Repo)
+	repo, err := parseRepo(req.Repo)
 	if err != nil {
 		return Request{}, err
 	}
@@ -313,7 +312,7 @@ func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if len(req.Pairs) > maxQuestions {
 		return ForwardMergeRequest{}, fmt.Errorf("a request carries at most %d pairs, and this one carries %d", maxQuestions, len(req.Pairs))
 	}
-	repo, err := ParseRepo(req.Repo)
+	repo, err := parseRepo(req.Repo)
 	if err != nil {
 		return ForwardMergeRequest{}, err
 	}
@@ -454,9 +453,6 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 	}
 	if len(prepared) == 0 {
 		return
-	}
-	if pause := h.pause; pause != nil {
-		pause(req)
 	}
 	repo.enterBase(ctx, req.Base)
 	h.landAll(ctx, repo, req, prepared)

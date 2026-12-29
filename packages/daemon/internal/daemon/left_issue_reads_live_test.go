@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -244,15 +243,19 @@ func (r *leftReadsProof) seed() {
 
 func (r *leftReadsProof) readsTimeOut() {
 	deadline := r.booted.Add(leftReadsTimeOutWithin)
-	if !testwait.Holds(time.Until(deadline), leftReadsPoll, func() bool {
+	for {
 		enough := true
 		for _, key := range r.keys() {
 			enough = enough && len(leftReadsEnded(r.front.arrivals(leftReadsResults(key)))) >= 2
 		}
-		return enough
-	}) {
-		r.fail("held-to-timeout", "within %s of the boot the front held %s, want two reads of each issue's results that ended",
-			leftReadsTimeOutWithin, r.heldSummary())
+		if enough {
+			break
+		}
+		if time.Now().After(deadline) {
+			r.fail("held-to-timeout", "within %s of the boot the front held %s, want two reads of each issue's results that ended",
+				leftReadsTimeOutWithin, r.heldSummary())
+		}
+		time.Sleep(leftReadsPoll)
 	}
 	for _, key := range r.keys() {
 		for i, arrival := range leftReadsEnded(r.front.arrivals(leftReadsResults(key))) {
@@ -280,9 +283,9 @@ func (r *leftReadsProof) backlog() {
 		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 		r.note("moved %s to backlog through Dispatch's route, as the person, at %s", key, leftReadsStamp(r.moved[key]))
 	}
-	var missing []string
-	if !testwait.Holds(leftReadsLeaveWithin, leftReadsPoll, func() bool {
-		missing = nil
+	deadline := time.Now().Add(leftReadsLeaveWithin)
+	for {
+		var missing []string
 		for _, key := range r.keys() {
 			if _, ok := r.left[key]; ok {
 				continue
@@ -298,9 +301,13 @@ func (r *leftReadsProof) backlog() {
 			r.note("the daemon logged %q of %s with status=backlog at %s, %s after the move", leftReadsLeaveLine, key,
 				leftReadsStamp(lines[0].at), lines[0].at.Sub(r.moved[key]).Round(time.Millisecond))
 		}
-		return len(missing) == 0
-	}) {
-		r.fail("left", "the daemon logged no %q with status=backlog of %s within %s of the move", leftReadsLeaveLine, strings.Join(missing, " or "), leftReadsLeaveWithin)
+		if len(missing) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			r.fail("left", "the daemon logged no %q with status=backlog of %s within %s of the move", leftReadsLeaveLine, strings.Join(missing, " or "), leftReadsLeaveWithin)
+		}
+		time.Sleep(leftReadsPoll)
 	}
 }
 
@@ -317,14 +324,17 @@ func (r *leftReadsProof) noReaderNoRow() {
 		r.fail("row-gone", "%s was never moved to backlog, so no leave of it can end its read", r.k1)
 	}
 	gone := left.Add(leftReadsGoneWithin)
-	var reads []leftReadsRow
-	if !testwait.Holds(time.Until(gone), leftReadsPoll, func() bool {
-		reads = leftReadsOfKind(r.rowsOf(r.k1), record.OutboxKindCloseRead)
-		return len(reads) == 0
-	}) {
-		r.fail("row-gone", "%s still has close_read rows %s after its leave: %s", r.k1, leftReadsGoneWithin, leftReadsLines(reads))
+	for {
+		reads := leftReadsOfKind(r.rowsOf(r.k1), record.OutboxKindCloseRead)
+		if len(reads) == 0 {
+			r.note("%s has no close_read row %s after its leave", r.k1, time.Since(left).Round(time.Millisecond))
+			break
+		}
+		if time.Now().After(gone) {
+			r.fail("row-gone", "%s still has close_read rows %s after its leave: %s", r.k1, leftReadsGoneWithin, leftReadsLines(reads))
+		}
+		time.Sleep(leftReadsPoll)
 	}
-	r.note("%s has no close_read row %s after its leave", r.k1, time.Since(left).Round(time.Millisecond))
 	ended := r.daemonLog.matching(func(line loggedRecord) bool {
 		if line.Attrs["issue"] != r.k1 {
 			return false
@@ -345,16 +355,16 @@ func (r *leftReadsProof) noReaderNoRow() {
 	}
 	quietUntil := gone.Add(leftReadsQuietFor)
 	r.note("watching the front for a read of %s's results from %s to %s", r.k1, leftReadsStamp(gone), leftReadsStamp(quietUntil))
+	if wait := time.Until(quietUntil); wait > 0 {
+		time.Sleep(wait)
+	}
 	var read []string
-	if testwait.Holds(time.Until(quietUntil), leftReadsPoll, func() bool {
-		read = nil
-		for _, arrival := range r.front.arrivals(leftReadsResults(r.k1)) {
-			if !arrival.Arrived.Before(gone) && !arrival.Arrived.After(quietUntil) {
-				read = append(read, leftReadsStamp(arrival.Arrived))
-			}
+	for _, arrival := range r.front.arrivals(leftReadsResults(r.k1)) {
+		if !arrival.Arrived.Before(gone) && !arrival.Arrived.After(quietUntil) {
+			read = append(read, leftReadsStamp(arrival.Arrived))
 		}
-		return len(read) > 0
-	}) {
+	}
+	if len(read) > 0 {
 		r.fail("no-read-after-leave", "the front received reads of %s's results at %s, %s to %s after its leave",
 			r.k1, strings.Join(read, ", "), leftReadsGoneWithin, leftReadsGoneWithin+leftReadsQuietFor)
 	}
@@ -375,35 +385,25 @@ func (r *leftReadsProof) openCheckKeepsItsRead() {
 
 	path := leftReadsResults(r.k2)
 	deadline := r.booted.Add(leftReadsFailuresWithin)
-	newest := func() *leftReadsRow {
-		return leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
-	}
-	var settleBy time.Time
+	var settling time.Time
 	for {
-		var read *leftReadsRow
-		failedEnough := testwait.Holds(time.Until(deadline), leftReadsPoll, func() bool {
-			read = newest()
-			return read == nil || read.attempts >= leftReadsFailures
-		})
+		read := leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
 		if read == nil {
 			r.fail("backoff-past-a-minute", "%s has no close_read row before its %dth failed attempt", r.k2, leftReadsFailures)
 			return
 		}
-		if !failedEnough {
-			r.fail("backoff-past-a-minute", "%s's close_read row has failed %d times within %s of the boot, want %d", r.k2, read.attempts, leftReadsFailuresWithin, leftReadsFailures)
-		}
-		if settleBy.IsZero() {
-			settleBy = time.Now().Add(leftReadsSettle)
-		}
-		var starts []loggedRecord
-		var own frontArrival
-		if !testwait.Holds(time.Until(settleBy), leftReadsPoll, func() bool {
-			starts = r.daemonLog.matching(func(line loggedRecord) bool {
-				return line.Message == leftReadsStartsLine && line.Attrs["row"] == float64(read.id) && line.Attrs["attempt"] == float64(read.attempts)
-			})
-			if len(starts) == 0 {
-				return false
+		if read.attempts < leftReadsFailures {
+			if time.Now().After(deadline) {
+				r.fail("backoff-past-a-minute", "%s's close_read row has failed %d times within %s of the boot, want %d", r.k2, read.attempts, leftReadsFailuresWithin, leftReadsFailures)
 			}
+			time.Sleep(leftReadsPoll)
+			continue
+		}
+		starts := r.daemonLog.matching(func(line loggedRecord) bool {
+			return line.Message == leftReadsStartsLine && line.Attrs["row"] == float64(read.id) && line.Attrs["attempt"] == float64(read.attempts)
+		})
+		var own frontArrival
+		if len(starts) > 0 {
 			began := starts[len(starts)-1].at
 			for _, arrival := range r.front.arrivals(path) {
 				if !arrival.Arrived.Before(began) {
@@ -411,13 +411,20 @@ func (r *leftReadsProof) openCheckKeepsItsRead() {
 					break
 				}
 			}
-			return !own.Ended.IsZero()
-		}) {
-			r.fail("backoff-past-a-minute", "%s's close_read row %d has failed %d times, and %s later the front shows no ended read of its results for its attempt %d (%d start lines of it)",
-				r.k2, read.id, read.attempts, leftReadsSettle, read.attempts, len(starts))
 		}
-		again := newest()
+		if own.Ended.IsZero() {
+			if settling.IsZero() {
+				settling = time.Now()
+			} else if time.Since(settling) > leftReadsSettle {
+				r.fail("backoff-past-a-minute", "%s's close_read row %d has failed %d times, and %s later the front shows no ended read of its results for its attempt %d (%d start lines of it)",
+					r.k2, read.id, read.attempts, leftReadsSettle, read.attempts, len(starts))
+			}
+			time.Sleep(leftReadsPoll)
+			continue
+		}
+		again := leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
 		if again == nil || again.id != read.id || again.attempts != read.attempts || !again.nextAt.Equal(read.nextAt) {
+			time.Sleep(leftReadsPoll)
 			continue
 		}
 		wait := read.nextAt.Sub(own.Ended)

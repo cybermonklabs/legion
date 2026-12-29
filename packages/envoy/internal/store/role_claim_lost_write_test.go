@@ -26,7 +26,6 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			reg, raw, _, _ := clockedColdRegistry(t)
-			registerBeforeClaim(t, reg, holder, "example-host")
 			racing := &racingWriteOverNoEntry{KeyValue: raw}
 			racing.beforeFirstWrite = func() {
 				claimRoleAs(t, reg, holder, "example-host", role, tc.standing)

@@ -153,7 +153,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	caller, checkWrite, signIn := s.resolveSocketCaller(r)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
-		w = WithUpgradeHeader(w, ProcessHeader, s.hostname)
+		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
 	}
 	room := socketRoom(r)
 	if signIn != nil {
@@ -300,38 +300,34 @@ func (s *Service) ProcessName() string {
 	return s.hostname
 }
 
-// WithUpgradeHeader is w with the header field name: value written into the 101 of a socket that a
-// handler behind it upgrades. An upgrade writes its 101 to the connection it takes over, with the
-// header it is handed and not w's header map (ygo hands none), so a field the answer names on
-// that map reaches a socket's 101 only through such a writer. Every other answer is w's own.
-func WithUpgradeHeader(w http.ResponseWriter, name, value string) http.ResponseWriter {
-	return &upgradeHeaderWriter{ResponseWriter: w, line: []byte(name + ": " + value + "\r\n")}
-}
-
-type upgradeHeaderWriter struct {
+type processHeaderWriter struct {
 	http.ResponseWriter
 	line []byte
 }
 
-func (w *upgradeHeaderWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
+func (w *processHeaderWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, http.ErrNotSupported
+	}
+	conn, buffered, err := hijacker.Hijack()
 	if err != nil {
 		return nil, nil, err
 	}
-	return &upgradeHeaderConn{Conn: conn, line: w.line}, buffered, nil
+	return &processHeaderConn{Conn: conn, line: w.line}, buffered, nil
 }
 
-func (w *upgradeHeaderWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *processHeaderWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-type upgradeHeaderConn struct {
+type processHeaderConn struct {
 	net.Conn
 	line []byte
 }
 
 // CloseWrite shuts the connection's write side alone (closeWrite).
-func (c *upgradeHeaderConn) CloseWrite() error { return closeWrite(c.Conn) }
+func (c *processHeaderConn) CloseWrite() error { return closeWrite(c.Conn) }
 
-func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
+func (c *processHeaderConn) Write(p []byte) (int, error) {
 	line := c.line
 	if line == nil {
 		return c.Conn.Write(p)

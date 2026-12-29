@@ -151,8 +151,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	strangerToken := accountToken(t, cluster, clusterKey, otherAccount)
 
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
+	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
 	addr := broker.Addr
 	live := newLiveBroker(addr, key)
 
@@ -223,7 +222,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 
 	t.Run("a lapsed token is renewed by the same standing pod token", func(t *testing.T) {
 		renewalDB := storetest.URL(t)
-		renewalBroker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, renewalDB, cluster, github, renewalAccessSeconds), giveUp)})
+		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, renewalAccessSeconds)})
 		renewalBroker.Await(t, "token exchange")
 		renewal := newLiveBroker(renewalBroker.Addr, key)
 		podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, "pod-uid-renewal")
@@ -371,8 +370,7 @@ func TestAPodWritesOnlyUnderASessionRegisteredForIt(t *testing.T) {
 	github.PublishKey(t, "github-key")
 	key := proofKey(t)
 
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
+	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
@@ -437,10 +435,9 @@ type pairedRegistrar struct {
 
 func startPairedRegistrar(t *testing.T, databaseURL string, cluster, github *oidctest.Issuer, clusterKey *oidctest.Key, env ...string) pairedRegistrar {
 	t.Helper()
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(append(pairedExchangeEnv(t, databaseURL, cluster, github),
+	broker := startBroker(t, brokerOptions{Env: append(append(pairedExchangeEnv(t, databaseURL, cluster, github),
 		"BROKER_SERVICES="+registrarService+"="+podAccount+" "+registrarService+"="+pairedPodAccount,
-		"BROKER_SESSION_ACCOUNT_PAIRS="+podAccount+"="+pairedPodAccount, giveUp), env...)})
+		"BROKER_SESSION_ACCOUNT_PAIRS="+podAccount+"="+pairedPodAccount), env...)})
 	broker.AwaitRecord(t, "session account pairs", map[string]any{"state": "on"})
 	pods := podBroker{t: t, base: "http://" + broker.Addr, issuer: cluster, key: clusterKey, audience: enrolmentAudience}
 	return pairedRegistrar{broker: broker, db: connectToBroker(t, databaseURL), pods: pods, launcher: pods.logIn(registrarService, registrarAccount)}
@@ -453,7 +450,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
 	db := connectToBroker(t, databaseURL)
-	binary, giveUp := brokerGivingUp(t)
+	binary := buildBroker(t)
 	key := proofKey(t)
 	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 	podUIDs := map[string]string{podAccount: "pod-uid-old", pairedPodAccount: "pod-uid-moved", listedAccount: "pod-uid-unpaired"}
@@ -468,7 +465,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	}
 
 	t.Log("--- a broker started without the pair: the old account's pod claims the name")
-	unpaired := startBroker(t, brokerOptions{Binary: binary, Env: append(pairedExchangeEnv(t, databaseURL, cluster, github), giveUp)})
+	unpaired := startBroker(t, brokerOptions{Binary: binary, Env: pairedExchangeEnv(t, databaseURL, cluster, github)})
 	unpaired.AwaitRecord(t, "session account pairs", map[string]any{"state": "off"})
 	before := newLiveBroker(unpaired.Addr, key)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
@@ -489,7 +486,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 
 	t.Log("--- a broker started with the pair on the same database: the moved account's pod takes the name")
 	paired := startBroker(t, brokerOptions{Binary: binary, Env: append(pairedExchangeEnv(t, databaseURL, cluster, github),
-		"BROKER_SESSION_ACCOUNT_PAIRS="+podAccount+"="+pairedPodAccount, giveUp)})
+		"BROKER_SESSION_ACCOUNT_PAIRS="+podAccount+"="+pairedPodAccount)})
 	paired.AwaitRecord(t, "session account pairs", map[string]any{"state": "on"})
 	after := newLiveBroker(paired.Addr, key)
 	status, body := trade(after, pairedPodAccount)
@@ -601,8 +598,7 @@ func TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads(t *testing.T) 
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
+	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	form := exchangeForm(mintPodToken(t, cluster, clusterKey, readerAccount, exchangeAudience, readerPodUID), "")
@@ -640,8 +636,7 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
+	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
@@ -700,10 +695,9 @@ func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+	broker := startBroker(t, brokerOptions{Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 		"BROKER_K8S_OIDC_ISSUER="+jobIssuer+"="+cluster.URL(),
-		"BROKER_EXCHANGE_JOB_ACCOUNTS="+jobAccount+"=public,PRIVA="+jobSession+"="+jobIssuer, giveUp)})
+		"BROKER_EXCHANGE_JOB_ACCOUNTS="+jobAccount+"=public,PRIVA="+jobSession+"="+jobIssuer)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	var token string
@@ -745,10 +739,10 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	binary, giveUp := brokerGivingUp(t)
+	binary := buildBroker(t)
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 		"BROKER_EXCHANGE_ACCOUNTS="+podAccount+"="+project+"="+person+" "+listedAccount+"=OTHER=mallory@example.com "+
-			personlessAccount+"==="+personlessSession, giveUp)})
+			personlessAccount+"==="+personlessSession)})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 3})
 	live := newLiveBroker(broker.Addr, key)
 	form := exchangeForm(mintPodToken(t, cluster, clusterKey, personlessAccount, exchangeAudience, personlessPodUID), "")
@@ -806,7 +800,7 @@ func TestTheBinaryExchangesAPersonlessAccountEntrysPodToken(t *testing.T) {
 	})
 
 	t.Run("an entry naming a project and no person refuses the start", func(t *testing.T) {
-		out := runRefusedBroker(t, buildBroker(t), append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
+		out := runRefusedBroker(t, binary, append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 			"BROKER_EXCHANGE_ACCOUNTS="+podAccount+"="+project+"="+person+" "+listedAccount+"=OTHER=mallory@example.com "+
 				personlessAccount+"="+project+"=")...)
 		if !strings.Contains(out, "names no person only when it names no project either") {
@@ -867,8 +861,7 @@ func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 		t.Fatal(err)
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
+	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	status, body := live.exchange(t, runForm(mintRunToken(t, github, githubKey, releaseWorkflow, "refs/heads/main", "7"), "ci-release"))
@@ -898,8 +891,7 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds), giveUp)})
+	broker := startBroker(t, brokerOptions{Env: googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds)})
 	live := newLiveBroker(broker.Addr, key)
 	poolLive := newLiveBroker(broker.Addr, poolKey)
 
@@ -1309,10 +1301,9 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	github.PublishKey(t, "github-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	dispatch := projectAccessStandIn(t)
-	binary, giveUp := brokerGivingUp(t)
 	broker := startBroker(t, brokerOptions{
-		Binary: binary,
-		Env:    append(projectAccessEnv(t, databaseURL, cluster, github, dispatch), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", giveUp),
+		Binary: buildBrokerWithTestTimeUnit(t),
+		Env:    append(projectAccessEnv(t, databaseURL, cluster, github, dispatch), "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"),
 	})
 	broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
 	trade := func(t *testing.T, who, host, session, projects string) (*liveBroker, int, map[string]any) {
@@ -1401,8 +1392,7 @@ func TestTheProjectsClaimSurvivesTheStore(t *testing.T) {
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(projectAccessEnv(t, databaseURL, cluster, github, projectAccessStandIn(t)), giveUp)})
+	broker := startBroker(t, brokerOptions{Env: projectAccessEnv(t, databaseURL, cluster, github, projectAccessStandIn(t))})
 	broker.Await(t, "project access check")
 	const session = "carol-store-1"
 	live, access := devBoxSession(t, broker.Addr, apiToken, privateOwner, "example-host-carol-store")
@@ -1471,8 +1461,7 @@ func TestAPodsEntryNamingAPrivateProjectIsHeldToItsPerson(t *testing.T) {
 			}, map[string]string{person: projectaccess.MemberFull})
 			env := append(projectAccessEnv(t, databaseURL, cluster, github, dispatch),
 				"BROKER_EXCHANGE_ACCOUNTS="+podAccount+"="+privateProject+"="+person)
-			binary, giveUp := brokerGivingUp(t)
-			broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
+			broker := startBroker(t, brokerOptions{Env: env})
 			broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
 			live := newLiveBroker(broker.Addr, proofKey(t))
 			apiToken := accountToken(t, cluster, clusterKey, apiAccount)
@@ -1530,8 +1519,7 @@ func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing
 		"BROKER_EXCHANGE_ISSUE_CREATE_PODS="+podAccount+"="+controllerPod,
 		"BROKER_POD_REGISTRARS="+registrarAccount+"="+podAccount,
 	)
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
+	broker := startBroker(t, brokerOptions{Env: env})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 1})
 	live := newLiveBroker(broker.Addr, key)
 

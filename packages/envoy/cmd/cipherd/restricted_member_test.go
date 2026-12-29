@@ -43,8 +43,7 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 		unaskedMember: projectaccess.MemberFull,
 	})
 	env := restrictedMemberEnv(t, databaseURL, cluster)
-	binary, giveUp := brokerGivingUp(t)
-	unchecked := startBroker(t, brokerOptions{Binary: binary, Env: append(slices.Clone(env), giveUp)})
+	unchecked := startBroker(t, brokerOptions{Binary: buildBroker(t), Env: env})
 	unchecked.AwaitRecord(t, "project access check", map[string]any{"state": "off"})
 	before := restrictedMemberClient(t, unchecked.Addr, uiToken)
 
@@ -66,8 +65,8 @@ func TestARestrictedMembersMachineLoginEnrollsNothing(t *testing.T) {
 	unasked := enrolledBefore(unaskedMember, "uma-devbox", "before Dispatch goes down")
 
 	checkedEnv := append(slices.Clone(env), projectAccessSettings(t, dispatch)...)
-	checkedEnv = append(checkedEnv, "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", emptyProfilesAt(t, 1), giveUp)
-	checked := startBroker(t, brokerOptions{Binary: binary, Env: checkedEnv})
+	checkedEnv = append(checkedEnv, "BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", emptyProfilesAt(t, 1))
+	checked := startBroker(t, brokerOptions{Binary: buildBrokerWithTestTimeUnit(t), Env: checkedEnv})
 	checked.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
 	after := restrictedMemberClient(t, checked.Addr, uiToken)
 

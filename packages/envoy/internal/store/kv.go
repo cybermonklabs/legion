@@ -149,7 +149,6 @@ type openOpts struct {
 	roleScan       roleScanSeams
 	requestWait    time.Duration
 	staleBound     time.Duration
-	scanIdle       time.Duration
 }
 
 func newOpenOpts(options []OpenOption) openOpts {
@@ -214,14 +213,6 @@ func WithInterestStaleBound(d time.Duration) OpenOption {
 	}
 }
 
-func WithInterestScanIdleTimeout(d time.Duration) OpenOption {
-	return func(o *openOpts) {
-		if d > 0 {
-			o.scanIdle = d
-		}
-	}
-}
-
 type LegacySubjectCounter interface {
 	Inc(labels ...[2]string)
 }
@@ -271,9 +262,6 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if opts.staleBound > 0 {
 		interestWatch = append(interestWatch, kvwatch.WithStaleBound(opts.staleBound))
 	}
-	if opts.scanIdle > 0 {
-		interestWatch = append(interestWatch, kvwatch.WithScanIdleTimeout(opts.scanIdle))
-	}
 	r.watcher = kvwatch.New("interest registry", kv, interestCache{r}, interestWatch...)
 	r.roleWatcher = r.newRoleWatcher(roleKV, opts.roleWatch...)
 	r.watcher.Start()
@@ -314,15 +302,6 @@ func (r *Registry) WatchErr() error {
 		return err
 	}
 	return r.roleWatcher.Err()
-}
-
-// ReadErr is the interest watcher's report of its reads that have not completed, as
-// kvwatch.Watcher.ReadErr counts them, or nil. It answers for the interest watcher alone, unlike
-// WatchErr: the listener's tests hand the registry to the listener as its interest cache
-// (cmd/listener's kvCache), and the listener leaves the role claim watcher's reads to the role
-// claim view's and repair's reports (RoleViewErr, RoleClaimRepair).
-func (r *Registry) ReadErr() error {
-	return r.watcher.ReadErr()
 }
 
 func (r *Registry) StopWatch() {
@@ -404,10 +383,6 @@ func (c WatcherCache) Ping() error {
 }
 
 func (c WatcherCache) WatchErr() error { return c.watcher().Err() }
-
-// ReadErr is the watcher's report of its reads that have not completed, as
-// kvwatch.Watcher.ReadErr counts them, or nil.
-func (c WatcherCache) ReadErr() error { return c.watcher().ReadErr() }
 
 func (c WatcherCache) NeedsRead() bool { return c.watcher().NeedsRead() }
 

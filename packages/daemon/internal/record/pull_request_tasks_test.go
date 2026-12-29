@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -277,7 +278,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	every("a second pull request opened on a's branch", []string{"a#LEGION-208", "a#LEGION-208", "b#LEGION-208.b"})
 }
 
-func TestTheMergeRunReadsTheMergingTasksPullRequest(t *testing.T) {
+func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -317,13 +318,11 @@ func TestTheMergeRunReadsTheMergingTasksPullRequest(t *testing.T) {
 	})
 	merged := func(issue Issue) bool {
 		t.Helper()
-		var pr *PullRequest
+		claims := []pods.IdleClaim{{Role: claim.RoleMerger}}
 		inTx(t, st, func(tx pgx.Tx) {
-			var err error
-			pr, err = records.MergeRunPullRequestRow(ctx, tx, issue.Key)
-			must(t, err)
+			must(t, FillIdleClaims(ctx, records, tx, issue.Key, issue.Generation, pods.StepStanding{Phase: phase.Merging}, claims))
 		})
-		return MergedInMerging(pr, phase.Merging)
+		return claims[0].MergedInMerging
 	}
 	if merged(issue) {
 		t.Fatalf("the merger of %s reads merged in merging while b's #%d is open, want not: a's merged #%d is the work of a task that does not merge",

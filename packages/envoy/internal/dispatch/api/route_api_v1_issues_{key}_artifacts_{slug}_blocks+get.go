@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/{key}/artifacts/{slug}/blocks",
-	Caller:      callerRule{Kind: callerSignedIn},
+	Auth:        authAny,
 	Sight:       sightPath,
 	Description: "An issue document's blocks and tokens, by slug or unambiguous filename.",
 	Handler:     (*server).getArtifactBlocks,

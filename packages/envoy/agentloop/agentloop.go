@@ -66,8 +66,6 @@ type Model struct {
 	Endpoint   Endpoint
 	ID, Effort string
 	Price      Price
-
-	ToolChanges bool
 }
 
 const EffortThinkingOff = "thinking-off"

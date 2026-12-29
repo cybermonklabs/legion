@@ -5,7 +5,7 @@ import _ "embed"
 //go:embed testdata/history-claims.sql
 var historyClaims string
 
-var HistoryFixture = historyClaims + "analyze claims;\nanalyze issues"
+var HistoryFixture = historyClaims + "analyze claims"
 
 //go:embed testdata/live-fixture.sql
 var liveFixture string

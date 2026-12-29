@@ -45,13 +45,18 @@ for a refusal whose production count is zero.
 sjawhar/legion#2674 deleted the Envoy listener's `ENVOY_HOST_BRIDGE` and
 `ENVOY_SUBSCRIBE_ALL_TOPICS`, with the push and the live topics lane they configured.
 
-A cross-repository search found a live setter on the listener Deployment, two assertions in the deployment's tests, and references in configuration comments and release history.
-The setter was an environment variable on the Deployment itself.
+`gh api search/code` over `example-org/deployment` found `ENVOY_SUBSCRIBE_ALL_TOPICS` in five
+files, and the one that mattered is `envoy-cluster/listener.go:129`, which sets it to `1` as a
+plain `corev1.EnvVarArgs` on the listener's own Deployment, with `envoy-cluster/main_test.go:870`
+and `:884` asserting it.
+Two more hits were comments in `Pulumi.prod.yaml` files and one was that repository's own history;
+none was a stack input.
 So the listener warns and serves: `warnIgnoredEnv` in `packages/envoy/cmd/listener/main.go`, called
 for each variable immediately after `logging.New` and before any other work, with `os.LookupEnv` so
 a variable set to the empty string still warns.
 `TestAListenerStartedWithTheDeletedVariablesWarnsOncePerVariableAndServes` starts a real listener
 process with both set and reads its log: exactly one warning for each, then the listener serves.
+dispatch://INFRA-891 removes the setter with the image pin.
 
 The contrast is in the same change's census.
 The `port > 0` refusal is immediate, not warn-first, because the approved spec required it and

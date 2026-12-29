@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const idleRigMidTurn = "mid-turn"
@@ -69,9 +68,9 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 			t.Fatalf("after %s the claim's turn started %s, want the turn of %s", after, now.LastTurnStart, turn.LastTurnStart)
 		case !now.LastTurnEnd.Equal(turn.LastTurnEnd):
 			t.Fatalf("after %s the claim's last turn ended %s, want no end since %s", after, now.LastTurnEnd, turn.LastTurnEnd)
-		case now.Generation != turn.Generation:
-			t.Fatalf("after %s the claim is at generation %d, want generation %d as the turn opened it", after,
-				now.Generation, turn.Generation)
+		case now.Generation != turn.Generation || now.SuspendedBy != turn.SuspendedBy:
+			t.Fatalf("after %s the claim is at generation %d suspended by %q, want generation %d as the turn opened it", after,
+				now.Generation, now.SuspendedBy, turn.Generation)
 		case len(rig.agents.prompts(issue.key, role)) != prompts:
 			t.Fatalf("after %s the role was given %d more tasks, want none", after, len(rig.agents.prompts(issue.key, role))-prompts)
 		case rig.agents.heldTurns(issue.key, role) != 1:
@@ -107,16 +106,11 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 		return now.LastTurnEnd.After(turn.LastTurnStart) && now.State != supervise.StateWorking
 	})
 	ended := stored()
-	var now supervise.Claim
-	var uid string
-	testwait.Holds(liveSettle, testwait.Poll, func() bool {
-		now, uid = stored(), rig.kube.podUIDOf(issue.pod)
-		return !now.LastTurnEnd.Equal(ended.LastTurnEnd) || !now.LastTurnStart.Equal(turn.LastTurnStart) || uid != pod
-	})
-	if !now.LastTurnEnd.Equal(ended.LastTurnEnd) || !now.LastTurnStart.Equal(turn.LastTurnStart) {
+	time.Sleep(liveSettle)
+	if now := stored(); !now.LastTurnEnd.Equal(ended.LastTurnEnd) || !now.LastTurnStart.Equal(turn.LastTurnStart) {
 		t.Fatalf("the turn's end moved from %s to %s (start %s), want the one end of the one turn", ended.LastTurnEnd, now.LastTurnEnd, now.LastTurnStart)
 	}
-	if uid != pod {
-		t.Fatalf("the pod is %q after the turn, want %s", uid, pod)
+	if rig.kube.podUIDOf(issue.pod) != pod {
+		t.Fatalf("the pod is %q after the turn, want %s", rig.kube.podUIDOf(issue.pod), pod)
 	}
 }

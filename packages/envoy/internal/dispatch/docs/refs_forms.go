@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const RefsFormsLease = "refs-forms-one-source"
@@ -25,9 +26,10 @@ type RefsFormsTick struct {
 	Full      bool
 }
 
-func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
+func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duties := newFormsDuty()
-	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, interval, func(ctx context.Context) time.Duration {
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
 		return s.refsFormsTick(ctx, duties)
 	})
 }

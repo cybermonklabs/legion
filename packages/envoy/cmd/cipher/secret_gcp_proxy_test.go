@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/testgrpc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -120,9 +119,14 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	serviceListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	service := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(serviceCertificate)), grpc.UnaryInterceptor(fake.Intercept))
 	secretmanagerpb.RegisterSecretManagerServiceServer(service, fake)
-	serviceAddr := testgrpc.Serve(t, service)
+	go func() { _ = service.Serve(serviceListener) }()
+	t.Cleanup(service.Stop)
 
 	proxyAuthority, err := proxyrulestest.NewAuthority("airlock proxy test authority")
 	if err != nil {
@@ -145,7 +149,7 @@ func TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC(t *testing.T
 			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 		},
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, serviceAddr)
+			return (&net.Dialer{}).DialContext(ctx, network, serviceListener.Addr().String())
 		},
 		UpstreamRoots: serviceAuthority.Pool(),
 	})

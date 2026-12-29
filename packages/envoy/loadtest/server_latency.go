@@ -32,7 +32,6 @@ type requestLine struct {
 	status    int
 	elapsedMs int64
 	dbMs      int64
-	aborted   bool
 }
 
 func isRequestLine(line string) bool {
@@ -87,19 +86,13 @@ func clipField(s string) string {
 	return s
 }
 
-type requestLineField struct {
-	key      string
-	optional bool
-}
-
-var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
-	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true}}
+var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
 
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
 	var have uint8
 	err := eachField(line, func(key, value string, quoted bool) error {
-		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
+		field := slices.Index(requestLineFields[:], key)
 		if field < 0 {
 			return nil
 		}
@@ -124,8 +117,6 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
-		case "aborted":
-			r.aborted, err = parseAborted(value)
 		}
 		if err != nil {
 			if key == "time" {
@@ -140,9 +131,9 @@ func parseRequestLine(line string) (requestLine, error) {
 		return r, err
 	}
 	var missing []string
-	for field, f := range requestLineFields {
-		if !f.optional && have&(1<<field) == 0 {
-			missing = append(missing, f.key)
+	for field, key := range requestLineFields {
+		if have&(1<<field) == 0 {
+			missing = append(missing, key)
 		}
 	}
 	if len(missing) > 0 {
@@ -170,7 +161,7 @@ func (rl *routeLatency) add(r requestLine) {
 		rl.status = map[int]int{}
 	}
 	rl.status[r.status]++
-	if r.status/100 == 5 || r.aborted {
+	if r.status/100 == 5 {
 		rl.fiveXX++
 	}
 	if r.status == 503 {

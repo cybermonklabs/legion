@@ -1,7 +1,9 @@
 package api
 
 type serverPrioritiesState struct {
-	priorityPageOff bool
-	priorityShares  priorityShareRead
-	prioritySide    prioritySide
+	priorityMembers       fillRecordRead
+	priorityMembersFields fillRecordRead
+	priorityMembersOrder  fillRecordRead
+	priorityPageOff       bool
+	issueResolved         fillRecordRead
 }

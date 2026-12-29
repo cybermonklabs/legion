@@ -10,13 +10,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const agentTokenExpiryVersion = 20261222114300
 
 func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuildsOnThePreviousSchema(t)
+	build := openPreviousBuild(t)
+	builds := &twoBuilds{dispatchPair: newPairOn(t, previousBuildDatabase(t, build)), build: build, executable: twoBuildCurrentBeside(t, build)}
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	previous := builds.startPrevious(t, nil)
@@ -126,4 +128,9 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 			t.Logf("the %s serves the token past its expiry (200), as a build before the expiry does", builds.previousName())
 		}
 	})
+}
+
+func previousBuildDatabase(t *testing.T, build previousBuild) *store.Store {
+	t.Helper()
+	return soloDatabase(t, build.executable())
 }

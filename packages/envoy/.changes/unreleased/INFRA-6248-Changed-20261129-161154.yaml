@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A document room answers a browser's first sync in Yjs update frames of at most 64 KiB, each of
+  which integrates on its own, then one closing SyncStep2, rather than in one update that can take
+  seconds to apply (`github.com/sjawhar/ygo v1.55.1-sami.14`).
+time: 2026-11-29T16:11:54Z
+custom:
+    Issue: INFRA-6248

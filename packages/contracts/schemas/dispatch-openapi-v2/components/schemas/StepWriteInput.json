@@ -122,13 +122,6 @@
         "string"
       ]
     },
-    "start_ordinal": {
-      "minimum": 1,
-      "type": [
-        "null",
-        "integer"
-      ]
-    },
     "started_at": {
       "format": "date-time",
       "type": [

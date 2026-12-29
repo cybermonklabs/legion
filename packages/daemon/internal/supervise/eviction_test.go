@@ -12,9 +12,9 @@ import (
 
 func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 	t.Run("a decision in flight keeps its machine", func(t *testing.T) {
-		h := overHarness(t)
-		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-		h.wantState(StateQueued)
+		h := newHarness(t)
+		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+		h.wantState(StateRetired)
 		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		quiescent := make(chan struct{}, 2)
 		h.m.OnQuiescent(func(*Machine) { quiescent <- struct{}{} })
@@ -25,25 +25,38 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 			return true, nil
 		})
 		done := make(chan error, 1)
-		go func() { done <- h.m.Handle(ctx, RequestStop{Claim: testToken, By: AskedByOperator}) }()
-		testwait.Receive(t, "the decision's standing check", entered)
+		go func() { done <- h.m.Handle(ctx, RequestStop{Claim: testToken, By: SuspendedByOperator}) }()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the decision did not enter its standing check")
+		}
 		evicted := make(chan bool, 1)
 		go func() { evicted <- h.m.Evict() }()
-		if testwait.ReceiveWithin(t, 5*time.Second, "the eviction's answer", "eviction waited for the in-flight decision", evicted) {
-			t.Error("evicted a machine with a decision in flight")
+		select {
+		case got := <-evicted:
+			if got {
+				t.Error("evicted a machine with a decision in flight")
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("eviction waited for the in-flight decision")
 		}
 		close(release)
-		if err := testwait.Receive(t, "the decision's end", done); err != nil {
+		if err := testwait.Receive(t, "the stop decision's answer", done); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
-			testwait.Receive(t, "the decision and the eviction's retry both becoming quiescent", quiescent)
+			select {
+			case <-quiescent:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the decision and eviction retry did not both become quiescent")
+			}
 		}
 		if !h.m.Evict() {
-			t.Fatal("the idle machine of a claim that is over was not evicted")
+			t.Fatal("the idle retired machine was not evicted")
 		}
 		before := len(h.store.history())
-		if err := h.m.Handle(h.ctx, RequestStop{Claim: testToken, By: AskedByOperator}); !errors.Is(err, ErrEvicted) {
+		if err := h.m.Handle(h.ctx, RequestStop{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrEvicted) {
 			t.Fatalf("an event on the evicted pointer returned %v, want ErrEvicted", err)
 		}
 		if err := h.m.EntryGiven(h.ctx, "", 1); !errors.Is(err, ErrEvicted) {
@@ -77,9 +90,9 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 	})
 }
 
-func TestOverEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
-	h := overHarness(t)
-	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
+func TestRetiredEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
+	h := newHarness(t)
+	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	retry := make(chan struct{}, 1)
 	h.m.OnQuiescent(func(m *Machine) {
@@ -93,12 +106,16 @@ func TestOverEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 	if evicted {
 		t.Fatal("eviction succeeded while a reader held the lock")
 	}
-	testwait.Receive(t, "the eviction retried after the reader released the lock", retry)
+	select {
+	case <-retry:
+	case <-time.After(time.Second):
+		t.Fatal("eviction was not retried after the reader released the lock")
+	}
 }
 
-func TestOverRegistrationRefusalUsesTheRequestFence(t *testing.T) {
+func TestRetiredRegistrationRefusalUsesTheRequestFence(t *testing.T) {
 	t.Parallel()
-	c := Claim{Token: testToken, State: StateQueued, Over: true, Generation: 2, Session: "ses-fixed"}
+	c := Claim{Token: testToken, State: StateRetired, Generation: 2, Session: "ses-fixed"}
 	for _, tc := range []struct {
 		name       string
 		generation uint64
@@ -108,12 +125,12 @@ func TestOverRegistrationRefusalUsesTheRequestFence(t *testing.T) {
 	}{
 		{"stale generation", 1, "ses-fixed", claim.StaleGeneration, ""},
 		{"different session", 2, "ses-other", claim.SameAgentRefusal, ""},
-		{"same session", 2, "ses-fixed", nil, "register refused: the claim is queued (no launch has minted a boot token)"},
+		{"same session", 2, "ses-fixed", nil, "register refused: the claim is retired (the claim is retired)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err, over := RetiredRegistrationRefusal(&c, tc.generation, tc.session)
-			if !over || err == nil {
-				t.Fatalf("over=%t err=%v, want a refusal", over, err)
+			err, retired := RetiredRegistrationRefusal(&c, tc.generation, tc.session)
+			if !retired || err == nil {
+				t.Fatalf("retired=%t err=%v, want a refusal", retired, err)
 			}
 			if tc.want != nil && !errors.Is(err, tc.want) {
 				t.Errorf("refusal = %v, want %v", err, tc.want)
@@ -123,12 +140,8 @@ func TestOverRegistrationRefusalUsesTheRequestFence(t *testing.T) {
 			}
 		})
 	}
-	for name, live := range map[string]Claim{
-		"a queued claim not marked over":           {Token: testToken, State: StateQueued, Generation: 2, Session: "ses-fixed"},
-		"a ready claim holding a mark from before": {Token: testToken, State: StateReady, Over: true, Generation: 2, Session: "ses-fixed"},
-	} {
-		if err, over := RetiredRegistrationRefusal(&live, 2, "ses-fixed"); over || err != nil {
-			t.Errorf("%s returned over=%t err=%v, want no refusal", name, over, err)
-		}
+	c.State = StateReady
+	if err, retired := RetiredRegistrationRefusal(&c, 2, "ses-fixed"); retired || err != nil {
+		t.Fatalf("a live claim returned retired=%t err=%v", retired, err)
 	}
 }

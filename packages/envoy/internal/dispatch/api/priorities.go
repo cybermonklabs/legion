@@ -112,11 +112,10 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 		return
 	}
 	var answers []displaymodel.ReferenceTarget
-	actor, _, ok := admittedCallerOf(r)
-	err := errNoAdmittedCaller
-	if ok {
+	actor, _, err := s.optionalActor(r)
+	if err == nil {
 		trees := s.readDisplayTrees(r.Context(), true)
-		if answers, err = s.referenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
+		if answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, trees); err == nil {
 			trees.resolve()
 		}
 	}
@@ -178,6 +177,9 @@ func (everyKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, 
 func (everyKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
 func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	query := r.URL.Query()
 	projects := make([]string, 0, len(query["project"]))
 	for _, project := range query["project"] {
@@ -557,6 +559,9 @@ func priorityEvent(actor model.Actor, id, change string) model.Event {
 
 // id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the
 func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	id := r.PathValue("id")
 	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
 	if err != nil {

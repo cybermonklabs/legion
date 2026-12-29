@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -210,74 +209,6 @@ func TestTheCacheOpeningNoticeKeepsItsAgeAcrossALimitedSweep(t *testing.T) {
 	rig.sweepsSettled(1)
 	if got := rig.podWaitHeldReasons(); len(got) != 1 || !strings.Contains(got[0], wait.Error()) {
 		t.Fatalf("notices at the original hold's deadline = %q; want one naming the cache", got)
-	}
-}
-
-type stalledOpeningCacheRoleRuntime struct {
-	*stalledOpeningCacheRuntime
-	runtime.IssuePodRoles
-}
-
-func TestTheCacheOpeningNoticeKeepsItsAgeAcrossASweepThatCannotReadWhyTheRoundOpens(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		opens func(*podUpdateRig)
-		fails func(*podUpdateRig) (restore func())
-	}{
-		{name: "a corrected repository, and a record that cannot be read",
-			opens: func(r *podUpdateRig) { r.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch) },
-			fails: func(r *podUpdateRig) func() {
-				read := r.s.plan.recordedRepository
-				r.s.plan.recordedRepository = func(context.Context, string) (string, error) { return "", errors.New("the store did not answer") }
-				return func() { r.s.plan.recordedRepository = read }
-			}},
-		{name: "a start that waits, and a plan that cannot be read",
-			opens: func(r *podUpdateRig) {
-				r.startWaitsClaim(checkerRole, agentClaimToken(r.t, podUpdateIssue, "checker-2"), checkerWaits, true)
-			},
-			fails: func(r *podUpdateRig) func() {
-				read := r.s.planRole
-				r.s.planRole = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
-					return record.PlanRole{}, false, errors.New("the store did not answer")
-				}
-				return func() { r.s.planRole = read }
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
-			rig.s.runtime = &stalledOpeningCacheRoleRuntime{
-				stalledOpeningCacheRuntime: &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt},
-					wait: errors.New("the replacement repository cache is failing")},
-				IssuePodRoles: rig.s.runtime.(runtime.IssuePodRoles),
-			}
-			rig.driftsBy(driftOf(runtime.DriftFloor))
-			tc.opens(rig)
-			held := func() int {
-				told := 0
-				for _, reason := range rig.podWaitHeldReasons() {
-					if strings.Contains(reason, "has breaking drift") {
-						told++
-					}
-				}
-				return told
-			}
-			rig.sweepsWithNoOtherWait(1)
-			rig.clock.advance(podUpdateGrace - time.Second)
-			restore := tc.fails(rig)
-			rig.sweepsWithNoOtherWait(1)
-			restore()
-			rig.sweepsWithNoOtherWait(1)
-			if got := held(); got != 0 {
-				t.Fatalf("the controller was told %d times before the opening was held for the grace period, want none", got)
-			}
-			rig.clock.advance(time.Second)
-			rig.sweepsWithNoOtherWait(1)
-			if got := held(); got != 1 {
-				t.Errorf("the controller was told %d times at the end of the first hold's grace period, want once", got)
-			}
-		})
 	}
 }
 

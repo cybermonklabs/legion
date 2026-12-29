@@ -3,7 +3,6 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { settled } from "@legion/test-fixtures/wait"
 import { startChannelSession } from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -379,7 +378,7 @@ test(
       await first.closeForGood(
         serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
       )
-      await settled("the replacement connection's reopen callback", reopenAsked.promise)
+      await reopenAsked.promise
       await writeSessionHandoff(handoff, NEXT)
       await waitFor(
         async () => retries.length > 0,
@@ -388,7 +387,7 @@ test(
       )
       held = Promise.withResolvers<void>()
       const unfollowed = session.unfollow([TOPIC])
-      await settled("the unsubscribe entering the held registry callback", heldAsked.promise)
+      await heldAsked.promise
       retries.at(-1)?.()
       registeredAtReopen = registered.length
       reopened.resolve()
@@ -518,7 +517,7 @@ test("a registration queued behind a held listener call as the session shuts dow
     }),
   )
   try {
-    await settled("the heartbeat's registration entering the held callback", heldAsked.promise)
+    await heldAsked.promise
     nats.failSubscription(
       RELAY,
       serverRefusal(

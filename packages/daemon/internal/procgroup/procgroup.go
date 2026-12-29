@@ -43,7 +43,6 @@ func ConfigureOn(cmd *exec.Cmd, now func() time.Time) (killed func() bool) {
 func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (killed func() bool) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		exited := leaderExited(cmd.Process.Pid)
 		group := -cmd.Process.Pid
 		err := syscall.Kill(group, syscall.SIGTERM)
 		if f := fault.ProcKillError(err); f != nil && f.Class == fault.Gone {
@@ -51,9 +50,6 @@ func configure(cmd *exec.Cmd, now func() time.Time, sleep func(time.Duration)) (
 		}
 		if groupOutlivedGrace(group, now, sleep) {
 			_ = syscall.Kill(group, syscall.SIGKILL)
-		}
-		if exited {
-			return os.ErrProcessDone
 		}
 		return err
 	}

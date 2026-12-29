@@ -419,7 +419,7 @@ for (const action of [
   "Send change",
   "Ctrl+Enter in Your change",
 ] as const) {
-  test(`${action === "Key committed" ? "Keep, its key committed," : action} hands the focus on once its write lands`, async () => {
+  test(`${action === "Key committed" ? "Keep" : action} hands the focus on once its write lands`, async () => {
     const user = userEvent.setup();
     const restoreWidth = stubViewport(1280);
     const stopFocusFixup = emulateChromiumFocusFixup();

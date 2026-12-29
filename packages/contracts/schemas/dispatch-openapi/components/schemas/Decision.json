@@ -47,12 +47,6 @@
         "null"
       ]
     },
-    "question_document": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "ref": {
       "type": "string"
     },

@@ -24,7 +24,6 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - The promises over IndexedDB's requests and transactions (`./indexed-db`), which the store of unsent edits and the web app's kept upload files share.
 
 - The headless engine (`./headless`): parse and serialize with no DOM, for the web app's Markdown rendering and the Go parser's fixture generator.
-  It builds a prosemirror-model schema from plain specs and parses and writes through `@milkdown/transformer`, and loads neither `@milkdown/core`, `@milkdown/utils` nor a Milkdown preset, so a page that draws Markdown takes no prosemirror-view.
 
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
@@ -36,9 +35,6 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - Edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
-
-- The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
-  The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine, so the server reads a document as the browser does; a bound both enforce changes on both sides (`AGENTS.md`).
 

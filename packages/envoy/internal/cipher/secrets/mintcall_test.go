@@ -8,7 +8,6 @@ import (
 	"os"
 	"syscall"
 	"testing"
-	"time"
 )
 
 func TestTransportFailureNamesATimedOutReadInEitherShape(t *testing.T) {
@@ -26,16 +25,5 @@ func TestTransportFailureNamesATimedOutReadInEitherShape(t *testing.T) {
 				t.Fatalf("TransportFailure(%v) = %q, want %q", row.err, got, "did not answer in time")
 			}
 		})
-	}
-}
-
-func TestABoundWithNoWaitArmLiesItsLengthAfterTheCall(t *testing.T) {
-	t.Parallel()
-	const bound = 5 * time.Second
-	began := time.Now()
-	ctx, cancel := WaitArm(nil).within(t.Context(), bound)
-	defer cancel()
-	if end, bounded := ctx.Deadline(); !bounded || end.Before(began.Add(bound)) || end.After(time.Now().Add(bound)) {
-		t.Fatalf("with no arm the bound ends at %v (bounded %t), want %s after its call", end, bounded, bound)
 	}
 }

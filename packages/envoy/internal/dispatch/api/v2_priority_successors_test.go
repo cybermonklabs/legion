@@ -30,10 +30,7 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
 		keys := []string{}
-		for _, row := range decodeBody[issueListPageV2](t, response).Items {
-			if row.LastEventID == nil {
-				t.Errorf("GET %s item %s has null last_event_id, want its newest event id", target, row.Key)
-			}
+		for _, row := range decodeBody[page[displaymodel.IssueSummary]](t, response).Items {
 			keys = append(keys, row.Key)
 		}
 		slices.Sort(keys)

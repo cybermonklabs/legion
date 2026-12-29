@@ -1,11 +1,14 @@
 package launcher
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestMemoryGuardSparesThePodsWatchmanAndNotWhatATriggerRuns(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)
-	launcher := guardSelf
+	launcher := os.Getpid()
 	const helper, watchman, snapshot, client, trigger, triggerChild, adopted, script, scriptChild = 910, 911, 912, 913, 914, 915, 916, 917, 918
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
@@ -20,7 +23,7 @@ func TestMemoryGuardSparesThePodsWatchmanAndNotWhatATriggerRuns(t *testing.T) {
 		guardProcess{pid: script, ppid: launcher, exe: "/usr/bin/dash", args: []string{"/bin/sh", "/usr/local/bin/legion-testpg", "ensure"}},
 		guardProcess{pid: scriptChild, ppid: script, exe: "/usr/lib/postgresql/18/bin/pg_ctl", args: []string{"pg_ctl", "start"}},
 	)
-	classifier := newPodClassifier(t.TempDir(), nil, &pidGuard{pids: map[int]bool{helper: true, script: true}, server: map[int]bool{helper: true}}, guardSelf)
+	classifier := newPodClassifier(t.TempDir(), nil, &pidGuard{pids: map[int]bool{helper: true, script: true}, server: map[int]bool{helper: true}})
 	classes := classifier.classify(scanTable(t, pod))
 	for _, tc := range []struct {
 		pid       int

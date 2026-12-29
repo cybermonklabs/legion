@@ -18,8 +18,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/clock"
 )
 
 func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, runs []workflowRun) {
@@ -41,7 +39,7 @@ func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, r
 		return value
 	}
 	start, end := bound(lower), bound(upper)
-	matching := []workflowRun{}
+	var matching []workflowRun
 	for _, run := range runs {
 		if run.CreatedAt.Before(start) || run.CreatedAt.After(end) {
 			continue
@@ -61,11 +59,7 @@ func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, r
 	from := min((page-1)*100, available)
 	through := min(from+100, available)
 	if through < available {
-		next := *r.URL
-		q := next.Query()
-		q.Set("page", strconv.Itoa(page+1))
-		next.RawQuery = q.Encode()
-		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s>; rel="next"`, r.Host, next.RequestURI()))
+		w.Header().Set("Link", fmt.Sprintf(`<https://api.example/runs?page=%d>; rel="next"`, page+1))
 	}
 	if err := json.NewEncoder(w).Encode(map[string]any{"total_count": len(matching), "workflow_runs": matching[from:through]}); err != nil {
 		t.Error(err)
@@ -220,7 +214,7 @@ func TestGoalBudgetHoldsOnlyAClientThatCarriesIt(t *testing.T) {
 func TestGoalWaitHoldsAResetAlreadyPastASecond(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	if err := goalWait(t.Context(), clock.Real(), start.Add(-10*time.Second)); err != nil {
+	if err := goalWait(t.Context(), start.Add(-10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if waited := time.Since(start); waited < time.Second {
@@ -230,7 +224,6 @@ func TestGoalWaitHoldsAResetAlreadyPastASecond(t *testing.T) {
 
 type goalSearchBudget struct {
 	mu      sync.Mutex
-	clock   clock.Clock
 	left    int
 	reset   time.Time
 	take    bool
@@ -245,9 +238,7 @@ func (b *goalSearchBudget) set(left int, reset time.Time, take bool) {
 	b.left, b.reset, b.take, b.refused = left, reset, take, 0
 }
 
-func (b *goalSearchBudget) fresh() {
-	b.set(30, cmp.Or(b.clock, clock.Real()).Now().Add(time.Minute), false)
-}
+func (b *goalSearchBudget) fresh() { b.set(30, time.Now().Add(time.Minute), false) }
 
 func (b *goalSearchBudget) refusals() int {
 	b.mu.Lock()
@@ -258,9 +249,8 @@ func (b *goalSearchBudget) refusals() int {
 func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	c := cmp.Or(b.clock, clock.Real())
-	if !c.Now().Before(b.reset.Add(b.late)) {
-		b.left, b.reset = 30, c.Now().Add(time.Minute)
+	if !time.Now().Before(b.reset.Add(b.late)) {
+		b.left, b.reset = 30, time.Now().Add(time.Minute)
 	}
 	refused := b.left == 0
 	if refused {

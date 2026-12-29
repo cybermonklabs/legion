@@ -75,10 +75,10 @@ func (s *SessionConsumers) readStreamStates() {
 		}
 		s.streamMu.Unlock()
 		go s.sendStreamRead(read)
-		overlap := s.client.overlapClock().NewTimer(sessionStreamReadOverlap)
+		overlap := time.NewTimer(sessionStreamReadOverlap)
 		select {
 		case <-read.done:
-		case <-overlap.C():
+		case <-overlap.C:
 		}
 		overlap.Stop()
 	}

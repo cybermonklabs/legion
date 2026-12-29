@@ -123,8 +123,8 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 		now    func(supervise.Claim) supervise.Claim
 		posted bool
 	}{
-		{name: "its session ended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
-			c.State, c.Locator = supervise.StateQueued, nil
+		{name: "suspended since the snapshot", now: func(c supervise.Claim) supervise.Claim {
+			c.State, c.SuspendedBy, c.Locator = supervise.StateSuspended, supervise.SuspendedByOperator, nil
 			return c
 		}},
 		{name: "in a turn since the snapshot", now: func(c supervise.Claim) supervise.Claim {

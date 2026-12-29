@@ -72,9 +72,7 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 			return endFailedSetup(cfg, fmt.Errorf("role-init: %w", err))
 		}
 	}
-	if err := runRoleShim(stop, cfg, exits); errors.Is(err, ErrRoleLeft) {
-		return err
-	} else if err != nil {
+	if err := runRoleShim(stop, cfg, exits); err != nil {
 		return endFailedSetup(cfg, err)
 	}
 	return nil
@@ -220,7 +218,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 				return fmt.Errorf("give the role its own %s: %w", path, err)
 			}
 		case roleTerminals:
-			return privateTerminals(path, cfg.systemPath("dev/ptmx"))
+			return privateTerminals(path)
 		case roleQueues:
 			return privateQueues(path)
 		case roleHidden:
@@ -249,10 +247,11 @@ type homeLayer struct {
 
 const homeLayerOptions = "size=256m,mode=0755"
 
-func privateTerminals(pts, ptmx string) error {
+func privateTerminals(pts string) error {
 	if err := unix.Mount("devpts", pts, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666"); err != nil {
 		return fmt.Errorf("give the role its own %s: %w", pts, err)
 	}
+	ptmx := systemPath("dev/ptmx")
 	info, err := os.Lstat(ptmx)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), err == nil && info.Mode()&fs.ModeSymlink != 0:
@@ -517,7 +516,8 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		}
 	}
 	reportStatus(cfg, cmd.ProcessState)
-	return endRoleProcesses(cfg, stopArrived)
+	endRoleProcesses(cfg, stopArrived)
+	return nil
 }
 
 func terminateRole(cfg RoleInitConfig) error {
@@ -527,7 +527,7 @@ func terminateRole(cfg RoleInitConfig) error {
 	return signalGeneration(os.Getpid(), syscall.SIGTERM)
 }
 
-func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
+func endRoleProcesses(cfg RoleInitConfig, terminated bool) {
 	self := os.Getpid()
 	drain := func() (bool, error) { return reapNamespace() }
 	if cfg.MicroVM {
@@ -559,20 +559,18 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 		ticks.Stop()
 	}
 	if cfg.MicroVM {
-		if err := killDescendants(self); err != nil {
-			return fmt.Errorf("%w: %w", ErrRoleLeft, err)
-		}
-		return nil
+		killDescendants(cfg, self)
+		return
 	}
 	for {
 		_ = syscall.Kill(-1, syscall.SIGKILL)
 		remaining, err := reapNamespace()
 		if err != nil {
 			roleLogf(cfg, "role-init: %v", err)
-			return nil
+			return
 		}
 		if !remaining {
-			return nil
+			return
 		}
 		time.Sleep(namespaceReapPoll)
 	}
@@ -580,10 +578,8 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 
 func endFailedSetup(cfg RoleInitConfig, err error) error {
 	running, uncounted := runningRoleProcesses(cfg)
-	left := endRoleProcesses(cfg, false)
-	if left != nil {
-		roleLogf(cfg, "role-init: its setup failed, and it may leave processes of the role: %v", left)
-	} else if uncounted != nil {
+	endRoleProcesses(cfg, false)
+	if uncounted != nil {
 		roleLogf(cfg, "role-init: its setup failed; it ended every process of the role before reporting the failure, but could not count them: %v", uncounted)
 	} else {
 		roleLogf(cfg, "role-init: its setup failed; it ended every process of the role that still ran, %d in all, before reporting the failure", running)
@@ -828,7 +824,7 @@ func hideAdminSocket(dir string) error {
 	return verifyAdminSocketCover(dir)
 }
 
-func mountEmptyReadOnlyDir(dir string) error {
+func mountAdminDir(dir string) error {
 	return unix.Mount("tmpfs", dir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555")
 }
 

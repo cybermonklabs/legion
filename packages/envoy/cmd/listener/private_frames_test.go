@@ -1,13 +1,11 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -153,10 +149,6 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 		{"role forward", own, []byte(`{"topic":"notifications.role.PRIV.lead-reviewer"}`), frameDrop},
 		{"role-marked send", own, []byte(`{"topic":"` + own + `","role":"legion-priv-priv-1-tester"}`), frameDrop},
 		{"a lane forward marked with PRIV's role", own, []byte(`{"topic":"` + freeLane + `","role":"legion-priv-priv-1-tester"}`), frameDrop},
-		{"role-marked Dispatch copy on the session's own form", "notifications.dispatch.agent.INFRA." + payloadSession,
-			[]byte(strings.Replace(string(routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "public")), own, "")), `"topic":`, `"role":"legion-priv-priv-1-tester","topic":`, 1)), frameDrop},
-		{"ambiguous role mark on the session's own Dispatch form", "notifications.dispatch.agent.INFRA." + payloadSession,
-			[]byte(`{"topic":"` + own + `","role":"","Role":"legion-priv-priv-1-tester"}`), frameDrop},
 		{"forwarded issue", own, []byte(`{"topic":"notifications.dispatch.issue.PRIV.PRIV-1.comment.created"}`), frameDrop},
 		{"Dispatch issue", own, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), own, ""), frameDrop},
 		{"Dispatch issue on a lane naming no project", freeLane, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), freeLane, ""), frameDrop},
@@ -164,11 +156,6 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 		{"the token's role", own, []byte(`{"topic":"notifications.role.INFRA.lead-reviewer"}`), framePass},
 		{"a person's message in its own conversation", own, person, framePass},
 		{"a direct send", own, []byte(`{"topic":"` + own + `","source":"agent","payload":"{\"project\":\"PRIV\"}"}`), framePass},
-		{"Dispatch issue on the session's Dispatch form of PRIV", "notifications.dispatch.agent.PRIV." + payloadSession,
-			routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), contracts.AgentSubject("PRIV", payloadSession), ""), frameDrop},
-		{"a person's message on the session's Dispatch form", "notifications.dispatch.agent._." + payloadSession, person, framePass},
-		{"a person's message on the session's Dispatch form, its topic the session's agent subject of no project", "notifications.dispatch.agent._." + payloadSession,
-			withTopic(t, person, contracts.AgentSubject(contracts.NoProject, payloadSession)), framePass},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			msg := bus.SessionMessage{Subject: row.subject, Data: row.data}
@@ -177,69 +164,6 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 			}
 			if verdict := m.privateWithholds("ses_service", msg); verdict.action != framePass {
 				t.Errorf("service control: action %v, want a pass", verdict.action)
-			}
-		})
-	}
-	t.Run("the origin is authoritative only on the listener's forward subjects", func(t *testing.T) {
-		for _, row := range []struct {
-			subject, origin string
-			want            frameAction
-		}{
-			{own, "notifications.envoy.notice.PRIV.ses_previous", frameDrop},
-			{own, "notifications.envoy.notice.INFRA.ses_previous", framePass},
-			{"notifications.dispatch.agent.PRIV." + payloadSession, "notifications.envoy.notice.INFRA.ses_previous", frameDrop},
-			{"notifications.dispatch.agent.INFRA." + payloadSession, "notifications.envoy.notice.PRIV.ses_previous", framePass},
-		} {
-			msg := bus.SessionMessage{Subject: row.subject, Header: natsgo.Header{native.HeaderOriginSubject: {row.origin}},
-				Data: []byte(`{"topic":"` + own + `","source":"envoy"}`)}
-			if verdict := m.privateWithholds(payloadSession, msg); verdict.action != row.want {
-				t.Errorf("stored subject %s, origin %s: action %v, want %v", row.subject, row.origin, verdict.action, row.want)
-			}
-		}
-	})
-}
-
-func TestASuccessorReceivesAPrivateNoticeOnlyWhenItsTokenNamesTheOriginProject(t *testing.T) {
-	t.Parallel()
-	for _, project := range []string{"INFRA", "PRIV"} {
-		t.Run(project, func(t *testing.T) {
-			t.Parallel()
-			rig := newGateRig(t)
-			private := newPrivateProjects(nil, nil)
-			private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now(), known: true})
-			rig.relays.private = private
-			rig.relays.privateWithheld = newPrivateWithheldCounter(rig.harness.metrics)
-			addStreamSubject(t, rig.harness.client.JS(), native.NoticePrefix+">")
-			old := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
-			rig.registerOn(t, rig.personPodToken(gateReplaced, gatePerson, "PRIV"), gateReplaced)
-			item := listenerTestEnvelope(contracts.LegacyAgentSubject(gateReplaced), "private-notice-handover")
-			item.Source = "envoy"
-			stored := natsgo.NewMsg(native.NoticePrefix + "PRIV." + gateReplaced)
-			stored.Header.Set(natsgo.MsgIdHdr, writersID(t, native.NoticeKeptMessageID))
-			stored.Data = marshalListenerEnvelope(t, item)
-			if _, err := rig.harness.client.JS().PublishMsg(stored); err != nil {
-				t.Fatalf("store the private notice: %v", err)
-			}
-			if got := receiveFrames(t, old, 1)[0].item.EventID; got != item.EventID {
-				t.Fatalf("the original session received %s, want %s", got, item.EventID)
-			}
-			rig.crash(t, gateReplaced, old)
-			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
-			taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
-			token := rig.personPodToken(gateClaimant, gatePerson, project)
-			rig.registerOn(t, token, gateClaimant)
-			for _, warning := range rig.claimOn(t, token) {
-				if !strings.HasPrefix(warning, gateRole+" is the old form of ") {
-					t.Fatalf("the same-principal claim warned %q, want only the old-form notice of its role's name", warning)
-				}
-			}
-			var want []string
-			if project == "PRIV" {
-				want = []string{item.EventID}
-			}
-			received := rig.watch(t, taker, gateClaimant, gateRole, want...)
-			if got := received[item.EventID]; (got > 0) != (project == "PRIV") {
-				t.Errorf("the %s successor received the private notice %d times, want delivery only for PRIV", project, got)
 			}
 		})
 	}
@@ -373,82 +297,22 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 
 func TestAMisroutedPrivateRoleFrameIsKeptForItsCurrentHolder(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, subject string }{
-		{"on the session's agent subject", contracts.LegacyAgentSubject(privIntruder)},
-		{"on the session's Dispatch form of PRIV", "notifications.dispatch.agent.PRIV." + privIntruder},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPrivateRig(t)
-			intruder := startSessionStandIn(t, rig.url, privIntruder, answerDone)
-			owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
-			requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, infraEvent), http.StatusOK, "the INFRA registration")
-			requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "the PRIV registration")
-			requireStatus(t, rig.claimAs(t, rig.namedToken(privOwner, "PRIV"), privOwner, privRole), http.StatusOK, "the private role's current holder")
-			rig.makePrivate(t, "PRIV")
-			item := listenerTestEnvelope(contracts.RoleTopicPrefix+privRole, "private-misrouted-role")
-			if _, err := rig.harness.client.JS().Publish(row.subject, marshalListenerEnvelope(t, item)); err != nil {
-				t.Fatal(err)
-			}
-			marker, _ := rig.storeEvent(t, infraEvent)
-			intruder.noneBefore(t, marker)
-			frames := receiveFrames(t, owner, 1)
-			if frames[0].item.EventID != item.EventID {
-				t.Errorf("the private role's holder received %s, want %s", frames[0].item.EventID, item.EventID)
-			}
-		})
+	rig := newPrivateRig(t)
+	intruder := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, infraEvent), http.StatusOK, "the INFRA registration")
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "the PRIV registration")
+	requireStatus(t, rig.claimAs(t, rig.namedToken(privOwner, "PRIV"), privOwner, privRole), http.StatusOK, "the private role's current holder")
+	rig.makePrivate(t, "PRIV")
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+privRole, "private-misrouted-role")
+	if _, err := rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(privIntruder), marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestTheSessionsDispatchFormOfAPrivateProjectItsTokenDoesNotNameIsWithheld(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name     string
-		token    func(*privateRig) string
-		withheld bool
-	}{
-		{"a token naming only INFRA", func(rig *privateRig) string { return rig.namedToken(privIntruder, "INFRA") }, true},
-		{"a token naming PRIV (control)", func(rig *privateRig) string { return rig.personToken(privIntruder, "INFRA", "PRIV") }, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPrivateRig(t)
-			standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
-			requireStatus(t, rig.subscribe(t, row.token(rig), privIntruder), http.StatusOK, "the session's registration")
-			rig.makePrivate(t, "PRIV")
-			store := func(subject string, data []byte) string {
-				t.Helper()
-				var item contracts.Envelope
-				if err := json.Unmarshal(data, &item); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := rig.harness.client.JS().Publish(subject, data); err != nil {
-					t.Fatalf("store %s on %s: %v", item.EventID, subject, err)
-				}
-				return item.EventID
-			}
-			private := store("notifications.dispatch.agent.PRIV."+privIntruder,
-				routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), contracts.AgentSubject("PRIV", privIntruder), ""))
-			person := store("notifications.dispatch.agent._."+privIntruder, withTopic(t, sent(t, apiEvent("", "message.created", message("", "Look at the build.", "session:"+privIntruder)),
-				map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, privIntruder)))
-			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(privIntruder))
-			want := []string{private, person, marker.EventID}
-			if row.withheld {
-				want = []string{person, marker.EventID}
-			}
-			var got []string
-			for _, frame := range receiveFrames(t, standIn, len(want)) {
-				got = append(got, frame.item.EventID)
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("the session received %v, want %v", got, want)
-			}
-			if row.withheld {
-				if withheld := rig.withheld(t, withheldPrivateProject); withheld != 1 {
-					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, withheld)
-				}
-			}
-		})
+	marker, _ := rig.storeEvent(t, infraEvent)
+	intruder.noneBefore(t, marker)
+	frames := receiveFrames(t, owner, 1)
+	if frames[0].item.EventID != item.EventID {
+		t.Errorf("the private role's holder received %s, want %s", frames[0].item.EventID, item.EventID)
 	}
 }
 
@@ -503,164 +367,4 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	if got := other.privateWithholds(service, message); got.action != framePass {
 		t.Errorf("service registration from another replica: action %v, want pass", got.action)
 	}
-}
-
-func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject(t *testing.T) {
-	t.Parallel()
-	const role, sender = "lead-reviewer", "ses_priv_role_sender"
-	with, without := []string{"INFRA", "PRIV"}, []string{"INFRA"}
-	for _, row := range []struct {
-		name                    string
-		projects                []string
-		subject                 string
-		topic, key              string
-		reaches, withheld, ends bool
-	}{
-		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true},
-		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, reaches: true},
-		{name: "a holder without the project, on a literal *", projects: without, subject: "PRIV.*", ends: true},
-		{name: "a holder without the project, on a literal >", projects: without, subject: "PRIV.>", ends: true},
-		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true},
-		{name: "a literal * under the holder's own agent topic", projects: without, subject: "PRIV.*", topic: contracts.LegacyAgentSubject(privIntruder), ends: true},
-		{name: "a literal > under an event's topic", projects: without, subject: "PRIV.>", topic: privEvent, ends: true},
-		{name: "a literal * under a forward's dedupe key", projects: without, subject: "PRIV.*", key: roleForwardDedupePrefix + "forged", ends: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPrivateRig(t)
-			token := rig.personToken(privIntruder, row.projects...)
-			standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
-			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the holder's registration")
-			requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the role's claim")
-			rig.makePrivate(t, "PRIV")
-
-			lane := testnats.Connect(t, rig.url)
-			if _, err := lane.Subscribe(contracts.RoleTopicPrefix+">", coreNATSDeliveryHandler(wireTestRoleForwarder(t, rig.harness.config))); err != nil {
-				t.Fatalf("subscribe the role lane: %v", err)
-			}
-			publish := func(subject, topic, key, summary string) contracts.Envelope {
-				t.Helper()
-				item := listenerCopy(role, sender, summary)
-				item.Topic, item.DedupeKey = cmp.Or(topic, item.Topic), cmp.Or(key, item.DedupeKey)
-				if err := lane.Publish(contracts.RoleTopicPrefix+subject, marshalListenerEnvelope(t, item)); err != nil {
-					t.Fatalf("publish on the role subject %s: %v", subject, err)
-				}
-				return item
-			}
-			skipped := func() int64 {
-				count, _ := bodySeriesValue(metricsBody(t, rig.harness), `test_messages_delivered{delivery_status="skipped"}`)
-				return max(int64(count), 0)
-			}
-			before := skipped()
-			item := publish(row.subject, row.topic, row.key, "for the holder of PRIV's role")
-			next := publish(role, "", "", "for the holder of the role")
-
-			want := []string{next.EventID}
-			if row.reaches {
-				want = []string{item.EventID, next.EventID}
-			}
-			var got []string
-			for _, frame := range receiveFrames(t, standIn, len(want)) {
-				got = append(got, frame.item.EventID)
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("the holder received %v, want %v", got, want)
-			}
-			if row.withheld {
-				if count := rig.withheld(t, withheldPrivateProject); count != 1 {
-					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, count)
-				}
-			}
-			lines, ended := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": item.EventID,
-				"source": item.Source, "source_session": sender, "subject": contracts.RoleTopicPrefix + row.subject}), skipped()-before
-			if wantLines := map[bool]int{true: 1}[row.ends]; len(lines) != wantLines || ended != int64(wantLines) {
-				t.Errorf("the lane wrote %d lines of an ended message and counted %d, want %d", len(lines), ended, wantLines)
-			}
-		})
-	}
-}
-
-func TestARoleMessageOnAWildcardOrMalformedSubjectLeavesNoKeptCopyForARoleNobodyHolds(t *testing.T) {
-	t.Parallel()
-	const role = "lead-reviewer-unheld"
-	rig := newPrivateRig(t)
-	rig.makePrivate(t, "PRIV")
-	deliver := func(subject string) string {
-		t.Helper()
-		item := listenerCopy(role, "ses_priv_role_sender", "for a role nobody holds")
-		coreNATSDeliveryHandler(rig.harness.config)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + subject, Data: marshalListenerEnvelope(t, item)})
-		return item.EventID
-	}
-	for _, refused := range []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "PRIV. " + role} {
-		eventID, subject := deliver(refused), contracts.RoleTopicPrefix+refused
-		if lines := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": eventID, "subject": subject}); len(lines) != 1 {
-			t.Errorf("the lane logged %v for the message on %q, want one line", lines, subject)
-		}
-	}
-	want := []string{deliver("PRIV." + role), deliver(role)}
-	var kept []string
-	for _, stored := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
-		kept = append(kept, stored.item.EventID)
-	}
-	if !slices.Equal(kept, want) {
-		t.Errorf("the role's kept lane holds %v, want only the two messages on well-formed subjects with no wildcard, %v", kept, want)
-	}
-}
-
-func TestAStoredRoleMessageOnAWildcardSubjectLeavesNoKeptCopy(t *testing.T) {
-	t.Parallel()
-	const role, wild, named = "lead-reviewer-stored", contracts.DispatchIssueTopicPrefix + "PRIV.*", contracts.DispatchIssueTopicPrefix + "PRIV.PRIV-1.comment.created"
-	keptOf := func(t *testing.T, rig *privateRig) []string {
-		t.Helper()
-		var kept []string
-		for _, stored := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
-			kept = append(kept, stored.item.EventID)
-		}
-		return kept
-	}
-	requireEnded := func(t *testing.T, rig *privateRig, item contracts.Envelope) {
-		t.Helper()
-		if lines := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": item.EventID, "subject": wild}); len(lines) != 1 {
-			t.Errorf("the listener logged %v for the message on %s, want one line", lines, wild)
-		}
-	}
-	t.Run("the durable path", func(t *testing.T) {
-		t.Parallel()
-		rig := newPrivateRig(t)
-		rig.makePrivate(t, "PRIV")
-		deliver := func(subject string) contracts.Envelope {
-			item := listenerCopy(role, "ses_priv_role_sender", "a stored message for the role")
-			listenerDeliveryHandler(rig.harness.config)(deliveryMessage{data: marshalListenerEnvelope(t, item), mode: durableDelivery, subject: subject, msg: &natsgo.Msg{}})
-			return item
-		}
-		wildcard, concrete := deliver(wild), deliver(named)
-		if kept := keptOf(t, rig); !slices.Equal(kept, []string{concrete.EventID}) {
-			t.Errorf("the role's kept lane holds %v, want only the message on %s, %s", kept, named, concrete.EventID)
-		}
-		requireEnded(t, rig, wildcard)
-	})
-	t.Run("the relay of a session that follows the subject", func(t *testing.T) {
-		t.Parallel()
-		rig := newPrivateRig(t)
-		owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
-		requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "INFRA", "PRIV"), privOwner, privTopic), http.StatusOK, "the follower's registration")
-		intruder := rig.personToken(privIntruder, "INFRA")
-		requireStatus(t, rig.subscribe(t, intruder, privIntruder), http.StatusOK, "the holder's registration")
-		requireStatus(t, rig.claimAs(t, intruder, privIntruder, role), http.StatusOK, "the role's claim")
-		rig.makePrivate(t, "PRIV")
-		store := func(subject string) contracts.Envelope {
-			item := listenerCopy(role, "ses_priv_role_sender", "a stored message for the role")
-			if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
-				t.Fatalf("store the message on %s: %v", subject, err)
-			}
-			return item
-		}
-		wildcard, concrete := store(wild), store(named)
-		marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(privOwner))
-		owner.noneBefore(t, marker)
-		if kept := keptOf(t, rig); !slices.Equal(kept, []string{concrete.EventID}) {
-			t.Errorf("the role's kept lane holds %v, want only the message on %s, %s", kept, named, concrete.EventID)
-		}
-		requireEnded(t, rig, wildcard)
-	})
 }

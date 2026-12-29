@@ -117,9 +117,6 @@ func maskedBands() []maskedBand {
 		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)},
 		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},
 		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},
-		// A caller below the verifying entry is served no closeWait at all, so the band that takes
-		// closeWait.inFlight alone has nothing left to take and writes no line of its own.
-		{masked: entryNumber(closeWaitInFlightHeadsContract), below: entryNumber(verifyingContract)},
 	}
 }
 
@@ -252,6 +249,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		for _, line := range narrowings {
 			if line.Dropped == droppedWaitAnswer {
 				written = append(written, line)
+			}
+			if line.Dropped == droppedStrandedState {
+				t.Errorf("the daemon says it dropped %q from a state whose report of claims nothing will wake is empty", line.Dropped)
 			}
 		}
 		if len(written) != 1 {
@@ -470,7 +470,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			}
 		}
 		if want := narrowingsExpected(narrowingState(t), oldest); len(want) != len(stateNarrowings())-masked+3 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the %d an older band masks, the hold reason's, the caches source's and the claim word's: %v",
+			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the %d an older band masks, the retired entries' own, the hold reason's and the caches source's: %v",
 				len(want), len(stateNarrowings())-masked, masked, want)
 		}
 		namedBy := map[string]int{}
@@ -519,7 +519,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 				t.Errorf("no caller was told the row of contract %d dropped %q", narrowing.contract, narrowing.dropped)
 			}
 		}
-		for _, value := range []string{droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord, droppedClaimWord} {
+		for _, value := range []string{droppedStrandedState, droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord} {
 			if !told[value] {
 				t.Errorf("no caller was told the value strip dropped %q", value)
 			}

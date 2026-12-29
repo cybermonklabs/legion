@@ -151,18 +151,14 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 			from unnest(`+arrayList(at, "text", "text", "text", "text", "text", "text", "timestamptz", "jsonb", "bigint", "integer")+`)
 				with ordinality as node(kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position)
 		),
-		held as materialized (
-			select written.*, prior.source_event
+		marked as (
+			select written.*, `+markAttributes("held")+` & ~written.skip as attributes
 			from written
 			cross join lateral (
 				select g.source_event from graph_nodes g
 				where g.kind = written.kind and g.id = written.id
 				offset 0
-			) prior
-		),
-		marked as (
-			select held.*, `+markAttributes("held")+` & ~held.skip as attributes
-			from held
+			) held
 			where `+markedBy("held", markParam)+`
 		),
 		based as (
@@ -179,11 +175,16 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 		settled as (
 			update graph_nodes set source_event = `+causeOf("moved.cause")+`
 			from (
-				select held.kind, held.id, held.cause
-				from held
+				select written.kind, written.id, written.cause
+				from written
+				cross join lateral (
+					select g.source_event from graph_nodes g
+					where g.kind = written.kind and g.id = written.id
+					offset 0
+				) held
 				where `+markedBy("held", markParam)+`
 				   or `+sentinelParam+`::boolean and held.source_event = `+strconv.FormatInt(NoEvent, 10)+`
-				      and held.cause <> `+strconv.FormatInt(NoEvent, 10)+`
+				      and written.cause <> `+strconv.FormatInt(NoEvent, 10)+`
 			) moved
 			where graph_nodes.kind = moved.kind and graph_nodes.id = moved.id
 		)

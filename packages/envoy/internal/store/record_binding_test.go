@@ -28,7 +28,37 @@ func awaitInterestApplied(t *testing.T, r *Registry, key string, revision uint64
 	})
 }
 
-const plannedWrite = "the registration's planned write"
+func registerPlanned(ctx context.Context, r *Registry, item Interest, topics []string) (Interest, error) {
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		var plan InterestPlan
+		if attempt == 1 {
+			plan, err = r.PlanInterest(ctx, item.SessionID, topics)
+		} else {
+			plan, err = r.PlanInterestAfterConflict(ctx, item.SessionID, topics)
+		}
+		if err != nil {
+			return Interest{}, err
+		}
+		var row Interest
+		row, _, err = r.UpsertPlanned(ctx, item, plan, nil)
+		if errors.Is(err, ErrInterestPlanConflict) {
+			continue
+		}
+		return row, err
+	}
+	return Interest{}, err
+}
+
+var rowWrites = []struct {
+	name, suffix string
+	write        func(ctx context.Context, r *Registry, item Interest, topics []string) (Interest, error)
+}{
+	{"the registration's planned write", "planned", registerPlanned},
+	{"the merging write", "merged", func(ctx context.Context, r *Registry, item Interest, topics []string) (Interest, error) {
+		return r.UpsertWithin(ctx, item, topics, nil)
+	}},
+}
 
 func requireOwnRow(t *testing.T, row Interest, sessionID, what string) {
 	t.Helper()
@@ -43,32 +73,36 @@ func TestAnInterestRowNamingAnotherKeyIsReplacedNotMerged(t *testing.T) {
 	t.Cleanup(cleanup)
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
-	source, victim := "ses_pub_planned", "ses_priv_planned"
-	if _, err := reg.Upsert(Interest{SessionID: source, MachineID: "shared-a", Dir: "/pub"}, []string{bindingPubTopic}); err != nil {
-		t.Fatalf("register %s: %v", source, err)
-	}
-	sourceRow, sourceRevision, err := reg.RefreshAt(ctx, source)
-	if err != nil {
-		t.Fatalf("read %s's row: %v", source, err)
-	}
-	stored := testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
-	awaitInterestApplied(t, reg, victim, stored)
+	for _, write := range rowWrites {
+		t.Run(write.name, func(t *testing.T) {
+			source, victim := "ses_pub_"+write.suffix, "ses_priv_"+write.suffix
+			if _, err := reg.Upsert(Interest{SessionID: source, MachineID: "shared-a", Dir: "/pub"}, []string{bindingPubTopic}); err != nil {
+				t.Fatalf("register %s: %v", source, err)
+			}
+			sourceRow, sourceRevision, err := reg.RefreshAt(ctx, source)
+			if err != nil {
+				t.Fatalf("read %s's row: %v", source, err)
+			}
+			stored := testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
+			awaitInterestApplied(t, reg, victim, stored)
 
-	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
-	if err != nil {
-		t.Fatalf("%s for %s over the copy: %v", plannedWrite, victim, err)
-	}
-	requireOwnRow(t, row, victim, plannedWrite)
+			row, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+			if err != nil {
+				t.Fatalf("%s for %s over the copy: %v", write.name, victim, err)
+			}
+			requireOwnRow(t, row, victim, write.name)
 
-	after, revision, err := reg.RefreshAt(ctx, source)
-	if err != nil || revision != sourceRevision || !reflect.DeepEqual(after, sourceRow) {
-		t.Errorf("%s's row after %s is %+v at revision %d (%v), want it unchanged: %+v at revision %d", source, plannedWrite, after, revision, err, sourceRow, sourceRevision)
+			after, revision, err := reg.RefreshAt(ctx, source)
+			if err != nil || revision != sourceRevision || !reflect.DeepEqual(after, sourceRow) {
+				t.Errorf("%s's row after %s is %+v at revision %d (%v), want it unchanged: %+v at revision %d", source, write.name, after, revision, err, sourceRow, sourceRevision)
+			}
+			own, ownRevision, err := reg.RefreshAt(ctx, victim)
+			if err != nil || ownRevision <= stored {
+				t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the copy stored at %d", victim, own, ownRevision, err, stored)
+			}
+			requireOwnRow(t, own, victim, "the bucket's row of "+victim)
+		})
 	}
-	own, ownRevision, err := reg.RefreshAt(ctx, victim)
-	if err != nil || ownRevision <= stored {
-		t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the copy stored at %d", victim, own, ownRevision, err, stored)
-	}
-	requireOwnRow(t, own, victim, "the bucket's row of "+victim)
 }
 
 func TestADeregistrationDeletesAnInterestRowNamingAnotherKey(t *testing.T) {
@@ -121,7 +155,7 @@ func TestAnInterestRowNamingNoMachineOrTimeIsReplacedNotMerged(t *testing.T) {
 		if got, _, err := reg.RefreshAt(ctx, key); !errors.Is(err, ErrMalformedInterest) {
 			t.Errorf("RefreshAt(%s) = %+v, %v; want ErrMalformedInterest", key, got, err)
 		}
-		row, err := reg.UpsertWithin(ctx, Interest{SessionID: key, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
+		row, err := registerPlanned(ctx, reg, Interest{SessionID: key, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
 		if err != nil {
 			t.Fatalf("register %s over the row: %v", key, err)
 		}
@@ -152,23 +186,27 @@ func TestAJetStreamAnswerAtAnInterestKeyIsHealedByTheNextWrite(t *testing.T) {
 	t.Cleanup(cleanup)
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
-	victim := "ses_priv_planned"
-	if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil); err != nil {
-		t.Fatalf("register %s: %v", victim, err)
-	}
-	stored := testnats.ServerWritesKey(t, conn, bus.InterestBucket, victim, testnats.StreamInfo("KV_"+bus.InterestBucket), nil)
-	awaitInterestApplied(t, reg, victim, stored)
+	for _, write := range rowWrites {
+		t.Run(write.name, func(t *testing.T) {
+			victim := "ses_priv_" + write.suffix
+			if _, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
+				t.Fatalf("register %s: %v", victim, err)
+			}
+			stored := testnats.ServerWritesKey(t, conn, bus.InterestBucket, victim, testnats.StreamInfo("KV_"+bus.InterestBucket), nil)
+			awaitInterestApplied(t, reg, victim, stored)
 
-	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
-	if err != nil {
-		t.Fatalf("%s for %s over the stream info answer: %v", plannedWrite, victim, err)
+			row, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+			if err != nil {
+				t.Fatalf("%s for %s over the stream info answer: %v", write.name, victim, err)
+			}
+			requireOwnRow(t, row, victim, write.name)
+			own, revision, err := reg.RefreshAt(ctx, victim)
+			if err != nil || revision <= stored {
+				t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the answer stored at %d", victim, own, revision, err, stored)
+			}
+			requireOwnRow(t, own, victim, "the bucket's row of "+victim)
+		})
 	}
-	requireOwnRow(t, row, victim, plannedWrite)
-	own, revision, err := reg.RefreshAt(ctx, victim)
-	if err != nil || revision <= stored {
-		t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the answer stored at %d", victim, own, revision, err, stored)
-	}
-	requireOwnRow(t, own, victim, "the bucket's row of "+victim)
 }
 
 func TestAWriteOverACopiedDeleteMarkerReplacesItAtItsTrueSequence(t *testing.T) {
@@ -194,40 +232,42 @@ func TestAWriteOverACopiedDeleteMarkerReplacesItAtItsTrueSequence(t *testing.T) 
 		{"a purge marker copied from another key", "copied_purge", true, func(key string) error { return kv.Purge(key) }},
 		{"the session's own delete marker", "own_delete", false, func(key string) error { return kv.Delete(key) }},
 	} {
-		t.Run(marker.name, func(t *testing.T) {
-			victim := "ses_marked_" + marker.suffix + "_planned"
-			if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil); err != nil {
-				t.Fatalf("register %s: %v", victim, err)
-			}
-			var stored uint64
-			if marker.copied {
-				source := victim + "_source"
-				putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}}, reg.now)
-				if err := marker.mark(source); err != nil {
-					t.Fatalf("mark %s: %v", source, err)
+		for _, write := range rowWrites {
+			t.Run(marker.name+"/"+write.name, func(t *testing.T) {
+				victim := "ses_marked_" + marker.suffix + "_" + write.suffix
+				if _, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
+					t.Fatalf("register %s: %v", victim, err)
 				}
-				stored = testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
-			} else {
-				if err := marker.mark(victim); err != nil {
-					t.Fatalf("mark %s: %v", victim, err)
+				var stored uint64
+				if marker.copied {
+					source := victim + "_source"
+					putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}}, reg.now)
+					if err := marker.mark(source); err != nil {
+						t.Fatalf("mark %s: %v", source, err)
+					}
+					stored = testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
+				} else {
+					if err := marker.mark(victim); err != nil {
+						t.Fatalf("mark %s: %v", victim, err)
+					}
+					stored = testnats.LastSequence(t, conn, bus.InterestBucket, victim)
 				}
-				stored = testnats.LastSequence(t, conn, bus.InterestBucket, victim)
-			}
-			awaitInterestApplied(t, reg, victim, stored)
-			if row, revision, err := reg.RefreshAt(ctx, victim); !errors.Is(err, natsgo.ErrKeyNotFound) || revision != 0 {
-				t.Fatalf("RefreshAt(%s) over %s = %+v at revision %d, %v; want no row at revision 0", victim, marker.name, row, revision, err)
-			}
+				awaitInterestApplied(t, reg, victim, stored)
+				if row, revision, err := reg.RefreshAt(ctx, victim); !errors.Is(err, natsgo.ErrKeyNotFound) || revision != 0 {
+					t.Fatalf("RefreshAt(%s) over %s = %+v at revision %d, %v; want no row at revision 0", victim, marker.name, row, revision, err)
+				}
 
-			row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
-			if err != nil {
-				t.Fatalf("%s for %s over %s stored at %d: %v", plannedWrite, victim, marker.name, stored, err)
-			}
-			requireOwnRow(t, row, victim, plannedWrite)
-			own, revision, err := reg.RefreshAt(ctx, victim)
-			if err != nil || revision <= stored {
-				t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after %s stored at %d", victim, own, revision, err, marker.name, stored)
-			}
-			requireOwnRow(t, own, victim, "the bucket's row of "+victim)
-		})
+				row, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+				if err != nil {
+					t.Fatalf("%s for %s over %s stored at %d: %v", write.name, victim, marker.name, stored, err)
+				}
+				requireOwnRow(t, row, victim, write.name)
+				own, revision, err := reg.RefreshAt(ctx, victim)
+				if err != nil || revision <= stored {
+					t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after %s stored at %d", victim, own, revision, err, marker.name, stored)
+				}
+				requireOwnRow(t, own, victim, "the bucket's row of "+victim)
+			})
+		}
 	}
 }

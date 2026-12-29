@@ -28,9 +28,7 @@ func TestADaemonLoginEnrolsAWorkerPodThatAsksAsItsService(t *testing.T) {
 		{"name": "`+testSecretsPrefix+`worker-key", "tags": {"owner": "`+workerService+`", "tier": "agent"}, "value": "worker-value"}
 	]}`))
 
-	binary, giveUp := brokerGivingUp(t)
-	process := startBroker(t, brokerOptions{Binary: binary, Env: []string{
-		giveUp,
+	process := startBroker(t, brokerOptions{Env: []string{
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

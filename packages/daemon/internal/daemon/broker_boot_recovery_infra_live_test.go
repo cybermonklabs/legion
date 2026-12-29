@@ -401,19 +401,18 @@ func (p *bootProcess) exited() (bool, error) {
 
 func (p *bootProcess) await(t *testing.T, what string, found func(output string) string) string {
 	t.Helper()
-	var value string
-	if !testwait.Holds(2*time.Minute, 25*time.Millisecond, func() bool {
-		if value = found(p.output.String()); value != "" {
-			return true
+	until := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(until) {
+		if value := found(p.output.String()); value != "" {
+			return value
 		}
 		if ended, err := p.exited(); ended {
 			t.Fatalf("setup: %s ended before it logged %s: %v\n%s", p.name, what, err, p.output.String())
 		}
-		return false
-	}) {
-		t.Fatalf("setup: %s logged no %s in two minutes\n%s", p.name, what, p.output.String())
+		time.Sleep(25 * time.Millisecond)
 	}
-	return value
+	t.Fatalf("setup: %s logged no %s in two minutes\n%s", p.name, what, p.output.String())
+	return ""
 }
 
 func bootJSONLines(output string) []map[string]any {

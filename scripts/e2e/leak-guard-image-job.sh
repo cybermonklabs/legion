@@ -331,9 +331,7 @@ place_arm() {
   fi
   worker_cluster=$placed
   contexts=$(kubectl config get-contexts -o name |
-    awk -v c="$worker_cluster" '$0 == c { exact = $0; next }
-      substr($0, length($0) - length(c)) == "_" c { suffix = suffix $0 "\n" }
-      END { if (exact != "") print exact; else printf "%s", suffix }') || contexts=""
+    awk -v c="$worker_cluster" '$0 == c || substr($0, length($0) - length(c)) == "_" c') || contexts=""
   case "$contexts" in
     "")
       echo "the manager placed $workload on the worker $worker_cluster, and no context of KUBECONFIG is named $worker_cluster or ends in _$worker_cluster, so none of its pods is read: name a kubeconfig that holds one in KUBECONFIG, after the manager's"

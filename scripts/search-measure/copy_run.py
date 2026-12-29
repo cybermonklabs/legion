@@ -41,6 +41,7 @@ from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
+NO_IDENTITY = "build-no-identity"
 CONTAINER = "copy-run"
 SET_PART_SIZE = 100_000
 ENVIRONMENT_LIMIT = 1_000_000
@@ -63,9 +64,6 @@ TOKEN_FILES = {
 }
 SUBSTITUTION = re.compile(r"\$\{(profile|env)\.([^{}]+)\}")
 SHA = re.compile(r"[0-9a-fA-F]{40}")
-DNS_LABEL = r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?"
-ANNOTATION_PREFIX = re.compile(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*")
-ANNOTATION_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9_.]{0,61}[a-z0-9])?")
 _CLUSTER_NAME_URL = "http://metadata.google.internal/computeMetadata/v1/instance/attributes/cluster-name"
 
 
@@ -120,31 +118,12 @@ def _check_profile(value, rule, field):
             _check_profile(value[key], check, f"{field}.{key}")
 
 
-def _decode_profile(data):
-    def unique_fields(pairs):
-        fields = {}
-        for key, value in pairs:
-            if key in fields:
-                raise Refused(f"duplicate profile key {key!r}")
-            fields[key] = value
-        return fields
-
-    return _validate_profile(json.loads(data, object_pairs_hook=unique_fields))
-
-
 def load_profile(path):
-    return _decode_profile(Path(path).read_bytes())
+    return _validate_profile(_json(path))
 
 
 def _validate_profile(profile):
     _check_profile(profile, _json(HERE / "copy_run_profile.schema.json"), "profile")
-    key = profile["placement_annotation_key"]
-    prefix, slash, name = key.rpartition("/")
-    if not ANNOTATION_NAME.fullmatch(name) or (
-            slash and (len(prefix) > 253 or not ANNOTATION_PREFIX.fullmatch(prefix))):
-        raise Refused("profile.placement_annotation_key: expected a lowercase ASCII Kubernetes annotation key")
-    if key == profile["session_title_annotation"]:
-        raise Refused("profile.placement_annotation_key: must differ from profile.session_title_annotation")
     token_path = PurePosixPath(profile["azure"]["token_path"])
     if not token_path.name or ".." in token_path.parts or token_path.parent == PurePosixPath("/"):
         raise Refused("profile.azure.token_path: expected a file under a token directory")
@@ -462,21 +441,15 @@ def _uses_metadata_token(spec):
 
 
 def service_account(profile, spec):
-    no_identity = profile["no_identity_service_account"]
-    if no_identity == "default":
-        raise Refused("profile.no_identity_service_account: cannot use the default account")
-    evaluation = profile["service_account"]
     models = _uses_azure(spec) or _uses_metadata_token(spec) or spec["cache"] is not None or any(
         copy_rates.embedder_kind(build["rows"]) in ("vertex", "vertex-endpoint")
         for build in spec["builds"])
     if spec["source"]["kind"] == "export" or models:
-        if evaluation in (no_identity, "default"):
-            raise Refused("profile.service_account: cannot use the no-identity or default account "
-                          "for an export or model-service run")
-        return evaluation
-    if no_identity == evaluation:
-        raise Refused("profile.no_identity_service_account: must differ from profile.service_account")
-    return no_identity
+        name = profile["service_account"]
+        if name in (NO_IDENTITY, "default"):
+            raise Refused(f"profile.service_account: {name} cannot serve an export or model-service run")
+        return name
+    return NO_IDENTITY
 
 
 def _git(runner, tree, *args, check=True):
@@ -670,8 +643,7 @@ def build_manifest(profile, spec, plan, estimate, *, environment, entry_script, 
         "activeDeadlineSeconds": deadline, "backoffLimit": 0, "podReplacementPolicy": "Failed",
         "ttlSecondsAfterFinished": 3600,
         "template": {"metadata": {
-            "labels": pod_labels,
-            "annotations": annotations | {profile["placement_annotation_key"]: profile["cluster"]},
+            "labels": pod_labels, "annotations": annotations | {"theorem.dev/cluster": profile["cluster"]},
         }, "spec": {
             "restartPolicy": "Never", "serviceAccountName": account, "automountServiceAccountToken": False,
             "enableServiceLinks": False,
@@ -1191,7 +1163,7 @@ def _profile_input(args, read_dispatch):
         issue, slug, version = match.groups()
         data = read_dispatch().get_bytes(f"/api/v1/issues/{issue}/artifacts/{slug}/versions/{version}")
         source = {"issue": issue, "artifact": slug, "version": int(version)}
-    return _decode_profile(data), source
+    return _validate_profile(json.loads(data)), source
 
 
 def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=print, entry_path=None,

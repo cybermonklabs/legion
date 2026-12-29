@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,25 +116,12 @@ type handoffRow struct {
 	first   shimwire.Prompt
 }
 
-type compactionRow struct {
-	*handoffRow
-	sup   *atomic.Pointer[supervisor]
-	clock *waveClock
-}
-
-func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *compactionRow {
+func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *handoffRow {
 	t.Helper()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
 	var record built
-	var sup atomic.Pointer[supervisor]
-	o := fakeRuntime(rt, &record)
-	clock := newWaveClock()
-	o.clock = clock
-	o.bootSupervisor = func(s *supervisor) {
-		sup.Store(s)
-	}
-	d := startDaemon(t, cfg, o)
+	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
 	spawn := architect()
 	spawn.Task = handoffRowTask
 	token := d.spawn(spawn)
@@ -144,7 +130,7 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *comp
 
 	sh := dialShim(t, record.address, launch.BootToken)
 	testwait.Eventually(t, "the hello to reach the machine", func() bool {
-		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
+		return d.claim(token).State == string(supervise.StateShimConnected)
 	})
 	const session = "ses_architect"
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
@@ -170,7 +156,7 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *comp
 	if r.first.DeliveryID == "" {
 		t.Fatalf("the claim was prompted %+v, want its task under a delivery id", r.first)
 	}
-	return &compactionRow{handoffRow: r, sup: &sup, clock: clock}
+	return r
 }
 
 func (r *handoffRow) awaitPrompts(what string, count int) []shimwire.Prompt {
@@ -187,7 +173,7 @@ func (r *handoffRow) owesItsTaskOnTheLadder() {
 	r.t.Helper()
 	r.peer.send(shimwire.AgentStart{})
 	testwait.Eventually(r.t, "the first prompt's turn to start", func() bool {
-		return claimHeldIn(r.d.claim(r.token), supervise.StateWorking, nil)
+		return r.d.claim(r.token).State == string(supervise.StateWorking)
 	})
 	r.peer.send(shimwire.AgentEnd{})
 	r.peer.send(shimwire.PromptResult{ID: r.first.ID, AgentInvoked: true, Error: &shimwire.PromptError{
@@ -195,7 +181,7 @@ func (r *handoffRow) owesItsTaskOnTheLadder() {
 	}})
 	testwait.Eventually(r.t, "the provider error to leave the claim idle owing its task", func() bool {
 		c := r.d.claim(r.token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending != nil && c.Pending.ID == r.first.DeliveryID && c.Pending.ConfirmedAt == nil
+		return c.State == string(supervise.StateIdle) && c.Pending != nil && c.Pending.ID == r.first.DeliveryID && c.Pending.ConfirmedAt == nil
 	})
 }
 
@@ -286,7 +272,7 @@ func (r *handoffRow) wantOneHandoff() {
 	}
 }
 
-func (r *compactionRow) wantTheOwedTaskSentOnceAfter() {
+func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	r.t.Helper()
 	prompts := r.awaitPrompts("the owed task to be sent again after the compaction", 2)
 	c := r.d.claim(r.token)
@@ -296,31 +282,10 @@ func (r *compactionRow) wantTheOwedTaskSentOnceAfter() {
 	if c.Pending == nil || prompts[1].DeliveryID != c.Pending.ID || !strings.Contains(prompts[1].Message, handoffRowTask) {
 		r.t.Fatalf("the prompt after the compaction is %+v and the claim holds %+v, want the task it owes", prompts[1], c.Pending)
 	}
-	r.settled()
-	r.clock.advance(handoffQuiet)
-	r.settled()
-	if testwait.Holds(handoffQuiet, testwait.Poll, func() bool {
-		_, prompts, _ = r.peer.seen()
-		return len(prompts) != 2
-	}) {
+	time.Sleep(handoffQuiet)
+	if _, prompts, _ := r.peer.seen(); len(prompts) != 2 {
 		r.t.Fatalf("the claim was prompted %d times, %+v, want twice: the first send and the one after the compaction", len(prompts), prompts)
 	}
-}
-
-func (r *compactionRow) settled() {
-	r.t.Helper()
-	sup := r.sup.Load()
-	if sup == nil {
-		r.t.Fatal("the daemon's boot handed the row no supervisor (overrides.bootSupervisor)")
-	}
-	handled := make(chan struct{})
-	sup.drained(r.token, handled)
-	testwait.Receive(r.t, "the events posted to "+string(r.token)+" handled", handled)
-	machine, ok := sup.Machine(r.token)
-	if !ok {
-		r.t.Fatalf("the daemon supervises no machine of %s", r.token)
-	}
-	testwait.Returns(r.t, "the work of "+string(r.token)+"'s machine ended", machine.Wait)
 }
 
 const handoffQuiet = time.Second
@@ -364,14 +329,8 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 			if answer.Compacted || answer.Reason != handoffRefusedInATurn {
 				t.Errorf("the compaction answered %+v, want it not shortened because %q", answer, handoffRefusedInATurn)
 			}
-			r.settled()
-			r.clock.advance(handoffQuiet)
-			r.settled()
-			var prompts []shimwire.Prompt
-			if testwait.Holds(handoffQuiet, testwait.Poll, func() bool {
-				_, prompts, _ = r.peer.seen()
-				return len(prompts) != 1
-			}) {
+			time.Sleep(handoffQuiet)
+			if _, prompts, _ := r.peer.seen(); len(prompts) != 1 {
 				t.Errorf("the task was prompted %d times, %+v, want once: the handoff aborts no turn, and the turn of its first prompt still runs", len(prompts), prompts)
 			}
 			r.wantOneHandoff()
@@ -381,7 +340,7 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 			r.peer.send(shimwire.PromptResult{ID: r.first.ID, AgentInvoked: true})
 			testwait.Eventually(t, "the turn of the first prompt to settle the task", func() bool {
 				c := r.d.claim(r.token)
-				return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
+				return c.State == string(supervise.StateIdle) && c.Pending == nil
 			})
 			if _, prompts, _ := r.peer.seen(); len(prompts) != 1 {
 				t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
@@ -459,8 +418,8 @@ func TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened(t *testing.T) {
 			}
 			r.wantOneHandoff()
 			r.wantTheOwedTaskSentOnceAfter()
-			if c := r.d.claim(r.token); !claimHeldIn(c, supervise.StateIdle, nil) {
-				t.Errorf("the claim is served %s (inTurn %t) after the compaction, want it back idle", c.State, c.InTurn)
+			if state := r.d.claim(r.token).State; state != string(supervise.StateIdle) {
+				t.Errorf("the claim is %s after the compaction, want it back idle", state)
 			}
 		})
 	}

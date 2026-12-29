@@ -1,6 +1,5 @@
-import { join } from "node:path";
-import { runReportingProcess } from "@legion/pi-shared/test/report-process";
 import { timeLeft } from "@legion/test-fixtures/wait";
+import { runReportingProcess } from "./report-process";
 
 export const RELAY_SESSION_REPORT = "relay-session-report ";
 
@@ -19,7 +18,7 @@ export async function runRelaySession(options: {
 }): Promise<RelaySessionReport> {
   const deadline = String(Date.now() + Math.floor(timeLeft() / 2));
   return (await runReportingProcess({
-    script: join(import.meta.dir, "relay-session-process.ts"),
+    script: "relay-session-process.ts",
     args: [
       options.session,
       options.waitFor ?? "",

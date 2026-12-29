@@ -58,12 +58,6 @@ export interface CardWakeDeps {
 export type CardWakeStep =
   | { readonly heldFor: number; readonly at: number }
   | { readonly unseenFor: number; readonly at: number; readonly sentAt: number }
-  | {
-      readonly startupReleased: true;
-      readonly sentAt: number;
-      readonly capMs: number;
-      readonly at: number;
-    }
   | { readonly woke: number };
 
 export const CARD_WAKE_RECORD_FILE = "ENVOY_CARD_WAKE_RECORD_FILE";
@@ -212,18 +206,12 @@ export class CardWake {
     this.#owed.clear();
   }
 
-  #startTurnHold(now = this.#deps.now(), recordRelease = false): number | undefined {
+  #startTurnHold(now = this.#deps.now()): number | undefined {
     const mark = this.#deps.startupTurn();
     if (mark === undefined || !this.#deps.isOwnSession(mark.session)) return undefined;
-    const sentAt = mark.sentAt;
-    if (sentAt === undefined) return STARTUP_TURN_POLL_MS;
-    const capMs = this.#deps.startupTurnCapMs ?? STARTUP_TURN_CAP_MS;
-    const left = sentAt + capMs - now;
-    if (left > 0) return Math.min(left, STARTUP_TURN_POLL_MS);
-    if (recordRelease) {
-      this.#deps.record?.({ startupReleased: true, sentAt, capMs, at: now });
-    }
-    return undefined;
+    if (mark.sentAt === undefined) return STARTUP_TURN_POLL_MS;
+    const left = mark.sentAt + (this.#deps.startupTurnCapMs ?? STARTUP_TURN_CAP_MS) - now;
+    return left > 0 ? Math.min(left, STARTUP_TURN_POLL_MS) : undefined;
   }
 
   #arm(context: CardWakeContext, delayMs = 0): void {
@@ -262,7 +250,7 @@ export class CardWake {
       return;
     }
     this.#runActive = false;
-    const held = this.#startTurnHold(now, this.#startupPhase);
+    const held = this.#startTurnHold(now);
     if (held !== undefined) {
       for (const card of this.#seen) {
         if (card.startup) this.#owed.add(card.id);

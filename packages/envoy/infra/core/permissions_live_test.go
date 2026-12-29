@@ -32,13 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func init() {
-	runTests = func(m *testing.M) int {
-		const processes = 2
-		return storetest.RunProcesses(processes, processes, func(int) int {
-			return cmdtest.Main(m)
-		}, false)
-	}
+func TestMain(m *testing.M) {
+	const processes = 2
+	os.Exit(storetest.RunProcesses(processes, processes, func(int) int {
+		return cmdtest.Main(m)
+	}, false))
 }
 
 const (
@@ -117,14 +115,15 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 
 func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener", "-ldflags", "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms")
+	listener := buildEnvoyCommand(t, "listener")
 	seed, server, uri := startSplitServer(t)
 	process, port := startListener(t, listener, uri, seed)
 	t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
 
 	conn, errs := connect(t, uri, "")
-	relayed := subscribeRelayed(t, conn, liveSession)
-	_, err := conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
+	relayed, err := conn.SubscribeSync(bus.DeliverSubject(liveSession))
+	require.NoError(t, err)
+	_, err = conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
 	require.NoError(t, err)
 	require.NoError(t, conn.Publish(contracts.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
@@ -135,17 +134,17 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	require.Contains(t, answer, `"subject":"`+bus.DeliverSubject(liveSession)+`"`, "the registration's answer: %s", answer)
 
 	postListener(t, process, port, "/v1/messages/send", `{"target_session":"`+liveSession+`","message":"example message"}`)
-	sent := relayed.next(t, process)
+	sent := nextRelayed(t, process, relayed)
 	require.Equal(t, contracts.LegacyAgentSubject(liveSession), sent.Topic)
 	require.Equal(t, "example message", sent.PayloadSummary)
 
 	postListener(t, process, port, "/v1/roles/set", `{"session_id":"`+liveSession+`","role":"`+liveRole+`"}`)
 	postListener(t, process, port, "/v1/messages/publish", `{"topic":"`+contracts.RoleTopicPrefix+liveRole+`","message":"example role message"}`)
-	forwarded := relayed.next(t, process)
+	forwarded := nextRelayed(t, process, relayed)
 	require.Equal(t, contracts.RoleTopicPrefix+liveRole, forwarded.Topic)
 
 	postListener(t, process, port, "/v1/messages/publish", `{"topic":"notifications.team.deploy-squad","message":"example ad-hoc message"}`)
-	team := relayed.next(t, process)
+	team := nextRelayed(t, process, relayed)
 	require.Equal(t, "notifications.team.deploy-squad", team.Topic)
 	require.Equal(t, "example ad-hoc message", team.PayloadSummary)
 
@@ -153,10 +152,10 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+offline+
 		`","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`)
 	postListener(t, process, port, "/v1/messages/send", `{"target_session":"`+offline+`","message":"example missed message"}`)
-	awaitRelayPause(t, process, offline)
-	missedRelay := subscribeRelayed(t, conn, offline)
+	missedRelay, err := conn.SubscribeSync(bus.DeliverSubject(offline))
+	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-	missed := missedRelay.next(t, process)
+	missed := nextRelayed(t, process, missedRelay)
 	require.Equal(t, contracts.LegacyAgentSubject(offline), missed.Topic)
 	require.Equal(t, "example missed message", missed.PayloadSummary)
 
@@ -337,9 +336,9 @@ func startSplitGrantServer(t *testing.T, grant core.Permissions) (string, *relea
 	return startGrantServer(t, grant, core.User{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe})
 }
 
-func buildEnvoyCommand(t *testing.T, name string, flags ...string) string {
+func buildEnvoyCommand(t *testing.T, name string) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name), Flags: flags})
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})
 }
 
 func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) (string, *releaseServer, string) {
@@ -457,14 +456,15 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 
 func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
-	ctx := testwait.Context(t)
 	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
 		select {
 		case <-process.Exited:
 			return process.Output, true
 		default:
 		}
-		status, body, err := healthz(ctx, port)
+		probe, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		status, body, err := healthz(probe, port)
+		cancel()
 		if err == nil && listenerHealthy(status, body) {
 			t.Fatalf("the listener answered \"healthy\": %s", body)
 		}
@@ -485,39 +485,12 @@ func postListener(t *testing.T, process *cmdtest.Process, port int, path, body s
 	return answer
 }
 
-type relayedEvents struct {
-	*natsgo.Subscription
-	repeats map[string]int
-}
-
-func subscribeRelayed(t *testing.T, conn *natsgo.Conn, session string) *relayedEvents {
+func nextRelayed(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription) contracts.Envelope {
 	t.Helper()
-	sub, err := conn.SubscribeSync(bus.DeliverSubject(session))
-	require.NoError(t, err)
-	return &relayedEvents{Subscription: sub, repeats: map[string]int{}}
-}
-
-func (r *relayedEvents) next(t *testing.T, process *cmdtest.Process) contracts.Envelope {
-	t.Helper()
-	for {
-		item, frame := nextEnvelopeAfter(t, process, r.Subscription, fmt.Sprintf("; repeats skipped, by the id of each event read: %v", r.repeats))
-		require.NotEmpty(t, frame.Reply, "the relay frame carries no subject for its receipt")
-		require.NoError(t, frame.Respond([]byte("done")))
-		if _, repeat := r.repeats[item.EventID]; !repeat {
-			r.repeats[item.EventID] = 0
-			return item
-		}
-		r.repeats[item.EventID]++
-	}
-}
-
-func awaitRelayPause(t *testing.T, process *cmdtest.Process, session string) {
-	t.Helper()
-	paused := regexp.MustCompile(`"session relay paused: the session answered no frame [^\n]*"session_id":"` + regexp.QuoteMeta(session) + `"`)
-	testwait.Until(t, "the listener to pause the relay of "+session+" after an unanswered frame", func() (string, bool) {
-		log := process.Output.String()
-		return log[max(0, len(log)-3072):], paused.MatchString(log)
-	})
+	item, frame := nextEnvelope(t, process, sub)
+	require.NotEmpty(t, frame.Reply, "the relay frame carries no subject for its receipt")
+	require.NoError(t, frame.Respond([]byte("done")))
+	return item
 }
 
 func postListenerHost(t *testing.T, port int, path, body, host string) (int, string) {
@@ -556,15 +529,10 @@ func getListener(t *testing.T, port int, path string) (int, string) {
 
 func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription) (contracts.Envelope, *natsgo.Msg) {
 	t.Helper()
-	return nextEnvelopeAfter(t, process, sub, "")
-}
-
-func nextEnvelopeAfter(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription, skipped string) (contracts.Envelope, *natsgo.Msg) {
-	t.Helper()
 	ctx := testwait.Context(t)
 	for {
 		msg, err := sub.NextMsgWithContext(ctx)
-		require.NoError(t, err, "no message reached %s%s:\n%s", sub.Subject, skipped, process.Output.String())
+		require.NoError(t, err, "no message reached %s:\n%s", sub.Subject, process.Output.String())
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			if msg.Reply != "" {
 				require.NoError(t, msg.Respond([]byte("done")))

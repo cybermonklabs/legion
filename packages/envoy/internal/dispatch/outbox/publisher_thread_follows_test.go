@@ -2,10 +2,8 @@ package outbox
 
 import (
 	"context"
-	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -184,39 +182,5 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			seedIssue(t, database, "T-1", nil)
 			checkSessionRecipients(t, database, tc.arrange(t, database, broker))
 		})
-	}
-}
-
-// The copy a failed mention keeps for a session that left the thread is not sent because the
-// session follows it, so it does not say so; a follower's copy of the same reply does.
-func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThread(t *testing.T) {
-	t.Parallel()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	leaver := model.Actor{Kind: "session", ID: "session-leaver"}
-	stayer := model.Actor{Kind: "session", ID: "session-stayer"}
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	root := seedThreadComment(t, database, "T-1", "", alice, nil)
-	seedThreadComment(t, database, "T-1", "", leaver, &root)
-	seedThreadComment(t, database, "T-1", "", stayer, &root)
-	chooseThread(t, database, root, leaver.ID, false)
-	reply := seedThreadComment(t, database, "T-1", "", alice, &root)
-	seedMentionDelivery(t, database, reply, leaver.ID, "failed")
-	appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root}, leaver.ID)
-
-	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
-		t.Fatalf("scan batch: %v", err)
-	}
-	says := map[string]bool{}
-	for _, item := range publisher.all() {
-		says[item.Topic] = strings.Contains(item.Payload, `"follows_thread":true`)
-	}
-	for session, follows := range map[string]bool{leaver.ID: false, stayer.ID: true} {
-		if got, sent := says[contracts.LegacyAgentSubject(session)]; !sent || got != follows {
-			t.Fatalf("the copy to %s: sent=%t follows_thread=%t, want sent with %t", session, sent, got, follows)
-		}
 	}
 }

@@ -38,7 +38,11 @@ type upgradeFile struct {
 	Broker                            kindBroker
 }
 
-const upgradeRoundGraceMinutes = 1
+const (
+	upgradeIdleMinutes       = 1
+	upgradeBackstopMinutes   = 2
+	upgradeRoundGraceMinutes = 1
+)
 
 func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 	t.Helper()
@@ -82,6 +86,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 			"resources":          map[string]any{"issue": kindSmallResources},
 			"pod":                pod,
 			"agent_secrets":      f.Broker.agentSecrets(),
+			"idle_release":       map[string]int{"idle_minutes": upgradeIdleMinutes, "backstop_minutes": upgradeBackstopMinutes},
 		}},
 	}
 	body, err := yaml.Marshal(file)

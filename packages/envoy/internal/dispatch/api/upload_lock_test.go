@@ -3,18 +3,14 @@ package api
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -23,10 +19,8 @@ import (
 
 func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	// The document's service runs on a fake clock nothing moves, so no settlement takes the owner
-	// lock or the room behind the test's own holds.
-	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
+	ctx := uploadLockContext(t)
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "LOCK", "name": "Lock order",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -59,7 +53,7 @@ func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 		t.Fatalf("release the document owner: %v", err)
 	}
 
-	response := testwait.Receive(t, "the upload to answer once the owner lock and the room lock are let go", uploaded)
+	response := <-uploaded
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -67,12 +61,9 @@ func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 
 func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTheirEvents(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	ctx := uploadLockContext(t)
 	logs, logger := serverLog()
-	// Every settlement runs where a wait below moves documents, the document service's clock, and
-	// nowhere else: none runs during the race between the upload and the answer.
-	documents := clocktest.New(time.Now())
-	handler, database, _ := newTestServer(t, testServerOptions{documentClock: documents, logger: logger})
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "COPY", "name": "Copies",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -80,20 +71,13 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	}
 	block := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	source := createProjectDocument(t, handler, "COPY", "Source", "Context\n\n"+block)
-	// The source's settlement indexes its block as an ask, which then shows in alice's Inbox, open
-	// and asking the block's question.
-	indexed := awaitSettledOn(t, "alice's Inbox to list the ask of the source's block shared (the block ids it lists)", func() (blockAsks, bool) {
-		listed := inboxBlockAsks(t, handler)
-		_, shared := listed["shared"]
-		return listed, shared
-	}, documents)
-	indexed.requireOpen(t, source.ID, "shared", "Which region?")
+	awaitIndexedAskBlock(t, handler, source.ID, "shared", "Which region?")
 	var ask string
 	if err := database.Pool.QueryRow(ctx, `select id::text from asks where block_artifact_id = $1`, source.ID).Scan(&ask); err != nil {
 		t.Fatalf("read the source ask: %v", err)
 	}
 	copied := createProjectDocument(t, handler, "COPY", "Copy", "Kept\n\n"+block)
-	awaitCopyShows(t, ctx, handler, database, documents, copied.ID, `state="open" copied_from="`+ask+`"`)
+	awaitCopyShows(t, ctx, handler, database, copied.ID, `state="open" copied_from="`+ask+`"`)
 
 	const holdUpload, holdAnswer = int64(4815162343), int64(4815162344)
 	for _, statement := range []string{
@@ -158,19 +142,17 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 		return upload.finished() || (waiting(markingCopy) > 0 && waiting(writingAnswer) > 0)
 	})
 	release(answerHold)
-	// Both finish once both holds are let go. The wait reads again as each request's done closes,
-	// the upload's first, and its give-up prints each request as it stood then.
-	testwait.UntilChanged(t, "the upload and the answer both to finish once both holds are let go (the upload, then the answer)", func() (string, bool, <-chan struct{}) {
-		next := upload.done
-		if upload.finished() {
-			next = answer.done
+	for _, request := range []*pendingRequest{upload, answer} {
+		select {
+		case <-request.done:
+		case <-ctx.Done():
+			t.Fatalf("the upload (%s) and the answer (%s) never both finished", upload, answer)
 		}
-		return fmt.Sprintf("upload: %s; answer: %s", upload, answer), upload.finished() && answer.finished(), next
-	})
+	}
 	if upload.response.Code != http.StatusCreated || answer.response.Code != http.StatusOK {
 		t.Fatalf("upload: %s\nanswer: %s\nwant 201 and 200; the server logged:\n%s", upload, answer, logs.Lines("API handler failed"))
 	}
-	awaitCopyShows(t, ctx, handler, database, documents, copied.ID, `state="answered" answered_by="alice"`)
+	awaitCopyShows(t, ctx, handler, database, copied.ID, `state="answered" answered_by="alice"`)
 }
 
 type pendingRequest struct {
@@ -203,81 +185,48 @@ func (r *pendingRequest) String() string {
 	return fmt.Sprintf("status=%d body=%s", r.response.Code, strings.TrimSpace(r.response.Body.String()))
 }
 
+func uploadLockContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx := t.Context()
+	if deadline, bounded := t.Deadline(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-binaryDeadlineMargin))
+		testcleanup.Add(t, cancel)
+	}
+	return ctx
+}
+
 func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, what string, reached func(waiting func(like string) int) bool) {
 	t.Helper()
-	testwait.Until(t, what, func() ([]string, bool) {
-		var counts []string
-		waiting := func(like string) int {
-			count, err := storetest.CountLockWaits(ctx, database, like)
-			if err != nil {
-				t.Fatal(err)
-			}
-			counts = append(counts, fmt.Sprintf("%d waiting on %s", count, like))
-			return count
+	waiting := func(like string) int {
+		count, err := storetest.CountLockWaits(ctx, database, like)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return count
+	}
+	testwait.UntilPolling(t, 2*time.Millisecond, what, func() (bool, bool) {
 		held := reached(waiting)
-		return counts, held
+		return held, held
 	})
 }
 
-func awaitCopyShows(t *testing.T, ctx context.Context, handler http.Handler, database *store.Store, documents *clocktest.Fake, copy, want string) {
+func awaitCopyShows(t *testing.T, ctx context.Context, handler http.Handler, database *store.Store, copy, want string) {
 	t.Helper()
-	awaitSettledOn(t, fmt.Sprintf("the copy's text to hold %s with nothing owed (owed, then the text)", want), func() (string, bool) {
+	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the copy's text to hold %s with nothing owed (owed, then the text)", want), func() (string, bool) {
 		var pending int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from doc_settlements_pending`).Scan(&pending); err != nil {
 			t.Fatalf("count the owed settlements: %v", err)
 		}
 		text := agentText(t, handler, copy)
 		return fmt.Sprintf("%d owed:\n%s", pending, text), strings.Contains(text, want) && pending == 0
-	}, documents)
-}
-
-// inboxBlockAsks reads alice's Inbox once and answers every ask it lists that stands on a block,
-// keyed by the block's id: the reading of a wait that moves the document clock until the blocks
-// it names are listed. Where two asks stand on blocks of one id, it keeps the first the Inbox
-// lists.
-func inboxBlockAsks(t *testing.T, handler http.Handler) blockAsks {
-	t.Helper()
-	inbox := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-	if inbox.Code != http.StatusOK {
-		t.Fatalf("read alice's Inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
-	}
-	listed := blockAsks{}
-	for _, ask := range decodeBody[[]model.Ask](t, inbox) {
-		if ask.BlockID == nil {
-			continue
-		}
-		if _, kept := listed[*ask.BlockID]; !kept {
-			listed[*ask.BlockID] = ask
-		}
-	}
-	return listed
-}
-
-// blockAsks is what inboxBlockAsks read: each ask the Inbox lists that stands on a block, by the
-// block's id. A wait's give-up prints it as the block ids it holds, sorted.
-type blockAsks map[string]model.Ask
-
-func (asks blockAsks) String() string {
-	return fmt.Sprint(slices.Sorted(maps.Keys(asks)))
-}
-
-// requireOpen fails the test unless the ask asks holds on block blockID is open, stands on
-// artifactID and asks question, printing that ask.
-func (asks blockAsks) requireOpen(t *testing.T, artifactID, blockID, question string) {
-	t.Helper()
-	ask := asks[blockID]
-	if ask.Question != question || ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != artifactID {
-		t.Fatalf("the Inbox's ask on block %q = %#v, want it open on %s asking %q", blockID, ask, artifactID, question)
-	}
+	})
 }
 
 func TestProjectDocumentUploadOwnerLockLeavesTheForeignKeyFree(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	// The document's service runs on a fake clock nothing moves, so no settlement takes the owner
-	// lock or the room behind the test's own holds.
-	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
+	ctx := uploadLockContext(t)
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "LEVEL", "name": "Lock level",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -313,7 +262,7 @@ func TestProjectDocumentUploadOwnerLockLeavesTheForeignKeyFree(t *testing.T) {
 		t.Fatalf("release the room lock: %v", err)
 	}
 
-	response := testwait.Receive(t, "the upload to answer once the room lock is let go", uploaded)
+	response := <-uploaded
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload: status=%d body=%s", response.Code, response.Body.String())
 	}

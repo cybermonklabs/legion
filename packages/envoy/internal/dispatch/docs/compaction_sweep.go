@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -18,10 +17,13 @@ const (
 	compactionSweepPeriod = time.Hour
 )
 
-func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases, interval time.Duration) {
-	interval = cmp.Or(interval, compactionSweepPeriod)
+func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
+	s.RunCompactionSweepEvery(ctx, compactionSweepPeriod, leases)
+}
+
+func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Duration, leases duty.Leases) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, interval, duty.TickAtStart, s.compactionSweepPass)
+	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
 
 func (s *Service) compactionSweepPass(ctx context.Context) {

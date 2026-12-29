@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"testing"
 	"time"
 
@@ -240,24 +239,6 @@ func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T)
 	}
 	if parent := read("INFRA-6"); parent.Issues["INFRA-6"] == nil || parent.Issues["INFRA-7"] != nil || len(parent.Issues["INFRA-6"].Children) != 0 {
 		t.Fatalf("the read of INFRA-6 holds %v, and INFRA-7's tree is the INFRA-8 the daemon names, not its parent's", parent.Keys)
-	}
-
-	whole, err := ReadIssuesWhole(ctx, database.Pool, "INFRA", []string{"INFRA-2"}, nil, after(24), nil)
-	if err != nil {
-		t.Fatalf("read INFRA-2 with the project's issues whole: %v", err)
-	}
-	if held := whole.Issues["INFRA-7"]; held == nil || len(held.Observed) != 0 {
-		t.Fatalf("the whole read of INFRA-2 holds INFRA-7 as %+v, want it held without its observations, the case this test is about", held)
-	}
-	if root := whole.TreeRoot("INFRA-7"); root != "INFRA-8" {
-		t.Errorf("INFRA-7's tree root = %q in a read that did not read its observations, want the INFRA-8 the daemon named for it", root)
-	}
-	tree := whole.Issues["INFRA-8"]
-	if tree == nil {
-		t.Fatalf("the whole read of INFRA-2 holds %v, without INFRA-8", whole.Keys)
-	}
-	if !slices.Equal(tree.Children, []string{"INFRA-7"}) {
-		t.Errorf("INFRA-8's children = %v in a read that did not read INFRA-7's observations, want [INFRA-7]", tree.Children)
 	}
 }
 

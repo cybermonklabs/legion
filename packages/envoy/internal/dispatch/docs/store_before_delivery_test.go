@@ -847,7 +847,13 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		t.Run(repair.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStoreHoldRig(t)
-			readers := rig.watchedReaders(t, anEdit(heldEdit))
+			readers := map[string]*heldFrames{}
+			sockets := map[string]*gws.Conn{}
+			for _, capable := range []bool{false, true} {
+				who := fmt.Sprintf("the reading socket (capability %t)", capable)
+				sockets[who] = rig.readerSocket(t, capable)
+				readers[who] = rig.watch(who, sockets[who], anEdit(heldEdit))
+			}
 			editLiveTree(t, rig.service, rig.artifactID, appendUnidentifiedBlocks(t, heldEdit))
 			awaitEveryReader(t, readers, heldEdit)
 
@@ -867,7 +873,9 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			if err := rig.service.srv.BroadcastUpdate(context.Background(), rig.artifactID, stamp); err != nil {
 				t.Fatalf("broadcast the repair's bytes: %v", err)
 			}
-			rig.everySentThrough(t, readers)
+			for who, socket := range sockets {
+				rig.sentThrough(t, socket, readers[who], who)
+			}
 
 			rig.settling.Store(false)
 			rig.switches.Set(safedeletehooks.Settings{})
@@ -1245,7 +1253,6 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		writer := rig.writerSocket(t)
 		reader := rig.readerSocket(t, true)
 		readers := map[string]*heldFrames{"the failing socket": rig.watch("the failing socket", reader, anEdit(heldEdit))}
-		awaitJoined(t, readers["the failing socket"], "the failing socket")
 
 		rig.holdTheStore(t)
 		sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))

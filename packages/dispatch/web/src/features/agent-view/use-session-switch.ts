@@ -26,7 +26,6 @@ export interface SwitchStatus {
   readonly reply?: {
     readonly body: string;
     readonly id: string;
-    readonly questionDocument: string | null | undefined;
     readonly tree: DisplayTree | undefined;
   };
 }
@@ -56,7 +55,8 @@ const ANSWER_LOST =
 function storedAnswer(
   stored: readonly MessageRead[],
   sessionId: string,
-  messageId: string
+  messageId: string,
+  waiting: boolean
 ): SwitchStatus | undefined {
   const messages = storedMessages(stored);
   const reply = messages.find(
@@ -67,26 +67,21 @@ function storedAnswer(
   );
   if (reply !== undefined) {
     return {
-      reply: {
-        body: reply.body,
-        id: reply.id,
-        questionDocument: reply.question_document,
-        tree: reply.body_tree,
-      },
+      reply: { body: reply.body, id: reply.id, tree: reply.body_tree },
       words: "The session answered: ",
     };
   }
+  if (!waiting) return undefined;
   const switched = messages.find((message) => message.id === messageId);
   if (switched === undefined) return undefined;
   const deliveries = switched.deliveries ?? [];
   if (deliveries.some((attempt) => attempt.accepted_as === "user_turn")) return undefined;
   const attempt = deliveries.at(-1);
-  if (attempt?.state !== "failed") return undefined;
-  const reason = attempt.error ?? "the attempt failed";
+  if (attempt?.state !== "failed" || attempt.error === null) return undefined;
   return {
     words: rowAnsweredWithError(attempt)
-      ? `The session answered: ${reason}`
-      : `No answer came from the session: ${reason}`,
+      ? `The session answered: ${attempt.error}`
+      : `No answer came from the session: ${attempt.error}`,
   };
 }
 
@@ -104,7 +99,12 @@ export function useSessionSwitch(
   useEffect(() => {
     if (active?.messageId === undefined) return;
     if (active.phase !== "waiting" && active.phase !== "unanswered") return;
-    const answer = storedAnswer(stored ?? [], sessionId, active.messageId);
+    const answer = storedAnswer(
+      stored ?? [],
+      sessionId,
+      active.messageId,
+      active.phase === "waiting"
+    );
     if (answer === undefined) return;
     window.clearTimeout(deadline.current);
     setCurrent((previous) =>

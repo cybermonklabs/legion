@@ -1,28 +1,8 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
 load("//bazel/bun:defs.bzl", "bun_output")
-load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_tagged_inner", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
-
-def _merged_directories_impl(ctx):
-    output = ctx.actions.declare_directory(ctx.label.name)
-    ctx.actions.run_shell(
-        command = 'set -eu; out=$1; shift; mkdir -p "$out"; for dir in "$@"; do cp -RL -- "$dir/." "$out/"; done',
-        arguments = [output.path] + [directory.path for directory in ctx.files.directories],
-        inputs = ctx.files.directories,
-        outputs = [output],
-        mnemonic = "MergedDirectories",
-        progress_message = "Merging the directories of %{label}",
-    )
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
-
-_merged_directories = rule(
-    implementation = _merged_directories_impl,
-    attrs = {"directories": attr.label_list(mandatory = True)},
-    doc = "One directory holding the files of each of directories, so a test that reads one directory " +
-          "takes outputs that separate actions write, and no action does another's work again.",
-)
 
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
@@ -43,13 +23,7 @@ _KEPT_PROPERTY = [
 
 _STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
-    "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
-    "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
-    "TestStepModelsStandinIdentifiesOnlyItsSystemContext",
-    "TestStepModelsStandinKeepsClaudePromptIdentity",
-    "TestStepModelsStandinKeepsSideAndPhaseGates",
-    "TestStepModelsStandinProgressesFromMainThroughChildAndBack",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
 ]
 
@@ -125,65 +99,75 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    plugin_pack_caps = go_case_cap(
-        "daemon_plugin_pack_test",
-        {},
-        ["//bazel/go:wrapper.sh"],
-        "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
-    )
-    with_tools_test(
+    plugin_sources = [
+        "//:bun.lock",
+        "//:package.json",
+        "//packages/cipher-client:tree",
+        "//packages/contracts:files_all",
+        "//packages/envoy-client:tree",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+        "//patches:tree",
+        "//scripts:bundled-dependencies.ts",
+        "//scripts:daemon-contract.sh",
+        "//scripts/e2e/lib:pack-plugin.sh",
+        "//scripts:pi-plugin-prepack.sh",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ]
+
+    go_test_part(
         name = "daemon_plugin_pack_test",
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
         size = "medium",
+        of = "daemon_test",
         args = [
-            "$(rootpath :rig_binary)",
-            "-test.paniconexit0",
             "-test.run",
             anchored(_PLUGIN_PACK),
         ],
-        data = plugin_pack_caps.data + native.glob(["testdata/**"]) + [
-            ":daemon_plugin_releases",
-            ":rig_binary",
-            ":test_files",
-        ],
+        data = native.glob(["testdata/**"]) + plugin_sources,
         deadline = 120,
-        env = {
-            "GO_TEST_RUN_FROM_BAZEL": "1",
-            "LEGION_TEST_PLUGIN_RELEASES": "$(rlocationpath :daemon_plugin_releases)",
-        } | plugin_pack_caps.env,
+        env = {},
+        env_inherit = [],
         services = [],
-        tags = ["go-case-cap", "x86_64"],
-        test = "//bazel/go:wrapper.sh",
+        tags = ["x86_64"],
         tools = [
+            "bun",
+            "bun_checkout",
             "jj",
             "jq",
             "omp",
-            "tar",
+            "source_tree",
         ],
     )
 
-    plugin_pack(name = "daemon_plugin_releases")
+    go_tagged_inner(
+        name = "daemon_step_models_chain_test_inner",
+        of = "daemon_plugin_pack_test",
+        tag = "e2e",
+    )
 
     bun_output(
-        name = "daemon_claude_envoy_build",
-        srcs = PLUGIN_SOURCES + [
+        name = "daemon_step_models_chain_plugins",
+        srcs = plugin_sources + [
             "//:bazel_pins",
             "//packages/claude-envoy:tree",
         ],
         command = [
             "bash",
             "-ec",
-            'bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"',
-            "build-claude-envoy",
+            """
+for package in pi-envoy pi-legion; do
+    tarball=$(bash scripts/e2e/lib/pack-plugin.sh "$package" "$1/$package")
+    mv "$tarball" "$1/$package.tgz"
+    rmdir "$1/$package"
+done
+bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
+""",
+            "build-chain-plugins",
         ],
-    )
-
-    _merged_directories(
-        name = "daemon_step_models_chain_plugins",
-        testonly = True,
-        directories = [
-            ":daemon_claude_envoy_build",
-            ":daemon_plugin_releases",
-        ],
+        tools = ["//bazel/tools:jq"],
     )
 
     caps = go_case_cap(
@@ -196,14 +180,14 @@ def daemon_test_parts(daemon_test_env):
         name = "daemon_step_models_chain_test",
         size = "medium",
         args = [
-            "$(rootpath :rig_binary)",
+            "$(rootpath :daemon_step_models_chain_test_inner)",
             "-test.run",
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = caps.data + native.glob(["testdata/**"]) + PLUGIN_SOURCES + [
+        data = caps.data + native.glob(["testdata/**"]) + plugin_sources + [
+            ":daemon_step_models_chain_test_inner",
             ":daemon_step_models_chain_plugins",
-            ":rig_binary",
             ":test_files",
             "//:go_work",
             "//packages/daemon/cmd/legion",

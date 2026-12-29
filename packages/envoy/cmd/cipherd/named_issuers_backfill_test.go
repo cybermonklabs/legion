@@ -23,13 +23,13 @@ func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 	)
 	ctx := context.Background()
 	databaseURL := storetest.URL(t)
-	binary, giveUp := brokerGivingUp(t)
+	binary := buildBroker(t)
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey := a.PublishKey(t, "a-key")
 	b.PublishKey(t, "b-key")
 	env := func(issuers string) []string {
 		return namedIssuersEnv(t, databaseURL, issuers,
-			"BROKER_SERVICE_LOGINS="+namedService+"="+oldLogin+" "+namedService+"="+newLogin, giveUp)
+			"BROKER_SERVICE_LOGINS="+namedService+"="+oldLogin+" "+namedService+"="+newLogin)
 	}
 	stop := func(broker *brokerProcess) {
 		t.Helper()

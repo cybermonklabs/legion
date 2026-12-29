@@ -307,7 +307,7 @@ describe("issue-update --expected-sequence", () => {
     const { code, stdout } = await run(["--status", "done", "--expected-sequence", "7"]);
 
     expect(code, stdout).toBe(2);
-    expect(stdout).toContain("status done requires a nonblank reason");
+    expect(stdout).toContain("status done requires reason");
     expect(stdout).toContain(FENCE_RULE);
     expect(made()).toEqual([]);
   });

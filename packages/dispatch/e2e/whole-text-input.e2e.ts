@@ -9,7 +9,7 @@ import type { MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import type {} from "../web/src/features/doc/editor";
 import { createIssue, createProject, getArtifactText } from "./api";
 import {
-  authorships,
+  authorship,
   documentEditor,
   documentTexts,
   openSpec,
@@ -288,8 +288,9 @@ function drawnParagraphs(editor: Locator): Promise<string[]> {
   );
 }
 
-function drawnAuthorship(page: Page): Promise<Authorship> {
-  return authorships(documentEditor(page).locator("p, h1, h2, h3, h4, h5, h6"));
+async function drawnAuthorship(page: Page): Promise<Authorship> {
+  const blocks = await documentEditor(page).locator("p, h1, h2, h3, h4, h5, h6").all();
+  return Promise.all(blocks.map((block) => authorship(block)));
 }
 
 function documentAuthorship(page: Page): Promise<Authorship> {

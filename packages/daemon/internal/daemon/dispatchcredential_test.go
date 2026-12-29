@@ -289,14 +289,14 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 			}
 			var body map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(posted[0].body), &body); err != nil {
-				t.Fatalf("decode the comment on OTHER-1, %s: %v", posted[0].body, err)
+				t.Fatalf("decode the message on OTHER-1, %s: %v", posted[0].body, err)
 			}
 			var actor struct {
 				Kind string `json:"kind"`
 				ID   string `json:"id"`
 			}
 			if err := json.Unmarshal(body["actor"], &actor); err != nil || actor.Kind != "session" || actor.ID != tc.want {
-				t.Errorf("the daemon's comment on OTHER-1 names the actor %s (%v), want the session %s", body["actor"], err, tc.want)
+				t.Errorf("the daemon's message on OTHER-1 names the actor %s (%v), want the session %s", body["actor"], err, tc.want)
 			}
 		})
 	}
@@ -341,7 +341,9 @@ func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
 	if _, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", period, getenvOf(podIdentity(t, broker.url)), quietLogger()); err != nil {
 		t.Fatalf("settle the daemon's credentials: %v", err)
 	}
-	testwait.Holds(50*period, period/10, func() bool { return len(dispatchServer.received()) >= 3 })
+	for wait := time.Now().Add(50 * period); len(dispatchServer.received()) < 3 && time.Now().Before(wait); {
+		time.Sleep(period / 10)
+	}
 	requests := dispatchServer.received()
 	if len(requests) < 3 {
 		t.Fatalf("Dispatch received %d requests in %s, want two boot reads and a repeated whoami", len(requests), 50*period)

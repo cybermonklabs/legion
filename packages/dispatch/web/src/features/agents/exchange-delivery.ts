@@ -55,7 +55,6 @@ export function agentReplyTo(
       excerptTree: node.body_tree,
       id: node.id,
       parentKind: "message",
-      questionDocument: node.question_document,
       thread: exchangeDelivery(agent, read),
       ...(node.issue_key === null
         ? {}

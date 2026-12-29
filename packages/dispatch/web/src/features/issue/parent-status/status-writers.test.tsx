@@ -89,7 +89,7 @@ const issue: IssueDetails = {
   primary_artifact_id: "",
   verification_artifact_id: "",
   project: "CORE",
-  referenced_by_count: null,
+  referenced_by_count: 0,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -252,7 +252,7 @@ function card(overrides: Partial<IssueSummary>): IssueSummary {
 }
 
 function renderBoard(list: IssueSummary[], options: { lanes?: boolean; showEdges?: boolean } = {}) {
-  const restoreViewport = installBoardViewport().restore;
+  const restoreViewport = installBoardViewport();
   const reads = [answerBoardReads(list).list, spyOn(api, "getMyState").mockResolvedValue({})];
   const view = render(
     <MemoryRouter>

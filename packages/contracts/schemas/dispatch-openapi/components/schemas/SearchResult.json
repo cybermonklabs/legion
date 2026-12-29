@@ -38,12 +38,6 @@
     "owner": {
       "$ref": "#/components/schemas/SearchOwner"
     },
-    "question_document": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "rank": {
       "format": "double",
       "type": "number"

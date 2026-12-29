@@ -329,9 +329,6 @@ func (l *Listener) scanOne(p PullRequest) error {
 		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
 			r.Owe("")
 			r.Resolved = false
-			if p.TopicOnly {
-				r.NextReadAt = 0
-			}
 		}
 		return nil
 	})

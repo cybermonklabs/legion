@@ -48,7 +48,6 @@ func NewApprovalPage(t *testing.T, signIn approval.SignIn, publicURL string, st 
 	t.Helper()
 	cfg := approval.Config{
 		SignIn: signIn, PublicURL: publicURL, MachineLoginURL: MachineLoginURL, Store: st, Machine: m,
-		WaitArm: testwait.BoundArm(t),
 	}
 	for _, option := range options {
 		option(&cfg)

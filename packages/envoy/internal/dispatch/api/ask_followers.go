@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -61,6 +60,9 @@ type askFollowersRead struct {
 }
 
 func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	askID, err := parseAskID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -125,25 +127,25 @@ func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
 	asTheSession, sessionErr := bearerSessionActor(r, actor, named)
-	if person && (sessionErr != nil || asTheSession.ID != sessionID) {
+	switch {
+	case sessionErr == nil && asTheSession.ID == sessionID:
+		return asTheSession, true
+	case person:
 		acting, ok := s.actingPerson(w, r)
 		if !ok {
 			return model.Actor{}, false
 		}
 		return actSessionFromBody(w, r, acting, named)
-	}
-	switch {
-	case sessionErr != nil:
-		s.writeHandlerError(w, r, sessionErr)
+	default:
+		if sessionErr != nil {
+			s.writeHandlerError(w, r, sessionErr)
+			return model.Actor{}, false
+		}
+		writeError(w, r, apicode.FollowerForbidden,
+			"a session may follow or unfollow only itself; acting for another session needs the person scope")
 		return model.Actor{}, false
-	case asTheSession.ID != sessionID:
-		s.writeHandlerError(w, r, errFollowerOfAnotherSession)
-		return model.Actor{}, false
 	}
-	return asTheSession, true
 }
-
-var errFollowerOfAnotherSession = errors.New("api: a follower write reached its handler acting as a session other than the path's, which its caller rule refuses")
 
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
@@ -161,11 +163,6 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	if err := s.deps.Events.LockOwners(r.Context(), tx, own.event("", actor, nil)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	mutation := goingMutation(r.Context())
-	if err := mutation.checkFollower(r.Context(), tx, askID, sessionID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
@@ -191,20 +188,7 @@ func (s *server) writeAskFollower(
 			writeError(w, r, apicode.FollowerNotFound, "session does not follow this ask")
 			return false
 		}
-		if !s.readFollowerBack(w, r, tx, readBack) {
-			return false
-		}
-		if mutation != nil {
-			if err := mutation.keepFollower(r.Context(), tx, follow); err != nil {
-				s.writeHandlerError(w, r, err)
-				return false
-			}
-			if err := tx.Commit(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return false
-			}
-		}
-		return true
+		return s.readFollowerBack(w, r, tx, readBack)
 	}
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
 		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
@@ -214,10 +198,6 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	if !s.readFollowerBack(w, r, tx, readBack) {
-		return false
-	}
-	if err := mutation.keepFollower(r.Context(), tx, follow); err != nil {
-		s.writeHandlerError(w, r, err)
 		return false
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -240,8 +220,9 @@ func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx que
 }
 
 func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID string) (model.Actor, bool) {
-	actor, human, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
 	actor = actor.Recorded()

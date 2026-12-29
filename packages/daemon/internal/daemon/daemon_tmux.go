@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +45,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		}
 	}
 	dispatchTokenFile := ""
-	if paneDispatchToken != "" && !(cfg.DispatchTokenBroker && runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Keys(launchers)))) {
+	if paneDispatchToken != "" {
 		var err error
 		if dispatchTokenFile, err = runtime.WriteDispatchTokenFile(cfg.StateDir, paneDispatchToken, p.paneModes); err != nil {
 			return fmt.Errorf("write the pane Dispatch token file: %w", err)

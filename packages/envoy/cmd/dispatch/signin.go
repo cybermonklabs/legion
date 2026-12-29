@@ -267,7 +267,7 @@ func signInFlowOn(boot bootConfig, c clock.Clock, options ...oidc.LazyOption) *o
 		return nil
 	}
 	return oidc.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c,
-		append(oidcOptions(boot), options...)...)
+		append(oidcDiscoveryRetry(boot), options...)...)
 }
 
 func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*peoplestore.PgPeopleStore, auth.SigningKeys, error) {
@@ -288,7 +288,7 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 	}
 	if boot.IAPAudience != "" {
 		return identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL, oidcGiveUp(boot.OIDCGiveUp))),
+			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL)),
 			Rule:     signInRule(boot),
 			People:   people,
 			Cache:    cache,
@@ -302,7 +302,7 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 		cookieIdentity.Principals = principals
 	}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache, Clock: oidcGiveUpClock(boot)}
+		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache}
 	} else if recorded, ok := people.(interface {
 		RecordRequest(context.Context, string) error
 	}); ok {

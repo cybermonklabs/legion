@@ -26,12 +26,12 @@ Roll it out in this order:
    Such a role can still push its work and answer an update round, since the plugin's `ready_for_update` reads no state and sends its answer when its record read is refused, leaving out only the branch head.
    The stale-plugin lane relaunches an Oh My Pi role onto this release's plugin, because the role registered with a contract below this release's.
    No relaunch reaches a Claude Code role's plugin, which is the claude-envoy of the worker image its pod was made from, so this release raises the daemon API floor to its own contract entry (`DaemonAPIFloor`, [Contract discipline](contract-discipline.md#contract-discipline)).
-   Every issue pod made before this release records a contract below the floor, or none, and the daemon keeps it.
-   So before you take this release, have the roles of each issue whose pod runs a Claude Code role push their work, and move the issue to `backlog`.
-   Move it to `todo` once this release runs and the old pod is gone, which makes a new pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)); a pod that the earlier daemon makes is below the floor again.
-   The new pod is made from `runtime.kubernetes.image` and records this release's contract, and its roles resume their sessions on this release's plugin, a Claude Code role on that image's claude-envoy.
-   Work a role has not pushed by then goes with the pod's disk, unless that disk is a kept volume.
-   A Claude Code role completes no step from the daemon release until its issue has a new pod.
+   Every issue pod made before this release records a contract below the floor, or none, so its drift read gives it the floor kind, which breaks, and the orphan sweep opens an update round over it, whatever backend its roles run on.
+   The two pod update limits, the project's pause, and repository cache readiness can hold an opening.
+   The bound limits the wait for the roles, not the wait for the replacement's repository cache ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+   The floor kind breaks the pod, so work a role has not pushed by then goes with the pod's disk, unless that disk is a kept volume ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+   The pod that replaces it is made from `runtime.kubernetes.image` and records this release's contract, and its roles resume their sessions on this release's plugin, a Claude Code role on that image's claude-envoy.
+   A Claude Code role therefore completes no step from the daemon release until its pod's round has replaced its pod.
 
 **Rolling back.**
 The daemon of the release before answers every caller, credential or none, and ignores `Legion-Claim`; it refuses `state_token_file` as an unknown key, so remove the key from `legion.yaml` before you roll the daemon back.

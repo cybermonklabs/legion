@@ -9,11 +9,11 @@ var tool_dispatch_resolve_ask = dispatchToolEntry{
 	next: &tool_dispatch_answer,
 	tool: DispatchTool{
 		Name:        "dispatch_resolve_ask",
-		Description: "Close an open ask without recording a person's answer. Dispatch also closes its ask block, if any. A session with write access may close another session's ordinary ask by its full ID. Only the author or the person may close an approval request. To close an approval request as the person, use a person-scope credential that is not a pod credential. Resolve an issue's ask only while the issue is open. Closing the issue withdraws its open asks. After reopening the issue, check that the ask reopened before resolving it.",
+		Description: "Retract an open question that is moot or resolve one after finding the answer. This closes the question without answering it. An ask that lives as an `ask` block in a document is closed in the document too. A reason beginning \"removed from the document in version\" is refused: that marks a retraction the document's own settlement wrote. Use retracted for an ask a newer one replaces or the design made moot, resolved for one whose answer you found; an answered ask cannot be resolved, and resolving records no decision by a person. An approval request is closed only by the session that asked for it or by a credential holding the person scope; any other session is refused (403 NOT_AUTHOR). An issue's close withdrew its open asks (kind withdrawn, which only Dispatch writes, never this tool); a person who chose not to answer declined the ask on a route of their own (kind declined, which only they write, never this tool); an ask on a closed issue is refused (409 ISSUE_CLOSED): reopen the issue first.",
 		Arguments: []ToolField{
-			{Name: "ask", Kind: ToolFieldString, Required: true, Description: "Full ask ID or dispatch:// ask link. An 8+ hex prefix must identify one of your open asks."},
-			{Name: "kind", Kind: ToolFieldEnum, Required: true, Description: "Use retracted when the question no longer applies. Use resolved when you found the answer.", Values: []string{"retracted", "resolved"}},
-			{Name: "reason", Kind: ToolFieldString, Required: true, Description: "Say why no reply is needed. Dispatch reserves the prefix \"removed from the document in version\".", Min: new(float64(1))},
+			{Name: "ask", Kind: ToolFieldString, Required: true, Description: "Ask id (uuid) to close; an 8+ hex prefix unique among this session's own open asks works too."},
+			{Name: "kind", Kind: ToolFieldEnum, Required: true, Description: "Whether the ask is retracted or self-resolved.", Values: []string{"retracted", "resolved"}},
+			{Name: "reason", Kind: ToolFieldString, Required: true, Description: "Why the open ask no longer needs a human answer.", Min: new(float64(1))},
 		},
 		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\",\"kind\":\"retracted\",\"reason\":\"A newer question supersedes this one.\"}"),
 	},

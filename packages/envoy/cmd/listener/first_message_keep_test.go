@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,7 +79,7 @@ func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
 
 func roleWakeCounts(t *testing.T, conn *nats.Conn, wakes *nats.Subscription, role string) (kept, all int) {
 	t.Helper()
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the wake subscriber: %v", err)
 	}
 	pending, _, err := wakes.Pending()

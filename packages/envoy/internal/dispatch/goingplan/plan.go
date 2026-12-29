@@ -35,23 +35,23 @@ type Observation struct {
 	Deleted bool            `json:"-"`
 }
 
-// Row is a proposed change. Needs names zero-based earlier rows, not issue IDs.
+// Row is one waiting change. Needs names zero-based earlier rows, not issue IDs.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document"`
-	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
+	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain"`
+	State     string                `json:"state" enum:"waiting"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
 	Observation
 }
 
-// Plan is the persisted, person-visible review and execution state of one proposal.
+// Plan is an in-memory review of one proposal, not an approval or execution grant.
 type Plan struct {
 	Run     string `json:"run"`
 	Number  int    `json:"plan"`
 	Mode    string `json:"mode" enum:"ask,auto_review"`
-	State   string `json:"state" enum:"waiting,approved,done,rejected"`
+	State   string `json:"state" enum:"waiting"`
 	Summary string `json:"summary"`
 	Rows    []Row  `json:"rows"`
 	Version string `json:"version"`
@@ -129,14 +129,13 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 	return plan, nil
 }
 
-// Version identifies the shown state, ordered rows and the preceding revision.
+// Version identifies the shown state, summary and ordered rows, including claim holders.
 func Version(plan Plan) (string, error) {
 	shown, err := json.Marshal(struct {
 		State   string `json:"state"`
 		Summary string `json:"summary"`
 		Rows    []Row  `json:"rows"`
-		Prior   string `json:"prior,omitempty"`
-	}{plan.State, plan.Summary, plan.Rows, plan.Version})
+	}{plan.State, plan.Summary, plan.Rows})
 	if err != nil {
 		return "", fmt.Errorf("encode the shown plan: %w", err)
 	}

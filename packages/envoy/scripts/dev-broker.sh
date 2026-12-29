@@ -5,9 +5,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/await.sh
-. "$SCRIPT_DIR/lib/await.sh"
-await_as dev-broker ' (see %s)'
 
 POSTGRES_CONTAINER="dispatch-pg"
 
@@ -39,8 +36,8 @@ if [ -n "${DEV_BROKER_GCP_PREFIX:-}" ] && [ -n "${DEV_BROKER_ONEPASSWORD_VAULT:-
   echo "dev-broker: DEV_BROKER_GCP_* and DEV_BROKER_ONEPASSWORD_* each choose the broker's store: set one of them" >&2
   exit 2
 fi
-if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ] && ! [[ "$DEV_BROKER_PROXIED_GITHUB_IP" =~ ^(loopback|127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
-  echo "dev-broker: DEV_BROKER_PROXIED_GITHUB_IP must be a loopback address of 127.0.0.0/8, on whose port 443 the stands serve the proxied GitHub, or loopback for the first that has that port free" >&2
+if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ] && ! [[ "$DEV_BROKER_PROXIED_GITHUB_IP" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+  echo "dev-broker: DEV_BROKER_PROXIED_GITHUB_IP must be a loopback address of 127.0.0.0/8, on whose port 443 the stands serve the proxied GitHub" >&2
   exit 2
 fi
 if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && { [ ! -f "$DEV_BROKER_BROKER_BIN" ] || [ ! -x "$DEV_BROKER_BROKER_BIN" ]; }; then
@@ -156,14 +153,12 @@ API_FRONT_PID=""
 CREATED_DB=false
 cleanup() {
   local pid
-  await_stop_line
   for pid in "$BROKER_PID" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$ISSUER_PID" "$STANDS_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
     fi
   done
-  finish_log_mirrors
   if [ "$CREATED_DB" = true ]; then
     if admin_psql -c "drop database if exists ${DB_NAME};" 2>/dev/null; then
       echo "dev-broker: dropped this instance's database $DB_NAME in $POSTGRES_WHERE" >&2
@@ -181,17 +176,16 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   echo "dev-broker: Postgres via dev-postgres.sh..." >&2
   "$SCRIPT_DIR/dev-postgres.sh" >&2
   pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
-  awaiting "$POSTGRES_CONTAINER to accept connections over TCP"
-  until "${pg_ready[@]}" >/dev/null 2>&1; do
-    if ! running="$(docker container inspect -f '{{.State.Running}}' "$POSTGRES_CONTAINER" 2>"$WORK_DIR/postgres-inspect.err")"; then
-      await_fail "docker container inspect $POSTGRES_CONTAINER failed while waiting for it to accept connections: $(cat "$WORK_DIR/postgres-inspect.err")"
-    fi
-    if [ "$running" != true ]; then
-      await_fail "$POSTGRES_CONTAINER stopped before it accepted connections"
+  for _ in $(seq 1 30); do
+    if "${pg_ready[@]}" >/dev/null 2>&1; then
+      break
     fi
     sleep 1
   done
-  awaited
+  if ! "${pg_ready[@]}" >/dev/null 2>&1; then
+    echo "dev-broker: $POSTGRES_CONTAINER never became ready" >&2
+    exit 1
+  fi
 fi
 
 admin_psql -c "create database ${DB_NAME};"
@@ -223,6 +217,23 @@ else
   echo "dev-broker: built all six into $BIN_DIR" >&2
 fi
 
+await() {
+  local what="$1" seconds="$2" file="$3" pattern="$4" watch="${5:-}" waited=0
+  while [ "$waited" -lt "$((seconds * 2))" ]; do
+    if grep -qE "$pattern" "$file" 2>/dev/null; then
+      return 0
+    fi
+    if [ -n "$watch" ] && ! kill -0 "$watch" 2>/dev/null; then
+      echo "dev-broker: $what exited during startup (see $file)" >&2
+      exit 1
+    fi
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+  echo "dev-broker: $what did not happen within ${seconds}s (see $file)" >&2
+  exit 1
+}
+
 STANDS_ARGS=(--dir "$STANDS_DIR"
   --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION"
   --installation "$GITHUB_CASE_OWNER=$GITHUB_CASE_INSTALLATION"
@@ -238,10 +249,9 @@ done
 echo "dev-broker: starting dev-airlock-stands (its GitHub stand mints the github-app secrets)..." >&2
 : >"$STANDS_LOG"
 "$STANDS_BIN" "${STANDS_ARGS[@]}" \
-  >"$STANDS_JSON" 2>"$STANDS_LOG" &
+  >"$STANDS_JSON" 2> >(trap '' TERM INT; exec tee -a "$STANDS_LOG" >&2) &
 STANDS_PID=$!
-mirror_log "$STANDS_PID" "$STANDS_LOG"
-await "dev-airlock-stands" "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
+await "dev-airlock-stands" 30 "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
 stand() { jq -r "$1" "$STANDS_JSON"; }
 GITHUB_URL="$(stand '.stands.github.url')"
 GITHUB_RECORDS_URL="$(stand '.stands.github.records_url')"
@@ -336,11 +346,25 @@ echo "dev-broker: starting dev-oidc-issuer..." >&2
   --code-flow "$SIGNIN_CLIENT_ID=$SIGNIN_SECRET_FILE=http://127.0.0.1/signin/callback" \
   --sign-in-as "$APPROVER_LOGIN" \
   --actions-token "$JOB_REPOSITORY=$JOB_WORKFLOW=$JOB_REF=$ACTIONS_REQUEST_TOKEN_FILE" \
-  >"$ISSUER_LOG" 2>&1 &
+  > >(trap '' TERM INT; exec tee -a "$ISSUER_LOG" >&2) 2>&1 &
 ISSUER_PID=$!
-mirror_log "$ISSUER_PID" "$ISSUER_LOG"
-await "dev-oidc-issuer" "$ISSUER_LOG" 'issuer listening url=[^ ]' "$ISSUER_PID"
-ISSUER_URL="$(grep -om1 'issuer listening url=[^ ]*' "$ISSUER_LOG" | cut -d= -f2-)"
+ISSUER_URL=""
+for _ in $(seq 1 30); do
+  if ! kill -0 "$ISSUER_PID" 2>/dev/null; then
+    echo "dev-broker: dev-oidc-issuer exited during startup" >&2
+    wait "$ISSUER_PID" || true
+    exit 1
+  fi
+  ISSUER_URL="$(grep -o 'issuer listening url=[^ ]*' "$ISSUER_LOG" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
+  if [ -n "$ISSUER_URL" ]; then
+    break
+  fi
+  sleep 0.5
+done
+if [ -z "$ISSUER_URL" ]; then
+  echo "dev-broker: dev-oidc-issuer never logged its URL within 15s" >&2
+  exit 1
+fi
 
 issuer_value() {
   ISSUER_FILE="$1" ISSUER_MARKER="$2" awk '
@@ -373,28 +397,25 @@ echo "dev-broker: starting the proxy's front..." >&2
 : >"$PROXY_FRONT_LOG"
 : >"$PROXY_BACKENDS"
 "$STANDS_BIN" front --listen 127.0.0.1:0 --backends-file "$PROXY_BACKENDS" \
-  >"$PROXY_FRONT_JSON" 2>"$PROXY_FRONT_LOG" &
+  >"$PROXY_FRONT_JSON" 2> >(trap '' TERM INT; exec tee -a "$PROXY_FRONT_LOG" >&2) &
 PROXY_FRONT_PID=$!
-mirror_log "$PROXY_FRONT_PID" "$PROXY_FRONT_LOG"
-await "the proxy's front" "$PROXY_FRONT_LOG" 'front listening addr=' "$PROXY_FRONT_PID"
+await "the proxy's front" 30 "$PROXY_FRONT_LOG" 'front listening addr=' "$PROXY_FRONT_PID"
 PROXY_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
 API_FRONT_URL=""
 if [ "$SECRETS_STORE" != "memory" ]; then
   : >"$API_FRONT_LOG"
   : >"$API_BACKENDS"
   "$STANDS_BIN" front --listen 127.0.0.1:0 --backends-file "$API_BACKENDS" \
-    >"$API_FRONT_JSON" 2>"$API_FRONT_LOG" &
+    >"$API_FRONT_JSON" 2> >(trap '' TERM INT; exec tee -a "$API_FRONT_LOG" >&2) &
   API_FRONT_PID=$!
-  mirror_log "$API_FRONT_PID" "$API_FRONT_LOG"
-  await "the broker's front" "$API_FRONT_LOG" 'front listening addr=' "$API_FRONT_PID"
+  await "the broker's front" 30 "$API_FRONT_LOG" 'front listening addr=' "$API_FRONT_PID"
   API_FRONT_URL="$(jq -r .url "$API_FRONT_JSON")"
   PUBLIC_URL="$API_FRONT_URL"
 fi
 GITHUB_RESOLVE=""
 GITHUB_DIAL_ALLOW=""
 if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ]; then
-  GITHUB_PROXIED_ADDRESS="$(stand '.stands["github-tls"].address')"
-  GITHUB_RESOLVE="$GITHUB_PROXIED_HOST=${GITHUB_PROXIED_ADDRESS%:*}"
+  GITHUB_RESOLVE="$GITHUB_PROXIED_HOST=$DEV_BROKER_PROXIED_GITHUB_IP"
   GITHUB_DIAL_ALLOW="$GITHUB_PROXIED_HOST:443"
 fi
 TEST_GITHUB_URL="$GITHUB_URL"
@@ -447,26 +468,37 @@ BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 BROKER_AIRLOCK_PROXY_URL="$PROXY_URL" \
 BROKER_AIRLOCK_CA_CERT_FILE="$CA_CERT_FILE" \
 BROKER_AIRLOCK_CA_KEY_FILE="$CA_KEY_FILE" \
-BROKER_PROXY_CA_POOL='' \
-BROKER_PROXY_TEST_CA_URL='' \
-BROKER_PROXY_TEST_RENEWAL_MARGIN='' \
 BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="$TEST_CA_FILE" \
 BROKER_AIRLOCK_TEST_RESOLVE="$GITHUB_RESOLVE" \
 BROKER_AIRLOCK_TEST_DIAL_ALLOW="$GITHUB_DIAL_ALLOW" \
 KUBERNETES_SERVICE_HOST='' \
-"$BROKER_BIN" >"$BROKER_LOG" 2>&1 &
+"$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
 BROKER_PID=$!
-mirror_log "$BROKER_PID" "$BROKER_LOG"
 
-await_logged_addr() {
-  await_until "$1" broker "$BROKER_PID" "$BROKER_LOG" -- log_record "$BROKER_LOG" message "$2"
-  LOGGED_ADDR="$(logged_addr "$2" "$BROKER_LOG")"
-  if [ -z "$LOGGED_ADDR" ]; then
-    echo "dev-broker: $1 logged no address (see $BROKER_LOG)" >&2
+die_if_broker_exited() {
+  if ! kill -0 "$BROKER_PID" 2>/dev/null; then
+    echo "dev-broker: broker exited during startup" >&2
+    wait "$BROKER_PID" || true
     exit 1
   fi
 }
-await_logged_addr "broker" 'broker listening'
+
+await_logged_addr() {
+  LOGGED_ADDR=""
+  for _ in $(seq 1 30); do
+    die_if_broker_exited
+    LOGGED_ADDR="$(jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$BROKER_LOG" 2>/dev/null || true)"
+    if [ -n "$LOGGED_ADDR" ]; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+if ! await_logged_addr 'broker listening'; then
+  echo "dev-broker: broker never logged its bound address within 15s" >&2
+  exit 1
+fi
 BOUND_ADDR="$LOGGED_ADDR"
 PUBLIC_URL="http://${BOUND_ADDR}"
 LISTEN_ADDR="$BOUND_ADDR"
@@ -474,24 +506,35 @@ if [ -n "$API_FRONT_URL" ]; then
   printf '%s\n' "$BOUND_ADDR" >"$API_BACKENDS"
   PUBLIC_URL="$API_FRONT_URL"
 fi
-await_logged_addr "broker's metrics port" 'broker metrics listening'
+if ! await_logged_addr 'broker metrics listening'; then
+  echo "dev-broker: broker never logged its metrics address within 15s" >&2
+  exit 1
+fi
 METRICS_URL="http://${LOGGED_ADDR}/metrics"
 PROXY_BANNER="none  (the profiles file declares no kind and holds no dpop block, so the broker binds no proxy port)"
 if jq -e '(.kinds // []) != [] or any(.profiles[]; .proxy | type == "object" and .kind == "dpop")' "$PROFILES_FILE" >/dev/null; then
-  PROXY_ADDR="$(logged_addr 'airlock proxy listening' "$BROKER_LOG")"
-  if [ -z "$PROXY_ADDR" ]; then
-    echo "dev-broker: the broker logged its metrics address and no proxy address before it (see $BROKER_LOG)" >&2
+  if ! await_logged_addr 'airlock proxy listening'; then
+    echo "dev-broker: broker never logged its proxy's address within 15s" >&2
     exit 1
   fi
+  PROXY_ADDR="$LOGGED_ADDR"
   printf '%s\n' "$PROXY_ADDR" >"$PROXY_BACKENDS"
   PROXY_BANNER="$PROXY_URL  (BROKER_AIRLOCK_PROXY_URL, a front over the broker's own proxy port $PROXY_ADDR)"
 fi
 
-HEALTHZ_WATCHED=(broker "$BROKER_PID" "$BROKER_LOG")
-if [ -n "$API_FRONT_PID" ]; then
-  HEALTHZ_WATCHED+=("the broker's front" "$API_FRONT_PID" "$API_FRONT_LOG")
+ready=false
+for _ in $(seq 1 30); do
+  die_if_broker_exited
+  if curl -sf "${PUBLIC_URL}/healthz" >/dev/null 2>&1; then
+    ready=true
+    break
+  fi
+  sleep 0.5
+done
+if [ "$ready" != true ]; then
+  echo "dev-broker: broker did not become healthy within 15s" >&2
+  exit 1
 fi
-await_until "the broker to answer /healthz at $PUBLIC_URL" "${HEALTHZ_WATCHED[@]}" -- answers_healthz "$PUBLIC_URL"
 
 registration=$(printf '{"pod_token": "%s", "session": "%s"}' "$(cat "$POD_TOKEN_FILE")" "$EXCHANGE_SESSION")
 if ! curl -sf -X POST "${PUBLIC_URL}/v1/oauth/exchange/pod-sessions" \
@@ -505,14 +548,14 @@ echo "dev-broker: registered the exchange pod to write under $EXCHANGE_SESSION" 
 
 PROXIED_GITHUB_WHERE="nowhere, since DEV_BROKER_PROXIED_GITHUB_IP is unset"
 if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ]; then
-  PROXIED_GITHUB_WHERE="at $GITHUB_PROXIED_ADDRESS"
+  PROXIED_GITHUB_WHERE="at $DEV_BROKER_PROXIED_GITHUB_IP:443"
 fi
 GITHUB_HOLDS="the stand's own map for each installation"
 if [ -n "${DEV_BROKER_GITHUB_PERMISSIONS:-}" ]; then
   GITHUB_HOLDS="$DEV_BROKER_GITHUB_PERMISSIONS"
 fi
 
-copy_lines <<EOF
+cat <<EOF
 
 dev-broker: ready.
 

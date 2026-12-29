@@ -5,11 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -115,23 +115,28 @@ func TestTheCallLineNamesTheWay(t *testing.T) {
 // first. It fails t unless exactly one line matches.
 func callLineOf(t *testing.T, r *rig, match map[string]any) logLine {
 	t.Helper()
-	lines := testwait.Until(t, fmt.Sprintf("the proxy to log a call line of %v", match), func() ([]logLine, bool) {
-		var matched []logLine
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var lines []logLine
 		for _, line := range r.logs.calls() {
-			all := true
+			matched := true
 			for field, value := range match {
-				all = all && line.fields[field] == value
+				matched = matched && line.fields[field] == value
 			}
-			if all {
-				matched = append(matched, line)
+			if matched {
+				lines = append(lines, line)
 			}
 		}
-		return matched, len(matched) > 0
-	})
-	if len(lines) != 1 {
-		t.Fatalf("the proxy logged %d call lines of %v: %v; want one", len(lines), match, lines)
+		switch {
+		case len(lines) == 1:
+			return lines[0]
+		case len(lines) > 1:
+			t.Fatalf("the proxy logged %d call lines of %v: %v; want one", len(lines), match, lines)
+		case time.Now().After(deadline):
+			t.Fatalf("the proxy logged no call line of %v: %v", match, r.logs.calls())
+		}
+		time.Sleep(time.Millisecond)
 	}
-	return lines[0]
 }
 
 // TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken: the access token an azure-login exchange

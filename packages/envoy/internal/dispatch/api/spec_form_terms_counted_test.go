@@ -14,9 +14,28 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testgo"
 )
+
+const (
+	countedWalkEnv      = "DISPATCH_COUNTED_WALK"
+	countedWalkSizeEnv  = "DISPATCH_COUNTED_WALK_SIZE"
+	countedWalkJudgeEnv = "DISPATCH_COUNTED_WALK_JUDGE"
+	countedWalkDBEnv    = "DISPATCH_COUNTED_WALK_DB"
+	countedWalkRootsEnv = "DISPATCH_COUNTED_WALK_ROOTS"
+	countedWalkRootEnv  = "DISPATCH_COUNTED_WALK_ROOT"
+)
+
+const twoDocumentsWalk = "the read of the list of two documents that define the same terms"
+
+const countedWalkMark = "dispatch counted walk: "
+
+func countedWalkLine(walk string, n int, walking, answer string) string {
+	return fmt.Sprintf("%s|%d|%s: %s", walk, n, walking, answer)
+}
 
 var countedWalkPackages = []string{"github.com/sjawhar/envoy/internal/dispatch/api", "slices", "sort", "maps"}
 
@@ -184,4 +203,49 @@ func profileStatements(path string) (uint64, []string, error) {
 		total += statements * count
 	}
 	return total, slices.Sorted(maps.Keys(packages)), lines.Err()
+}
+
+// TestCountedWorkOfOneWalkOfTheList is the run of the counted build that countedWalk counts: it
+// builds the input of the walk countedWalkEnv names at the n countedWalkSizeEnv names, walks it
+// when countedWalkJudgeEnv is "1", and writes countedWalkMark with what the walk found. With no walk
+// named it skips, as it does in every run of the package's tests but the counted build's
+// (database-skips.sh's EXPECTED_SKIPS names it).
+// If this test fails because it is brittle, delete it.
+func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
+	t.Parallel()
+	name := os.Getenv(countedWalkEnv)
+	if name == "" {
+		t.Skipf("%s is unset: the walks of the list of terms run this test in their counted test binary", countedWalkEnv)
+	}
+	n, err := strconv.Atoi(os.Getenv(countedWalkSizeEnv))
+	if err != nil || n < 1 {
+		t.Fatalf("%s = %q, want an n", countedWalkSizeEnv, os.Getenv(countedWalkSizeEnv))
+	}
+	var walk func() int
+	if name == twoDocumentsWalk {
+		db, err := store.Open(t.Context(), os.Getenv(countedWalkDBEnv))
+		if err != nil {
+			t.Fatalf("open the parent's test database: %v", err)
+		}
+		testcleanup.Add(t, db.Pool.Close)
+		roots := strings.Split(os.Getenv(countedWalkRootsEnv), ",")
+		root := os.Getenv(countedWalkRootEnv)
+		if root == "" || !slices.Contains(roots, root) {
+			t.Fatalf("counted root %q is missing from the test fixture", root)
+		}
+		walk = func() int { return readTwoDocumentList(t, db, roots, root) }
+	} else {
+		walks := termListWalks()
+		index := slices.IndexFunc(walks, func(row termListWalk) bool { return row.name == name })
+		if index < 0 {
+			t.Fatalf("%s = %q names no walk of termListWalks", countedWalkEnv, name)
+		}
+		walk = walks[index].walk(t, n)
+	}
+	judge := os.Getenv(countedWalkJudgeEnv)
+	answer := "built"
+	if judge == "1" {
+		answer = strconv.Itoa(walk())
+	}
+	fmt.Println(countedWalkMark + countedWalkLine(name, n, judge, answer))
 }

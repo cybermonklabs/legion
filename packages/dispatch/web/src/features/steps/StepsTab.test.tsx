@@ -1,21 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { IssueSteps } from "../../api/types";
-import { PlanTab } from "../plan/PlanTab";
+import { StepsTab } from "./StepsTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
 
 function renderTab(read: () => Promise<IssueSteps>) {
   const listSteps = spyOn(api, "listSteps").mockImplementation(read);
-  const view = renderWithQueries(
-    <MemoryRouter initialEntries={["/issues/CORE-1/steps"]}>
-      <PlanTab artifact={undefined} issueKey="CORE-1" />
-    </MemoryRouter>
-  );
+  const view = renderWithQueries(<StepsTab active issueKey="CORE-1" />);
   return {
     listSteps,
     restore: () => {
@@ -374,11 +370,11 @@ test("the Steps tab draws each step of the plan with its state, and each task's 
   }
 });
 
-test("a legacy Steps address shows the Other task runs empty state when there are no runs", async () => {
+test("the Steps tab says so when the issue has no plan and no step of it has run in Legion", async () => {
   const tab = renderTab(async () => ({ issue: "CORE-1", tasks: [] }));
   try {
-    const empty = await screen.findByRole("region", { name: "Other task runs empty state" });
-    expect(empty.textContent).toBe("No runs for tasks without a Plan card.");
+    const empty = await screen.findByRole("region", { name: "Steps empty state" });
+    expect(empty.textContent).toBe("No step of this issue has run in Legion.");
     expect(screen.queryByRole("table")).toBeNull();
   } finally {
     tab.restore();
@@ -398,7 +394,7 @@ test("the Steps tab says what failed when the read fails, and reads again on Ret
       expect(alert.textContent).toContain(
         "Couldn't load the steps of CORE-1: the database is busy"
       );
-      expect(screen.queryByRole("region", { name: "Other task runs empty state" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Steps empty state" })).toBeNull();
 
       answer = async () => ({
         issue: "CORE-1",

@@ -250,7 +250,7 @@ script_copy() {
   rm -rf "$copy"
   mkdir -p "$copy"
   cp "$check" "$copy/operator-token-minters.sh"
-  cp -r --no-preserve=mode "$(dirname "$check")/operator-token-minters" "$copy/"
+  cp -r "$(dirname "$check")/operator-token-minters" "$copy/"
   printf '%s' "$copy/operator-token-minters.sh"
 }
 fence_check="$(script_copy fence-check)"
@@ -887,39 +887,33 @@ passed() {
 }
 row() { [ -z "${OPERATOR_MINTERS_TEST_ROWS:-}" ] || [[ " $OPERATOR_MINTERS_TEST_ROWS " == *" $1 "* ]]; }
 each() {
-  local fn="$1" i=0 each_slots=$((slots < 8 ? slots : 8)) item finished rc failure
-  local -A running=()
-  local -a failed=()
+  local fn="$1" i=0 failed=0 each_slots=$((slots < 8 ? slots : 8)) each_done
+  local -A each_running=()
   shift
-  while (( $# || ${#running[@]} )); do
-    if (( $# && ${#running[@]} < each_slots )); then
-      item=$1
-      shift
-      i=$((i + 1))
+  for item in "$@"; do
+    i=$((i + 1))
+    {
+      set +e
       (
         set -e
         world="$temporary_dir/world-$fn-$i" "$fn" "$item"
-      ) >"$temporary_dir/$fn-$i.out" 2>&1 &
-      running[$!]=$i
-      continue
+      ) >"$temporary_dir/$fn-$i.out" 2>&1
+      echo "$?" >"$temporary_dir/$fn-$i.status"
+    } &
+    each_running[$!]=1
+    if [ "${#each_running[@]}" -ge "$each_slots" ]; then
+      wait -n -p each_done "${!each_running[@]}"
+      unset "each_running[$each_done]"
     fi
-    rc=0
-    finished=""
-    if (( ${#running[@]} > 1 )); then
-      wait -n -p finished "${!running[@]}" 2>/dev/null || rc=$?
-    fi
-    if [ -z "${finished:-}" ]; then
-      for finished in "${!running[@]}"; do break; done
-      rc=0
-      wait "$finished" || rc=$?
-    fi
-    [ "$rc" -eq 0 ] || failed["${running[$finished]}"]=1
-    unset "running[$finished]"
   done
-  for failure in "${!failed[@]}"; do
-    cat "$temporary_dir/$fn-$failure.out" >&2
+  wait
+  for ((i = 1; i <= $#; i++)); do
+    if [ "$(cat "$temporary_dir/$fn-$i.status")" != 0 ]; then
+      cat "$temporary_dir/$fn-$i.out" >&2
+      failed=$((failed + 1))
+    fi
   done
-  [ "${#failed[@]}" -eq 0 ] || { echo "FAIL: ${#failed[@]} of the $i items of $fn failed" >&2; exit 1; }
+  [ "$failed" -eq 0 ] || { echo "FAIL: $failed of the $# items of $fn failed" >&2; exit 1; }
 }
 
 # Keep each matrix in one place; its two Bazel parts run disjoint slices of the list.

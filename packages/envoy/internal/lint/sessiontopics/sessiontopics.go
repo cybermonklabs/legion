@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/contracts/topicprefix"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
@@ -76,8 +76,6 @@ func allowedArguments(file, function string) [2]string {
 		return [2]string{"c.key"}
 	case "batch.go:key":
 		return [2]string{"d.forward.holder"}
-	case "dispatch_form.go:dispatchFormKey":
-		return [2]string{"session"}
 	case "role.go:forward":
 		return [2]string{"f.holder"}
 	case "intents.go:intentKey":
@@ -133,5 +131,5 @@ func buildsAgentSubject(pass *analysis.Pass, node ast.Node) bool {
 
 func constantStartsWithPrefix(pass *analysis.Pass, expr ast.Expr) bool {
 	value, ok := astread.StringValue(pass, expr)
-	return ok && strings.HasPrefix(value, topicprefix.Agent)
+	return ok && strings.HasPrefix(value, contracts.AgentTopicPrefix)
 }

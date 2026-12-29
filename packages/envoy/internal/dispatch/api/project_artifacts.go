@@ -7,6 +7,9 @@ import (
 )
 
 func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	includeDeleted, ok := includeDeletedQuery(w, r)
 	if !ok {
 		return

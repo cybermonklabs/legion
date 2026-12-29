@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,13 +44,13 @@ func onFake(hub *Hub) *clocktest.Fake {
 }
 
 type hubDialer struct {
-	database *testDatabase
+	database *store.Store
 	mu       sync.Mutex
 	conns    []*pgx.Conn
 }
 
 func (d *hubDialer) dial(ctx context.Context) (*pgx.Conn, error) {
-	conn, err := d.database.Listener(ctx)
+	conn, err := d.database.Pool.Listener(ctx)
 	if err == nil {
 		d.mu.Lock()
 		d.conns = append(d.conns, conn)
@@ -103,9 +104,9 @@ func wantNoSignal[T any](t *testing.T, ch <-chan T, what string) {
 
 func TestTheHubDeliversEachChannelToEveryHandlerAndWakeRegisteredOnIt(t *testing.T) {
 	t.Parallel()
-	database := emptyDatabase(t)
+	database := emptyStore(t)
 	probe := newHubProbe()
-	hub := probe.hub(database.Listener)
+	hub := probe.hub(database.Pool.Listener)
 	first, second, other := make(chan string, 4), make(chan string, 4), make(chan string, 4)
 	hub.Handle("hub_test_a", func(payload string) { first <- payload })
 	hub.Handle("hub_test_a", func(payload string) { second <- payload })
@@ -152,7 +153,7 @@ func TestTheHubDeliversEachChannelToEveryHandlerAndWakeRegisteredOnIt(t *testing
 
 func TestAHubSignalsEveryWakeAgainAfterAReconnect(t *testing.T) {
 	t.Parallel()
-	database := emptyDatabase(t)
+	database := emptyStore(t)
 	dialer := &hubDialer{database: database}
 	hub := &Hub{Owner: "test hub", Dial: dialer.dial}
 	fake := onFake(hub)
@@ -183,9 +184,9 @@ func TestAHubSignalsEveryWakeAgainAfterAReconnect(t *testing.T) {
 
 func TestAWakeNobodyReadsFoldsItsSignalsAndBlocksNothing(t *testing.T) {
 	t.Parallel()
-	database := emptyDatabase(t)
+	database := emptyStore(t)
 	probe := newHubProbe()
-	hub := probe.hub(database.Listener)
+	hub := probe.hub(database.Pool.Listener)
 	wake := hub.Wake("hub_test_a")
 	heard := make(chan string, 8)
 	hub.Handle("hub_test_a", func(payload string) { heard <- payload })

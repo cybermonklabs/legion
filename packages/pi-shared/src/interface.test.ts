@@ -39,6 +39,7 @@ function foreignInterface(version: number, from: string): EnvoyPluginInterface {
       instances: [],
       managedSessions: new Set(),
       regained: undefined,
+      slackRoleOwned: false,
       controllerProcess: false,
     },
     injectedUserTurns: new Map(),

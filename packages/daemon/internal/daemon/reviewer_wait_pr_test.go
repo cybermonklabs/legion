@@ -104,11 +104,11 @@ func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervis
 	row := queueReviewerStart(t, pool, reviewerFirstMessage(t, 1))
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleReviewer, State: supervise.StateQueued})
+		Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.StartedBy(ctx, row, nil); err != nil {
+	if err := machine.StartedBy(ctx, row, nil, nil); err != nil {
 		t.Fatalf("record the first-message start against the reviewer's claim: %v", err)
 	}
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Generation: 1}}); !errors.Is(err, supervise.ErrLaunchWaits) {
@@ -167,13 +167,12 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 		t.Fatalf("waiting claim = %+v, want launching without charge or process", c)
 	}
 	view := api.ClaimViewOf(machine.Claim())
-	if view.State != string(api.ClaimWordOf(supervise.StateLaunching)) || view.InTurn == nil || *view.InTurn ||
-		!strings.Contains(view.LastStartFailure, "no pull request is recorded") {
+	if view.State != string(supervise.StateLaunching) || !strings.Contains(view.LastStartFailure, "no pull request is recorded") {
 		t.Fatalf("visible claim = %+v, want launching with the pull request wait", view)
 	}
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Implementing}
 	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, issue.Key, record.RoleMessage{Role: string(token), Body: message}, time.Now()))
-	held := heldMessage{token: token, role: claim.RoleReviewer, what: "the early reviewer message", message: message, claimEnded: "ended", delivered: "delivered"}
+	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the early reviewer message", message: message, claimEnded: "ended", delivered: "delivered"}
 	if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("delivery before launch = %v, want wait", err)
 	}
@@ -213,9 +212,8 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	if err := runner.deliverHeld(ctx, row, held); err != nil {
 		t.Fatalf("delivery after launch: %v", err)
 	}
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].holder != "ses-reviewer" ||
-		!strings.HasPrefix(delivered[0].message, message+"\n\n") || !strings.Contains(delivered[0].message, "`legion review-read`") {
-		t.Fatalf("delivered = %+v, want the held message once, followed by instructions to read the recorded head", delivered)
+	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != message || delivered[0].holder != "ses-reviewer" {
+		t.Fatalf("delivered = %+v, want the held message once", delivered)
 	}
 }
 
@@ -225,21 +223,23 @@ func TestReviewerWaitingForPullRequestStopsWhenIssueLeaves(t *testing.T) {
 	clock := reviewerWaitRig(t, sup, pool)
 	rt := sup.deps.Runtime.(*fake.Runtime)
 	machine, token := waitingReviewer(t, sup, pool)
-	if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: token, Reason: "the issue left the workflow"}); err != nil {
-		t.Fatalf("end the waiting reviewer = %v, want it ended", err)
+	if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "the issue left the workflow"}); !errors.Is(err, supervise.ErrSuspendHeld) {
+		t.Fatalf("suspend the waiting reviewer = %v, want it held", err)
 	}
 	recordReviewPullRequest(t, pool)
-	clock.fire(30 * time.Second)
+	if n := clock.fire(30 * time.Second); n != 1 {
+		t.Fatalf("fired %d retries, want the one the wait armed", n)
+	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if c := machine.Claim(); c.State != supervise.StateQueued || c.Locator != nil {
-		t.Fatalf("the claim after the wait's retry = %+v, want queued with no process", c)
+	if c := machine.Claim(); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByDaemon || c.Locator != nil {
+		t.Fatalf("the claim after its retry = %+v, want suspended by the daemon with no process", c)
 	}
 	if starts := rt.CallsOf("Spawn"); len(starts) != 0 {
 		t.Fatalf("launches after the issue left = %+v, want none", starts)
 	}
 }
 
-func TestAClosedTreeEndsTheSessionOfAReviewerWaitingForItsPullRequest(t *testing.T) {
+func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	for _, started := range []bool{true, false} {
@@ -318,9 +318,8 @@ func TestAClosedTreeEndsTheSessionOfAReviewerWaitingForItsPullRequest(t *testing
 				t.Fatal(err)
 			}
 			stored, found, err := st.ClaimOfProject(ctx, "legion", token)
-			if err != nil || !found || stored.State != supervise.StateQueued || stored.Locator != nil {
-				t.Fatalf("stored reviewer: found=%t, state=%s, locator %v, read error %v; want queued with no process before the launch retry\n%s",
-					found, stored.State, stored.Locator, err, logs.String())
+			if err != nil || !found || stored.State != supervise.StateRetired {
+				t.Fatalf("stored reviewer: found=%t, state=%s, read error %v; want retired before the launch retry\n%s", found, stored.State, err, logs.String())
 			}
 			t.Logf("stored reviewer %s: %s", token, stored.State)
 			if releases := len(rt.CallsOf("CleanupTree")); live || releases != 1 {
@@ -334,30 +333,23 @@ func TestAClosedTreeEndsTheSessionOfAReviewerWaitingForItsPullRequest(t *testing
 			httpServer := httptest.NewServer(server.Handler)
 			t.Cleanup(httpServer.Close)
 			d := &daemon{t: t, client: httpServer.Client(), base: httpServer.URL}
-			shown := false
 			for _, view := range d.claims() {
 				if view.Token == token {
-					shown = true
-					if view.State != string(api.ClaimQueued) {
-						t.Fatalf("operator inventory shows reviewer %s as %s, want queued", token, view.State)
-					}
+					t.Fatalf("operator inventory includes reviewer %s of the closed tree", token)
 				}
 			}
-			if !shown {
-				t.Fatalf("operator inventory omits reviewer %s, want it shown: its claim is queued and not over", token)
+			if view := d.claim(token); view.State != string(supervise.StateRetired) {
+				t.Fatalf("operator lookup of %s = %s, want retired", token, view.State)
 			}
-			if view := d.claim(token); view.State != string(api.ClaimQueued) {
-				t.Fatalf("operator lookup of %s = %s, want queued", token, view.State)
-			}
-			t.Logf("operator inventory and exact-token lookup both answer %s queued", token)
+			t.Logf("operator inventory omits %s, but exact-token lookup returns it retired", token)
 			clock.fire(30 * time.Second)
 			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			wantStarts := 1
 			if started {
 				wantStarts++
 			}
-			if got, starts := machine.Claim(), len(rt.CallsOf("Spawn")); got.State != supervise.StateQueued || got.Locator != nil || starts != wantStarts {
-				t.Fatalf("after the launch retry was due, reviewer is %s, locator %v, starts %d; want queued with no locator and %d starts", got.State, got.Locator, starts, wantStarts)
+			if got, starts := machine.Claim(), len(rt.CallsOf("Spawn")); got.State != supervise.StateRetired || got.Locator != nil || starts != wantStarts {
+				t.Fatalf("after the launch retry was due, reviewer is %s, locator %v, starts %d; want retired with no locator and %d starts", got.State, got.Locator, starts, wantStarts)
 			}
 		})
 	}
@@ -472,8 +464,8 @@ func TestAReviewerWokenInAProductionCheckGenerationFailsAsOnMain(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("open LEGION-208's production check of generation 2: %v", err)
 	}
-	machine := queuedClaim(t, sup, claim.RoleReviewer)
-	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: machine.Claim().Token})
+	machine := releasedClaim(t, sup, claim.RoleReviewer)
+	launched := machine.Handle(ctx, supervise.RequestRuleResume{Claim: machine.Claim().Token, Reason: "a message for the reviewer woke it"})
 	failsAsOnMain(t, sup, machine, launched)
 }
 
@@ -505,11 +497,11 @@ func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T)
 	step := queueReviewerStart(t, pool, reviewerStep(1))
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleReviewer, State: supervise.StateQueued})
+		Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.StartedBy(ctx, step, nil); err != nil {
+	if err := machine.StartedBy(ctx, step, nil, nil); err != nil {
 		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
 	}
 	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Phase: phase.Reviewing, Generation: 1}})
@@ -526,12 +518,12 @@ func TestARetriedReviewerOfANextChangeFailsAsOnMain(t *testing.T) {
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleReviewer, Generation: 4, ServingGeneration: 1, State: supervise.StateFailed, FailureCause: supervise.CauseLaunchRefused,
 		Failure:  "launch failures ran out: the commits " + string(token) + " reviews: no pull request is recorded for LEGION-208",
-		FailedAt: time.Now().UTC(), Session: "ses-reviewer", SessionFile: t.TempDir() + "/session.jsonl"})
+		FailedAt: time.Now().UTC(), Session: "ses-reviewer", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
 		t.Fatalf("create the reviewer's failed claim: %v", err)
 	}
 	before := machine.Claim().Generation
-	launched := machine.Handle(ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByController})
+	launched := machine.Handle(ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.SuspendedByController})
 	failsAsOnMain(t, sup, machine, launched)
 	if tries := machine.Claim().Generation - before; tries != uint64(sup.deps.Limits.LaunchFailures) {
 		t.Fatalf("the retry made %d tries, want the whole budget of %d", tries, sup.deps.Limits.LaunchFailures)
@@ -545,11 +537,11 @@ func TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain(t *testing.T) {
 	reviewerWaitRig(t, sup, pool)
 	noReviewPullRequest(t, pool)
 	step := queueReviewerStart(t, pool, reviewerStep(1))
-	machine := queuedClaim(t, sup, claim.RoleReviewer)
-	if err := machine.StartedBy(ctx, step, nil); err != nil {
+	machine := releasedClaim(t, sup, claim.RoleReviewer)
+	if err := machine.StartedBy(ctx, step, nil, nil); err != nil {
 		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
 	}
-	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: machine.Claim().Token,
+	launched := machine.Handle(ctx, supervise.RequestRuleResume{Claim: machine.Claim().Token, Reason: "start row of LEGION-208 (phase \"reviewing\")",
 		Start: supervise.StartWork{Phase: phase.Reviewing, Generation: 1}})
 	failsAsOnMain(t, sup, machine, launched)
 }

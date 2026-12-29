@@ -116,7 +116,7 @@ func spawnOnGitCache(t *testing.T, g *rig, ca []byte, keys ...string) ([]string,
 		pods = append(pods, spawnIssue(t, g, key))
 	}
 	repo, _ := fetchRepository(g.pod(pods[0]))
-	address := gitCacheRepository(testVirtualGitCache, repo)
+	address := gitCacheRepository(DefaultGitCache, repo)
 	for _, name := range pods {
 		g.update(g.pod(name), func(p *corev1.Pod) {
 			for i, c := range p.Spec.InitContainers {

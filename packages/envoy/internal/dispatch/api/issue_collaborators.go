@@ -120,6 +120,9 @@ func tallyOf(tallies map[string]*collaboratorTally, id string) *collaboratorTall
 }
 
 func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	collaborators, err := s.issueCollaboratorsOf(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

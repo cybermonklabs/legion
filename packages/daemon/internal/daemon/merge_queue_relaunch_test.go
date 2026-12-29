@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +21,7 @@ func retriedIntoAFreshSession(t *testing.T, runner *outbox, machine *supervise.M
 	failed := machine.Claim()
 	runner.supervisor.deps.Runtime.(*fake.Runtime).ScriptResume(fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: the session table holds no such session",
 		failed.Token, runtime.ErrSessionFileMissing)})
-	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.AskedByOperator}); err != nil {
+	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("the operator's retry of the %s: %v", failed.Role, err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
@@ -52,7 +51,7 @@ func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, 
 	_, delivered := publisher.snapshot()
 	told := 0
 	for _, published := range delivered {
-		if strings.HasPrefix(published.message, want+"\n\n") && published.holder == fresh {
+		if published.message == want && published.holder == fresh {
 			told++
 		}
 	}
@@ -66,7 +65,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
-		Failure: "deaths with work outstanding ran out", Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"})
+		Failure: "deaths with work outstanding ran out", Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
 		t.Fatalf("create the failed merger's claim: %v", err)
 	}
@@ -76,8 +75,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	retriedIntoAFreshSession(t, runner, machine)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", removal, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the removal's attempt while launch 2 comes up")
-	want := removal.Message("LEGION-208", "acme/widgets")
-	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", want); told != 1 {
+	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", removal.Message("LEGION-208", "acme/widgets")); told != 1 {
 		_, delivered := publisher.snapshot()
 		t.Errorf("the fresh session of the merger's launch 2 was told the removal %d times (every delivery: %+v), want once", told, delivered)
 	}

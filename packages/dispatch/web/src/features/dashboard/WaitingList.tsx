@@ -20,7 +20,6 @@ import {
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
@@ -64,7 +63,7 @@ function AskItem({
       id: ask.id,
       item: { id: ask.id, kind: "ask" },
       reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
-      source: textSourceOf("ask", ask.id, issueKey, ask.question_document),
+      source: textSourceOf("ask", ask.id, issueKey),
       state: NODE_STATE_WORDS.ask.open,
       text: ask.question,
       ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
@@ -130,7 +129,7 @@ function DecisionItem({
   palette: CardPalette;
 }): ReactNode {
   const documentId = decisionDocumentId(issue, decision);
-  const source = decisionTextSource(decision, documentId, issue.key);
+  const source = textSourceOf("artifact", documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   const card = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(

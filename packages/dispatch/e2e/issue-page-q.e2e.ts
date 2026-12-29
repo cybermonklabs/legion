@@ -31,7 +31,6 @@ import {
   DESKTOP,
   drawnRows,
   expectIssuePageDrawn,
-  expectOpeningLanded,
   expectRowGroups,
   expectRowLayouts,
   focusRow,
@@ -219,7 +218,6 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
     await expect
       .poll(
         async () => {
@@ -294,7 +292,6 @@ test("only a decision that changed a statement waits for review @phone", async (
     await page.setViewportSize(DESKTOP);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
     await unfoldEveryBranch(page);
     for (const block of [seeded.tiedToNote, seeded.untied]) {
       const row = await focusRow(page, id(block));
@@ -392,7 +389,6 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
     await expect
       .poll(
         async () => {

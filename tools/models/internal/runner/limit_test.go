@@ -195,7 +195,7 @@ func TestModelLimitReportsOnlyUsedGoSeeds(t *testing.T) {
 				}
 				return checker.Output{Code: -1, Problem: cause.Error(), Elapsed: new(time.Millisecond)}
 			}
-			row, err := s.checkGo(ctx, m, test, "", depth, false, new(string))
+			row, err := s.checkGo(ctx, m, test, "", depth, false)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -3,7 +3,6 @@ import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
-import type { GraphEdge } from "../../api/types";
 import { routeItem } from "./block-reference";
 import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
 import {
@@ -38,7 +37,7 @@ export interface TextSource {
   readonly kind: "artifact" | "ask" | "comment" | "message";
   readonly id: string;
   readonly issue: string | undefined;
-  readonly document: string | null | undefined;
+  readonly document?: string;
 }
 
 export function textSourceKind(kind: string): TextSource["kind"] | undefined {
@@ -56,47 +55,23 @@ export function textSourceKind(kind: string): TextSource["kind"] | undefined {
 export function textSourceOf(
   kind: TextSource["kind"] | undefined,
   id: string | null | undefined,
-  issue: string | null | undefined,
-  document: string | null | undefined
+  issue: string | null | undefined
 ): TextSource | undefined {
   return kind === undefined || id === null || id === undefined || id === ""
     ? undefined
-    : { document, id, issue: issue ?? undefined, kind };
-}
-
-export function documentSourceOf(
-  id: string | null | undefined,
-  issue: string | null | undefined
-): TextSource | undefined {
-  return textSourceOf("artifact", id, issue, id);
-}
-
-export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
-  const holder = node.kind === "block" ? node.parent : node;
-  if (holder === null) return undefined;
-  const kind = textSourceKind(holder.kind);
-  return textSourceOf(
-    kind,
-    holder.id,
-    node.issue_key,
-    kind === "artifact" ? holder.id : holder.question_document
-  );
+    : { id, issue: issue ?? undefined, kind };
 }
 
 export function askTextSource(ask: {
   readonly block_artifact?: { readonly id: string } | null;
   readonly id: string;
   readonly issue_key: string | null;
-  readonly question_document?: string | null;
 }): TextSource | undefined {
-  const block = ask.block_artifact?.id;
-  const document =
-    ask.question_document !== undefined
-      ? ask.question_document
-      : block === undefined || block === ""
-        ? undefined
-        : block;
-  return textSourceOf("ask", ask.id, ask.issue_key, document);
+  const source = textSourceOf("ask", ask.id, ask.issue_key);
+  const document = ask.block_artifact?.id;
+  return source === undefined || document === undefined || document === ""
+    ? source
+    : { ...source, document };
 }
 
 export interface TextReferenceFacts {

@@ -217,31 +217,21 @@ const checkMCP: Check = async (host, input, signal) => {
   try {
     await manager.waitForPendingConnections();
     const connected: string[] = [];
-    const lazy: string[] = [];
     const unconnected: string[] = [];
-    const located = (name: string) => {
-      const source = sources[name]?.path;
-      return source === undefined ? name : `${name} (${path.relative(input.cwd, source)})`;
-    };
     for (const name of configured) {
       const status = manager.getConnectionStatus(name);
       if (status === "connected") {
-        connected.push(located(name));
-        continue;
+        const source = sources[name]?.path;
+        connected.push(
+          source === undefined ? name : `${name} (${path.relative(input.cwd, source)})`
+        );
+      } else {
+        unconnected.push(`${name} (${mcpErrorFor(errors, name) ?? `status ${status}`})`);
       }
-      const config = configs[name];
-      const lazyConfig =
-        typeof config === "object" && config !== null && "lazy" in config && config.lazy === true;
-      const error = mcpErrorFor(errors, name);
-      if (error === undefined && lazyConfig) lazy.push(located(name));
-      else unconnected.push(`${name} (${error ?? `status ${status}`})`);
     }
-    const usable = [
-      ...(connected.length === 0 ? [] : [`connected: ${connected.join(", ")}`]),
-      ...(lazy.length === 0 ? [] : [`lazy: ${lazy.join(", ")}`]),
-    ];
-    if (unconnected.length === 0) return ok(usable.join("; "));
-    return failed([`not connected: ${unconnected.join(", ")}`, ...usable].join("; "));
+    if (unconnected.length === 0) return ok(`connected: ${connected.join(", ")}`);
+    const suffix = connected.length === 0 ? "" : `; connected: ${connected.join(", ")}`;
+    return failed(`not connected: ${unconnected.join(", ")}${suffix}`);
   } finally {
     signal.removeEventListener("abort", tearDown);
     await tearDown();
@@ -818,8 +808,7 @@ export function ompCapabilityHost(): CapabilityHost {
   const hostSettings = async () =>
     (await import("@oh-my-pi/pi-coding-agent/config/settings")).settings;
   return {
-    discoverAgents: async (cwd) =>
-      (await import("@oh-my-pi/pi-coding-agent/task/discovery")).discoverAgents(cwd),
+    discoverAgents: async (cwd) => (await import("@oh-my-pi/pi-coding-agent")).discoverAgents(cwd),
     disabledAgents: async () => {
       const [{ cfgTaskDisabledAgents }, settings] = await Promise.all([
         import("@oh-my-pi/pi-coding-agent/task/settings"),
@@ -828,11 +817,11 @@ export function ompCapabilityHost(): CapabilityHost {
       return cfgTaskDisabledAgents.get(settings);
     },
     runSearchQuery: async (args, options) =>
-      (await import("@oh-my-pi/pi-coding-agent/web/search/index")).runSearchQuery(args, options),
+      (await import("@oh-my-pi/pi-coding-agent")).runSearchQuery(args, options),
     loadMCPConfigs: async (cwd) =>
       (await import("@oh-my-pi/pi-coding-agent/mcp/config")).loadAllMCPConfigs(cwd),
     discoverMCPServers: async (cwd) =>
-      (await import("@oh-my-pi/pi-coding-agent/mcp/loader")).discoverAndLoadMCPTools(cwd),
+      (await import("@oh-my-pi/pi-coding-agent")).discoverMCPServers(cwd),
     discoverExtensionPaths: async (cwd) => {
       const [{ discoverExtensionPaths }, { cfgDisabledExtensions }, settings] = await Promise.all([
         import("@oh-my-pi/pi-coding-agent/extensibility/extensions/loader"),
@@ -848,7 +837,7 @@ export function ompCapabilityHost(): CapabilityHost {
     },
     loadSkills: async (cwd) => {
       const [{ loadSkills }, { cfgDisabledExtensions, cfgSkills }, settings] = await Promise.all([
-        import("@oh-my-pi/pi-coding-agent/extensibility/skills"),
+        import("@oh-my-pi/pi-coding-agent"),
         import("@oh-my-pi/pi-coding-agent/extensibility/settings"),
         hostSettings(),
       ]);

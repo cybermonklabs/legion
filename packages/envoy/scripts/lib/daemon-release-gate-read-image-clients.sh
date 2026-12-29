@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154 # work and pin are the gate's
+# shellcheck disable=SC2154 # deployment, work, pin and fetch_error are the gate's
 
 in_image() {
   local status=0
@@ -71,26 +71,25 @@ client_image() {
   esac
 }
 
-project_pi_envoy() {
+golden_pi_envoy() {
   gate_python "$@" <<'PY'
 import json
 import sys
 
 import yaml
 
-file, project, image = sys.argv[1:4]
-with open(file, encoding="utf-8") as handle:
-    config = json.load(handle)["projects"][project].get("daemonConfig")
-name = "daemonConfig"
-if not isinstance(config, str) or not config.strip():
-    sys.exit(f"sets no {name} with rendered legion.yaml")
+file, name = sys.argv[1:3]
 try:
-    document = yaml.safe_load(config)
+    with open(file, encoding="utf-8") as handle:
+        document = yaml.safe_load(handle)
+except UnicodeDecodeError:
+    sys.exit(f"{name} is not UTF-8 text")
 except yaml.YAMLError as error:
     sys.exit(f"{name} is not YAML: {str(error).splitlines()[0]}")
 if not isinstance(document, dict):
     sys.exit(f"{name} is not a mapping")
-# Every kubernetes project's render holds runtime.kubernetes even when it sets no plugins.
+# A kubernetes project's render always holds runtime.kubernetes, so a golden without it is a read
+# that went wrong, not one that sets no plugins.
 node = document
 for key, field in (("runtime", "runtime"), ("kubernetes", "runtime.kubernetes")):
     node = node.get(key)
@@ -98,8 +97,6 @@ for key, field in (("runtime", "runtime"), ("kubernetes", "runtime.kubernetes"))
         sys.exit(f"{name} sets no runtime.kubernetes, which every kubernetes project's render holds")
     if not isinstance(node, dict):
         sys.exit(f"{name}'s {field} is not a mapping")
-if node.get("image") != image:
-    sys.exit(f"{name}'s runtime.kubernetes.image does not match the manifest image")
 plugins = node.get("plugins")
 if plugins is None:
     sys.exit(0)
@@ -110,19 +107,22 @@ print(version)
 PY
 }
 
-project_clients() {
-  local project_key=$1 worker_ref=$2 ref=$3 pin_kind=$4 version answer second
-  local label="$project_key $pin_kind (the pi-envoy its daemon installs)"
+client_daemon() {
+  local label="$1 (the pi-envoy its daemon installs)" ref=$2 golden=$3 version answer second
   compared=$((compared + 1))
-  if ! project_pi_envoy "$work/python.out" "$work/entries.json" "$project_key" "$worker_ref"; then
-    printf 'UNKNOWN: %s: %s\n' "$label" "$(last_line "$work/err")"
+  if ! fetch "$golden" "$work/golden.yaml"; then
+    printf 'UNKNOWN: %s: %s\n' "$label" "$fetch_error"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if ! golden_pi_envoy "$work/python.out" "$work/golden.yaml" "$golden"; then
+    printf 'UNKNOWN: %s: %s %s\n' "$label" "$deployment" "$(last_line "$work/err")"
     unknown=$((unknown + 1))
     return
   fi
   version=$(<"$work/python.out")
-  client_image "$project_key image" "$worker_ref"
   if [ -n "$version" ]; then
-    judge_release "$label" pi-envoy "$version" "; the deployment's daemonConfig sets runtime.kubernetes.plugins.pi_envoy"
+    judge_release "$label" pi-envoy "$version" "; $golden sets it as runtime.kubernetes.plugins.pi_envoy"
     return
   fi
   load_version "$ref"
@@ -134,7 +134,7 @@ project_clients() {
   fi
   second=$(sed -n 2p <<<"${answer#ok$'\n'}")
   if [ -z "$second" ]; then
-    printf "UNKNOWN: %s: %s's /opt/legion/bin/legion version links no plugin pair, and daemonConfig sets no runtime.kubernetes.plugins\n" "$label" "$ref"
+    printf "UNKNOWN: %s: %s's /opt/legion/bin/legion version links no plugin pair, and %s sets no runtime.kubernetes.plugins\n" "$label" "$ref" "$golden"
     unknown=$((unknown + 1))
     return
   fi
@@ -143,7 +143,7 @@ project_clients() {
     unknown=$((unknown + 1))
     return
   fi
-  judge_release "$label" pi-envoy "${BASH_REMATCH[1]}" "; the pair its legion links, as daemonConfig sets no runtime.kubernetes.plugins"
+  judge_release "$label" pi-envoy "${BASH_REMATCH[1]}" "; the pair its legion links, as $golden sets no runtime.kubernetes.plugins"
 }
 
 sessions_image() {

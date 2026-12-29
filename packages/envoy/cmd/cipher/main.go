@@ -123,13 +123,6 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              (default 20s)
   AGENT_SECRETS_APPROVE_URL  Dispatch's address. machine login and login --approve use it to
                              print the page where the person enters the code.
-  CIPHER_AIRLOCK_TLS_URL     the airlock's TLS port, https://HOST or https://HOST:PORT, which an
-                             Agent Substrate actor sets: a command released behind the airlock
-                             then proxies through it in place of the release's proxy; curl
-                             trusts it by the release's airlock roots alone and reads the run's
-                             curlrc in place of the command's, git by those and the machine's
-                             CA directory, a Go program by those, its own roots and its CA
-                             directories; any other value refuses such a release
   OMP_SESSION_ID             the agent session the broker names and notifies if a pending request
                              expires; falls back to ENVOY_SESSION_ID, then CLAUDE_CODE_SESSION_ID,
                              so a harness that sets one of those instead still names its session

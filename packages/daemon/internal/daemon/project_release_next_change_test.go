@@ -46,18 +46,18 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 	} {
 		for _, tc := range []struct {
 			name    string
-			marked  bool
+			by      supervise.SuspendSource
 			runs    bool
 			started bool
 		}{
-			{"a claim the project release stopped", true, true, true},
-			{"a claim whose session the daemon ended", false, true, false},
-			{"a claim the project release stopped in a tree that does not run", true, false, false},
+			{"a claim the project release stopped", supervise.SuspendedByProjectRelease, true, true},
+			{"a claim the daemon suspended", supervise.SuspendedByDaemon, true, false},
+			{"a claim the project release stopped in a tree that does not run", supervise.SuspendedByProjectRelease, false, false},
 		} {
 			t.Run(fence.name+": "+tc.name, func(t *testing.T) {
 				ctx := context.Background()
 				stored := stoppedByRelease(t, claim.RoleTester)
-				stored.ProjectReleaseStopped = tc.marked
+				stored.SuspendedBy = tc.by
 				rig := newReleaseDeliveryRig(t, stored)
 				root := verifyingRoot()
 				putOutboxIssue(t, rig.pool, rig.records, root)
@@ -93,15 +93,14 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 				}
 				held := machine.Claim()
 				if !tc.started {
-					if held.State != supervise.StateQueued || held.ProjectReleaseStopped != tc.marked {
-						t.Fatalf("the tester is %s (release mark %t), want it left queued with the mark %t: the fence finishes this start",
-							held.State, held.ProjectReleaseStopped, tc.marked)
+					if held.State != supervise.StateSuspended || held.SuspendedBy != tc.by {
+						t.Fatalf("the tester is %s by %q, want it left suspended by %s: the fence finishes this start", held.State, held.SuspendedBy, tc.by)
 					}
 					return
 				}
 				if held.State != supervise.StateLaunching {
-					t.Fatalf("the tester is %s, want it started and launching: the start the next change ended was its one start",
-						held.State)
+					t.Fatalf("the tester is %s by %q, want it started and launching: the start the next change ended was its one start",
+						held.State, held.SuspendedBy)
 				}
 				if held.Pending != nil {
 					t.Fatalf("the started tester holds the task %q, want none: the start put in place of a start the next change ended carries no task",
@@ -128,7 +127,7 @@ func TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow(t *testing.
 			t.Parallel()
 			stored := stoppedByRelease(t, tc.role)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := createPinnedForTest(t, sup, context.Background(), stored); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), stored, ""); err != nil {
 				t.Fatalf("supervise the %s: %v", tc.role, err)
 			}
 			runner := &outbox{supervisor: sup, log: quietLogger()}

@@ -99,13 +99,8 @@ func (r fakeWaitRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOp
 }
 
 func untilGiveUp(t *testing.T) time.Duration {
-	t.Helper()
 	if end, bounded := testwait.GiveUpAt(t); bounded {
-		left := time.Until(end)
-		if left <= 0 {
-			t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
-		}
-		return left
+		return time.Until(end)
 	}
 	return 24 * time.Hour
 }

@@ -47,10 +47,6 @@ func TestARegistrationInTheOldFormIsToldTheNewFormAndReceivesEither(t *testing.T
 	want := []string{
 		"notifications.agent.*." + sessionID,
 		contracts.LegacyAgentSubject(sessionID),
-		"notifications.dispatch.agent.*." + sessionID,
-		"notifications.github._._.merge_state." + sessionID + ".>",
-		"notifications.envoy.brokerwake." + sessionID,
-		"notifications.envoy.notice.*." + sessionID,
 		legacy,
 		current,
 	}
@@ -278,7 +274,7 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	laneConfig := harness.config
 	laneConfig.registry = counting
 	laneConfig = wireTestRoleForwarder(t, laneConfig)
-	lane := coreTestHandler(t, laneConfig)
+	lane := coreNATSDeliveryHandler(laneConfig)
 
 	readEach := func(topic, path string) []string {
 		t.Helper()
@@ -354,7 +350,7 @@ func TestANameThatIsNoRoleIsNotCountedAsAnOldForm(t *testing.T) {
 	laneConfig := harness.config
 	laneConfig.registry = counting
 	laneConfig = wireTestRoleForwarder(t, laneConfig)
-	coreTestHandler(t, laneConfig)(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+name, "role-read-no-role"))})
+	coreNATSDeliveryHandler(laneConfig)(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+name, "role-read-no-role"))})
 	laneConfig.roleForwards.settled(t)
 	if got := counter.counted(); len(got) != 0 {
 		t.Fatalf("%s, which is no role, read by the publish route, GET /v1/roles/<name> and the role lane, was counted %q, want nothing", name, got)
@@ -403,13 +399,13 @@ func TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter(t *testin
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
-	rig.deps.consumers.storedFilterWrite(context.Background(), counting, rig.deps.sessions, sessionID, "the test's write")
+	rig.deps.consumers.storedFilterWrite(context.Background(), counting, sessionID, "the test's write")
 	if got := counter.counted(); !slices.Equal(got, []string{"interest"}) {
 		t.Fatalf("a write of the stored row's filter counted %q, want one interest", got)
 	}
 	deps := *rig.deps
 	deps.registry = counting
-	if _, finding, _ := rig.deps.consumers.registeredTarget(context.Background(), &deps, sessionID, 0, repairAfterRegistration); finding != registeredTargetBuilt {
+	if _, finding, _ := rig.deps.consumers.registeredTarget(context.Background(), &deps, sessionID, 0); finding != registeredTargetBuilt {
 		t.Fatalf("the repair's target = %v, want it built", finding)
 	}
 	if got := counter.counted(); !slices.Equal(got, []string{"interest", "interest"}) {

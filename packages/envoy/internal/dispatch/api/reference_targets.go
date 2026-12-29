@@ -28,12 +28,13 @@ import (
 const referenceTargetsMax = contracts.ReferenceTargetsMax
 
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], trees)
+	targets, err := s.referenceTargets(r.Context(), actor, actor.Recorded(), r.URL.Query()["ref"], trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -67,7 +68,6 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	who.Viewer = &viewer
 	hidden, err := s.hiddenDocumentRefs(ctx, parsed)
 	if err != nil {
 		return nil, err
@@ -94,9 +94,13 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
+	unread := unreadProjectTargets(viewer, names)
 	var unresolved []refs.DocumentBlockAddress
 	var unresolvedAnswers []int
 	for index, target := range named {
+		if unread[target] {
+			continue
+		}
 		ref := parsed[index]
 		if target.Kind == "block" && ref.Item == "" && ref.Pin != 0 {
 			if err := s.namePinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
@@ -154,6 +158,20 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 	footnotes := s.readGraphFootnotes(ctx, node, nil, true, &prefixes)
 	registerGraphText(trees, node, "", &answer.Pin.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
 	return nil
+}
+
+func unreadProjectTargets(viewer model.Viewer, names map[refs.Target]refs.TargetName) map[refs.Target]bool {
+	var unread map[refs.Target]bool
+	for target, name := range names {
+		if name.Project == "" || viewerReads(viewer, name.Project) {
+			continue
+		}
+		if unread == nil {
+			unread = map[refs.Target]bool{}
+		}
+		unread[target] = true
+	}
+	return unread
 }
 
 var nameTreeKinds = []string{

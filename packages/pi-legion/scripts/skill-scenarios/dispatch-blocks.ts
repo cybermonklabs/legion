@@ -27,7 +27,7 @@ import {
   SOURCE_FILES,
   selectParserBuild,
 } from "./dispatch-blocks-glue";
-import { type GoOverlayBuild, withGoOverlay } from "./go-overlay";
+import { withGoOverlay } from "./go-overlay";
 import { parsedJson } from "./json-text";
 import { commitId } from "./record-values";
 import {
@@ -252,41 +252,31 @@ export class ParserBuildFailed extends Error {
   }
 }
 
-export function dispatchBlocksBuild(
-  module: string,
-  commit: string,
-  { forms, declares }: ParserBuildSelection = selectParserBuild(module, commit)
-): GoOverlayBuild {
-  return {
-    replace: parserOverlay(module, forms),
-    args: [
-      "-trimpath",
-      "-buildvcs=false",
-      "-ldflags",
-      [
-        `-X main.builtFrom=${commit}`,
-        ...Object.entries(declares).map(([name, declared]) => `-X main.${name}=${declared}`),
-      ].join(" "),
-      "./cmd/dispatch-blocks",
-    ],
-  };
-}
-
 export function buildDispatchBlocks(
   module: string,
   commit: string,
   binary: string,
-  selection: ParserBuildSelection = selectParserBuild(module, commit)
+  { forms, declares }: ParserBuildSelection = selectParserBuild(module, commit)
 ): DispatchBlocks {
-  const { forms, declares } = selection;
-  const { replace, args } = dispatchBlocksBuild(module, commit, selection);
   const result = withGoOverlay(
-    replace,
-    (overlay) =>
-      goSpawnSync(["build", "-overlay", overlay, "-o", binary, ...args], {
+    parserOverlay(module, forms),
+    (overlay) => {
+      const flags = [
+        "-overlay",
+        overlay,
+        "-trimpath",
+        "-buildvcs=false",
+        "-ldflags",
+        [
+          `-X main.builtFrom=${commit}`,
+          ...Object.entries(declares).map(([name, declared]) => `-X main.${name}=${declared}`),
+        ].join(" "),
+      ];
+      return goSpawnSync(["build", ...flags, "-o", binary, "./cmd/dispatch-blocks"], {
         cwd: module,
         env: environmentOf(BUILD_ENVIRONMENT),
-      }),
+      });
+    },
     path.dirname(binary)
   );
   if (result.exitCode !== 0) {

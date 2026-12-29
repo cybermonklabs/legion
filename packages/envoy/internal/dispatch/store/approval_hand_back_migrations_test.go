@@ -12,19 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func waitForQueuedLock(t *testing.T, store *Store, relation, mode string) uint32 {
+func waitForQueuedLock(t *testing.T, store *Store, relation, mode string) {
 	t.Helper()
 	ctx := context.Background()
-	return testwait.Until(t, fmt.Sprintf("the runner's backend to queue for %s's %s", relation, mode), func() (uint32, bool) {
-		var pid int32
+	testwait.Until(t, fmt.Sprintf("a session to queue for %s's %s", relation, mode), func() (bool, bool) {
+		var waiting bool
 		if err := store.Pool.QueryRow(ctx, `
-			select coalesce((select pid from pg_locks where relation = $2::regclass and mode = $3 and not granted
-				and database = (select oid from pg_database where datname = current_database())
-				and pid in (`+runnerBackend+`) limit 1), 0)
-		`, migrationLockKey, relation, mode).Scan(&pid); err != nil {
+			select exists(select 1 from pg_locks where relation = $1::regclass and mode = $2 and not granted
+				and database = (select oid from pg_database where datname = current_database()))
+		`, relation, mode).Scan(&waiting); err != nil {
 			t.Fatalf("read pg_locks: %v", err)
 		}
-		return uint32(pid), pid != 0
+		return waiting, waiting
 	})
 }
 

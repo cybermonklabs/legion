@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,13 +10,65 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
+
+type newestFailingKeyValue struct {
+	missingGetKeyValue
+}
+
+func (kv newestFailingKeyValue) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.missingGetKeyValue.NewestFromLeader(ctx, key)
+	}
+	if *kv.reads++; *kv.reads == 1 {
+		return nil, natsgo.ErrKeyNotFound
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestADeleteThatReadNothingAndCannotReadTheNewestEntryKeepsTheRow(t *testing.T) {
+	t.Parallel()
+	conn := kvchunktest.SmallPayloadNATS(t)
+	clock := &manualClock{at: registryClockStart}
+	reg := openRegistry(t, conn, WithClock(clock.Now))
+	topics := kvchunktest.Topics("unread", 400)
+	if _, err := reg.Upsert(Interest{SessionID: "ses_unread", MachineID: "m1"}, topics); err != nil {
+		t.Fatalf("store the record: %v", err)
+	}
+	base := reg.watcher.KV()
+	reg.watcher.Stop()
+	reads := 0
+	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(newestFailingKeyValue{missingGetKeyValue{KeyValue: base.Legacy(), key: "ses_unread", leader: base, reads: &reads}},
+		base.WatchHandle(), base.Streams()), interestCache{reg})
+	reg.watcher.Start()
+	waitFor(t, reg.watcher.Ready)
+	if err := reg.deleteInterest(t.Context(), "ses_unread", nil); err != nil {
+		t.Fatalf("the delete whose read found nothing: %v", err)
+	}
+	if reads < 2 {
+		t.Fatalf("the delete read the key's newest entry %d times, want its own read and the read-back", reads)
+	}
+	if _, ok := reg.Cached("ses_unread"); !ok {
+		t.Fatal("after a delete that deleted nothing and could not read the key's newest entry, the cache holds no row for the record that still stands")
+	}
+	clock.Set(clock.Now().Add(kvchunk.Grace + time.Minute))
+	if collected, err := reg.collectInterestChunks(t.Context()); err != nil || collected != 0 {
+		t.Fatalf("the collection took %d chunks (%v) of a record that still stands, want none", collected, err)
+	}
+	row, _, err := openRegistry(t, conn).RefreshAt(t.Context(), "ses_unread")
+	if err != nil {
+		t.Fatalf("read the record after the collection: %v", err)
+	}
+	requireTopics(t, "the record after the collection", row, sortedTopics(topics))
+}
 
 type writingAfterDeleteKeyValue struct {
 	natsgo.KeyValue
@@ -47,13 +100,9 @@ func TestADeleteThatFindsAChunkedRecordStoredSinceLogsNoUndecodableRecord(t *tes
 			t.Errorf("store the record again: %v", err)
 		}
 	}})
-	read, revision, err := reg.readRow(t.Context(), "ses_stored_again", readBucket)
-	if err != nil {
-		t.Fatalf("read the record: %v", err)
-	}
 	reg.watcher.Stop()
-	if deleted, err := reg.deleteInterestAt(t.Context(), "ses_stored_again", revision, read.layout, nil); err != nil || !deleted {
-		t.Fatalf("delete the record at revision %d = %t, %v; want it deleted", revision, deleted, err)
+	if err := reg.deleteInterest(t.Context(), "ses_stored_again", nil); err != nil {
+		t.Fatalf("delete the record: %v", err)
 	}
 	if item, ok := reg.Cached("ses_stored_again"); ok {
 		t.Fatalf("the deleting listener's cache holds a row of %d topics after the delete, want none until its watcher delivers the new record", len(item.Topics))
@@ -113,6 +162,65 @@ func TestAForgedManifestIsARecordThisBuildCannotDecodeAndTheNextWriteReplacesIt(
 			}
 		})
 	}
+}
+
+type missingGetKeyValue struct {
+	natsgo.KeyValue
+	key    string
+	leader bus.KeyValue
+	reads  *int
+}
+
+func (kv missingGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.key {
+		return nil, natsgo.ErrKeyNotFound
+	}
+	return kv.KeyValue.Get(key)
+}
+
+func (kv missingGetKeyValue) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.leader.NewestFromLeader(ctx, key)
+	}
+	if *kv.reads++; *kv.reads == 1 {
+		return nil, natsgo.ErrKeyNotFound
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+func TestADeleteThatReadNothingKeepsTheChunkedRowItsCacheHolds(t *testing.T) {
+	t.Parallel()
+	conn := kvchunktest.SmallPayloadNATS(t)
+	clock := &manualClock{at: registryClockStart}
+	reg := openRegistry(t, conn, WithClock(clock.Now))
+	topics := kvchunktest.Topics("kept", 400)
+	if _, err := reg.Upsert(Interest{SessionID: "ses_kept", MachineID: "m1"}, topics); err != nil {
+		t.Fatalf("store the record: %v", err)
+	}
+	legacy := reg.watcher.KV().Legacy()
+	reads := 0
+	useKV(t, reg, missingGetKeyValue{KeyValue: legacy, key: "ses_kept", leader: reg.watcher.KV(), reads: &reads})
+	if err := reg.deleteInterest(t.Context(), "ses_kept", nil); err != nil {
+		t.Fatalf("the delete whose read found nothing: %v", err)
+	}
+	if reads < 2 {
+		t.Fatalf("the delete read the key's newest entry %d times, want its own read and the read-back", reads)
+	}
+	cached, ok := reg.Cached("ses_kept")
+	if !ok {
+		t.Fatal("after a delete that deleted nothing the cache holds no row for the record that still stands")
+	}
+	requireTopics(t, "the row the cache kept", cached, sortedTopics(topics))
+	useKV(t, reg, legacy)
+	clock.Set(clock.Now().Add(kvchunk.Grace + time.Minute))
+	if collected, err := reg.collectInterestChunks(t.Context()); err != nil || collected != 0 {
+		t.Fatalf("the collection took %d chunks (%v) of a record that still stands, want none", collected, err)
+	}
+	row, _, err := reg.RefreshAt(t.Context(), "ses_kept")
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
+	requireTopics(t, "the record after the collection", row, sortedTopics(topics))
 }
 
 func TestARemovalNamingAChunksKeyIsRefusedAndDeletesNothing(t *testing.T) {
@@ -305,6 +413,10 @@ func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *
 	copyRow := Interest{SessionID: "ses_copy", MachineID: "m1"}
 	copyTopics := []string{"notifications.team.copy"}
 	paths := map[string]func(t *testing.T, writer *Registry) (*Interest, error){
+		"upsert": func(_ *testing.T, writer *Registry) (*Interest, error) {
+			row, err := writer.Upsert(copyRow, copyTopics)
+			return &row, err
+		},
 		"planned": func(t *testing.T, writer *Registry) (*Interest, error) {
 			plan, err := writer.PlanInterest(t.Context(), copyRow.SessionID, copyTopics)
 			if err != nil {
@@ -372,7 +484,7 @@ func TestAWriteOverACopyOfANewerManifestThanTheCacheHoldsLeavesTheOwnerWhole(t *
 func requireCopyRow(t *testing.T, reg *Registry, kv natsgo.KeyValue, path string, manifest []byte, sessionID string, topics []string) {
 	t.Helper()
 	switch path {
-	case "planned":
+	case "upsert", "planned":
 		row, _, err := reg.RefreshAt(t.Context(), sessionID)
 		if err != nil || row.SessionID != sessionID || !slices.Equal(row.Topics, topics) {
 			t.Fatalf("after the %s %s's stored row reads %+v (%v), want its own row holding only %v", path, sessionID, row, err, topics)
@@ -389,4 +501,32 @@ func requireCopyRow(t *testing.T, reg *Registry, kv natsgo.KeyValue, path string
 	default:
 		t.Fatalf("requireCopyRow: no path %q", path)
 	}
+}
+
+func TestADeleteThatReadNothingKeepsARowWhoseChunksHaveNotArrived(t *testing.T) {
+	t.Parallel()
+	conn := kvchunktest.SmallPayloadNATS(t)
+	reg := openRegistry(t, conn)
+	reads := 0
+	useKV(t, reg, missingGetKeyValue{KeyValue: reg.watcher.KV().Legacy(), key: "ses_early", leader: reg.watcher.KV(), reads: &reads})
+	reg.watcher.Stop()
+	topics := kvchunktest.Topics("early", 400)
+	if _, err := reg.Upsert(Interest{SessionID: "ses_early", MachineID: "m1"}, topics); err != nil {
+		t.Fatalf("store the record: %v", err)
+	}
+	if _, ok := reg.Cached("ses_early"); !ok {
+		t.Fatal("the write-through stored no row, so the case has nothing to keep")
+	}
+	reads = 0
+	if err := reg.deleteInterest(t.Context(), "ses_early", nil); err != nil {
+		t.Fatalf("the delete whose read found nothing: %v", err)
+	}
+	if reads < 2 {
+		t.Fatalf("the delete read the key's newest entry %d times, want its own read and the read-back", reads)
+	}
+	cached, ok := reg.Cached("ses_early")
+	if !ok {
+		t.Fatal("after a delete that deleted nothing the cache holds no row for the record that still stands")
+	}
+	requireTopics(t, "the row the cache kept", cached, sortedTopics(topics))
 }

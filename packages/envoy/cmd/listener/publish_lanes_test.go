@@ -85,18 +85,6 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 			}
 		})
 	}
-	for _, topic := range []string{contracts.RoleTopicPrefix + "PRIV.*", contracts.RoleTopicPrefix + ">", contracts.RoleTopicPrefix + "PRIV."} {
-		t.Run("refuses "+topic, func(t *testing.T) {
-			recorder, _ := publishThrough(d, `{"topic":"`+topic+`","source":"agent","source_session":"ses_lane_refusal_sender","message":"for no one role"}`)
-			var refusal listenerwire.APIError
-			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
-				t.Fatalf("decode the answer to %s %s: %v", topic, recorder.Body.String(), err)
-			}
-			if recorder.Code != http.StatusBadRequest || !strings.Contains(refusal.Error, "cannot publish to "+topic+": a role topic names one role") || !reflect.DeepEqual(refusal.Expected, []string{"topic"}) {
-				t.Fatalf("publish to %s: status %d, refusal %+v; want 400 naming the topic and why", topic, recorder.Code, refusal)
-			}
-		})
-	}
 	t.Run("publishes nothing on any lane", func(t *testing.T) {
 		noLaneMessage(t, "a refused publish")
 	})

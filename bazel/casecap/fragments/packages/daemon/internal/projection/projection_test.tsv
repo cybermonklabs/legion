@@ -47,6 +47,7 @@
 ["TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts"]	300
 ["TestProjectShowsEveryIssueItsTreeRootsMemoryDraw"]	300
 ["TestProjectShowsEveryIssueTheExperimentsItRunsUnder"]	300
+["TestProjectShowsLaunchUncertainClaimsWithoutALocator"]	300
 ["TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder"]	300
 ["TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue"]	300
 ["TestProjectShowsTheFailureRecordAndTheHeldPhase"]	300
@@ -61,6 +62,7 @@
 ["TestReadingsOfStartedWorkWithoutASlot"]	300
 ["TestTaskMergeWaitUsesOnlyItsOwnJoinedReview"]	300
 ["TestTaskViewsDistinguishOwnStepPassAndAttestationWait"]	300
+["TestTheClaimStoppedAnswerNamesTheStrandedClaimByItsClaim"]	300
 ["TestTheControllersClaimIsOnNoIssue"]	300
 ["TestTheDesignGateWhyGivesAStepOnAnAncestorsApprovalItsOwnWords"]	300
 ["TestTheFiveStatesAddUpToTheSlotsInUse"]	300

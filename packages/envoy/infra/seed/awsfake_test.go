@@ -4,39 +4,25 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
-	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/smithy-go/logging"
 	"github.com/stretchr/testify/require"
-
-	"github.com/sjawhar/envoy/internal/fixtureenv"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	awsSecret     = "example/envoy/nats-nkey-seed-example-host-a"
-	awsAccount    = "000000000000"
-	awsRegion     = "us-east-1"
-	awsRoleARN    = "arn:aws:iam::" + awsAccount + ":role/example"
-	awsAccessKey  = "AKIDEXAMPLE"
-	awsSigningKey = "example-signing-key"
+	awsSecret  = "example/envoy/nats-nkey-seed-example-host-a"
+	awsAccount = "000000000000"
+	awsRegion  = "us-east-1"
+	awsRoleARN = "arn:aws:iam::" + awsAccount + ":role/example"
 )
 
 type awsVersion struct {
@@ -55,12 +41,8 @@ type fakeAWS struct {
 	deletedAt float64
 	versions  []awsVersion
 
-	endpoint         string
-	retryMaxAttempts int
-
 	calls      []string
 	tokens     []string
-	paths      []string
 	unexpected []string
 
 	failures                               map[string]awsFailure
@@ -105,7 +87,6 @@ func (f *fakeAWS) written() bool { return len(f.tokens) > 0 }
 func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.paths = append(f.paths, r.URL.Path)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		f.reject(w, "unreadable body: "+err.Error())
@@ -114,7 +95,7 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method != http.MethodPost || r.URL.Path != "/":
 		f.reject(w, r.Method+" "+r.URL.Path)
-	case !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential="+awsAccessKey+"/"):
+	case !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/"):
 		f.reject(w, "a request not signed with the test's credentials")
 	case r.Header.Get("X-Amz-Target") != "":
 		target, ok := strings.CutPrefix(r.Header.Get("X-Amz-Target"), "secretsmanager.")
@@ -387,99 +368,42 @@ func (f *fakeAWS) forgetUnexpected() {
 	f.unexpected = nil
 }
 
-func (f *fakeAWS) sawPath(path string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Contains(f.paths, path)
-}
-
 func serve(t *testing.T, f *fakeAWS) *httptest.Server {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
-	require.NoError(t, err)
-	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: f}}
-	server.Start()
+	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
-	f.endpoint = server.URL
+	dir := t.TempDir()
+	for key, value := range map[string]string{
+		"AWS_ENDPOINT_URL":                    server.URL,
+		"AWS_ENDPOINT_URL_SECRETS_MANAGER":    "",
+		"AWS_ENDPOINT_URL_STS":                "",
+		"AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "",
+		"AWS_ACCESS_KEY_ID":                   "AKIDEXAMPLE",
+		"AWS_SECRET_ACCESS_KEY":               "example-signing-key",
+		"AWS_SESSION_TOKEN":                   "",
+		"AWS_PROFILE":                         "",
+		"AWS_DEFAULT_PROFILE":                 "",
+		"AWS_CONFIG_FILE":                     filepath.Join(dir, "config"),
+		"AWS_SHARED_CREDENTIALS_FILE":         filepath.Join(dir, "credentials"),
+		"AWS_REGION":                          "",
+		"AWS_DEFAULT_REGION":                  "",
+		"AWS_EC2_METADATA_DISABLED":           "true",
+		"AWS_MAX_ATTEMPTS":                    "",
+		"AWS_RETRY_MODE":                      "",
+	} {
+		t.Setenv(key, value)
+	}
 	return server
 }
 
-func (f *fakeAWS) httpClient() aws.HTTPClient {
-	host := strings.TrimPrefix(f.endpoint, "http://")
-	return awshttp.NewBuildableClient().WithDialerOptions(func(dialer *net.Dialer) {
-		dialer.ControlContext = func(_ context.Context, _, address string, _ syscall.RawConn) error {
-			if address != host {
-				return errors.New("AWS fixture refused a request outside its test server")
-			}
-			return nil
-		}
-	}).WithTransportOptions(func(transport *http.Transport) {
-		transport.Proxy = nil
-	})
-}
-
-func (f *fakeAWS) open(ctx context.Context, region, account string) (Store, error) {
-	return openAWS(ctx, region, account, func(_ context.Context, region string) (aws.Config, error) {
-		return aws.Config{
-			Region:           region,
-			BaseEndpoint:     aws.String(f.endpoint),
-			HTTPClient:       f.httpClient(),
-			Credentials:      credentials.NewStaticCredentialsProvider(awsAccessKey, awsSigningKey, ""),
-			RetryMaxAttempts: f.retryMaxAttempts,
-			Logger:           logging.Nop{},
-		}, nil
-	})
-}
-
-func (f *fakeAWS) storeType() StoreType {
-	store := AWS
-	store.Open = f.open
-	return store
-}
-
-func (f *fakeAWS) storeFromEnv() StoreType {
-	store := AWS
-	store.Open = func(ctx context.Context, region, account string) (Store, error) {
-		return openAWS(ctx, region, account, func(ctx context.Context, region string) (aws.Config, error) {
-			return checkedAWSConfig(ctx, region, f.httpClient())
-		})
-	}
-	return store
-}
-
-func setAWSEnv(t *testing.T, endpoint string) string {
-	t.Helper()
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(name, "AWS_") || name == "_X_AMZN_TRACE_ID" {
-			fixtureenv.Unset(t, name)
-		}
-	}
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
-	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "credentials"))
-	t.Setenv("AWS_ENDPOINT_URL", endpoint)
-	t.Setenv("AWS_ACCESS_KEY_ID", awsAccessKey)
-	t.Setenv("AWS_SECRET_ACCESS_KEY", awsSigningKey)
-	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
-	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", endpoint)
-	return dir
-}
-
 func runAWS(t *testing.T, f *fakeAWS, args ...string) (code int, stdout, stderr string) {
-	t.Helper()
-	return runAWSWithStore(t, f, f.storeType(), args...)
-}
-
-func runAWSWithStore(t *testing.T, f *fakeAWS, store StoreType, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
 	f.mu.Lock()
 	f.generating = len(args) > 0 && args[0] == "generate"
 	f.mu.Unlock()
-	code = Command(testwait.Context(t), append(args, "--store", AWSSecretsManager, "--name", awsSecret, "--region", awsRegion),
-		&out, &errs, Stores{AWSSecretsManager: store})
+	code = Command(context.Background(), append(args, "--store", AWSSecretsManager, "--name", awsSecret, "--region", awsRegion),
+		&out, &errs, Stores{AWSSecretsManager: AWS})
 	stdout, stderr = out.String(), errs.String()
 	for _, value := range f.values() {
 		require.NotContains(t, stdout+stderr, value, "a seed reached an output")

@@ -31,11 +31,6 @@ func New() (p.Provider, error) {
 			infer.ComponentF(gcp.NewDispatch),
 			infer.ComponentF(gcp.NewEventStore),
 		).
-		WithFunctions(
-			infer.Function(&ReadLayoutStep{}),
-			infer.Function(&DeclaredGraphDigest{}),
-		).
-		WithResources(infer.Resource(&Gate{})).
 		Build()
 	if err != nil {
 		return p.Provider{}, err

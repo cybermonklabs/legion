@@ -79,15 +79,8 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
 			}
-			if view.facts.ReadCounts() {
-				if len(answer.Unmerged) > 0 {
-					view.facts.Unmerged = answer.Unmerged
-				}
-				// A head an open pull request of the issue still holds is pending, not absent: the
-				// read classified it as neither, so it holds the close until a read classifies it.
-				if len(answer.InFlight) > 0 {
-					view.facts.InFlight = answer.InFlight
-				}
+			if len(answer.Unmerged) > 0 && view.facts.ReadCounts() {
+				view.facts.Unmerged = answer.Unmerged
 			}
 		}
 	}
@@ -199,15 +192,6 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 			stored.Production = &stored.ProductionChecks[0]
 		}
 	}
-	for _, pending := range wait.InFlight {
-		item := record.WaitHead{Task: pending.Task, Head: pending.Head, Since: now}
-		for _, was := range old.InFlight {
-			if was.Head == item.Head {
-				item.Since = was.Since
-			}
-		}
-		stored.InFlight = append(stored.InFlight, item)
-	}
 	statuses := map[string]string{}
 	for _, member := range view.members {
 		statuses[member.Key] = member.Status
@@ -279,7 +263,6 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		stored.Unapproved = stored.Failed.Unapproved
 		stored.Unlisted = stored.Failed.Unlisted
 		stored.Unread = stored.Failed.Unread
-		stored.InFlight = slices.Clone(stored.Failed.InFlight)
 	}
 	return stored
 }
@@ -303,8 +286,7 @@ func readTermsOf(old record.StoredWait) record.WaitFailed {
 	if old.Failed != nil {
 		return *old.Failed
 	}
-	return record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved, Unlisted: old.Unlisted, Unread: old.Unread,
-		InFlight: old.InFlight}
+	return record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved, Unlisted: old.Unlisted, Unread: old.Unread}
 }
 
 func waitIssues(keys []string, statuses map[string]string, old []record.WaitIssue, now time.Time) []record.WaitIssue {
@@ -561,13 +543,13 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	if err != nil || !kept {
 		return intake.Result{}, err
 	}
-	if answer != nil && len(answer.HeldLiveHeads) > 0 {
+	if answer != nil && len(answer.HeldCarriedHeads) > 0 {
 		stored, err := storedWaitOf(*issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		if readCounted(&read, stored, issue.Generation) {
-			if err := e.store.ProveUnmergedHeads(ctx, tx, issue.Key, answer.HeldLiveHeads, read.ReadAt); err != nil {
+			if err := e.store.ProveCarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation, answer.HeldCarriedHeads, read.ReadAt); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -780,14 +762,10 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 			return err
 		}
 	}
-	parked := record.VerificationParked(issue)
 	reopens := func(c record.ProductionCheck) bool {
 		return !c.Open() && c.Outcome == record.CheckNotRun && fact.Seq > c.RelookSeq
 	}
-	owedAtResume := func(c record.ProductionCheck) bool {
-		return parked && c.Open() && c.Last && !c.LookOpen && fact.Seq > c.RelookSeq
-	}
-	if !slices.ContainsFunc(candidates, func(c record.ProductionCheck) bool { return reopens(c) || owedAtResume(c) }) {
+	if !slices.ContainsFunc(candidates, reopens) {
 		return nil
 	}
 	blocks, err := e.newestReadChecks(ctx, tx, issue.Key)
@@ -797,31 +775,13 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	for _, check := range candidates {
-		reopened := reopens(check)
-		detail := fact.Check + ", recorded after the check closed as not run"
-		switch {
-		case reopened:
-			check.ClosedAt, check.Outcome = nil, ""
-		case owedAtResume(check):
-			detail = fact.Check + ", recorded while the issue was parked, after the check's last look ended"
-		default:
+		if !reopens(check) {
 			continue
 		}
-		check.RelookSeq = fact.Seq
-		if parked {
-			now := e.now()
-			check.LastWakeKind, check.LastWakeDetail, check.LastWakeAt = wakeResult, detail, &now
-			e.logOnCommit(ctx, "workflow: a result while its issue is parked names the production check's last look, which starts when the issue resumes",
-				"issue", issue.Key, "status", issue.Status, "mergeCommit", check.MergeSHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq,
-				"reopened", reopened)
-			if err := e.store.PutProductionCheck(ctx, tx, check); err != nil {
-				return err
-			}
-			continue
-		}
+		check.ClosedAt, check.Outcome, check.RelookSeq = nil, "", fact.Seq
 		e.logOnCommit(ctx, "workflow: a result after the production check closed as not run opens one more look", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
-		if err := e.startLook(ctx, tx, issue, &check, wakeResult, detail, true); err != nil {
+		if err := e.startLook(ctx, tx, issue, &check, wakeResult, fact.Check+", recorded after the check closed as not run", true); err != nil {
 			return err
 		}
 	}
@@ -1155,7 +1115,7 @@ func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) 
 		take(stored.Unread.Since)
 	}
 	for _, check := range stored.Checks {
-		if check.Answer == dispatch.PassStandsUnknown && (check.Reason == dispatch.PassStandsReasonNotPlaced || dispatch.ReadsAsReadFailed(check.Reason)) {
+		if check.Answer == dispatch.PassStandsUnknown && (check.Reason == dispatch.PassStandsReasonNotPlaced || check.Reason == dispatch.PassStandsReasonReadFailed) {
 			take(check.Since)
 		}
 	}
@@ -1381,14 +1341,6 @@ func architectStandingTerms(stored record.StoredWait) []string {
 	for _, held := range stored.PullRequests {
 		terms = append(terms, fmt.Sprintf("Its pull request %s holds it (%s) since %s.", prName(held.Repo, held.Number), held.Hold, since(held.Since)))
 	}
-	for _, pending := range stored.InFlight {
-		task := ""
-		if pending.Task != "" {
-			task = " of task " + pending.Task
-		}
-		terms = append(terms, fmt.Sprintf("An open pull request of it holds head %s%s, which no merge holds yet, since %s: a read classifies it once that pull request merges or closes.",
-			pending.Head, task, since(pending.Since)))
-	}
 	if len(stored.Checks) == 0 {
 		for _, production := range stored.ProductionHolds() {
 			state := production.State
@@ -1428,9 +1380,6 @@ func waitedFor(issue record.Issue) []string {
 	}
 	for _, held := range stored.PullRequests {
 		items = append(items, fmt.Sprintf("its pull request %s (%s)", prName(held.Repo, held.Number), held.Hold))
-	}
-	for _, pending := range stored.InFlight {
-		items = append(items, fmt.Sprintf("head %s, which its open pull request still holds", pending.Head))
 	}
 	for _, defect := range stored.Defects {
 		items = append(items, fmt.Sprintf("defect %d", defect.ID))

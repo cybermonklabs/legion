@@ -11,7 +11,6 @@ import {
   type ModEffort,
   type ModEvent,
   type ModSessionState,
-  type ModStatusMessage,
   type ModUnreadMessage,
   type ModWithdrawal,
   RECOVERY_MARKER_PREFIX,
@@ -63,12 +62,9 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly dispatchMessageId?: string
   }): Promise<void>
-  /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
-  showStatus(text: string): Promise<void>
   deliver(input: {
     readonly text: string
     readonly messageId: string
-    readonly attempt?: number
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
@@ -274,7 +270,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   const written = async (
-    message: ModUnreadMessage | ModStatusMessage,
+    message: ModUnreadMessage,
     content: readonly ModContentBlock[],
     eventId: string | undefined,
   ): Promise<ModCallResults["session.message"]> =>
@@ -343,20 +339,10 @@ export function modSession(options: ModSessionOptions): ModSession {
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },
-    async showStatus(text) {
-      const answer = await written({ kind: "status", text }, [{ type: "text", text }], undefined)
-      if (answer.deny !== undefined) {
-        throw new Error(`the session refused the status line: ${answer.deny}`)
-      }
-    },
-    async deliver({ text, messageId, attempt, content, eventId, failed, recordRecovered }) {
+    async deliver({ text, messageId, content, eventId, failed, recordRecovered }) {
       let answer: ModCallResults["session.message"]
       try {
-        answer = await written(
-          { kind: "person", messageId, ...(attempt === undefined ? {} : { attempt }), text },
-          content,
-          eventId,
-        )
+        answer = await written({ kind: "person", messageId, text }, content, eventId)
       } catch (error) {
         warn(`a message from Dispatch did not enter this session — ${messageFor(error)}`)
         throw error

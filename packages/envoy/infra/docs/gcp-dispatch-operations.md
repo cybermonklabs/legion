@@ -61,7 +61,7 @@ replica count. At one pod it is recreated, stopping the old pod before the new o
 would run the outgoing and the incoming builds together, which is safe only once the outgoing
 build follows the rules for two builds running side by side and keeps its assets in the shared
 store, and a one-pod release cannot know that of the build it replaces. Above one pod it rolls,
-with `maxUnavailable: 0` and `maxSurge: 1` (or a `roles` entry's own `maxSurge` where it sets one), so a new pod is ready before any old one goes down: an
+with `maxUnavailable: 0` and `maxSurge: 1`, so a new pod is ready before any old one goes down: an
 operator who runs a workload above one pod runs such builds and wants no gap in service. So at one
 replica an input or image update recreates that workload's one pod, which is a brief outage, and
 the front door, at its default of two, rolls. The one input that sets a strategy is
@@ -114,12 +114,11 @@ restarts a hung proxy rather than leaving the pod unready for ever. The kubelet 
 pod's own node, which the app's NetworkPolicy does not fence, and no other pod reaches port 9801.
 
 With `migrateStep` on, the app Deployment waits for the Job to complete.
-With `roles` too, every Deployment of the component waits for it: each entry's, the merge-window worker's, the front door's and the listener's.
-The Job shares the app's environment, image, secret checksums, volumes and service account; with `roles`, those of the entry that runs `api`.
+The Job shares the app's environment, image, secret checksums, volumes and service account.
 It has no app probes or pre-stop hook, and the native proxy sidecar shuts down after `migrate` exits.
 Any change to the shared part of the pod template replaces the Job; an unchanged apply does not run it again.
 The Job's deadline is `migrateDeadlineSeconds`, 30 minutes by default, and its backoff limit is two.
-If it fails, Pulumi updates no app Deployment, or with `roles` no Deployment of the component, and replaces the failed Job on the next apply.
+If it fails, Pulumi does not update the app Deployment and replaces the failed Job on the next apply.
 
 The front door's `tailscale` container's liveness probe runs
 `tailscale --socket=<socket> version --daemon`, which asks tailscaled's LocalAPI for its status,
@@ -131,35 +130,32 @@ before tailscaled starts, and `cert-publish` and the advertiser have no liveness
 no traffic, their loops log a failure and try again, and `cert-publish` exits on the one state it
 cannot recover from, a certificate cache it cannot read.
 
-An apply that creates or updates the app Deployment, or with `roles` each entry's Deployment, waits for its rollout up to that Deployment's
+An apply that creates or updates the app Deployment waits for its rollout up to that Deployment's
 Create and Update timeouts, which the component sets through Pulumi's `customTimeouts` resource
 option. They add the app pod's `terminationGracePeriodSeconds`, 300 seconds for
 `cloud-sql-proxy` startup (60 attempts with a 5-second timeout), `envoy-dispatch`'s startup
 bound (1,800 seconds, or 60 with `migrateStep`) and a 600-second margin: 2,735 seconds with the
 default grace period, 995 with `migrateStep`, and longer with a longer grace period. With
-`replaceUnderHold: true`, each app Deployment carries `pulumi.com/skipAwait: "true"`: the timeouts
+`replaceUnderHold: true`, the app Deployment carries `pulumi.com/skipAwait: "true"`: the timeouts
 stay registered, but the apply does not wait for its readiness
 ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
 The margin covers scheduling, image pulls, readiness and any `minReadySeconds`. In a roll above
 one replica it also covers the pods after the first, which run no migration; the budget does not
 grow with the replica count, so at a high count those pods can need more than the margin. A
-delete of an app Deployment keeps the provider's default timeout, and so does every other
+delete of the app Deployment keeps the provider's default timeout, and so does every other
 Deployment. The timeouts are no part of the object: no Deployment and no pod template carries an
 annotation for them, so a change to them rolls no pod.
 
-With `migrateStep`, every app Deployment depends on the migrate Job, so an apply that creates or
+With `migrateStep`, the app Deployment depends on the migrate Job, so an apply that creates or
 updates the Job waits for it first, up to the Job's Create and Update timeouts, which equal its
 `activeDeadlineSeconds` (`migrateDeadlineSeconds`, 1,800 seconds by default), and only then for
 the app's rollout. The two waits add up: 2,795 seconds with the default grace period and deadline.
 The Job's wait is not part of the app's `customTimeouts`, which would count it twice.
-With `roles` and `migrateStep`, the component does not roll the listener before the servers: both wait for the Job and take the same `envoyImage`, so one apply cannot give the listener-first order that some releases ask for ([merge window](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md)).
 
 A consumer's apply job must budget for those waits: its deadline must exceed the app's wait, with
 `migrateStep` the migrate Job's wait too, plus the job's Preview, its other work and the reserves
-it keeps after the apply.
-With `roles`, the Deployment of the entry that runs `api` waits for each other entry's Deployment, so its rollout wait starts only once theirs end: the deadline must cover the other entries' wait and then the `api` entry's, two of these waits in turn, after the migrate Job's with `migrateStep`.
-With `roles` and `migrateStep`, the front door's rollout starts after the Job too, and the listener's after the front door's where NATS is outside the cluster: that chain runs beside the entries', so the deadline must cover the longer of the two.
-Nothing bounds the rest of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another operation and leave the stack's lock held.
+it keeps after the apply. Nothing bounds the rest of an apply, so a job with a finite deadline can
+still stop Pulumi in the middle of another operation and leave the stack's lock held.
 
 With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
 with three failures allowed. With the step on, the app uses `/readyz` as described above.
@@ -212,8 +208,8 @@ live stream and delivery hub can skip an event a new pod commits out of id order
 release at one replica, which recreates the pod, and raise the count afterwards.
 Adding a project to `parentStatusRuleProjects` makes a crossing too: a process whose list lacks
 the project still takes writes that break the rule there until it stops, and the next start
-repairs them; with `migrateStep`, the next migrate Job does, and each pod that runs `worker` once it
-is ready, as every app pod does without `roles`.
+repairs them; with `migrateStep`, the next migrate Job does too, and each app pod once it is
+ready.
 Each process closes a client connection after its next response once the connection is 60
 seconds old, so after a roll the front door's and the in-cluster callers' keep-alive connections
 spread onto the pods that have just come up.
@@ -300,11 +296,6 @@ value:
   app, and only then deleting the old key from the App: GitHub accepts every key the App holds,
   and a pod keeps signing with the key it booted with until it restarts.
 
-With `roles`, `deployment/<hostname>` is only the entry that runs `api`, and every entry's pods read
-these secrets at boot. Restart the Deployment of each entry, and wait for each one
-(`kubectl -n <namespace> rollout status deployment/<entry>`) before you delete the old key:
-otherwise the other entries keep signing with a key that is gone.
-
 The front door reads none of these. A region change replaces the component's networked
 resources. Keep `deletionProtection` enabled outside deliberate teardown-and-rebuild work:
 deleting the Cloud SQL instance deletes its backups. A teardown therefore takes an `up` with
@@ -347,14 +338,6 @@ P=$(kubectl -n <namespace> get deployment <hostname> -o json | jq --arg img "$IM
   kubectl -n <namespace> delete pod "$P"
 }
 ```
-
-### A role entry that somebody changed by hand
-
-Each release that changes an entry's Deployment sets every field that it gives, the replica count included, whatever somebody set by hand before it.
-The component puts the annotation `pulumi.com/patchForce: "true"` on the Deployment of each entry of `roles` for that.
-Without it, a release that gives another count than the last `kubectl scale` stops with a field conflict, unless that scale was to 0.
-A release that changes nothing on the Deployment sends nothing, so a count set by hand stays until the next change.
-An entry with an `autoscaler` gives no count, so its releases leave the count to the autoscaler.
 
 ## The front door
 

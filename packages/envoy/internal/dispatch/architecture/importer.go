@@ -82,8 +82,6 @@ type Importer struct {
 	pushes  map[string]*pushedSource
 	ended   endedFlights
 
-	failedTrees sync.Map
-
 	afterFlightTaken func()
 	afterSyncRefusal func()
 	afterCalledAt    func()

@@ -197,8 +197,8 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 	}
 
 	before := h.generation()
-	h.must(RequestEnd{Claim: testToken, Reason: "the issue left the workflow"})
-	h.must(RequestSpawn{Claim: testToken})
+	h.must(RequestSuspend{Claim: testToken, Reason: "the idle pod was released", By: SuspendedByReleased})
+	h.must(RequestRuleResume{Claim: testToken, Reason: "a wake for the retro's finding"})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
 	if h.generation() == before {
@@ -299,7 +299,7 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 					return answer.open, nil
 				}
 				c := queuedClaim()
-				if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				if err := h.store.PutClaim(h.ctx, c); err != nil {
 					t.Fatal(err)
 				}
 				h.start(c)
@@ -312,8 +312,8 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 
 				window.after(h)
 				if answer.open {
-					if last := h.wantPrompts(sent + 1)[sent]; last.DeliveryID != retroID || last.Message != retroTask+workerTaskGuidance {
-						t.Fatalf("sent %+v, want the retro's task and instructions under %s", last, retroID)
+					if last := h.wantPrompts(sent + 1)[sent]; last.DeliveryID != retroID || last.Message != retroTask {
+						t.Fatalf("sent %+v, want the retro's task under %s", last, retroID)
 					}
 				} else {
 					h.wantPrompts(sent)
@@ -477,7 +477,7 @@ func TestATransportErrorRequeuesWithoutACharge(t *testing.T) {
 	}
 }
 
-func TestARefusedPromptIsChargedNothingAndRetriedAtTheNextSweep(t *testing.T) {
+func TestARefusedPromptIsChargedAndRetriedAtTheNextSweep(t *testing.T) {
 	t.Parallel()
 	for _, state := range prompted {
 		t.Run(string(state), func(t *testing.T) {
@@ -489,7 +489,7 @@ func TestARefusedPromptIsChargedNothingAndRetriedAtTheNextSweep(t *testing.T) {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 
 			first := h.wantPrompts(base + 1)[base]
-			h.wantBudgets(Budgets{})
+			h.wantBudgets(Budgets{PromptFailures: 1})
 			if p := h.pending(); p.ID != first.DeliveryID || !p.DeliveredAt.IsZero() {
 				t.Errorf("pending %+v, want the refused delivery queued under its own id", p)
 			}
@@ -503,26 +503,29 @@ func TestARefusedPromptIsChargedNothingAndRetriedAtTheNextSweep(t *testing.T) {
 			if second := h.wantPrompts(base + 2)[base+1]; second.DeliveryID != first.DeliveryID {
 				t.Errorf("re-sent under %s, want %s", second.DeliveryID, first.DeliveryID)
 			}
-			h.wantBudgets(Budgets{})
+			h.wantBudgets(Budgets{PromptFailures: 1})
 		})
 	}
 }
 
-func TestAnAgentThatRefusesEveryPromptIsNotStopped(t *testing.T) {
+func TestAnAgentThatRefusesEveryPromptRunsOutOfItsBudget(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
+	refusing := h.locator()
 	h.conn.RefusePrompt("the model provider refused the request")
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	for range 6 {
-		h.observe(runtime.Alive)
-	}
+	h.observe(runtime.Alive)
+	h.wantBudgets(Budgets{PromptFailures: 2})
 
-	h.wantPrompts(7)
-	h.wantCalls("Stop", 0)
-	h.wantCalls("Resume", 0)
-	h.wantBudgets(Budgets{})
-	h.wantState(StateReady)
+	h.observe(runtime.Alive)
+
+	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != refusing {
+		t.Errorf("suspended %+v, want the refusing process", suspend.Locator)
+	}
+	h.wantCalls("Resume", 1)
+	h.wantBudgets(Budgets{PromptRetires: 1})
+	h.wantState(StateLaunching)
 }
 
 func TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask(t *testing.T) {
@@ -539,7 +542,7 @@ func TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask(t
 			t.Fatalf("send %d went under %s, want the task's %s", sent, prompt.DeliveryID, task)
 		}
 		h.wantBudgets(Budgets{})
-		h.wantCalls("Stop", 0)
+		h.wantCalls("Suspend", 0)
 		if p := h.pending(); p.ID != task || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 			t.Fatalf("after busy refusal %d the task is %+v, want it waiting unread", sent, p)
 		}
@@ -565,7 +568,7 @@ func TestABusyAgentsRefusalOfTheSendIsChargedNothingAndItsTurnsEndSendsTheTask(t
 		t.Fatalf("after the task's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Stop", 0)
+	h.wantCalls("Suspend", 0)
 	h.wantState(StateIdle)
 }
 
@@ -657,7 +660,7 @@ func TestABusyRefusalAfterTheNoticesTurnConfirmedTheSendIsChargedNothing(t *test
 		t.Fatalf("after the task's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Stop", 0)
+	h.wantCalls("Suspend", 0)
 }
 
 func TestAnAliveSweepSendsAWaitingDelivery(t *testing.T) {
@@ -1038,7 +1041,7 @@ func TestALateForeignTurnResendsTheTaskUnlessTheIssueLeftThePhase(t *testing.T) 
 			holds := true
 			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 			c := queuedClaim()
-			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -1114,7 +1117,6 @@ func TestTheFirstPromptsResultDecidesTheTaskWhileItsResendIsInFlight(t *testing.
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(testRPC)
-			h.wantBudgets(Budgets{PromptFailures: 1})
 
 			gated := newGatedConn()
 			h.conns.Register(testToken, gated)
@@ -1158,7 +1160,7 @@ func TestTheFirstPromptsResultDecidesTheTaskWhileItsResendIsInFlight(t *testing.
 				if again.DeliveryID != first {
 					t.Fatalf("sent %+v after the resend's moot outcome, want the task again under %s", again, first)
 				}
-				h.wantBudgets(Budgets{})
+				h.wantBudgets(Budgets{PromptFailures: 1})
 			case tc.status != 0:
 				if p := h.pending(); p.ID != first || p.SendFailures != 0 || !p.ConfirmedAt.IsZero() || !h.armed(TimerPromptRetry) {
 					t.Fatalf("pending after the provider error and resend refusal = %+v, want the task waiting under its id on the retry ladder", p)
@@ -1392,7 +1394,7 @@ func TestASilentAcknowledgedPromptStillRetiresTheClaim(t *testing.T) {
 
 	h.advance(testRPC)
 
-	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != retiring {
+	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != retiring {
 		t.Errorf("suspended %+v, want the pane that took the prompts", suspend.Locator)
 	}
 	h.wantCalls("Resume", 1)
@@ -1659,10 +1661,10 @@ func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 		}
 	}
 
-	if err := h.m.Handle(h.ctx, RequestEnd{Claim: testToken}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
-	h.wantState(StateQueued)
+	h.wantState(StateSuspended)
 	if p := h.claim().Pending; p == nil || p.ID != id || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the suspension the claim holds %+v, want %s owed and unconfirmed", p, id)
 	}
@@ -1690,12 +1692,12 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 	}
 	h.store.fail("PutDelivery", errBoom)
 
-	_ = h.m.Handle(h.ctx, RequestEnd{Claim: testToken})
+	_ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator})
 
 	wantNoSuspendedConfirmed := func(after string) {
 		t.Helper()
 		stored := h.store.load(h.token)
-		if stored.State == StateQueued && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
+		if stored.State == StateSuspended && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
 			t.Fatalf("after %s the store holds the claim suspended beside %+v, a delivery still confirmed: the take-back was not written with the claim", after, stored.Pending)
 		}
 	}
@@ -1735,7 +1737,7 @@ func TestAPromptsResultEndsTheDoubtItsSendInFlightLeft(t *testing.T) {
 		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 
-	if err := h.m.Handle(h.ctx, RequestEnd{Claim: testToken}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
 	gated.release <- struct{}{}
@@ -1900,7 +1902,7 @@ func sendGatedReady(t *testing.T) (*harness, *sendGate, func(Event)) {
 	h := newBareHarness(t)
 	gate := &sendGate{entered: make(chan struct{}, 1), release: make(chan struct{}, 1)}
 	h.deps.Worker = gate.worker
-	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -2372,7 +2374,9 @@ func TestAForgottenSendsRefusalAfterANewerAcknowledgement(t *testing.T) {
 		if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() || p.SendFailures != 1 {
 			t.Fatalf("after the only send's refusal, pending = %+v, want %s unconfirmed with one send failure", p, id)
 		}
-		h.wantBudgets(Budgets{})
+		if got := h.budgets(); got.PromptFailures != 1 {
+			t.Fatalf("after the only send's refusal, budgets = %+v, want one prompt failure", got)
+		}
 	})
 }
 
@@ -2673,8 +2677,8 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "look at the tree"})
 	h.wantPrompts(0)
 
-	h.must(RequestEnd{Claim: testToken})
-	h.wantState(StateQueued)
+	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	h.wantState(StateSuspended)
 
 	if pending := h.pending(); pending.Task != "look at the tree" {
 		t.Fatalf("pending across the suspension = %+v, want the operator's task kept", pending)
@@ -2683,7 +2687,7 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 		t.Fatalf("stored delivery across the suspension = %+v (%v), want the operator's task kept", stored, ok)
 	}
 
-	h.must(RequestSpawn{Claim: testToken, Exempt: true})
+	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
 	h.reach(StateReady)
 
 	if sent := h.wantPrompts(1)[0]; sent.Message != "look at the tree" {
@@ -2691,7 +2695,7 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 	}
 }
 
-func TestAPersistentLateRefusalIsNotResentOnTheSpot(t *testing.T) {
+func TestAPersistentLateRefusalIsChargedAndNotResentOnTheSpot(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -2701,19 +2705,12 @@ func TestAPersistentLateRefusalIsNotResentOnTheSpot(t *testing.T) {
 
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: refused, Error: "No API key found for anthropic."})
 
-	h.wantBudgets(Budgets{})
+	h.wantBudgets(Budgets{PromptFailures: 1})
 	if prompts := h.conn.Prompts(); len(prompts) != 1 {
 		t.Fatalf("prompts = %d, want the refused one alone: the retry waits for the sweep", len(prompts))
 	}
-	kept := h.pending()
-	if kept.ID != refused || !kept.ConfirmedAt.IsZero() {
+	if kept := h.pending(); kept.ID != refused || !kept.ConfirmedAt.IsZero() {
 		t.Fatalf("pending after the refusal = %+v, want the task %s kept, unconfirmed, under its id", kept, refused)
-	}
-	if kept.SendFailures != 1 || !strings.Contains(kept.LastSendError, "No API key found") {
-		t.Fatalf("pending after the refusal = %+v, want the late refusal counted on the task with its text", kept)
-	}
-	if stored, ok := h.store.delivery(testToken); !ok || stored.SendFailures != 1 {
-		t.Fatalf("stored delivery = %+v (held %t), want the late refusal's count persisted", stored, ok)
 	}
 
 	h.advance(testRPC)
@@ -2721,7 +2718,7 @@ func TestAPersistentLateRefusalIsNotResentOnTheSpot(t *testing.T) {
 	if sent := h.wantPrompts(2)[1]; sent.DeliveryID != refused {
 		t.Fatalf("re-sent %+v at the sweep, want the task under its id %s", sent, refused)
 	}
-	h.wantBudgets(Budgets{})
+	h.wantBudgets(Budgets{PromptFailures: 1})
 }
 
 func TestAConfirmationDoesNotSurviveHalfWritten(t *testing.T) {
@@ -2759,7 +2756,7 @@ func TestARootArchitectsTaskIsHeldUntilItsRootHasAnArchitectToHearIt(t *testing.
 		return hears, nil
 	}
 	c := rootClaim()
-	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -2792,7 +2789,7 @@ func TestAnOperatorsTaskIsPromptedWhileTheRootHasNoArchitectToHearOne(t *testing
 	h.token = rootToken
 	h.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 	c := rootClaim()
-	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

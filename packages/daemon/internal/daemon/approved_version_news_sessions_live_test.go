@@ -528,7 +528,7 @@ func (r *sessionsRun) quiet(member *sessionsMember, role claim.Role, since *time
 	r.t.Helper()
 	held := r.claim(r.token(member, role))
 	switch {
-	case claimHeldIn(held, supervise.StateWorking, nil) || held.Pending != nil:
+	case held.State == string(supervise.StateWorking) || held.Pending != nil:
 		*since = time.Time{}
 	case since.IsZero():
 		*since = time.Now()

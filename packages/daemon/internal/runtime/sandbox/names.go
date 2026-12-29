@@ -63,8 +63,8 @@ func containerHomePath(path string) string {
 
 const (
 	AgentSecretsKeyDir       = launcher.FixedRoot + "/" + launcher.RoleAgentSecretsDir
-	AgentSecretsTokenDir     = launcher.AgentSecretsTokenDir
-	AgentSecretsTokenFile    = launcher.AgentSecretsTokenFile
+	AgentSecretsTokenDir     = launcher.FixedRoot + "/agent-secrets-token"
+	AgentSecretsTokenFile    = "token"
 	AgentSecretsExchangeDir  = launcher.FixedRoot + "/agent-secrets-exchange"
 	AgentSecretsExchangeFile = "token"
 )

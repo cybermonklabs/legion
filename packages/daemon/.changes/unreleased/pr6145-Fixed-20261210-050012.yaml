@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  With task attestations, an owner's sign-off after a return at the same head moves the issue on.
+  In a plan whose tester step comes before acceptance:owner, as in the default steps, each sign-off
+  reads the task's ancestry, and an owner's acceptance raises no entry. The read's fact now names
+  the run of the acceptance it serves, so the second sign-off's read is a new fact and not a
+  duplicate of the first, and the issue no longer stays in accepting.
+time: 2026-12-10T05:00:12Z
+custom:
+  Issue: pr6145

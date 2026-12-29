@@ -419,7 +419,6 @@ func warned(log, says string) (lines, warnings int) {
 }
 
 func TestATokenWhoseAnswerTheMinterCannotUseIsGivenBack(t *testing.T) {
-	t.Parallel()
 	key, err := testAppKey()
 	if err != nil {
 		t.Fatal(err)
@@ -505,8 +504,8 @@ func TestATokenWhoseAnswerTheMinterCannotUseIsGivenBack(t *testing.T) {
 			says: []string{saysNotRevokedUnusable, saysNotRevokedUnreleased}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			github := newBreakingGitHub(t, tc.refuseRevokes, tc.faults...)
 			retry, _, _ := testRetry(atTheBottom)
 			client := github.client
@@ -519,7 +518,7 @@ func TestATokenWhoseAnswerTheMinterCannotUseIsGivenBack(t *testing.T) {
 			if tc.registered {
 				client = github.registeredClient
 			}
-			app := secrets.GitHubApp{Base: github.service.URL(), HTTP: client, Retry: retry, Log: slog.New(slog.NewTextHandler(&logged, nil))}
+			app := secrets.GitHubApp{Base: github.service.URL(), HTTP: client, Retry: retry}
 
 			ctx := t.Context()
 			if tc.endsCaller {

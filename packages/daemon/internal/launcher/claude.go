@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -31,34 +30,21 @@ const saveTimeout = 10 * time.Second
 
 const tailWindow = 4096
 
-const resumeLookupTimeout = 30 * time.Second
+var resumeLookupTimeout = 30 * time.Second
 
-type resumeLookup struct {
-	timeout time.Duration
-	backoff []time.Duration
-}
-
-func (l resumeLookup) bound() time.Duration { return cmp.Or(l.timeout, resumeLookupTimeout) }
-
-func (l resumeLookup) pause(attempt int) time.Duration {
-	if len(l.backoff) != 0 {
-		return l.backoff[min(attempt, len(l.backoff)-1)]
-	}
-	return min(500*time.Millisecond<<min(attempt, 3), 4*time.Second)
-}
+var resumeLookupBackoff = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
 
 type sessionDial struct {
 	clientURL, dsnFile string
 	clock              clock.Clock
-	lookup             resumeLookup
 }
 
-func newSessionDial(env []string, clientURL string, lookup resumeLookup) (sessionDial, error) {
+func newSessionDial(env []string, clientURL string) (sessionDial, error) {
 	if clientURL != "" {
-		return sessionDial{clientURL: clientURL, lookup: lookup}, nil
+		return sessionDial{clientURL: clientURL}, nil
 	}
 	if file := strings.TrimSpace(shimwire.EnvValue(env, ompsessions.DSNFileVariable)); file != "" {
-		return sessionDial{dsnFile: file, lookup: lookup}, nil
+		return sessionDial{dsnFile: file}, nil
 	}
 	return sessionDial{}, fmt.Errorf("%s names no file", ompsessions.DSNFileVariable)
 }
@@ -83,8 +69,7 @@ func (d sessionDial) dial(parent context.Context, ready func(context.Context, *o
 	if clk == nil {
 		clk = clock.Real()
 	}
-	bound := d.lookup.bound()
-	ctx, cancel := clk.WithTimeout(parent, bound)
+	ctx, cancel := clk.WithTimeout(parent, resumeLookupTimeout)
 	defer cancel()
 	for attempt := 0; ; attempt++ {
 		dsn, err := d.url()
@@ -100,8 +85,8 @@ func (d sessionDial) dial(parent context.Context, ready func(context.Context, *o
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("%v (after %d attempts in %s)", err, attempt+1, bound)
-		case <-clk.After(d.lookup.pause(attempt)):
+			return nil, fmt.Errorf("%v (after %d attempts in %s)", err, attempt+1, resumeLookupTimeout)
+		case <-clk.After(resumeLookupBackoff[min(attempt, len(resumeLookupBackoff)-1)]):
 		}
 	}
 }
@@ -127,8 +112,6 @@ type claudeKeeper struct {
 	interrupt             context.CancelFunc
 	quit                  chan struct{}
 	done                  chan struct{}
-	saved                 func()
-	clock                 clock.Clock
 }
 
 type rowWrite func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error
@@ -173,7 +156,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	if !claudelaunch.IsSessionID(session) {
 		return nil, refuse("%s is no Claude Code session id", claudelaunch.SessionVariable)
 	}
-	sessions, err := newSessionDial(env, clientURL, resumeLookup{})
+	sessions, err := newSessionDial(env, clientURL)
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
@@ -196,19 +179,12 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	return k, nil
 }
 
-func (k *claudeKeeper) takeSeams(cfg Config) {
-	if k == nil {
-		return
-	}
-	k.sessions.lookup, k.saved = cfg.resumeLookup, cfg.keeperSaved
-}
-
 func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) error {
 	if k == nil {
 		closeSessions(conn)
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
+	ctx, cancel := context.WithTimeout(parent, resumeLookupTimeout)
 	defer cancel()
 	if conn != nil && k.ensureTables(ctx, conn) != nil {
 		closeSessions(conn)
@@ -283,26 +259,17 @@ func (k *claudeKeeper) run() {
 		return
 	}
 	defer close(k.done)
-	clk := k.clock
-	if clk == nil {
-		clk = clock.Real()
-	}
-	ticker := clock.NewTicker(clk, saveInterval, false)
+	ticker := time.NewTicker(saveInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-k.quit:
 			return
-		case <-ticker.C():
-			ticker.Took()
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(k.ctx, saveTimeout)
+			k.save(ctx)
+			cancel()
 		}
-		ctx, cancel := context.WithTimeout(k.ctx, saveTimeout)
-		k.save(ctx)
-		cancel()
-		if k.saved != nil {
-			k.saved()
-		}
-		ticker.Next()
 	}
 }
 

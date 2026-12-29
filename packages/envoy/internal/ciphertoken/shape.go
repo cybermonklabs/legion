@@ -15,7 +15,6 @@ const (
 	shapeResults
 	shapeApproveOnly
 	shapeDelegated
-	shapeDeploys
 )
 
 func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
@@ -31,7 +30,7 @@ func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
 	if shape, holds := approveShapeOf(answer); holds {
 		return shape, nil
 	}
-	reads, persons, results, deploys, other := 0, 0, 0, 0, false
+	reads, persons, results, other := 0, 0, 0, false
 	for word := range strings.FieldsSeq(answer.Scope) {
 		switch word {
 		case ScopeRead:
@@ -40,27 +39,23 @@ func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
 			persons++
 		case ScopeResults:
 			results++
-		case ScopeDeploys:
-			deploys++
 		default:
 			other = true
 		}
 	}
 	read := reads > 0
-	scoped := read || persons > 0 || results > 0 || deploys > 0 || other
-	limited := results > 0 || deploys > 0
-	readAlone := reads == 1 && persons == 0 && results == 0 && deploys == 0 && !other
-	readPerson := reads == 1 && persons == 1 && results == 0 && deploys == 0 && !other
-	resultsAlone := results == 1 && reads == 0 && persons == 0 && deploys == 0 && !other
-	deploysAlone := deploys == 1 && reads == 0 && persons == 0 && results == 0 && !other
+	scoped := read || persons > 0 || results > 0 || other
+	readAlone := reads == 1 && persons == 0 && results == 0 && !other
+	readPerson := reads == 1 && persons == 1 && results == 0 && !other
+	resultsAlone := results == 1 && reads == 0 && persons == 0 && !other
 	switch answer.ProjectScope {
 	case ProjectScopeNamed:
-		if read || limited || answer.AsOf != "" || (answer.Person == "" && scoped) {
+		if read || results > 0 || answer.AsOf != "" || (answer.Person == "" && scoped) {
 			return shapeNotASession, nil
 		}
 		return shapeOrdinary, nil
 	case ProjectScopePerson:
-		if read || limited || answer.AsOf != "" {
+		if read || results > 0 || answer.AsOf != "" {
 			return shapeNotASession, nil
 		}
 		return shapeOrdinary, nil
@@ -93,11 +88,6 @@ func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
 			if run, err := oauthwire.ParseCIRun(*answer.CI); err == nil {
 				return shapeResults, &run
 			}
-		}
-	case ProjectScopeDeploys:
-		if deploysAlone && answer.AsOf == "" && answer.Person == "" && answer.Service != "" && len(answer.Projects) == 0 &&
-			answer.Subject == "" && answer.Act == nil {
-			return shapeDeploys, nil
 		}
 	}
 	return shapeNotASession, nil

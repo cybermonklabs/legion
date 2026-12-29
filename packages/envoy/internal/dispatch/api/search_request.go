@@ -47,7 +47,6 @@ type searchParameters struct {
 	engine         *searchEngine
 	versions       *store.TextVersions
 	missingIndexes store.SearchIndexSet
-	builtin        bool
 	who            model.Actor
 	viewer         model.Viewer
 	logKey         string
@@ -248,30 +247,20 @@ func searchKeysIn(words []string) []string {
 	return keys
 }
 
-func searchOwnIssueKeys(ctx context.Context, q store.Queryer, text, scope string, viewer model.Viewer) ([]string, error) {
-	keys, number := searchKeyForms(text)
+func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]string, error) {
+	keys, number := searchKeyForms(q)
 	if len(keys) != 0 {
 		return keys, nil
 	}
 	if number == 0 {
 		return []string{}, nil
 	}
-	rows, err := q.Query(ctx,
-		`select key from issues where number = $1 and ($2 = '' or project_key = $2) and `+
-			access.ProjectClause("project_key", "$3")+` order by project_key`,
-		number, scope, access.VisibilityArgument(viewer))
+	rows, err := s.deps.Store.Pool.Query(ctx,
+		`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, scope)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-func (p searchParameters) leadKeys(ctx context.Context, q store.Queryer) ([]string, error) {
-	keys, err := searchOwnIssueKeys(ctx, q, p.text, p.numberScope(), p.viewer)
-	if err != nil || len(keys) != 0 {
-		return keys, err
-	}
-	return searchKeysIn(p.queryReading().words), nil
 }
 
 func searchQueryBase(parameters searchParameters) []any {

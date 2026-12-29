@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const (
@@ -29,13 +27,7 @@ func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 		}
 		answer := &compressingWriter{ResponseWriter: w}
 		handler(answer, r)
-		if err := answer.finish(); err != nil {
-			if accesslog.MarkClosedByClient(w) {
-				return
-			}
-			accesslog.NoteStreamEnd(r.Context(), accesslog.StreamEndWrite)
-			panic(http.ErrAbortHandler)
-		}
+		answer.finish()
 	}
 }
 
@@ -195,18 +187,14 @@ func (w *typedWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(w.ResponseWriter, body)
 }
 
-func (w *typedWriter) FlushError() error {
+func (w *typedWriter) Flush() {
 	if !w.wrote {
 		w.wrote = true
 		if answerNamesNoType(w.Header(), http.StatusOK) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
 	}
-	return http.NewResponseController(w.ResponseWriter).Flush()
-}
-
-func (w *typedWriter) Flush() {
-	_ = w.FlushError()
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (w *typedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -268,26 +256,16 @@ func (w *compressingWriter) ReadFrom(body io.Reader) (int64, error) {
 
 type writeOnly struct{ io.Writer }
 
-func (w *compressingWriter) FlushError() error {
+func (w *compressingWriter) Flush() {
 	if !w.settled {
-		if _, err := w.pass(nil, compressibleAnswer(w.Header()) && len(w.held) >= compressibleMinimum); err != nil {
-			return err
-		}
+		_, _ = w.pass(nil, compressibleAnswer(w.Header()) && len(w.held) >= compressibleMinimum)
 	}
-	if w.gzip != nil {
-		if w.err != nil {
-			return w.err
-		}
+	if w.gzip != nil && w.err == nil {
 		if err := w.gzip.Flush(); err != nil {
 			w.err = err
-			return err
 		}
 	}
-	return http.NewResponseController(w.ResponseWriter).Flush()
-}
-
-func (w *compressingWriter) Flush() {
-	_ = w.FlushError()
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func (w *compressingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -304,19 +282,16 @@ func (w *compressingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *compressingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func (w *compressingWriter) finish() error {
+func (w *compressingWriter) finish() {
 	if w.gzip != nil {
-		err := w.gzip.Close()
-		releaseGzip(w.gzip)
-		w.gzip = nil
-		if err != nil && w.err == nil {
+		if err := w.gzip.Close(); err != nil && w.err == nil {
 			w.err = err
 		}
-		return w.err
+		releaseGzip(w.gzip)
+		w.gzip = nil
+		return
 	}
 	if !w.settled {
-		_, err := w.pass(nil, false)
-		return err
+		_, _ = w.pass(nil, false)
 	}
-	return w.err
 }

@@ -433,8 +433,9 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 	r.step("b-an-own-p1-to-p0-event-and-back", func() {
 		r.handOver(own, &liveDispatchPriority{own: new(1), resolved: new(1)})
 		r.requireResolved(own, "P1", "P1")
-		if testwait.Holds(liveSettle, testwait.Poll, func() bool { return len(r.rt.writesOf(own, false)) != 0 }) {
-			t.Fatalf("a first record at P1 asked %d writes, want none", len(r.rt.writesOf(own, false)))
+		time.Sleep(liveSettle)
+		if writes := r.rt.writesOf(own, false); len(writes) != 0 {
+			t.Fatalf("a first record at P1 asked %d writes, want none", len(writes))
 		}
 		since := time.Now()
 		r.event(own, 3, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
@@ -486,8 +487,9 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		asked := r.pinnedWrites("a child entering under its P0 parent", high, since)
 		r.event(high, 3, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority_from")
 		r.requireResolved(high, "P0", "P0")
-		if testwait.Holds(liveSettle, testwait.Poll, func() bool { return len(r.rt.writesOf(high, false)) != asked }) {
-			t.Fatalf("the priority_from-only event asked %d writes of %s, want none", len(r.rt.writesOf(high, false))-asked, high)
+		time.Sleep(liveSettle)
+		if got := len(r.rt.writesOf(high, false)); got != asked {
+			t.Fatalf("the priority_from-only event asked %d writes of %s, want none", got-asked, high)
 		}
 	})
 

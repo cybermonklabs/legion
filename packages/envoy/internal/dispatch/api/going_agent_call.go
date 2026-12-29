@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -46,15 +45,6 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	}
 	switch request.Kind {
 	case agentwire.KindDecision:
-		var approved bool
-		err := a.s.deps.Store.Pool.QueryRow(ctx, `select coalesce((select state = 'approved'
-			from going_plans where run_id = $1::uuid order by plan desc limit 1), false)`, request.Run).Scan(&approved)
-		if err != nil {
-			return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
-		}
-		if approved {
-			return answer, goingAgentRefusal(agentwire.CodeCallRefused, "run the approved rows before making another decision")
-		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller)
@@ -64,9 +54,6 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		return a.planCall(ctx, request)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
-	}
-	if refusal != nil && refusal.Code == agentwire.CodeRowWaits {
-		return agentwire.CallAnswer{}, refusal
 	}
 	if _, lost := a.authorizeCall(ctx, request); lost != nil {
 		return agentwire.CallAnswer{}, lost
@@ -78,21 +65,15 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 }
 
 func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.CallRequest) (resolvedCaller, *agentwire.Error) {
-	return a.authorizeCallWith(ctx, a.s.deps.Store.Pool, request, a.s.goingGrantCaller)
+	return a.authorizeCallOn(ctx, a.s.deps.Store.Pool, request, false)
 }
 
 func (a *AgentListener) authorizeCallOn(ctx context.Context, q queryer, request agentwire.CallRequest, hold bool) (resolvedCaller, *agentwire.Error) {
-	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
-		return a.s.goingGrantCallerOn(ctx, q, run, budgetEnds, hold)
-	})
-}
-
-func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, request agentwire.CallRequest, grant func(context.Context, string, time.Time) (resolvedCaller, error)) (resolvedCaller, *agentwire.Error) {
 	lease, err := goingrun.ReadLease(ctx, q, request.Run, request.LeaseToken)
 	if err != nil {
 		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	caller, err := grant(ctx, request.Run, lease.BudgetEnds)
+	caller, err := a.s.goingGrantCallerOn(ctx, q, request.Run, lease.BudgetEnds, hold)
 	var ended goingGrantEnded
 	switch {
 	case errors.As(err, &ended):
@@ -182,8 +163,8 @@ func goingAgentReadRoute(pattern string) bool {
 }
 
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
-	if request.Row != nil || goingWriteTool(request.Tool) {
-		return a.callApprovedRow(ctx, request, caller)
+	if request.Row != nil {
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeWriteNotApproved, "this server does not run worker writes")
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {

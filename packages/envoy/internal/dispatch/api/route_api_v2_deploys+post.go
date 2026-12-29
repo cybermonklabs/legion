@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/deploys", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
@@ -35,12 +35,10 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusCreated, Response: displaymodel.Deploy{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.Deploy{}}},
 		},
-		Scope:        scopeDeployment,
-		DeploysScope: true,
+		Scope: scopeDeployment,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},
-			{Condition: apicode.DeployRecorderRowNotGranted, Code: apicode.DeploysOnlyToken},
 			{Condition: apicode.DeployCommitAbsent, Code: apicode.DeployCommitUnknown},
 			{Condition: apicode.DeployOlderThanCurrent, Code: apicode.DeployNotNewest},
 		},

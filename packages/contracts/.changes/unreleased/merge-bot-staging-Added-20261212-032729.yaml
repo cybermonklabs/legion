@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Add typed staging and tree-check API records and the
+  dispatch_merge_bot_staging read tool, with repository and UTC-day inputs.
+  Staging records retain builds, pushes, retry pairs, cancellations and verdicts;
+  tree-check records retain posted-check and dispatched-run state. Shadow
+  reports distinguish a day containing staging work from a print-only day.
+time: 2026-12-12T03:27:29.794Z
+custom:
+  Issue: merge-bot-staging

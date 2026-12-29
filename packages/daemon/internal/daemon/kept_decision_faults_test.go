@@ -169,7 +169,7 @@ func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue str
 
 func (s *keptForgetStore) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
 	if source == record.KeptToldSource && s.failsToldMark.CompareAndSwap(true, false) {
-		if telling, _, _, ok := record.ParseOutboxKey(eventID); ok {
+		if telling, _, ok := record.ParseOutboxKey(eventID); ok {
 			s.failedTellings.Store(telling, true)
 		}
 		return false, errors.New("tester: the told mark's transaction did not commit")
@@ -360,7 +360,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if err != nil {
 		r.fatalf("read the tree of catch-up row %d for a seek: %v", c.row.ID, err)
 	}
-	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.ownerRuns(tree.coming))
+	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.holdsItsRole)
 	if err != nil {
 		return false, 0
 	}
@@ -368,10 +368,14 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Lingers(), held) {
 		return false, 0
 	}
-	if r.runner.claimLaunchOf(architect).parked {
+	wake, err := r.runner.claimWakeOf(r.ctx, architect)
+	if err != nil {
+		r.fatalf("read the wake of %s for a seek: %v", architect, err)
+	}
+	if wake.resume || wake.parked {
 		return false, 0
 	}
-	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.ownerRuns(tree.coming)); earlier != 0 {
+	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
 		return false, earlier
 	}
 	return true, 0

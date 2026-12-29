@@ -40,11 +40,6 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of the guide and every page, including untracked ones, and `--write` fixes it.
 `bun test scripts/semantic-line-breaks.guides.test.ts` runs the same layout check.
 
-## Proof commands and Bazel tests
-
-[Running end-to-end proofs](./running-proofs.md) has the build-cluster and local commands.
-The entry scripts that [`lib/proofs.bzl`](../lib/proofs.bzl) lists also run as Bazel tests on declared inputs; see [its page](./lib/proofs.md#libproofsbzl).
-
 ## Running the proofs
 
 Every `docker run` or `docker create` in these scripts or their Go drivers sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, `--rm`, or a surviving reaper):
@@ -53,9 +48,8 @@ What an earlier run left stays for [`lib/leftovers.sh`](./lib/leftovers.md#lible
 Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
 Every scratch Postgres gets `--cpus 2 --memory 2g`.
 A scratch PostgreSQL container using the default `dynamic_shared_memory_type=posix` also gets `--shm-size 1g` ([Containers a test starts](../../../docs/testing/containers-a-test-starts.md)).
-NATS gets `--cpus 1` `--memory 512m`, except the sealed credential proof's NATS helpers, which get `--cpus 2` `--memory 512m`.
+NATS gets `--cpus 1` `--memory 512m`, enough for one run's JetStream streams.
 `single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, whose file gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and whose NATS volume `docker compose down -v` removes when the run ends.
-`dispatch-compose-credential.sh` and `//scripts:dispatch_compose_credential_live_test` apply a proof-only Compose override from `lib/dispatch-compose-credential.sh` that gives the proof `dispatch` service `cpus: 2` and `mem_limit: 2g` without adding production defaults to `dispatch.compose.yml`; the sealed live proof also bounds its helper containers, and its PostgreSQL is the server its Bazel target declares, not a container.
 `broker-boot-recovery.sh`'s nginx sidecars get `--memory 256m` in every arm.
 The original candidate positive and an already-fixed actual merge base get `--cpus 0.2` with one worker.
 A genuinely pre-fix actual merge base gets `--cpus 0.1` with `worker_processes auto`.
@@ -73,7 +67,7 @@ a smaller cap on the node lets the kernel kill pod processes below their own lim
 No start in these scripts gives a service a secret in its command line, which every user of the machine reads for as long as the process runs (`ps` prints it).
 A database password, a bearer token, a signing key or a model key reaches a service through its environment ([`lib/rig.sh`](./lib/rig.md#librigsh)'s `start_with_settings`, and the `--setting` list of `start_held` and `start_kept`), and a `docker run` takes a generated password through an `--env-file` written under `umask 077`.
 
-Every `legion.yaml` a proof writes for a Go daemon sets `worker_wakes_per_minute: 0`, which turns the daemon's wake pacing off.
+Every `legion.yaml` a proof writes for a Go daemon sets `worker_wakes_per_minute: 0`, which turns the daemon's wake pacing off (INFRA-976).
 A proof starts roles and waits on bounded times, without requiring any wake to wait for a pacing turn.
 The three kind proofs write no such file: the Go live tests they drive write theirs, and each launches through the Sandbox runtime itself, where no wake is paced.
 

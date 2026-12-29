@@ -120,7 +120,7 @@ const (
 // such process leaves the registry - its deregistration, or the prune of a process that died -
 // which notifies processes.MembershipChannel.
 //
-// Each process whose roles include worker runs this loop, under no lease: a batch takes each issue's owner lock without
+// Every process runs this loop, under no lease: a batch takes each issue's owner lock without
 // waiting (store.TryLockOwners), so two processes never write one issue at once, and a lease
 // another build's process held would run none of it. An issue a pass could not lock or record
 // stays owed, and the pass asks for the next one taskProgressRetryFirst after it, doubling to a

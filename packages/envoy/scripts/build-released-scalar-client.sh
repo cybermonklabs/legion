@@ -5,7 +5,7 @@ fail() { printf 'build-released-scalar-client: %s\n' "$*" >&2; exit 1; }
 usage() {
   printf '%s\n' \
     "usage: $0 (--previous-release | --commit <tag-or-sha>) (--out <empty-dir> [--with-broker] | --resolve)" \
-    "  --previous-release: the newest public legion-envoy-v* release in the history of HEAD's merge base with origin/main." \
+    "  --previous-release: the newest legion-envoy-v* tag that is an ancestor of HEAD's merge base with origin/main." \
     "  --commit: a commit that a legion-envoy-v* tag points at; it need not be an ancestor of HEAD." >&2
   exit 2
 }
@@ -29,16 +29,14 @@ done
 [[ -n "$out" && -z "$resolve" || -z "$out" && -n "$resolve" && -z "$with_broker" ]] || usage
 command -v git >/dev/null || fail "the command git is required."
 if [[ "${selection[0]}" == --previous-release ]]; then
-  release=$(bash "$root/packages/envoy/scripts/build-dispatch-build.sh" --previous-release --resolve-tag)
-  sha=$(git -C "$root" rev-parse --verify --quiet "refs/tags/$release^{commit}") ||
-    fail "the release tag $release names no commit of this repository."
+  sha=$(bash "$root/packages/envoy/scripts/build-dispatch-build.sh" --previous-release --resolve)
 else
   sha=$(git -C "$root" rev-parse --verify --quiet "${selection[1]}^{commit}") ||
     fail "${selection[1]} is not a commit of this repository. Fetch its release tag, then run this script again."
-  mapfile -t releases < <(git -C "$root" tag --list 'legion-envoy-v*' --sort=-v:refname --points-at "$sha")
-  ((${#releases[@]} > 0)) || fail "$sha has no legion-envoy-v* release tag."
-  release=${releases[0]}
 fi
+mapfile -t releases < <(git -C "$root" tag --list 'legion-envoy-v*' --sort=-v:refname --points-at "$sha")
+((${#releases[@]} > 0)) || fail "$sha has no legion-envoy-v* release tag."
+release=${releases[0]}
 if [[ -n "$resolve" ]]; then
   printf '%s\n' "$sha"
   exit 0

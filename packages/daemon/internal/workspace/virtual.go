@@ -120,14 +120,6 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	if fresh {
 		defer func() { _ = rolefile.RemoveTree(dir) }()
 	}
-	clone := workspace
-	clone.Clone = dir
-	if fresh {
-		clone.Bookmark = ""
-	}
-	if err := migrateIssueAgentMaintenance(ctx, run, clone); err != nil {
-		return "", err
-	}
 	deepen := fresh
 	if !fresh {
 		if deepen, err = pathExists(filepath.Join(dir, ".git", "shallow")); err != nil {
@@ -246,7 +238,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		if _, err := guardWorkspace(workspace.Dir, workspace.Clone, true); err != nil {
 			return "", err
 		}
-		recorded, err := creationRecorded(workspace.Dir)
+		_, recorded, err := Created(workspace.Dir)
 		if err != nil {
 			return "", err
 		}
@@ -276,7 +268,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		func(ctx context.Context, run Runner, clone string) error {
 			return configureRepositoryCredential(ctx, run, clone, request.CredentialHelper)
 		},
-		configureCloneReads, configurePackWindows, configureCloneDefaultRepository, removeRepositoryIdentity,
+		configureCloneReads, configureIssueCloneMaintenance, configurePackWindows, configureCloneDefaultRepository, removeRepositoryIdentity,
 	} {
 		if err := configure(ctx, run, workspace.Clone); err != nil {
 			return "", err
@@ -312,8 +304,7 @@ func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, 
 	if err != nil {
 		return Workspace{}, err
 	}
-	_, issuePod := request.Source.(issuePodSource)
-	if err := clearVirtualPath(ctx, run, virtual, clone, checkout, issuePod); err != nil {
+	if err := clearVirtualPath(virtual, clone, checkout.Dir); err != nil {
 		return Workspace{}, err
 	}
 	request.Log("virtual workspace unavailable (" + reason + "); checking out")
@@ -333,7 +324,7 @@ func checkOutInstead(ctx context.Context, run Runner, request Request, virtual, 
 	return working, nil
 }
 
-func clearVirtualPath(ctx context.Context, run Runner, virtual, clone string, checkout Workspace, issuePod bool) error {
+func clearVirtualPath(virtual, clone, checkout string) error {
 	info, err := os.Lstat(virtual)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -341,8 +332,8 @@ func clearVirtualPath(ctx context.Context, run Runner, virtual, clone string, ch
 	case err != nil:
 		return fmt.Errorf("read the virtual workspace %s before checking out instead: %w", virtual, err)
 	case info.Mode()&os.ModeSymlink != 0:
-		if target, err := os.Readlink(virtual); err != nil || target != checkout.Dir {
-			return fmt.Errorf("virtual workspace %s links to %s, not its checkout %s", virtual, target, checkout.Dir)
+		if target, err := os.Readlink(virtual); err != nil || target != checkout {
+			return fmt.Errorf("virtual workspace %s links to %s, not its checkout %s", virtual, target, checkout)
 		}
 		return nil
 	case !info.IsDir():
@@ -362,11 +353,6 @@ func clearVirtualPath(ctx context.Context, run Runner, virtual, clone string, ch
 	if len(entries) > 0 {
 		if _, err := guardWorkspace(virtual, clone, true); err != nil {
 			return fmt.Errorf("virtual workspace %s is no workspace of the issue's clone %s, so it is not taken away: %w", virtual, clone, err)
-		}
-		if issuePod {
-			if err := migrateIssueAgentMaintenance(ctx, run, checkout, virtual); err != nil {
-				return err
-			}
 		}
 	}
 	if err := rolefile.RemoveTree(virtual); err != nil {

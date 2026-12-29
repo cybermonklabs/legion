@@ -16,7 +16,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -151,8 +150,6 @@ func lapsed(verifier any, caller ciphertoken.Caller) bool {
 	return ok && judge.Lapsed(caller)
 }
 
-const standingLapsedText = "brokertoken: the broker's answer that the token's person is not held has passed its deadline"
-
 func outcome(err error) string {
 	switch {
 	case err == nil:
@@ -165,8 +162,6 @@ func outcome(err error) string {
 		return "not_a_session"
 	case errors.Is(err, ciphertoken.ErrProofInvalid):
 		return "proof_invalid"
-	case errors.Is(err, ciphertoken.ErrBrokerUnreachable) && strings.Contains(err.Error(), standingLapsedText):
-		return "standing_lapsed"
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		return "broker_unreachable"
 	default:

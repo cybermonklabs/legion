@@ -1,7 +1,6 @@
 import {
   type Artifact,
   type Comment,
-  type CommentWriteResponse,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type MessageDelivery,
@@ -449,13 +448,12 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
     resolved === undefined
       ? { issue: comment.issue_key, comment: comment.id }
       : writeResultDetails(resolved, { comment: comment.id });
-  const askReplied = replyToAsk ?? comment.ask_id ?? undefined;
-  const isAskReply = askReplied !== undefined;
+  const isAskReply = replyToAsk !== undefined;
   const adviceLines = renderAdvice(input.tool, commentOwner.label, comment.advice, {
     isAskReply,
     replyToOwnAsk:
-      askReplied !== undefined &&
-      (comment.advice?.your_open_asks?.some((ask) => ask.id === askReplied) ?? false),
+      replyToAsk !== undefined &&
+      (comment.advice?.your_open_asks?.some((ask) => ask.id === replyToAsk) ?? false),
     legionRunsIssue: await legionRunsPostedIssue(
       client,
       input.tool,
@@ -464,24 +462,24 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
       isAskReply
     ),
   });
-  if (askReplied !== undefined) {
+  if (replyToAsk !== undefined) {
     const askState =
       comment.ask_waiting_on === undefined ? "" : `; ask now waiting on ${comment.ask_waiting_on}`;
     const moved =
       requestedTurn !== "agent" && comment.ask_waiting_on === "agent"
-        ? await movedApprovalLine(client, askReplied)
+        ? await movedApprovalLine(client, replyToAsk)
         : undefined;
     return withWriteRecipients(
       {
         text: [
-          `Replied on ask ${askReplied} (comment ${comment.id}${askState}). ${await followsAsk(commentOwner, input.subscriptions)}`,
+          `Replied on ask ${replyToAsk} (comment ${comment.id}${askState}). ${await followsAsk(commentOwner, input.subscriptions)}`,
           ...(moved === undefined ? [] : [moved]),
           ...adviceLines,
         ].join("\n"),
         details: {
           ...commentDetails,
-          ask: askReplied,
-          follows: { ask: askReplied },
+          ask: replyToAsk,
+          follows: { ask: replyToAsk },
           ...(comment.ask_waiting_on === undefined
             ? {}
             : { ask_waiting_on: comment.ask_waiting_on }),
@@ -495,7 +493,6 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
     {
       text: [
         `Posted comment ${comment.id}${await notSubscribed(commentOwner, input.subscriptions)}`,
-        ...joinedThreadLines(comment),
         ...adviceLines,
       ].join("\n"),
       details: {
@@ -505,15 +502,6 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
     },
     comment
   );
-}
-
-function joinedThreadLines({
-  joined_thread: thread,
-}: Pick<CommentWriteResponse, "joined_thread">): string[] {
-  if (thread === undefined) return [];
-  return [
-    `You now follow this thread: a person's replies in it reach you directly; ${commandLine("dispatch_unfollow", { comment: thread })} leaves it.`,
-  ];
 }
 
 export async function suggestCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -534,10 +522,7 @@ export async function suggestCommand(context: CommandContext): Promise<DispatchT
       : await client.suggest(issue(), suggestionInput);
   return withWriteRecipients(
     {
-      text: [
-        `Posted suggestion ${comment.id}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
-        ...joinedThreadLines(comment),
-      ].join("\n"),
+      text: `Posted suggestion ${comment.id}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
       details: writeResultDetails(resolved, { comment: comment.id }),
     },
     comment

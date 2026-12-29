@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -35,7 +34,7 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 
 	for _, path := range []string{route, pathFor(legacy + ".marker")} {
 		response := httptest.NewRecorder()
-		request := httptest.NewRequestWithContext(withEdgeHold(testwait.Context(t), logging.New("test")), http.MethodGet, path, nil)
+		request := httptest.NewRequestWithContext(withEdgeHold(t.Context(), logging.New("test")), http.MethodGet, path, nil)
 		rig.handler.ServeHTTP(response, request)
 		requireEdgeRefusal(t, response, http.StatusForbidden, "session_not_in_project", "GET "+path)
 	}
@@ -60,9 +59,9 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 			t.Fatalf("store %s: %v", row.SessionID, err)
 		}
 	}
-	testwait.Until(t, "the watcher to reach the last interest write", func() (store.Interest, bool) {
+	testwait.Eventually(t, "the watcher to reach the last interest write", func() bool {
 		row, ok := rig.registry.Cached(stoppedSession)
-		return row, ok && row.Stopped
+		return ok && row.Stopped
 	})
 
 	read := func(path string) []listenerwire.InterestRow {

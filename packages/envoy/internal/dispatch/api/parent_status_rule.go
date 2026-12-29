@@ -80,18 +80,15 @@ type issueWriter struct {
 }
 
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
-	caller, human, ok := admittedCallerOf(r)
-	if !ok {
-		return issueWriter{}, errNoAdmittedCaller
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		return issueWriter{}, err
 	}
 	actor, err := recordedActor(r, caller, human, supplied)
 	if err != nil {
 		return issueWriter{}, err
 	}
-	callerProject, _, err := s.callerProject(r)
-	if err != nil {
-		return issueWriter{}, err
-	}
+	callerProject, _ := s.callerProject(r)
 	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, nil
 }
 
@@ -411,7 +408,7 @@ func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue,
 
 func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
 	viewer, held := viewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) {
+	if !held || viewerSeesEveryRow(viewer) {
 		return items
 	}
 	return slices.DeleteFunc(slices.Clone(items), func(item T) bool {
@@ -425,7 +422,7 @@ func seesAnswerProject(ctx context.Context, caller, project string, private bool
 		return false
 	}
 	viewer, held := viewerFrom(ctx)
-	return !held || access.SeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
+	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
 }
 
 func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {

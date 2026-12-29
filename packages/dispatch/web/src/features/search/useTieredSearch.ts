@@ -13,7 +13,6 @@ export interface TieredSearch {
   readonly asked: string;
   readonly search: UseQueryResult<SearchResponse>;
   readonly wholeError: Error | null;
-  readonly pausedAt: number | undefined;
   readonly waiting: boolean;
 }
 
@@ -32,7 +31,6 @@ export function useTieredSearch({
 }): TieredSearch {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [restedQuery, setRestedQuery] = useState("");
-  const pausedAt = useRef(0);
   const ready = enabled && words.length >= minimumLength && words.length <= SEARCH_QUERY_MAX;
 
   useEffect(() => {
@@ -42,10 +40,7 @@ export function useTieredSearch({
       return;
     }
     const keystroke = window.setTimeout(() => setDebouncedQuery(words), KEYSTROKE_DEBOUNCE_MS);
-    const pause = window.setTimeout(() => {
-      pausedAt.current = performance.now();
-      setRestedQuery(words);
-    }, MEANING_PAUSE_MS);
+    const pause = window.setTimeout(() => setRestedQuery(words), MEANING_PAUSE_MS);
     return () => {
       window.clearTimeout(keystroke);
       window.clearTimeout(pause);
@@ -90,7 +85,6 @@ export function useTieredSearch({
   });
   return {
     asked: debouncedQuery,
-    pausedAt: ready && restedQuery === words ? pausedAt.current : undefined,
     search: restedQuery === words && meaning.data !== undefined ? meaning : keywords,
     waiting: enabled && debouncedQuery !== words,
     wholeError: restedQuery === words ? meaning.error : null,

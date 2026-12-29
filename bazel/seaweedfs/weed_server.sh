@@ -23,7 +23,7 @@ if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
   printf '%s %s %s\n' "$$" "$began" "$started" >"$data.started"
 fi
 exec "$runfiles/$WEED" server -dir="$data" -ip=127.0.0.1 -s3 \
-  -volume.max=0 -master.volumeSizeLimitMB=128 \
+  -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
   -master.raftHashicorp -master.raftBootstrap -filer.collection="$FILER_COLLECTION" \
   -filer.localSocket="$SOCKETS/seaweedfs-filer.sock" -s3.localSocket="$SOCKETS/seaweedfs-s3.sock" \
   "$@" >>"$LOG" 2>&1

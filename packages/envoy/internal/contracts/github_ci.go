@@ -241,9 +241,7 @@ func DecodeGitHubCICopyReference(subject string, envelope Envelope) (GitHubCIRec
 		reference.validate(githubCIReceiptSubject(owner, repo)) == nil
 }
 
-const GithubReadinessKind = "readiness"
-
-var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind}
+var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind}
 
 // GithubKindNamedOnly reports whether kind, a kind token of GitHub's lane, is one a subscriber gets
 // only by naming it (githubKindsNamedOnly).
@@ -257,15 +255,19 @@ func IsGithubCIKindSubject(subject string) bool {
 	return ok && more && kind == GithubCIKind
 }
 
-// IsGithubNamedOnlySubject reports whether subject belongs to a kind a subscriber
-// receives only by naming it. The subject index uses this without allocating.
+// IsGithubNamedOnlySubject reports whether subject is under a kind of GitHub's lane a subscriber
+// gets only by naming it, notifications.github.<owner>.<repo>.ci.> or …stream.>: any subject under
+// the kind, a CI delivery's copy or another. The subject index asks it of every subject it matches,
+// so it allocates nothing.
 func IsGithubNamedOnlySubject(subject string) bool {
 	kind, more, ok := githubKindToken(subject)
-	return ok && (more || kind == GithubReadinessKind) && GithubKindNamedOnly(kind)
+	return ok && more && GithubKindNamedOnly(kind)
 }
 
-// NamesGithubNamedOnlyKind reports whether a topic names the CI, Event Streams or
-// readiness kind literally instead of matching it through a wildcard.
+// NamesGithubNamedOnlyKind reports whether topic, a session's topic, names a kind a subscriber
+// gets only by naming it, literally: notifications.github.<owner>.<repo>.ci or …stream, with any
+// tokens after it. A topic that reaches such a subject only through a wildcard at or before the
+// kind token does not (GithubSessionTopics).
 func NamesGithubNamedOnlyKind(topic string) bool {
 	kind, _, ok := githubKindToken(topic)
 	return ok && GithubKindNamedOnly(kind)

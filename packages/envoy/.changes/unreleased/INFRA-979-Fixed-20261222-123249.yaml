@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  `legion_reader` no longer reads a private project's repository's CI delivery copies through
+  `events.github_deliveries_public`. A CI delivery's copy on GitHub's lane (with
+  `ENVOY_GITHUB_CI_COPIES=on`) is GitHub's body whole, and the marker that stands for a copy too
+  large to store names its repository as a string; neither has the listener's `repo`, so their rows'
+  `repository` is empty, and the view's private-repository filter by name never matched them.
+  Migration `20261222123001_github_deliveries_named_repository`, which Dispatch applies at boot with
+  the store's other migrations, adds `named_repository` to `events.github_deliveries`: the row's
+  `repository`, else the repository its payload names, in lower case, read from the payload at each
+  insert and, for rows stored before the migration, at each read. `events.github_deliveries_public`
+  keeps a row only when its `named_repository` is set and is no private project's repository, so a
+  GitHub row that names no repository (an installation's or an App authorization's event) is no
+  longer shown to `legion_reader`.
+time: 2026-12-22T12:32:49Z
+custom:
+    Issue: INFRA-979

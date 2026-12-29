@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -109,17 +108,39 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 	return fresh, held
 }
 
+func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
+	testRepositoriesNamedAfterBoot(t, keptEventStore(t))
+}
+
 func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	testPrivateRepositoryReads(t, keptEventStore(t))
+}
+
+func keptEventStore(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	options := telemetrytest.EnvOptions()
+	options.KeepStore = true
+	return telemetrytest.Start(t, options)
+}
+
+func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
+	ctx := t.Context()
+	eventStore.MigrateSchema(t)
+	admin := eventStore.Client(telemetrytest.Admin)
+	for _, table := range []string{"bus", "project_visibility", "project_visibility_ranked", "github_deliveries", "ci_jobs", "ci_runs", "ci_markers"} {
+		if err := admin.Exec(ctx, "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
+			t.Fatalf("clear events.%s: %v", table, err)
+		}
+	}
+	if err := admin.Exec(ctx, "DROP USER IF EXISTS "+telemetrytest.Reader.User+", "+telemetrytest.DispatchReader.User); err != nil {
+		t.Fatalf("clear the reader logins: %v", err)
+	}
 	eventStore.GrantReaders(t)
 	eventStore.StartReader(t)
-	ctx := t.Context()
-	admin := eventStore.Client(telemetrytest.Admin)
 	database, err := store.Open(ctx, telemetrytest.DispatchDatabaseURL(t))
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
-	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply Dispatch's migrations: %v", err)
@@ -239,15 +260,13 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 
 const repositoryNamedAfterBootHiddenWithin = 15 * time.Second
 
-func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *testing.T) {
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Store) {
 	ctx := t.Context()
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
-	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply Dispatch's migrations: %v", err)
@@ -268,6 +287,9 @@ func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *tes
 	process.awaitLog(t, "msg="+strconv.Quote(telemetry.SnapshotLine))
 	if snapshot := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+booted+"'"); snapshot == "0" {
 		t.Fatalf("the boot stored no snapshot row of %s, so the public views read no repository at all", booted)
+	}
+	if err := eventStore.Client(telemetrytest.Admin).Exec(ctx, "DROP USER IF EXISTS "+telemetrytest.Reader.User+", "+telemetrytest.DispatchReader.User); err != nil {
+		t.Fatalf("clear the reader logins: %v", err)
 	}
 	eventStore.GrantReaders(t)
 

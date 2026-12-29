@@ -11,21 +11,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func pooledDocumentHandler(t *testing.T, maxConns int32, settle time.Duration) (http.Handler, *docs.Service) {
-	handler, service, _ := pooledDocumentHandlerWith(t, maxConns, docs.Deps{Settle: settle}, nil)
+	handler, service, _ := pooledDocumentHandlerWith(t, maxConns, settle, nil)
 	return handler, service
 }
 
 func pooledDocumentHandlerWith(
 	t *testing.T,
 	maxConns int32,
-	deps docs.Deps,
+	settle time.Duration,
 	wrap func(*docs.Service) docs.API,
 ) (http.Handler, *docs.Service, *store.Store) {
 	t.Helper()
@@ -40,10 +39,11 @@ func pooledDocumentHandlerWith(
 		}
 		database.Pool = store.NewPool(pool)
 		testcleanup.Add(t, pool.Close)
-		deps.Store = database
-		service = docs.New(deps)
+		service = docs.New(docs.Deps{Store: database, Settle: settle})
 		testcleanup.Add(t, func() {
-			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
+			shut := make(chan error, 1)
+			go func() { shut <- service.Shutdown(context.Background()) }()
+			if err := testwait.Receive(t, "the document service's shutdown", shut); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
 		})

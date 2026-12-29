@@ -71,7 +71,6 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		storetest.WithBuildDeadline(db)
 		defer db.Pool.Close()
 		if err := db.MigrateForServing(ctx); err != nil {
 			return err

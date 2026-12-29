@@ -217,7 +217,7 @@ describe("the owner of a codex process's Envoy session", () => {
     const probe = probeOf({ 301: "s301", 302: "s302", 303: "s303" })
     const stalled = heldListing()
     const placing = registerServer(directory, 301, "s301", stalled.list)
-    await settled("the stalled registration holding after its directory read", stalled.reached)
+    await stalled.reached
     const first = await registerServer(directory, 302, "s302")
     const second = await registerServer(directory, 303, "s303")
     await unregisterServer(directory, first)
@@ -233,7 +233,7 @@ describe("the owner of a codex process's Envoy session", () => {
     await registerServer(directory, 2 ** 22 + 17, "dead")
     const stalled = heldListing()
     const placing = registerServer(directory, 301, "s301", stalled.list)
-    await settled("the stalled registration holding after its directory read", stalled.reached)
+    await stalled.reached
     const first = await registerServer(directory, 302, "s302")
     const second = await registerServer(directory, 303, "s303")
     const running = new Set([301, 302, 303])
@@ -298,6 +298,7 @@ describe("the owner of a codex process's Envoy session", () => {
   test.skipIf(asRoot)(
     "a standby that cannot list the directory keeps its entry and says so, and goes on once it can",
     async () => {
+      useRowGuard(WAITING_ROW_TIMEOUT_MS)
       const directory = join(root, "standby-unlisted")
       await registerServer(directory, 101, "s101")
       const running = new Set([101, 303])
@@ -346,66 +347,73 @@ describe("the owner of a codex process's Envoy session", () => {
         abort.abort()
       }
     },
+    WAITING_ROW_TIMEOUT_MS,
   )
 
   // If this test fails because it is brittle, delete it.
-  test("a standby whose number another server took publishes again behind it and leaves that server's entry", async () => {
-    const directory = join(root, "taken")
-    await registerServer(directory, 101, "s101")
-    const running = new Set([101, 303, 404])
-    const published: number[] = []
-    let looks = 0
-    let taken = false
-    const probe = probeOver(running, (pid) => {
-      if (pid !== 101) return
-      looks++
-      if (taken) return
-      taken = true
-      const entry = join(directory, `${published[0]}.json`)
-      rmSync(entry)
-      writeFileSync(entry, JSON.stringify({ pid: 404, started: "s404" }))
-    })
-    const state = () => `${looks} looks, published ${published.join(", ") || "nothing"}`
-    const abort = new AbortController()
-    const waited = waitForOwnership(
-      directory,
-      303,
-      "s303",
-      abort.signal,
-      (entry) => published.push(entry.seq),
-      10,
-      probe,
-    )
-    let owned: number | undefined
-    let ended = false
-    void waited.then((entry) => {
-      owned = entry?.seq
-      ended = true
-    })
-    try {
-      await waitFor(
-        async () => published.length > 1 || looks > 3,
-        "a second entry, or four looks",
-        state,
-      )
-      expect(published).toEqual([2, 3])
-      expect(JSON.parse(readFileSync(join(directory, "2.json"), "utf8"))).toEqual({
-        pid: 404,
-        started: "s404",
+  test(
+    "a standby whose number another server took publishes again behind it and leaves that server's entry",
+    async () => {
+      useRowGuard(WAITING_ROW_TIMEOUT_MS)
+      const directory = join(root, "taken")
+      await registerServer(directory, 101, "s101")
+      const running = new Set([101, 303, 404])
+      const published: number[] = []
+      let looks = 0
+      let taken = false
+      const probe = probeOver(running, (pid) => {
+        if (pid !== 101) return
+        looks++
+        if (taken) return
+        taken = true
+        const entry = join(directory, `${published[0]}.json`)
+        rmSync(entry)
+        writeFileSync(entry, JSON.stringify({ pid: 404, started: "s404" }))
       })
-      running.delete(101)
-      expect((await currentOwner(directory, probe))?.pid).toBe(404)
-      running.delete(404)
-      await waitFor(async () => ended, "303 to own", state)
-      expect(owned).toBe(3)
-    } finally {
-      abort.abort()
-    }
-  })
+      const state = () => `${looks} looks, published ${published.join(", ") || "nothing"}`
+      const abort = new AbortController()
+      const waited = waitForOwnership(
+        directory,
+        303,
+        "s303",
+        abort.signal,
+        (entry) => published.push(entry.seq),
+        10,
+        probe,
+      )
+      let owned: number | undefined
+      let ended = false
+      void waited.then((entry) => {
+        owned = entry?.seq
+        ended = true
+      })
+      try {
+        await waitFor(
+          async () => published.length > 1 || looks > 3,
+          "a second entry, or four looks",
+          state,
+        )
+        expect(published).toEqual([2, 3])
+        expect(JSON.parse(readFileSync(join(directory, "2.json"), "utf8"))).toEqual({
+          pid: 404,
+          started: "s404",
+        })
+        running.delete(101)
+        expect((await currentOwner(directory, probe))?.pid).toBe(404)
+        running.delete(404)
+        await waitFor(async () => ended, "303 to own", state)
+        expect(owned).toBe(3)
+      } finally {
+        abort.abort()
+      }
+    },
+    WAITING_ROW_TIMEOUT_MS,
+  )
 
   test.skipIf(asRoot)(
     "a standby that cannot publish again says so once however many looks fail, and again after one has succeeded",
     async () => {
+      useRowGuard(WAITING_ROW_TIMEOUT_MS)
       const directory = join(root, "unwritable")
       await registerServer(directory, 101, "s101")
       writeFileSync(join(directory, ".999.1.tmp"), JSON.stringify({ pid: 999, started: "s999" }))
@@ -456,54 +464,60 @@ describe("the owner of a codex process's Envoy session", () => {
       }
       expect(await waited).toBeUndefined()
     },
+    WAITING_ROW_TIMEOUT_MS,
   )
 
-  test("a server whose entry vanished publishes it again, at the back", async () => {
-    const directory = join(root, "c")
-    await registerServer(directory, 101, "s101")
-    const abort = new AbortController()
-    const table = probeOf({ 101: "s101", 303: "me" })
-    let looks = 0
-    const probe: ProcessProbe = {
-      ...table,
-      signal: (pid) => {
-        if (pid === 101) looks += 1
-        table.signal(pid)
-      },
-    }
-    const published: number[] = []
-    const state = () => `${looks} looks, published ${published.join(", ") || "nothing"}`
-    const waited = waitForOwnership(
-      directory,
-      303,
-      "me",
-      abort.signal,
-      (entry) => published.push(entry.seq),
-      10,
-      probe,
-    )
-    let ended = false
-    void waited.then(() => {
-      ended = true
-    })
-    try {
-      await waitFor(async () => looks >= 2 || ended, "two looks", state)
-      expect(published).toHaveLength(1)
-      rmSync(join(directory, `${published[0]}.json`))
-      const removed = looks
-      await waitFor(
-        async () => looks >= removed + 3 || ended,
-        "three looks after the removal",
-        state,
+  test(
+    "a server whose entry vanished publishes it again, at the back",
+    async () => {
+      useRowGuard(WAITING_ROW_TIMEOUT_MS)
+      const directory = join(root, "c")
+      await registerServer(directory, 101, "s101")
+      const abort = new AbortController()
+      const table = probeOf({ 101: "s101", [process.pid]: "me" })
+      let looks = 0
+      const probe: ProcessProbe = {
+        ...table,
+        signal: (pid) => {
+          if (pid === 101) looks += 1
+          table.signal(pid)
+        },
+      }
+      const published: number[] = []
+      const state = () => `${looks} looks, published ${published.join(", ") || "nothing"}`
+      const waited = waitForOwnership(
+        directory,
+        process.pid,
+        "me",
+        abort.signal,
+        (entry) => published.push(entry.seq),
+        10,
+        probe,
       )
-      expect(published).toHaveLength(2)
-      expect(published[1]).toBeGreaterThan(1)
-      expect(readdirSync(directory)).toContain(`${published[1]}.json`)
-    } finally {
-      abort.abort()
-    }
-    expect(await waited).toBeUndefined()
-  })
+      let ended = false
+      void waited.then(() => {
+        ended = true
+      })
+      try {
+        await waitFor(async () => looks >= 2 || ended, "two looks", state)
+        expect(published).toHaveLength(1)
+        rmSync(join(directory, `${published[0]}.json`))
+        const removed = looks
+        await waitFor(
+          async () => looks >= removed + 3 || ended,
+          "three looks after the removal",
+          state,
+        )
+        expect(published).toHaveLength(2)
+        expect(published[1]).toBeGreaterThan(1)
+        expect(readdirSync(directory)).toContain(`${published[1]}.json`)
+      } finally {
+        abort.abort()
+      }
+      expect(await waited).toBeUndefined()
+    },
+    WAITING_ROW_TIMEOUT_MS,
+  )
 
   test(
     "two server processes racing for a dead owner's place: exactly one owns",
@@ -602,34 +616,39 @@ describe("watching the record", () => {
   const root = temporaryDirectory("codex-watch-record")
 
   // If this test fails because it is brittle, delete it.
-  test("reads an end marked before the watch began, though nothing moves the record again", async () => {
-    const record = codexSessionRecordFile(root, 9)
-    const started = await processStartedLater(process.pid)
-    await writeCodexSessionRecord(record, {
-      codex_executable: null,
-      codex_home: "/h",
-      codex_started: started ?? "1",
-      cwd: "/w",
-      session_id: "s-1",
-      source: null,
-      transcript_path: "/t",
-    })
-    await markSessionEnded(root, 9, "s-1")
-    const seen: [string, boolean][] = []
-    const stop = watchRecord(
-      record,
-      Promise.resolve(started),
-      (sessionId) => sessionEnded(codexEndedFile(root, 9, sessionId)),
-      (next, ended) => seen.push([next.session_id, ended]),
-      50,
-    )
-    try {
-      await waitFor(async () => seen.length > 0, "the watch's first look")
-    } finally {
-      stop()
-    }
-    expect(seen[0]).toEqual(["s-1", true])
-  })
+  test(
+    "reads an end marked before the watch began, though nothing moves the record again",
+    async () => {
+      useRowGuard(WAITING_ROW_TIMEOUT_MS)
+      const record = codexSessionRecordFile(root, 9)
+      const started = await processStartedLater(process.pid)
+      await writeCodexSessionRecord(record, {
+        codex_executable: null,
+        codex_home: "/h",
+        codex_started: started ?? "1",
+        cwd: "/w",
+        session_id: "s-1",
+        source: null,
+        transcript_path: "/t",
+      })
+      await markSessionEnded(root, 9, "s-1")
+      const seen: [string, boolean][] = []
+      const stop = watchRecord(
+        record,
+        Promise.resolve(started),
+        (sessionId) => sessionEnded(codexEndedFile(root, 9, sessionId)),
+        (next, ended) => seen.push([next.session_id, ended]),
+        50,
+      )
+      try {
+        await waitFor(async () => seen.length > 0, "the watch's first look")
+      } finally {
+        stop()
+      }
+      expect(seen[0]).toEqual(["s-1", true])
+    },
+    WAITING_ROW_TIMEOUT_MS,
+  )
 })
 
 describe("the shared Codex mutation gate", () => {
@@ -842,7 +861,7 @@ describe("the shared Codex mutation gate", () => {
     const publishing = heldListing()
     const abort = new AbortController()
     let mutated = false
-    let operationSettled = false
+    let settled = false
     const operation = withSharedCodexMutation(
       directory,
       async () => {
@@ -853,17 +872,17 @@ describe("the shared Codex mutation gate", () => {
     )
     void operation.then(
       () => {
-        operationSettled = true
+        settled = true
       },
       () => {
-        operationSettled = true
+        settled = true
       },
     )
     try {
-      await settled("the publication holding after its directory read", publishing.reached)
+      await publishing.reached
       abort.abort()
       await Promise.resolve()
-      expect(operationSettled).toBe(false)
+      expect(settled).toBe(false)
     } finally {
       publishing.release()
     }
@@ -926,10 +945,13 @@ describe("the shared Codex mutation gate", () => {
     )
   }
 
-  test("a live mutation holder is not stolen and SIGKILL cannot block the next process", async () => {
-    const directory = join(root, "killed-holder")
-    const entered = join(root, "holder-entered")
-    const source = `
+  test(
+    "a live mutation holder is not stolen and SIGKILL cannot block the next process",
+    async () => {
+      useRowGuard(WAITING_ROW_TIMEOUT_MS)
+      const directory = join(root, "killed-holder")
+      const entered = join(root, "holder-entered")
+      const source = `
         import { writeFileSync } from "node:fs";
         import { withSharedCodexMutation } from ${JSON.stringify(ownerModule)};
         await withSharedCodexMutation(${JSON.stringify(directory)}, async () => {
@@ -937,56 +959,55 @@ describe("the shared Codex mutation gate", () => {
           await Bun.stdin.text();
         });
       `
-    const holder = Bun.spawn([process.execPath, "-e", source], {
-      env: { ...process.env, ...NO_TRANSPILER_CACHE },
-      stdin: "pipe",
-      stdout: "ignore",
-      stderr: "pipe",
-    })
-    const publishing = heldListing()
-    let next: Promise<string> | undefined
-    try {
-      await waitFor(
-        async () => existsSync(entered),
-        "the mutation holder's critical section",
-        () => `holder ${holder.pid}, exit ${holder.exitCode}`,
-      )
-      const ticket = (await readdir(directory)).find((name) => /^\d+\.json$/.test(name))
-      if (ticket === undefined) throw new Error("the holder published no numbered ticket")
-      utimesSync(join(directory, ticket), new Date(0), new Date(0))
-      expect((await currentOwner(directory, undefined, true))?.pid).toBe(holder.pid)
-      next = withSharedCodexMutation(
-        directory,
-        async () => "acquired after death",
-        undefined,
-        publishing.list,
-      )
-      await settled("the publication holding after its directory read", publishing.reached)
-      publishing.release()
-      await waitFor(
-        async () =>
-          (await readdir(directory)).filter((name) => /^\d+\.json$/.test(name)).length === 2,
-        "the successor's mutation ticket",
-        () => `holder ${holder.pid}, exit ${holder.exitCode}`,
-      )
-      expect((await currentOwner(directory, undefined, true))?.pid).toBe(holder.pid)
-      holder.kill("SIGKILL")
-      await holder.exited
-      expect(await next).toBe("acquired after death")
-      expect(await readdir(directory)).toEqual([ticket])
-      expect(await withSharedCodexMutation(directory, async () => "again")).toBe("again")
-    } finally {
-      publishing.release()
-      if (holder.exitCode === null) {
-        holder.stdin.end()
+      const holder = Bun.spawn([process.execPath, "-e", source], {
+        env: { ...process.env, ...NO_TRANSPILER_CACHE },
+        stdin: "pipe",
+        stdout: "ignore",
+        stderr: "pipe",
+      })
+      let next: Promise<string> | undefined
+      try {
+        await waitFor(
+          async () => existsSync(entered),
+          "the mutation holder's critical section",
+          () => `holder ${holder.pid}, exit ${holder.exitCode}`,
+        )
+        const ticket = (await readdir(directory)).find((name) => /^\d+\.json$/.test(name))
+        if (ticket === undefined) throw new Error("the holder published no numbered ticket")
+        utimesSync(join(directory, ticket), new Date(0), new Date(0))
+        expect((await currentOwner(directory, undefined, true))?.pid).toBe(holder.pid)
+        const publishing = heldListing()
+        next = withSharedCodexMutation(
+          directory,
+          async () => "acquired after death",
+          undefined,
+          publishing.list,
+        )
+        await publishing.reached
+        publishing.release()
+        await waitFor(
+          async () =>
+            (await readdir(directory)).filter((name) => /^\d+\.json$/.test(name)).length === 2,
+          "the successor's mutation ticket",
+          () => `holder ${holder.pid}, exit ${holder.exitCode}`,
+        )
+        expect((await currentOwner(directory, undefined, true))?.pid).toBe(holder.pid)
         holder.kill("SIGKILL")
+        await holder.exited
+        expect(await next).toBe("acquired after death")
+        expect(await readdir(directory)).toEqual([ticket])
+        expect(await withSharedCodexMutation(directory, async () => "again")).toBe("again")
+      } finally {
+        if (holder.exitCode === null) {
+          holder.stdin.end()
+          holder.kill("SIGKILL")
+        }
+        await holder.exited
+        await next?.catch(() => undefined)
       }
-      await holder.exited
-      if (next !== undefined) {
-        await settled("the successor's mutation to end", next).catch(() => undefined)
-      }
-    }
-  })
+    },
+    WAITING_ROW_TIMEOUT_MS,
+  )
 })
 
 describe("failed shared Codex mutation publication", () => {

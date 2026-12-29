@@ -74,13 +74,10 @@ exists, so a new release replaces no instance; set `amiId` to move to a new one.
 
 ### Reaching the store
 
-Dispatch applies the event schema over the HTTP port from `aws:Dispatch`'s `eventStore`
-(`httpUrl`, `schemaUser`, `schemaPasswordSecretArn`), and, with its optional pair `readUser` and
-`readPasswordSecretArn` (`dispatchReaderUser`, `dispatchReaderPasswordSecretArn`), reads the store's
-views for the Legion board; a Dispatch without the pair says
-`telemetry not configured` where the store's numbers would be. It reaches the port through a
-Dispatch `peers` entry naming the store's group (`securityGroupId`, port 8123), which adds the
-store's ingress rule and Dispatch's egress rule: Dispatch's task group on a named network has no other
+Dispatch applies the event schema over the HTTP port, from `aws:Dispatch`'s `eventStore`
+(`httpUrl`, `schemaUser`, `schemaPasswordSecretArn`), and reaches the port through a Dispatch
+`peers` entry naming the store's group (`securityGroupId`, port 8123), which adds the store's
+ingress rule and Dispatch's egress rule: Dispatch's task group on a named network has no other
 egress to the store. That needs Dispatch on the store's network, which a Dispatch on `tailnet` is
 not: it makes its own VPC. `clients` and `ingressCidrBlocks` are for other callers, whose own
 groups let them out to ports 8123 and 9000; naming Dispatch's group there too is refused by AWS as
@@ -144,15 +141,10 @@ resolve, as the listener checks `natsUrls`.
 A change of the user data (an image, a URL, a login's password, the data volume's size, the
 component's files) replaces the instance: Pulumi stops it, detaches the volume, terminates it, then
 makes the new one, which attaches the same volume and interface. The store is down for those
-minutes, and every read of it fails until the new instance serves; Dispatch tries its schema again
-every 5 minutes, and the reader's durables keep what it has not read. The user data is the
-cloud-config's gzipped bytes, which a release of envoy-infra built with a newer Go can change with
-no change of the cloud-config: `TestEventStoreUserDataMatchesItsGolden` pins them, so such a release
-says so in its changelog, and its first apply replaces the instance.
-
-The reader configuration is one of those embedded files.
-Changing its filters replaces the instance even when the ClickHouse image and stored data are unchanged.
-Rolling back to different embedded configuration replaces the instance again; it does not roll back the retained volume.
+minutes; Dispatch tries its schema again every 5 minutes, and the reader's durables keep what it has
+not read. The user data is the cloud-config's gzipped bytes, which a release of envoy-infra built
+with a newer Go can change with no change of the cloud-config: `TestEventStoreUserDataMatchesItsGolden`
+pins them, so such a release says so in its changelog, and its first apply replaces the instance.
 
 The data volume is protected, so a destroy, or an update that would delete it, stops at it. To
 remove a store, run `pulumi state unprotect` on `<N>-data`'s URN; the destroy then leaves the
@@ -216,8 +208,7 @@ store = envoy_infra.aws.EventStore(
 #     subnet_ids=[nats.subnet_ids[0], nats.subnet_ids[1]], listener=...,
 #     peers=[envoy_infra.aws.DispatchPeerArgs(key="event-store", security_group_id=store.security_group_id, port=8123)],
 #     event_store=envoy_infra.aws.DispatchEventStoreArgs(url=store.http_url, schema_user=store.schema_user,
-#         schema_password_secret_arn=store.schema_password_secret_arn, read_user=store.dispatch_reader_user,
-#         read_password_secret_arn=store.dispatch_reader_password_secret_arn))
+#         schema_password_secret_arn=store.schema_password_secret_arn))
 
 pulumi.export("eventStoreUrl", store.http_url)
 ```

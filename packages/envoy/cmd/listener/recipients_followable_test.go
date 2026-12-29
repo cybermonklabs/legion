@@ -73,7 +73,9 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				if store == "interest row" {
 					storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, row.topics...)
 				} else {
-					recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: row.topics})
+					if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: row.topics}, nil); err != nil {
+						t.Fatalf("write %s's known-session record naming %v: %v", sessionID, row.topics, err)
+					}
 					waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
 						record, ok := rig.known.Get(sessionID)
 						return ok && !slices.ContainsFunc(row.topics, func(topic string) bool { return !slices.Contains(record.Topics, topic) })
@@ -102,7 +104,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 							t.Fatalf("UNKNOWN: %s reaches a private stream subject by itself, so the row is no merge", topic)
 						}
 					}
-					if got := bus.SessionConsumerFilters(nil, row.topics); !slices.Equal(got, []string{row.merge}) || !bus.ReachesPrivateStreamSubject(sessionID, row.merge, nil) {
+					if got := bus.SessionConsumerFilters(row.topics); !slices.Equal(got, []string{row.merge}) || !bus.ReachesPrivateStreamSubject(sessionID, row.merge, nil) {
 						t.Fatalf("UNKNOWN: %v reduce to %v, want %s alone, which reaches another session's subjects", row.topics, got, row.merge)
 					}
 				}
@@ -137,7 +139,9 @@ func TestAPublishOnATopicNoStreamSubjectCapturesLeavesBothCountsOut(t *testing.T
 		t.Fatalf("UNKNOWN: the deployed stream captures %s; the row needs a topic no stream subject captures", topic)
 	}
 	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, topic)
-	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
+	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}, nil); err != nil {
+		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
+	}
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
 		record, ok := rig.known.Get(sessionID)
 		return ok && slices.Contains(record.Topics, topic)
@@ -209,7 +213,9 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
+	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}, nil); err != nil {
+		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
+	}
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
 		record, ok := rig.known.Get(sessionID)
 		return ok && slices.Contains(record.Topics, topic)
@@ -283,7 +289,9 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 	rig.stillClock()
 	waitForRegistry(t, rig.harness.registry)
 	storeRawRow(t, rig.harness.registry, client, sessionID, topic)
-	recordKnown(t, rig.known, session.KnownSession{SessionID: sessionID, Topics: []string{topic}})
+	if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: []string{topic}}, nil); err != nil {
+		t.Fatalf("write %s's known-session record naming %s: %v", sessionID, topic, err)
+	}
 	waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
 		record, ok := rig.known.Get(sessionID)
 		return ok && slices.Contains(record.Topics, topic)

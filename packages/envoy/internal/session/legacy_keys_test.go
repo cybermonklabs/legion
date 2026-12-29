@@ -18,7 +18,14 @@ import (
 func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	raw := agelessSessionBucket(t, client)
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	raw, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.SessionBucket, TTL: 10 * time.Second, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("create session bucket: %v", err)
+	}
 	readable, unreadable := testnats.LegacyKeys(bus.SessionBucket, "s")
 	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
 		entry, err := json.Marshal(SessionEntry{Port: 13381, MachineID: "earlier", UpdatedAt: time.Now().UnixMilli()})
@@ -30,14 +37,21 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 		}
 	}
 
-	reg := givenUpRegistry(t, client, WithSessionScanIdleTimeout(untilGiveUp(t)))
-	cacheReady(t, "the session cache's first read to end", reg)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	if err != nil {
+		t.Fatalf("open over the earlier listener's keys: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := reg.WaitForCacheReady(ctx); err != nil {
+		t.Fatalf("wait for the cache: %v", err)
+	}
 	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
 		if _, err := reg.Get(sessionID); err != nil {
 			t.Fatalf("get the %d-byte session: %v", len(sessionID), err)
 		}
 	}
-	waitFollowing(t, reg)
 	for _, sessionID := range []string{unreadable, readable} {
 		if err := reg.Delete(context.Background(), sessionID); err != nil {
 			t.Fatalf("delete the %d-byte session: %v", len(sessionID), err)

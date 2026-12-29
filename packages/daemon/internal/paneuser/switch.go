@@ -34,7 +34,6 @@ const (
 	OpWarmCodegraph       = "warm-codegraph"
 	OpWarmCodegraphRun    = "warm-codegraph-run"
 	OpFindSession         = "find-session"
-	OpVerifyCodexThread   = "verify-codex-thread"
 	OpCarrySession        = "carry-session"
 	OpEnd                 = "end"
 )
@@ -48,7 +47,6 @@ var Bounds = map[string]*time.Duration{
 	OpGate:                new(time.Hour),
 	OpWarmCodegraph:       new(time.Minute),
 	OpFindSession:         new(2 * time.Minute),
-	OpVerifyCodexThread:   new(15 * time.Second),
 	OpCarrySession:        new(10 * time.Minute),
 	OpEnd:                 new(time.Minute),
 }
@@ -188,9 +186,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	var once sync.Once
 	closeInput := func() { once.Do(func() { _ = input.Close() }) }
 	defer closeInput()
-	var toldToStop atomic.Int64
 	stopWatching := context.AfterFunc(ctx, func() {
-		toldToStop.Store(time.Now().UnixNano())
 		_ = answers.SetReadDeadline(time.Now().Add(grace + delay))
 		closeInput()
 	})
@@ -243,11 +239,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		case <-ctx.Done():
 		}
 	}
-	wait := delay
-	if at := toldToStop.Load(); at != 0 {
-		wait = min(delay, max(0, time.Until(time.Unix(0, at).Add(grace+delay))))
-	}
-	ended := s.finish(op, cmd, exited, reap, said, grace, delay, wait)
+	ended := s.finish(op, cmd, exited, reap, said, grace, delay)
 	var cause error
 	switch {
 	case ended == nil && answerErr == nil:
@@ -290,8 +282,8 @@ func Unanswered(err error) bool {
 	return false
 }
 
-func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay, wait time.Duration) error {
-	if within(exited, wait) {
+func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay time.Duration) error {
+	if within(exited, delay) {
 		err := reap()
 		if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 			return nil

@@ -386,12 +386,7 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 
 var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
-	{route: "GET /api/v1/issues", reads: func(*asOfWorld) []asOfRead {
-		return []asOfRead{
-			{target: "/api/v1/issues?project=" + asOfProject},
-			{target: "/api/v1/issues?advances=" + asOfKeptPriority},
-		}
-	}},
+	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
 	{route: "GET /api/v1/issues/resolve", reads: asOfOne(func(*asOfWorld) string {
 		return "/api/v1/issues/resolve?" + url.Values{"ref": {asOfExternalRef}}.Encode()
 	})},
@@ -843,7 +838,7 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 }
 
 func servedAtTheCut(route string, read asOfRead, caller asOfReader, answer asOfAnswer) string {
-	needsPerson := slices.Contains(declared(route).Caller.scopes(), model.ScopePerson)
+	needsPerson := slices.Contains(declared(route).OAuthScopes, model.ScopePerson)
 	if needsPerson && !caller.person {
 		var refusal refusalAnswer
 		_ = json.Unmarshal(answer.body, &refusal)

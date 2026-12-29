@@ -204,8 +204,10 @@ type Deps struct {
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
 	// last beat read. Nil is a broker that never falls behind a head of that kind.
 	PolicyReady func() error
-	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
-	// neither.
+	// NATSHold is the NATS writer hold's routes, /v1/nats-hold and the three under it, which
+	// the operator alone calls (NATSHold). Every Deps mounts them; the zero NATSHold refuses
+	// every caller 403 not_operator, as a broker whose BROKER_NATS_SERVICES lists no operator
+	// does.
 	NATSHold NATSHold
 	// DatabasePing is the Postgres ping GET /healthz answers from; nil means Enroll.Store.Pool.Ping.
 	// RegisterEdge sets the edge's to a one-second cache over it (cachedPing).
@@ -313,9 +315,8 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.OAuth != nil && (deps.MachineLogin == nil || deps.DeviceLogin == nil || deps.TokenHooks.Before == nil || deps.TokenHooks.After == nil) {
 		panic("api: Deps.OAuth needs MachineLogin, DeviceLogin and both TokenHooks")
 	}
-	if (deps.NATSHold.OperatorToken != nil || deps.NATSHold.ReaderToken != nil || len(deps.NATSHold.Readers) > 0) &&
-		(deps.NATSHold.Store.Pool == nil || deps.NATSHold.Store.Schema == "") {
-		panic("api: Deps.NATSHold needs Store.Pool and Store.Schema of the hold's tables")
+	if deps.NATSHold.OperatorToken != nil && (deps.NATSHold.Pool == nil || deps.NATSHold.Schema == "") {
+		panic("api: Deps.NATSHold.OperatorToken needs the Pool and the Schema of the hold's tables")
 	}
 	for key := range deps.SettingsFields {
 		if slices.Contains(fixedSettingsFields, key) {
@@ -356,7 +357,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
 		deps:                 deps,
-		launcherLimiter:      newLauncherLimiter(limits, address, deps.timers().Now),
+		launcherLimiter:      newLauncherLimiter(limits, address),
 		rereadLimiter:        rereadLimiter,
 		rereadOverall:        rereadBucket,
 		tokenLimiter:         ratelimit.NewKeyed(token),
@@ -475,11 +476,6 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
-	case authHoldRead:
-		if s.refuseAccountAddress(w, r, route.Handler.power) {
-			return caller{}, false
-		}
-		return s.holdReadCaller(w, r)
 	case authEdgeListener:
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
@@ -825,10 +821,7 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 // A verified account mapped to a person, or a role-pod account with no exact service-login entry,
 // is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not.
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	keysDeadline, release := identityKeysContext(r.Context())
-	defer release()
-	ctx := oidc.WithKeysDeadline(r.Context(), keysDeadline)
-	account, err := s.deps.MachineLogin.VerifyServiceCaller(ctx, bearer(r))
+	account, err := s.deps.MachineLogin.VerifyServiceCaller(r.Context(), bearer(r))
 	if errors.Is(err, machine.ErrPersonAccount) {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT", "this ServiceAccount is a person's pod's, and a person's account calls no service route")
 		return caller{}, false

@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "install.go",
         "main.go",
-        "socketkeep.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/cipher-helper",
     visibility = ["//visibility:private"],
@@ -70,7 +69,6 @@ go_test(
         "main_test.go",
         "marked_log_helpers_test.go",
         "secretfile_test.go",
-        "socketkeep_test.go",
         "testmain_other_test.go",
         "version_test.go",
     ],

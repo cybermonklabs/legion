@@ -17,7 +17,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -151,7 +150,7 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	gate := newStartingGate("v1", logger)
 	gate.open(http.NewServeMux())
 	open := func(client *bus.Client) (*listenerDeps, http.Handler, http.Handler) {
-		store, err := cistore.Open(testwait.Context(t), client.Conn, logger, cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+		store, err := cistore.Open(testwait.Context(t), client.Conn, logger)
 		if err != nil {
 			t.Fatalf("open the CI store: %v", err)
 		}

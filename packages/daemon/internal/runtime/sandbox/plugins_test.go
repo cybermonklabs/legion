@@ -4,14 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -145,13 +143,13 @@ func bunInstallArgs(t *testing.T, plugins *runtime.PluginInstall) []string {
 	cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", script, startName, "0", "true")
 	cmd.WaitDelay = time.Second
 	cmd.Env = append(os.Environ(), "BUN_INSTALL_CACHE_DIR="+filepath.Join(dir, "cache"))
-	stdout, stderr, err := runCapturedStreams(t, cmd)
+	out, err := cmd.CombinedOutput()
 	if err == nil {
-		t.Fatalf("the script ran on past a failed install:\n%s%s", stdout, stderr)
+		t.Fatalf("the script ran on past a failed install:\n%s", out)
 	}
 	args, err := os.ReadFile(recorded)
 	if err != nil {
-		t.Fatalf("the script never ran bun (%v):\n%s%s", err, stdout, stderr)
+		t.Fatalf("the script never ran bun (%v):\n%s", err, out)
 	}
 	return strings.Split(strings.TrimRight(string(args), "\n"), "\n")
 }
@@ -284,113 +282,6 @@ type claudeCodeRun struct {
 	configDir, pin           string
 }
 
-type capturedStream struct {
-	name string
-	file *os.File
-}
-
-func newCapturedStream(t *testing.T, dir, name string) *capturedStream {
-	t.Helper()
-	file, err := os.CreateTemp(dir, name+"-*")
-	if err != nil {
-		t.Fatalf("create %s capture file: %v", name, err)
-	}
-	s := &capturedStream{name: name, file: file}
-	t.Cleanup(func() {
-		if s.file != nil {
-			_ = s.file.Close()
-		}
-	})
-	return s
-}
-
-func (s *capturedStream) closeAndRead(t *testing.T) string {
-	t.Helper()
-	path := s.file.Name()
-	if err := s.file.Close(); err != nil {
-		t.Fatalf("close %s capture file: %v", s.name, err)
-	}
-	s.file = nil
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s capture file: %v", s.name, err)
-	}
-	return string(body)
-}
-
-func runCapturedStreams(t *testing.T, cmd *exec.Cmd) (stdout, stderr string, err error) {
-	t.Helper()
-	dir := t.TempDir()
-	outFile := newCapturedStream(t, dir, "stdout")
-	errFile := newCapturedStream(t, dir, "stderr")
-	cmd.Stdout, cmd.Stderr = outFile.file, errFile.file
-	err = cmd.Run()
-	return outFile.closeAndRead(t), errFile.closeAndRead(t), err
-}
-
-func TestCapturedStreamsDoNotDependOnAPipeCopyThatWaitDelayCanCut(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("no /bin/sh in this environment")
-	}
-	if _, err := exec.LookPath("cat"); err != nil {
-		t.Skip("no cat in this environment")
-	}
-	holdRead, holdWrite, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("create grandchild hold pipe: %v", err)
-	}
-	doneRead, doneWrite, err := os.Pipe()
-	if err != nil {
-		_ = holdRead.Close()
-		_ = holdWrite.Close()
-		t.Fatalf("create grandchild exit pipe: %v", err)
-	}
-	var cmd *exec.Cmd
-	t.Cleanup(func() {
-		_ = doneWrite.Close()
-		_ = holdWrite.Close()
-		awaitExit := func() error {
-			ctx, cancel := testwait.TeardownContext(t)
-			defer cancel()
-			deadline, _ := ctx.Deadline()
-			if err := doneRead.SetReadDeadline(deadline); err != nil {
-				return err
-			}
-			_, err := io.Copy(io.Discard, doneRead)
-			return err
-		}
-		if err := awaitExit(); err != nil {
-			t.Errorf("wait for the grandchild to exit once its hold pipe closed: %v", err)
-			if cmd.Process != nil {
-				if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
-					t.Errorf("kill the grandchild's process group: %v", err)
-				}
-				if err := awaitExit(); err != nil {
-					t.Errorf("wait for the grandchild to exit once killed: %v", err)
-				}
-			}
-		}
-		_ = doneRead.Close()
-		_ = holdRead.Close()
-	})
-	cmd = exec.CommandContext(testwait.Context(t), "/bin/sh", "-c",
-		"cat <&3 &\necho 'captured stdout'\necho 'captured stderr' >&2\n")
-	cmd.ExtraFiles = []*os.File{holdRead, doneWrite}
-	cmd.WaitDelay = 50 * time.Millisecond
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdout, stderr, err := runCapturedStreams(t, cmd)
-	if err != nil {
-		t.Fatalf("runCapturedStreams returned %v, want nil (WaitDelay must not cut output capture)", err)
-	}
-	if stdout != "captured stdout\n" {
-		t.Errorf("stdout is %q, want %q", stdout, "captured stdout\n")
-	}
-	if stderr != "captured stderr\n" {
-		t.Errorf("stderr is %q, want %q", stderr, "captured stderr\n")
-	}
-}
-
 func runClaudeStart(t *testing.T, machine, npmBody string, seedCache ...func(t *testing.T, cache string)) claudeCodeRun {
 	t.Helper()
 	if _, err := exec.LookPath("sh"); err != nil {
@@ -448,7 +339,9 @@ func runClaudeStart(t *testing.T, machine, npmBody string, seedCache ...func(t *
 	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "XDG_CACHE_HOME="+filepath.Join(dir, "cache"), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	stdout, stderr, err := runCapturedStreams(t, cmd)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -457,7 +350,7 @@ func runClaudeStart(t *testing.T, machine, npmBody string, seedCache ...func(t *
 	default:
 		t.Fatalf("run the start wrapper: %v", err)
 	}
-	run.stdout, run.stderr = stdout, stderr
+	run.stdout, run.stderr = stdout.String(), stderr.String()
 	_, err = os.Stat(agentLog)
 	run.agentRan = err == nil
 	if body, err := os.ReadFile(npmLog); err == nil {
@@ -862,13 +755,15 @@ func runStart(t *testing.T, start, bin, bun, cache string, plugins *runtime.Plug
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"BUN_INSTALL_CACHE_DIR="+cache,
 	)
-	stdout, stderr, err := runCapturedStreams(t, cmd)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return startRun{0, stdout, stderr}
+		return startRun{0, stdout.String(), stderr.String()}
 	case errors.As(err, &exit):
-		return startRun{exit.ExitCode(), stdout, stderr}
+		return startRun{exit.ExitCode(), stdout.String(), stderr.String()}
 	}
 	t.Fatalf("run the start wrapper: %v", err)
 	return startRun{}

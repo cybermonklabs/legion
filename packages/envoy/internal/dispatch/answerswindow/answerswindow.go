@@ -7,15 +7,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
 
-var DeliveredPersonEvent = personWordsEvent + `
+const DeliveredPersonEvent = personWordsEvent + `
 	  and exists (select 1 from unnest(e.published_destinations) reached (topic)
-	              where ` + model.SessionOfTopicSQL("reached.topic") + ` is not null)`
+	              where reached.topic like '` + contracts.AgentTopicPrefix + `%')`
 
 const Length = 72 * time.Hour
 
@@ -24,17 +25,14 @@ var StartQuery = `
 	from events e
 	where ` + DeliveredPersonEvent
 
-var SessionsQuery = `
-	select reached.session,
+const SessionsQuery = `
+	select substr(reached.topic, length('` + contracts.AgentTopicPrefix + `') + 1),
 	       count(*) filter (where e.created_at >= $1),
 	       count(*) filter (where e.created_at < $1)
 	from events e
-	cross join lateral (
-	    select distinct ` + model.SessionOfTopicSQL("d.topic") + ` as session
-	    from unnest(e.published_destinations) d (topic)
-	) reached
+	cross join lateral unnest(e.published_destinations) reached (topic)
 	where ` + personWordsEvent + `
-	  and reached.session is not null
+	  and reached.topic like '` + contracts.AgentTopicPrefix + `%'
 	group by 1
 	order by 1`
 

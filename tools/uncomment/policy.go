@@ -62,8 +62,7 @@ func goFixture(path string) bool {
 }
 
 func generatedBrokerDocs(path string) bool {
-	return path == "packages/envoy/natsholdwire/read.go" ||
-		begins(path, "packages/envoy/internal/cipher/", "packages/envoy/cmd/cipher/", "packages/envoy/cmd/cipherd/")
+	return begins(path, "packages/envoy/internal/cipher/", "packages/envoy/cmd/cipher/", "packages/envoy/cmd/cipherd/")
 }
 
 func readGoGroup(path string, group *ast.CommentGroup) bool {

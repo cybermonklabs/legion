@@ -1,4 +1,5 @@
 import type { CommandContext, PiApi } from "@legion/pi-shared/pi-types";
+import { copyToClipboard } from "@oh-my-pi/pi-coding-agent";
 
 export function registerEnvoyWhoamiCommand(
   api: Pick<PiApi, "registerCommand">,
@@ -12,7 +13,7 @@ export function registerEnvoyWhoamiCommand(
         context.ui.notify("No active session", "warning");
         return;
       }
-      const copied = await copySessionID(sessionID);
+      const copied = await copySessionID(copyToClipboard, sessionID);
       context.ui.notify(
         copied ? `Session ID copied: ${sessionID}` : `Could not copy session ID: ${sessionID}`,
         copied ? "info" : "warning"
@@ -21,12 +22,11 @@ export function registerEnvoyWhoamiCommand(
   });
 }
 
-// Load the host's clipboard module only when copying, without evaluating the package index.
-// Import failures count as failed copies too, so the command still shows the session ID.
-// Oh My Pi's loader requires a string-literal specifier.
-async function copySessionID(sessionID: string): Promise<boolean> {
+async function copySessionID(
+  copyToClipboard: (text: string) => Promise<void>,
+  sessionID: string
+): Promise<boolean> {
   try {
-    const { copyToClipboard } = await import("@oh-my-pi/pi-coding-agent/utils/clipboard");
     await copyToClipboard(sessionID);
     return true;
   } catch {

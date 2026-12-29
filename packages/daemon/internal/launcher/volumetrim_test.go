@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -498,7 +497,7 @@ func (f *trimFixture) assertPrefixed() {
 }
 
 func (f *trimFixture) trimmer() *trimmer {
-	tr := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, startRemover(&pidGuard{}, false, nil))
+	tr := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, startRemover(&pidGuard{}, false))
 	f.aim(tr)
 	tr.roots = rebasedOnto(f.root, tr.roots)
 	return tr
@@ -541,19 +540,24 @@ func (f *trimFixture) tick(ends string) {
 func (f *trimFixture) tickUntil(ends string) (int, int) {
 	f.t.Helper()
 	before := f.logged(ends)
-	type tick struct{ at, reads int }
-	taken := testwait.Until(f.t, "the trimmer to take a tick on an interval clock", func() (tick, bool) {
-		at, running := f.ticks.live(f.interval())
-		if !running {
-			return tick{}, false
+	deadline := time.Now().Add(waitBound(f.t))
+	at, reads, taken := -1, 0, false
+	for !taken && time.Now().Before(deadline) {
+		var running bool
+		if at, running = f.ticks.live(f.interval()); running {
+			taken, reads = f.handTick(at)
 		}
-		took, reads := f.handTick(at)
-		return tick{at, reads}, took
-	})
+		if !taken {
+			time.Sleep(testwait.Poll)
+		}
+	}
+	if !taken {
+		f.t.Fatal("the trimmer took no tick: it is not waiting on an interval clock")
+	}
 	testwait.WithinPolling(f.t, waitBound(f.t), testwait.Poll, "the interval to write a line holding "+strconv.Quote(ends), func() bool {
 		return f.logged(ends) > before
 	})
-	return taken.at, taken.reads
+	return at, reads
 }
 
 func (f *trimFixture) handTick(at int) (bool, int) {
@@ -802,12 +806,14 @@ func TestAnAgeWhoseCutoffWouldOverflowNeverSweepsAnEntryWrittenMomentsAgo(t *tes
 	f.setSettings(set)
 	f.start(f.trimmer())
 
-	testwait.Eventually(t, "the trimmer to stay off or end a sweep", func() bool {
+	deadline := time.Now().Add(waitBound(t))
+	for time.Now().Before(deadline) && f.logged("stays off") == 0 && f.logged("the sweep ended") == 0 {
 		if at, running := f.ticks.live(settingsInterval(*set)); running {
 			f.ticks.offer(t, at, 200*time.Millisecond)
+			continue
 		}
-		return f.logged("stays off") > 0 || f.logged("the sweep ended") > 0
-	})
+		time.Sleep(testwait.Poll)
+	}
 
 	if !f.exists(fresh.path) {
 		t.Errorf("the trimmer deleted %s, written moments ago, under a minimum age of %d minutes: that age wraps the sweep's cutoff past the sweep's own start, which makes every entry of every root eligible however recently it was written", fresh.path, overflowingAge)
@@ -954,12 +960,14 @@ func TestAnAgeAMinutePastTheGreatestIsRefusedAndSweepsNothing(t *testing.T) {
 	f.setSettings(set)
 	f.start(f.trimmer())
 
-	testwait.Eventually(t, "the trimmer to stay off or end a sweep", func() bool {
+	deadline := time.Now().Add(waitBound(t))
+	for time.Now().Before(deadline) && f.logged("stays off") == 0 && f.logged("the sweep ended") == 0 {
 		if at, running := f.ticks.live(settingsInterval(*set)); running {
 			f.ticks.offer(t, at, 200*time.Millisecond)
+			continue
 		}
-		return f.logged("stays off") > 0 || f.logged("the sweep ended") > 0
-	})
+		time.Sleep(testwait.Poll)
+	}
 
 	if !f.exists(stale.path) {
 		t.Errorf("the trimmer deleted %s under a minimum age of %d minutes, which is past the greatest an operator may ask for: settings outside the trimmer's own ranges are refused and the trimmer stays off", stale.path, pastGreatest)
@@ -2290,6 +2298,8 @@ func TestTheTrimmerCarriesTwentyFiveRefusedReadsAndCountsTheTwentySixth(t *testi
 	}
 }
 
+const trimHandleHold = 2 * time.Minute
+
 func startHandleHelper(t *testing.T, path string) int {
 	t.Helper()
 	self, err := os.Executable()
@@ -2300,17 +2310,12 @@ func startHandleHelper(t *testing.T, path string) int {
 	child := exec.Command(self, reentry(t, "TestVolumeTrimHandleHelper")...)
 	child.Env = append(os.Environ(), volumeTrimHandleEnv+"="+path+"\n"+marker)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
-	stdin, err := child.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_ = child.Process.Kill()
 		_, _ = child.Process.Wait()
-		_ = stdin.Close()
 	})
 	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the helper to hold "+path+" open", func() bool {
 		_, err := os.Lstat(marker)
@@ -2355,7 +2360,7 @@ func TestVolumeTrimHandleHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "volume-trim handle:", err)
 		os.Exit(2)
 	}
-	_, _ = io.Copy(io.Discard, os.Stdin)
+	time.Sleep(trimHandleHold)
 	runtime.KeepAlive(handle)
 	exitHelper(t)
 }

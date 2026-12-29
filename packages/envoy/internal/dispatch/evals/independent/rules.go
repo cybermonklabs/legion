@@ -36,12 +36,11 @@ const (
 )
 
 const (
-	fieldPhase        = "phase"
-	fieldSlot         = "slot"
-	fieldWaitingOn    = "waiting_on"
-	fieldTree         = "tree"
-	fieldClaimPrefix  = "claim."
-	fieldInTurnPrefix = "in_turn."
+	fieldPhase       = "phase"
+	fieldSlot        = "slot"
+	fieldWaitingOn   = "waiting_on"
+	fieldTree        = "tree"
+	fieldClaimPrefix = "claim."
 )
 
 var parkedStatuses = []string{"backlog", "icebox"}
@@ -292,21 +291,15 @@ func (r *reading) turnStretches(key string) []span {
 	held := r.population.issues[key]
 	var stretches []span
 	for field, marks := range held.observed {
-		if inTurn := turnMark(field); inTurn != nil {
-			stretches = append(stretches, markStretches(marks, r.population.end(key), inTurn)...)
+		if strings.HasPrefix(field, fieldClaimPrefix) {
+			stretches = append(stretches, markStretches(marks, r.population.end(key), claimWorking)...)
 		}
 	}
 	return normalize(stretches)
 }
 
-func turnMark(field string) func(value string) bool {
-	switch {
-	case strings.HasPrefix(field, fieldInTurnPrefix):
-		return func(value string) bool { return strings.TrimSpace(value) == "true" }
-	case strings.HasPrefix(field, fieldClaimPrefix):
-		return func(value string) bool { return jsonString(value) == "working" }
-	}
-	return nil
+func claimWorking(value string) bool {
+	return jsonString(value) == "working"
 }
 
 func (r *reading) childrenStretches(key string) []span {

@@ -181,8 +181,9 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 }
 
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[searchRecordsQuery](r)
@@ -433,11 +434,7 @@ func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor
 	if len(targets) == 0 {
 		return searchRecordReading{}, nil
 	}
-	reader, err := s.graphReader(ctx, caller)
-	if err != nil {
-		return searchRecordReading{}, err
-	}
-	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, reader.Reader(), targets, s.deps.Origins)
+	nodes, err := refs.TargetNodes(ctx, s.deps.Store.Pool, caller.Recorded(), targets, s.deps.Origins)
 	if err != nil {
 		return searchRecordReading{}, fmt.Errorf("resolve the items of the search records: %w", err)
 	}

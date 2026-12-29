@@ -68,9 +68,9 @@ type decisionOwedStore struct {
 	owing *atomic.Bool
 }
 
-func (s decisionOwedStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
+func (s decisionOwedStore) PutClaim(ctx context.Context, c Claim) error {
 	if s.owing.Load() && c.DeathCharged {
-		return false, brokenConnection()
+		return brokenConnection()
 	}
 	return s.memStore.PutClaim(ctx, c)
 }
@@ -122,8 +122,9 @@ func TestAStopSpendsAQueuedRestartAndItsProcessLifetime(t *testing.T) {
 		name  string
 		event func(*harness) Event
 	}{
-		{"daemon suspension", func(h *harness) Event { return RequestEnd{Claim: h.token} }},
-		{"operator stop", func(h *harness) Event { return RequestStop{Claim: h.token, By: AskedByOperator} }},
+		{"operator suspension", func(h *harness) Event { return RequestSuspend{Claim: h.token, By: SuspendedByOperator} }},
+		{"released suspension", func(h *harness) Event { return RequestSuspend{Claim: h.token, By: SuspendedByReleased} }},
+		{"operator stop", func(h *harness) Event { return RequestStop{Claim: h.token, By: SuspendedByOperator} }},
 		{"issue close", func(h *harness) Event { return RequestIssueClose{Claim: h.token} }},
 		{"tree close", func(h *harness) Event { return RequestTreeClose{Claim: h.token} }},
 	} {
@@ -137,7 +138,7 @@ func TestAStopSpendsAQueuedRestartAndItsProcessLifetime(t *testing.T) {
 			}
 			h.must(ending.event(h))
 			for whose, c := range map[string]Claim{"machine": h.claim(), "store": h.store.load(h.token)} {
-				if !c.RunsNothing() || c.Locator != nil || c.ProcessEnded != (EndedProcess{}) || !c.StartOwedSince.IsZero() || c.StartOwedGeneration != 0 {
+				if !c.Gone() || c.Locator != nil || c.ProcessEnded != (EndedProcess{}) || !c.StartOwedSince.IsZero() || c.StartOwedGeneration != 0 {
 					t.Fatalf("%s kept lifetime facts after %s: %+v", whose, ending.name, c)
 				}
 			}
@@ -147,7 +148,7 @@ func TestAStopSpendsAQueuedRestartAndItsProcessLifetime(t *testing.T) {
 
 func TestProcessLifetimeNormalizationFencesOlderWriters(t *testing.T) {
 	t.Parallel()
-	for _, state := range []ClaimState{StateWorking, StateLaunching, StateQueued, StateFailed, StateQueued} {
+	for _, state := range []ClaimState{StateWorking, StateLaunching, StateSuspended, StateFailed, StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 			c := queuedClaim()

@@ -37,9 +37,7 @@ func TestTheBinaryLogsTheDaemonInWithItsTokenAndOnlyAPersonDecidesTheirOwnLogin(
 	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: []string{
-		giveUp,
+	broker := startBroker(t, brokerOptions{Env: []string{
 		"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",

@@ -125,7 +125,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		if err != nil {
 			t.Fatalf("count the backlinks of alice's person node as %s: %v", who.name, err)
 		}
-		edges, err := refs.Edges(ctx, pool, recordedReader(t, pool, who.actor), refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: "alice"})
+		edges, err := refs.Edges(ctx, pool, who.actor, refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: "alice"})
 		if err != nil {
 			t.Fatalf("read the tuples into alice's person node as %s: %v", who.name, err)
 		}
@@ -138,7 +138,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		countBefore[who.name], _ = personNode(who)
 	}
 
-	asked := alice.request(t, handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": words}, "")
+	asked := alice.request(t, handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": words}, "")
 	if asked.Code != http.StatusCreated {
 		t.Fatalf("ask under alice's personal token: status=%d body=%s", asked.Code, asked.Body.String())
 	}
@@ -206,13 +206,13 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		}
 	}
 	for _, reader := range []interactionCredential{bob, cookie, shared} {
-		if node, found, err := refs.Node(ctx, pool, recordedReader(t, pool, reader.actor), graphstore.KindInteraction, run, true); err != nil || found {
+		if node, found, err := refs.Node(ctx, pool, reader.actor, graphstore.KindInteraction, run, true); err != nil || found {
 			t.Errorf("%s reads the run alice's token recorded: found %t (%+v), %v; want what an address nobody holds answers", reader.name, found, node, err)
 		}
 	}
 	target := refs.Target{Kind: graphstore.KindInteraction, ID: run}
 	for _, reader := range []interactionCredential{alice, bob, cookie, shared} {
-		excerpted, err := refs.ExcerptedNodes(ctx, pool, recordedReader(t, pool, reader.actor), []refs.Target{target}, text.Origins{})
+		excerpted, err := refs.ExcerptedNodes(ctx, pool, reader.actor, []refs.Target{target}, text.Origins{})
 		if err != nil {
 			t.Fatalf("read the run's words as %s: %v", reader.name, err)
 		}
@@ -262,8 +262,8 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		"body": "Bob's comment for alice's run.", "actor": map[string]any{"kind": "session", "id": "bob-agent"},
 	}, run)
 	for name, stream := range map[string]*httptest.ResponseRecorder{
-		"a run nobody holds": bob.request(t, handler, http.MethodGet, "/api/v2/going-requests/"+nobodysID+"/stream", nil, ""),
-		"alice's run":        bob.request(t, handler, http.MethodGet, "/api/v2/going-requests/"+run+"/stream", nil, ""),
+		"a run nobody holds": bob.request(t, handler, http.MethodGet, "/api/v1/going/requests/"+nobodysID+"/stream", nil, ""),
+		"alice's run":        bob.request(t, handler, http.MethodGet, "/api/v1/going/requests/"+run+"/stream", nil, ""),
 	} {
 		t.Logf("%s's comment under alice's run: status=%d body=%s; the stream of %s to him: status=%d body=%s",
 			bob.name, refused.Code, refused.Body.String(), name, stream.Code, stream.Body.String())
@@ -382,7 +382,7 @@ func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, serve
 	address := "dispatch://" + graphstore.KindInteraction + "/" + nobodys.ID
 	nobodysID := uuid.NewString()
 	for _, reader := range readers {
-		if node, found, err := refs.Node(ctx, database.Pool, recordedReader(t, database.Pool, reader.actor), graphstore.KindInteraction, nobodys.ID, true); err != nil || found {
+		if node, found, err := refs.Node(ctx, database.Pool, reader.actor, graphstore.KindInteraction, nobodys.ID, true); err != nil || found {
 			t.Errorf("%s reads the run of model.Actor{}: found %t (%+v), %v; want nobody to", reader.name, found, node, err)
 		}
 		requireNobodysAnswer(t, reader.name+"'s ?from= of the run of model.Actor{}", reader.references(t, handler, "from", address),

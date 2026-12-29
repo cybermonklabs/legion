@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	ReadsProvenCheckTag    = "leak-check-v72"
-	ReadsProvenCheckSHA256 = "923d8192858be6db12e0f91ac5997fecf1ee4edb7411e3e87f5a63ea7ddbbc15"
+	ReadsProvenCheckTag    = "leak-check-v69"
+	ReadsProvenCheckSHA256 = "60e49a675a7fdf5760be6c952f32e29f0c3e63c646309a7bea29a248b90c4599"
 )
 
 var readLeaves = map[string]map[string]bool{
@@ -22,8 +22,8 @@ var readLeaves = map[string]map[string]bool{
 		readRepo+"--color -e --exclude",
 		"--allow-escape-sequences --name-only --patch"),
 	"pr checks": readOptions(
-		readRepo+readJSON,
-		"--fail-fast --required"),
+		readRepo+readJSON+"-i --interval",
+		"--fail-fast --required --watch"),
 	"pr status": readOptions(
 		readRepo+readJSON,
 		"-c --conflict-status"),
@@ -33,6 +33,9 @@ var readLeaves = map[string]map[string]bool{
 	"run list": readOptions(
 		readRepo+readJSON+"-b --branch -c --commit --created -e --event -L --limit -s --status -u --user -w --workflow",
 		"-a --all"),
+	"run watch": readOptions(
+		readRepo+"-i --interval",
+		"--compact --exit-status"),
 	"issue view": readOptions(
 		readRepo+readJSON,
 		"-c --comments"),

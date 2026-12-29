@@ -18,13 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -262,8 +260,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
-	boot.DeployRecorderRows, err = api.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
-	problems.invalid("DISPATCH_DEPLOY_RECORDER_ROWS", err)
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
@@ -315,7 +311,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
-	boot.ClickHouse = clickHouseConfig(env, boot.Roles, problems)
+	boot.ClickHouse = clickHouseConfig(env, problems)
 	boot.PodView = podViewConfig(env, problems)
 	return boot
 }
@@ -360,7 +356,14 @@ func podViewConfig(env settingValues, problems *settingProblems) podview.Config 
 	return config
 }
 
-func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *settingProblems) telemetry.Config {
+// clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
+// ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
+// user beside it. Each setting that is missing or malformed is a problem of its own. The read
+// user, beside the URL alone, is the login Dispatch's reads of the store's views run as; a URL
+// with no read user runs the migrations and reads nothing (telemetry.Config.Reads). The passwords
+// and the read user are read once, here (fileSetting). A refusal names settings, never their
+// values.
+func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {
 	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
 	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
 	reader, readerErr := fileSetting(env, "DISPATCH_CLICKHOUSE_READ_USER")
@@ -379,8 +382,8 @@ func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *sett
 	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
 	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
 	var userErr error
-	if user == "" && roles.Has(dispatchroles.Worker) {
-		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL when DISPATCH_ROLES includes worker: the event store's migrations run as that user")
+	if user == "" {
+		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
 		problems.add("DISPATCH_CLICKHOUSE_SCHEMA_USER", "required", userErr)
 	}
 	password, passwordErr := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")

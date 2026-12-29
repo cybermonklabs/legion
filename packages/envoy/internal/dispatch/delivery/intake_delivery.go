@@ -61,7 +61,8 @@ type intakeMessage struct {
 	work     func(context.Context)
 }
 
-func (d *heldDurable) subscribeWith(handling context.Context, abandon context.CancelFunc, deliverSubject string) (*natsgo.Subscription, error) {
+func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
+	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
 		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
@@ -437,8 +438,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
-	readiness := window && len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness {
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -469,8 +469,6 @@ func subjectKey(subject string, tokens []string) string {
 		return "push " + tokens[2] + "/" + tokens[3]
 	case "merge_group":
 		return "merge_group " + tokens[2] + "/" + tokens[3]
-	case contracts.GithubReadinessKind:
-		return "readiness " + tokens[2] + "/" + tokens[3]
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		return "github_authority " + tokens[2] + "/" + tokens[3]

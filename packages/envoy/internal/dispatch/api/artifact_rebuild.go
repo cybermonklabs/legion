@@ -40,10 +40,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	}
 	s.pauseContentWrite(r.Context(), artifact.ID)
 	if input.Markdown != nil {
-		var ok bool
-		if r, ok = s.withDocumentWriter(w, r); !ok {
-			return
-		}
+		r = s.withDocumentWriter(r)
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -101,6 +98,9 @@ func (s *server) injectArtifactEmptiedTask(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) injectArtifactForTest(w http.ResponseWriter, r *http.Request, inject func(ctx context.Context, artifactID string) error) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

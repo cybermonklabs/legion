@@ -118,7 +118,7 @@ var causeWords = [causes]string{
 	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
 	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
-	slotVolume:             "agents of the plan whose slot would collide with an operator volume in the earlier issue-pod layout",
+	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
 	ghDirectory:            "names that would take the path of another agent's GitHub directory",
 	unlistedModel:          "roles whose model the deployment does not list",
 	agentModel:             "steps whose role runs on another model than their agent's",
@@ -353,7 +353,8 @@ func slotReasons(agents []planAgent, d Deployment, found *reasons) {
 				continue
 			}
 			found.add(slotVolume, "", func() string {
-				return fmt.Sprintf("the role %s has the agent %s, whose slot in the earlier issue-pod layout would hold the volume %s, already named in runtime.kubernetes.pod.volumes; these names remain reserved for the controller and earlier issue pods.",
+				return fmt.Sprintf("the role %s has the agent %s, whose slot would hold the volume %s, the name of a volume of the operator's pods "+
+					"(runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.",
 					quoted(agent.role), quoted(string(agent.name)), quoted(volume))
 			})
 		}

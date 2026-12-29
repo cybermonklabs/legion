@@ -380,13 +380,7 @@ test("the details list open work first by status then activity, fold the done is
     expect(within(screen.getByTestId("work-CORE-3")).getByText("inherited")).toBeTruthy();
     expect(within(screen.getByTestId("work-CORE-2")).getByText("In progress")).toBeTruthy();
     expect(screen.queryByTestId("work-CORE-1")).not.toBeInTheDocument();
-    const showDone = within(details).getByRole("button", { name: "Show 1 done" });
-    expect(showDone).toHaveAttribute("aria-expanded", "false");
-    expect(showDone.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
-    await user.click(showDone);
-    const hideDone = within(details).getByRole("button", { name: "Hide 1 done" });
-    expect(hideDone).toHaveAttribute("aria-expanded", "true");
-    expect(hideDone.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-down");
+    await user.click(within(details).getByRole("button", { name: "Show 1 done" }));
     expect(screen.getByTestId("work-CORE-1")).toBeTruthy();
     expect(within(details).getByRole("link", { name: "CORE-1 · Title of CORE-1" })).toHaveAttribute(
       "href",
@@ -545,7 +539,6 @@ test("a work row's chevron expands the issue's children in place, dimming those 
     ).toBe("chevron-down");
     expect(pane.getIssue).toHaveBeenCalledWith("CORE-2", {
       artifacts: "documents",
-      referenced_by_count: "none",
       versions: "latest",
     });
     const placements = within(children)

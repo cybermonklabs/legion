@@ -27,7 +27,6 @@ const (
 	authEdgeListener
 	authSignIn
 	authOperator
-	authHoldRead
 )
 
 // caller is who server.authenticate proved a request came from. Which field is set follows from
@@ -63,8 +62,7 @@ type caller struct {
 	signIn approval.Session
 	// operator is the account of the NATS writer hold's operator, the operator entry of
 	// BROKER_NATS_SERVICES whose platform token authenticated the request.
-	operator   string
-	holdReader string
+	operator string
 	// edge is the edge-listener entry of BROKER_NATS_SERVICES whose account the identity token
 	// that authenticated the request names: the projects it may ask about.
 	edge EdgeListener
@@ -217,8 +215,10 @@ type routeHandler struct {
 // context.DeadlineExceeded while the caller still waits, so the handler writes its failure line
 // and the answer is counted failed. A caller that leaves first still ends it as context.Canceled,
 // which writes no line and is counted cancelled. Each bound and the callers it sits below are
-// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline). A row wraps its adapter in it,
-// bounded(bound, adapter(…)), which is the one wrapper cmd/cipher-refgen reads the adapter out of.
+// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline), and
+// TestEachBoundedRouteEndsBeforeItsCallersGiveUp holds each listed route below its callers'
+// timeouts. A row wraps its adapter in it, bounded(bound, adapter(…)), which is the one wrapper
+// cmd/cipher-refgen reads the adapter out of.
 func bounded(bound time.Duration, h routeHandler) routeHandler {
 	h.bound = bound
 	return h
@@ -404,12 +404,6 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 	}}
 }
 
-func holdReadAuth(h func(*server, http.ResponseWriter, *http.Request, bool)) routeHandler {
-	return routeHandler{auth: authHoldRead, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
-		h(s, w, r, who.holdReader != "")
-	}}
-}
-
 type apiRoute struct {
 	Method  string
 	Pattern string
@@ -528,12 +522,6 @@ func routes() []apiRoute {
 		// registration of a later generation stays live. The caller authenticates as at the
 		// registration. Mounted only when the broker runs its OAuth provider.
 		{http.MethodPost, "/v1/oauth/exchange/pane-sessions/release", public((*server).releasePaneSession)},
-		// Keep the first proof key on the actor's binding so a later exchange cannot replace it.
-		{http.MethodPost, "/v1/oauth/exchange/actor-bindings", bounded(wire.OAuthDeadline, serviceAuth((*server).registerActorBinding))},
-		// End only the generation the registrar names, so retries leave a newer generation live.
-		{http.MethodPost, "/v1/oauth/exchange/actor-bindings/end", bounded(wire.OAuthDeadline, serviceAuth((*server).endActorBinding))},
-		// Require a proof for the binding's URL so the actor needs no new Google assertion.
-		{http.MethodPost, "/v1/oauth/exchange/actor-bindings/{id}/renew", bounded(wire.OAuthDeadline, public((*server).renewActorBinding))},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
 		// Describe the caller's enrollment, pending requests and live grants.
@@ -911,14 +899,12 @@ func routes() []apiRoute {
 		// it would have the kubelet kill the container in the middle of the drain, dropping the
 		// requests the pod was draining, and kill a pod still asking for its first intermediate.
 		{http.MethodGet, "/healthz", public((*server).healthz)},
-		// Read a transaction snapshot of the writer hold. Stored signed fields are unchanged;
-		// database now and the separate effective phase/reason/instant let a census judge a release
-		// without trusting the broker's process clock. X-Envoy-Hold-Snapshot: 1 requests verified
-		// signature and shared-floor checks for every admitted caller; only accepted 200 or 404
-		// no_row answers acknowledge version 1. Invalid present versions are 400 bad_request.
-		// Admission runs first. Without the marker, operator reads retain stored-row semantics.
-		// A 404 no_row carries hold_read, which must be false for usable census evidence.
-		{http.MethodGet, "/v1/nats-hold", holdReadAuth((*server).readNATSHold)},
+		// Read the NATS writer hold's row: its gen, phase, hold id, reason, who wrote it and when,
+		// and the time the operator signed it with its signature, which the operator's commands
+		// verify before they act on it; 404 no_row while there is none, and 409 below_floor for a
+		// verified row this replica's floor of the row reads as an older row put back or another
+		// row at the gen it served (holdRowFloor, a signedrecord.Floor).
+		{http.MethodGet, "/v1/nats-hold", operatorAuth((*server).readNATSHold)},
 		// Move the writer hold's row, in one statement with its log row, from the gen the body
 		// names to one above it: released to prepare with a new hold id, never empty and never one
 		// an earlier hold held; prepare to held with the same hold id; prepare or held to released

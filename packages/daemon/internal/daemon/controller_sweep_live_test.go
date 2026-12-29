@@ -148,14 +148,15 @@ func TestTheControllerOrphanSweepLive(t *testing.T) {
 	if expect == "deleted" {
 		r.check("reverted-sweep-deletes-launched-controller", func() {
 			sweep := r.sweepUntilGone(known)
-			fmt.Printf("   the sweep without the fix deleted the launched controller's Sandbox at sweep %d, its claim stored %s and live\n", sweep, supervise.StateLaunching)
+			fmt.Printf("   the sweep without the fix deleted the launched controller's Sandbox at sweep %d, its claim stored %s and unretired\n", sweep, supervise.StateLaunching)
 		})
 		return
 	}
 	r.check("sweep-keeps-launched-controller", func() { r.sweepKeeps(known) })
-	r.check("queued-controller-kept", func() {
-		r.putClaim(supervise.StateQueued)
-		r.sweepKeeps(r.known())
+	r.check("retired-controller-swept", func() {
+		r.putClaim(supervise.StateRetired)
+		sweep := r.sweepUntilGone(r.known())
+		fmt.Printf("   sweep %d deleted the retired controller's Sandbox\n", sweep)
 	})
 }
 
@@ -173,7 +174,7 @@ func (r *controllerSweepLive) known() []runtime.Known {
 	if err != nil {
 		r.t.Fatalf("read the claims: %v", err)
 	}
-	known := knownClaims(claims, nil)
+	known := knownClaims(claims)
 	names := []string{}
 	for _, k := range known {
 		names = append(names, string(k.Claim))
@@ -184,17 +185,17 @@ func (r *controllerSweepLive) known() []runtime.Known {
 
 func (r *controllerSweepLive) putClaim(state supervise.ClaimState) {
 	r.t.Helper()
-	if _, err := r.st.PutClaim(r.ctx, supervise.Claim{
+	if err := r.st.PutClaim(r.ctx, supervise.Claim{
 		Token: r.token, Project: r.project, Role: claim.RoleController, Generation: 1, State: state,
 		BootTokenHash: supervise.HashBootToken(r.bootToken),
 	}); err != nil {
 		r.t.Fatalf("store the controller's claim %s: %v", state, err)
 	}
-	live, err := r.st.ClaimLive(r.ctx, r.token)
-	if err != nil || !live {
-		r.t.Fatalf("Store.ClaimLive(%s) = %t, %v with the claim stored %s, want true", r.token, live, err, state)
+	unretired, err := r.st.ClaimUnretired(r.ctx, r.token)
+	if err != nil || unretired != (state != supervise.StateRetired) {
+		r.t.Fatalf("Store.ClaimUnretired(%s) = %t, %v with the claim stored %s", r.token, unretired, err, state)
 	}
-	fmt.Printf("   stored %s %s; Store.ClaimLive = %t\n", r.token, state, live)
+	fmt.Printf("   stored %s %s; Store.ClaimUnretired = %t\n", r.token, state, unretired)
 }
 
 func (r *controllerSweepLive) launch(known []runtime.Known) {

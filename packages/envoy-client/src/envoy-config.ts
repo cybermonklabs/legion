@@ -12,13 +12,11 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
-import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { hasErrnoCode, messageFor } from "./errors";
 import { jsonErrorPosition } from "./json-position";
 import { spawnWatched, type WatchedCommand } from "./process-group";
 import { sendable } from "./secret-file";
-import { shellQuote } from "./shell-quote";
 
 export type EnvoyHarness = "omp" | "claude" | "codex" | "command";
 
@@ -137,12 +135,10 @@ const EnvoyFileSchema = z.looseObject({
   envoy: EnvoySectionSchema.optional(),
 });
 
-const CheckoutFileSchema = /* @__PURE__ */ lazySchema("CheckoutFileSchema", () =>
-  z.looseObject({
-    $schema: z.string().optional(),
-    dispatch: DispatchSectionSchema.optional(),
-  })
-);
+const CheckoutFileSchema = z.looseObject({
+  $schema: z.string().optional(),
+  dispatch: DispatchSectionSchema.optional(),
+});
 
 const SessionSwitchSectionSchema = z.strictObject({ enabled: z.boolean().optional() });
 
@@ -571,7 +567,7 @@ export async function readEnvoyConfig(
           await moveNotice(
             oldCheckout,
             checkoutPath,
-            `mkdir -p ${shellQuote(path.dirname(checkoutPath))} && mv ${shellQuote(oldCheckout)} ${shellQuote(checkoutPath)}`,
+            `mkdir -p ${path.dirname(checkoutPath)} && mv ${oldCheckout} ${checkoutPath}`,
             deviceOf
           ),
         ]

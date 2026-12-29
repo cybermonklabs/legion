@@ -4,11 +4,9 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -75,72 +73,10 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		t.Fatalf("the role still holds %s after the resolution that read it unclaimed", current)
 	}
 
-	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	commentID := seedComment(t, database, key, alice, "for two sessions", nil)
-	created := appendEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "comment.created", Actor: alice,
-		Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new(key), Body: "for two sessions"}},
-	})
-	copies := map[string]string{
-		contracts.NoProject: "019a1c0a-1111-7000-8000-000000000002",
-		"TT":                "019a1c0a-1111-7000-8000-000000000003",
-	}
-	var records []fallbackRecord
-	for project, session := range copies {
-		records = append(records, fallbackRecord{held: fallbackCopy{
-			commentID: commentID, destination: dispatchForm(t, project, session), eventID: created.ID,
-			key: session, kind: sessionMentions,
-		}, settled: true, published: true})
-	}
-	if _, err := recordFallbackCopies(ctx, deps, holding(t, deps).instance, records); err != nil {
-		t.Fatalf("record the copies published on Dispatch's form: %v", err)
-	}
-	for _, session := range copies {
-		requireTuple(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo,
-			graphstore.KindSession, session, true)
-	}
-
 	requireBaseAttributes(t, database, []graphstore.Node{
 		{Kind: graphstore.KindRole, ID: role},
 		{Kind: graphstore.KindPage, ID: graphstore.RolePageID(role)},
-		{Kind: graphstore.KindSession, ID: copies[contracts.NoProject]},
-		{Kind: graphstore.KindSession, ID: copies["TT"]},
 	})
-}
-
-func TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode(t *testing.T) {
-	t.Parallel()
-	const key = "T-1"
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, key, nil)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	commentID := seedComment(t, database, key, alice, "for three sessions", nil)
-	created := appendEvent(t, database, broker, model.Event{
-		IssueKey: new(key), Type: "comment.created", Actor: alice,
-		Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: new(key), Body: "for three sessions"}},
-	})
-	created.Payload = map[string]any{"id": commentID}
-	sessions := []string{"019a1c0a-1111-7000-8000-000000000004", "019a1c0a-1111-7000-8000-000000000005", "019a1c0a-1111-7000-8000-000000000006"}
-	reached := []string{dispatchForm(t, "TT", sessions[0]), dispatchForm(t, contracts.NoProject, sessions[1]), contracts.LegacyAgentSubject(sessions[2])}
-	settled := outcome{id: created.ID, state: published, reached: reached}
-	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: created}, outcome: settled}}, nil, time.Now())
-	if holds, err := recordBatch(context.Background(), deps, []outcome{settled}, holding(t, deps).instance, graph); err != nil || !holds {
-		t.Fatalf("record the published event: holds %t, %v", holds, err)
-	}
-	var recorded []string
-	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from events where id = $1`, created.ID).Scan(&recorded); err != nil {
-		t.Fatalf("read the event's published destinations: %v", err)
-	}
-	slices.Sort(recorded)
-	if want := slices.Sorted(slices.Values(reached)); !slices.Equal(recorded, want) {
-		t.Fatalf("the event's published destinations are %q, want %q", recorded, want)
-	}
-	for _, session := range sessions {
-		requireTuple(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo, graphstore.KindSession, session, true)
-	}
 }
 
 func requireBaseAttributes(t *testing.T, database *store.Store, written []graphstore.Node) {

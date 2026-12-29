@@ -299,7 +299,6 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 	})
 	t.Run("roles-set/ErrInterestTopicsNotMerged", func(t *testing.T) {
 		d := registered(t)
-		subscribed(t, d, "notifications.team.example")
 		raceInterestWrites(t, d.registry, 0)
 		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), store.ErrInterestTopicsNotMerged)
 	})

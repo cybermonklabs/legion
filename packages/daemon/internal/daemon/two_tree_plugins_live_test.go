@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type oldSubcase string
@@ -142,7 +141,7 @@ func (r *lateCompletionLive) upgradeOldPanes(midTurn claim.Role, call *paneCall)
 		got.ShimDigest != want.ShimDigest || got.BridgeDigest != want.BridgeDigest || !reflect.DeepEqual(got.PluginDigests, want.PluginDigests) {
 		r.t.Fatalf("old-plugins-retained-mid-turn: %s before %+v after %+v", token, want, got)
 	}
-	if got.Claim.PluginContract != old.Contract || !twoTreeClaimHeldIn(got.Claim, supervise.StateWorking) {
+	if got.Claim.PluginContract != old.Contract || got.Claim.State != "working" {
 		r.t.Fatalf("old-plugins-mid-turn-exemption: %s no longer holds its real OLD working claim: %+v", token, got.Claim)
 	}
 	return before
@@ -269,8 +268,8 @@ func (r *lateCompletionLive) upgradeOldViaSupport(role claim.Role, call *paneCal
 	h, input := r.twoTree, r.twoTreeInputs
 	token, idleToken := r.token(role), r.token(claim.RoleTester)
 	r.await("the OLD tester's completed turn to be idle", time.Minute, func() bool {
-		held := r.claim(idleToken)
-		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+		state := r.claim(idleToken).State
+		return state == "idle" || state == "ready"
 	})
 	before := &twoTreeOldTurn{held: h.pane(token), idle: h.pane(idleToken)}
 	turn := r.oldTurnEvidence(token)
@@ -291,7 +290,7 @@ func (r *lateCompletionLive) upgradeOldViaSupport(role claim.Role, call *paneCal
 		r.d = h.boot(build, build, nil)
 		got := h.pane(token)
 		actualTurn := r.oldTurnEvidence(token)
-		if !sameOldPane(before.held, got) || !twoTreeClaimHeldIn(got.Claim, supervise.StateWorking) ||
+		if !sameOldPane(before.held, got) || got.Claim.State != "working" ||
 			got.Claim.PluginContract != input.Old.Contract || !reflect.DeepEqual(turn, actualTurn) {
 			r.t.Fatalf("old-held-turn: original OLD process/session/run changed across %s: before %+v turn %v; after %+v turn %v",
 				build.Commit, before.held, turn, got, actualTurn)
@@ -319,17 +318,13 @@ func sameOldPane(before, after twoTreePane) bool {
 		reflect.DeepEqual(before.PluginPaths, after.PluginPaths) && reflect.DeepEqual(before.PluginDigests, after.PluginDigests)
 }
 
-func twoTreeClaimHeldIn(c api.OperatorClaim, want supervise.ClaimState) bool {
-	return claimHeldIn(c, want, nil) || c.State == string(want)
-}
-
 func (r *lateCompletionLive) oldReplacement(previous twoTreePane, build twoTreeBuild) twoTreePane {
 	h, token := r.twoTree, previous.Claim.Token
 	h.await("the native idle replacement of "+string(token), func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token && c.Session != "" && c.PluginContract == build.Contract && c.Locator != nil &&
 				c.Generation > previous.Claim.Generation && c.Locator.Incarnation != previous.Claim.Locator.Incarnation &&
-				(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady)) {
+				(c.State == "idle" || c.State == "ready") {
 				return true
 			}
 		}
@@ -376,8 +371,8 @@ func (r *lateCompletionLive) oldRuntimeBuild(role claim.Role, build twoTreeBuild
 	h.observe("old-runtime-build", map[string]any{"pane": twoTreePaneEvidence(after), "input": map[string]any{"op": "read_build"},
 		"toolError": answer.isError, "raw": answer.text, "pluginContract": read.PluginContract, "daemonContract": read.DaemonContract})
 	r.await("the replacement's read_build turn to finish", time.Minute, func() bool {
-		held := r.claim(token)
-		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+		state := r.claim(token).State
+		return state == "idle" || state == "ready"
 	})
 }
 
@@ -409,7 +404,7 @@ func (r *lateCompletionLive) releaseOldTurn(before *twoTreeOldTurn) {
 	h := r.twoTree
 	pane := h.pane(before.held.Claim.Token)
 	turn := r.oldTurnEvidence(before.held.Claim.Token)
-	if !sameOldPane(before.held, pane) || !twoTreeClaimHeldIn(pane.Claim, supervise.StateWorking) || !reflect.DeepEqual(before.turn, turn) {
+	if !sameOldPane(before.held, pane) || pane.Claim.State != "working" || !reflect.DeepEqual(before.turn, turn) {
 		r.t.Fatalf("old-held-release: original OLD process or turn changed before its native call: before %+v turn %v; after %+v turn %v",
 			before.held, before.turn, pane, turn)
 	}

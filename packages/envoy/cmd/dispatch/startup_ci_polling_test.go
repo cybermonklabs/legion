@@ -10,12 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -36,22 +33,17 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		github := startCIReconcileGitHub(t)
 		_, pem := githubtest.Key(t)
 		boot := bootConfig{
-			CIReconcileAtStart:      true,
-			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-			GitHubAPIBase:           github.URL,
-			VerdictAppID:            ciReconcileVerdictApp,
+			CIReconcileAtStart: true,
+			GitHubAPIBase:      github.URL,
+			VerdictAppID:       ciReconcileVerdictApp,
 		}
-		var leases bootLeases
-		leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
 		s := &startupState{
 			database:            database,
 			natsClient:          client,
 			appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
 			ciReconcileInterval: 3 * time.Second,
-			ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 			ciInstance:          &registeredInstance{},
-			runner:              jobRunner{roles: roles.All},
-			leases:              leases,
+			leases:              startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
 			boot:                boot,
 		}
 		startLegacyPollingForTest(t, s)

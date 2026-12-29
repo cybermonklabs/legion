@@ -176,11 +176,7 @@ func (s *seeding) served(c composition) []byte {
 	}
 	var machines *supervisor
 	if c.armed {
-		if !c.startedAt.IsZero() {
-			clock.at = c.startedAt
-		}
-		machines = armedStateFixtureMachines(s.t, cfg, clock, claims)
-		clock.at = c.now
+		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
 	} else {
 		machines = supervisorOf(s.t, claims...)
 	}
@@ -218,27 +214,6 @@ func (s *seeding) served(c composition) []byte {
 		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 	return recorder.Body.Bytes()
-}
-
-func armedStateFixtureMachines(t *testing.T, cfg config.Config, clock *heldClock, claims []supervise.Claim) *supervisor {
-	t.Helper()
-	deps := supervise.Deps{
-		Clock: clock, Runtime: fake.NewRuntime(), PluginContract: api.DaemonAPIVersion(),
-		Limits: supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit},
-		Timeouts: supervise.Timeouts{Boot: cfg.WorkerBootTimeout, RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
-			RPC: cfg.WorkerRPCTimeout, Probe: cfg.ProbeInterval, Stop: cfg.WorkerStopTimeout, LaunchBackoff: time.Millisecond},
-	}
-	all := make([]*supervise.Machine, 0, len(claims))
-	for _, c := range claims {
-		m, err := supervise.NewMachine(context.Background(), deps, c)
-		if err != nil {
-			t.Fatalf("restore the state fixture's claim %s: %v", c.Token, err)
-		}
-		all = append(all, m)
-	}
-	sup := &supervisor{}
-	sup.all.Store(&all)
-	return sup
 }
 
 func withNoSchemaVersion(t testing.TB, body []byte) []byte {
@@ -396,7 +371,7 @@ func (s *seeding) openTrees(project string, trees ...string) {
 func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
-		Role: c.Role, State: supervise.StateQueued})
+		Role: c.Role, Generation: c.Generation, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
 	c.TreeEpoch = admitted.TreeEpoch
 	return s.writeAdmitted(c)
@@ -419,12 +394,10 @@ func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	if pending := c.Pending; pending != nil {
 		c.Pending = nil
-		_, err := s.st.PutClaimAndDelivery(s.ctx, c, *pending)
-		s.must("the claim "+string(c.Token)+" and its task", err)
+		s.must("the claim "+string(c.Token)+" and its task", s.st.PutClaimAndDelivery(s.ctx, c, *pending))
 		c.Pending = pending
 	} else {
-		_, err := s.st.PutClaim(s.ctx, c)
-		s.must("the claim "+string(c.Token), err)
+		s.must("the claim "+string(c.Token), s.st.PutClaim(s.ctx, c))
 	}
 	if !c.Step.At.IsZero() {
 		known, err := s.st.PutClaimStep(s.ctx, c.Token, c.Step)
@@ -443,6 +416,7 @@ func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 		return c
 	}
 	if _, err := s.st.Pool().Exec(s.ctx, `update claims set updated_at = $2::timestamptz,
+		stopped_at = case when stopped_at is null then null else $2::timestamptz end,
 		starting_since = case when starting_since is null then null else $2::timestamptz end where token = $1`, string(c.Token), at); err != nil {
 		s.t.Fatalf("date the claim %s at %s: %v", c.Token, at, err)
 	}

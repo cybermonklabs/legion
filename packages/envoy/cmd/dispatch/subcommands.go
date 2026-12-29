@@ -713,7 +713,7 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 func loadServerURL(env settingValues) string {
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
-		logEnvoyConfigRefusal(err)
+		slog.Error("dispatch: load envoy config", "error", err)
 		os.Exit(1)
 	}
 	if envoyConfig.Dispatch == nil {

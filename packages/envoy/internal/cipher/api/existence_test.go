@@ -203,6 +203,8 @@ func TestASessionsRereadStillGetsTheAnswerItGotBefore(t *testing.T) {
 	}
 }
 
+const heldFor = 5 * time.Second
+
 // If this test fails because it is brittle, delete it.
 func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
 	t.Parallel()
@@ -235,16 +237,22 @@ func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
 			defer close(done)
 			mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/secrets/"+name+"/reread", nil))
 		}()
-		// The store holds its describe until the row lets it go below, so an answer that waited on
-		// it would never come: the wait fails naming it, however slow the machine.
-		testwait.Receive(t, "the answer to a reread of "+name+" with no proof while the store holds its describe (want 202 at once)", done)
+		select {
+		case <-done:
+		case <-time.After(heldFor):
+			t.Fatalf("a reread of %s with no proof answered nothing within %s while the store held its describe; want 202 at once", name, heldFor)
+		}
 		if recorder.Code != http.StatusAccepted || strings.TrimSpace(recorder.Body.String()) != accepted(t) {
 			t.Fatalf("a reread of %s with no proof while the store held its describe = %d %s; want 202 %s", name, recorder.Code, recorder.Body.String(), accepted(t))
 		}
 	}
-	id := testwait.Receive(t, "a reread to ask the store to describe a name once it was answered (want the reread run after the answer)", entered)
-	if !slices.ContainsFunc(names, func(name string) bool { return policytest.ID(name) == id }) {
-		t.Fatalf("the store was asked to describe %s; want one of the names reread, %v", id, names)
+	select {
+	case id := <-entered:
+		if !slices.ContainsFunc(names, func(name string) bool { return policytest.ID(name) == id }) {
+			t.Fatalf("the store was asked to describe %s; want one of the names reread, %v", id, names)
+		}
+	case <-time.After(heldFor):
+		t.Fatalf("no reread asked the store anything within %s of its answer; want the reread run after the answer", heldFor)
 	}
 	if _, served := cur.Get().Secrets["NEW_KEY"]; served {
 		t.Fatal("the broker serves NEW_KEY while the store still holds its describe; want it served only once the store answers")
@@ -254,7 +262,12 @@ func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
 	close(release)
 	var told []string
 	for range names {
-		told = append(told, testwait.Receive(t, "the other pods to be told of each name reread once the store answers", notified))
+		select {
+		case name := <-notified:
+			told = append(told, name)
+		case <-time.After(heldFor):
+			t.Fatalf("the other pods were told of %v within %s of the store answering; want each of %v", told, heldFor, names)
+		}
 	}
 	if slices.Sort(told); !slices.Equal(told, slices.Sorted(slices.Values(names))) {
 		t.Fatalf("the other pods were told of %v; want each of %v once", told, names)
@@ -294,10 +307,12 @@ func TestARereadNoCallerWaitsOnLogsTheStoresFailure(t *testing.T) {
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("a reread with no proof = %d %s; want 202", recorder.Code, recorder.Body.String())
 	}
-	testwait.Until(t, "the ERROR line naming NEW_KEY after the answer", func() (string, bool) {
+	if !testwait.Holds(heldFor, 10*time.Millisecond, func() bool {
 		text := logged.String()
-		return text, strings.Contains(text, "ERROR broker: reread secret failed") && strings.Contains(text, "NEW_KEY")
-	})
+		return strings.Contains(text, "ERROR broker: reread secret failed") && strings.Contains(text, "NEW_KEY")
+	}) {
+		t.Fatalf("logged %q within %s of the answer; want the ERROR line naming NEW_KEY", logged.String(), heldFor)
+	}
 }
 
 type panickingDescriber struct{ secretstore.Store }
@@ -324,10 +339,12 @@ func TestAPanicInARereadNoCallerWaitsOnLeavesTheBrokerServing(t *testing.T) {
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("a reread with no proof = %d %s; want 202", recorder.Code, recorder.Body.String())
 	}
-	testwait.Until(t, "the ERROR line naming the reread, NEW_KEY and the panic after the answer", func() (string, bool) {
+	if !testwait.Holds(heldFor, 10*time.Millisecond, func() bool {
 		text := logged.String()
-		return text, strings.Contains(text, "ERROR broker: reread panicked") && strings.Contains(text, "NEW_KEY") && strings.Contains(text, "a store client's own defect")
-	})
+		return strings.Contains(text, "ERROR broker: reread panicked") && strings.Contains(text, "NEW_KEY") && strings.Contains(text, "a store client's own defect")
+	}) {
+		t.Fatalf("logged %q within %s of the answer; want the ERROR line naming the reread, NEW_KEY and the panic", logged.String(), heldFor)
+	}
 	if lines := strings.Count(logged.String(), "broker: reread panicked"); lines != 1 {
 		t.Fatalf("the panic logged %d reread panic lines; want one", lines)
 	}
@@ -352,10 +369,12 @@ func TestAPanicInARereadsPeerNoticeNamesTheStep(t *testing.T) {
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("a reread with no proof = %d %s; want 202", recorder.Code, recorder.Body.String())
 	}
-	testwait.Until(t, "the ERROR line naming the peer notice, NEW_KEY and the panic after the answer", func() (string, bool) {
+	if !testwait.Holds(heldFor, 10*time.Millisecond, func() bool {
 		text := logged.String()
-		return text, strings.Contains(text, "ERROR broker: peer notice panicked") && strings.Contains(text, "NEW_KEY") && strings.Contains(text, "a peer-notice defect")
-	})
+		return strings.Contains(text, "ERROR broker: peer notice panicked") && strings.Contains(text, "NEW_KEY") && strings.Contains(text, "a peer-notice defect")
+	}) {
+		t.Fatalf("logged %q within %s of the answer; want the ERROR line naming the peer notice, NEW_KEY and the panic", logged.String(), heldFor)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

@@ -1,7 +1,6 @@
 package texttreefill
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -212,11 +211,10 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string, interval time.Duration) {
-	interval = cmp.Or(interval, fillPeriod)
+func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	pace := newPacer(clock.Real(), slog.Default())
-	duty.RunLeased(ctx, leases, fillLease, interval, duty.TickAtStart, func(ctx context.Context) {
+	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
 		pass(ctx, pool, pace, commit)
 	})
 }

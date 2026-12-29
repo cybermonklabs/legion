@@ -57,7 +57,9 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 	}
 	t.Logf("before the migration there is no record and the check refuses the source: %v", err)
 
-	migrateThrough(t, store, projectReleaseVersion)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the project release over today's rows: %v", err)
+	}
 
 	for _, c := range today {
 		var state, by string

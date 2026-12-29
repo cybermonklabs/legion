@@ -142,7 +142,7 @@ two_builds_prerequisites() {
   local port_problem
   port_problem=$(given_ports_problem "$run_label" "$base_port" "$head_port" "$envoy_port") ||
     fail "$port_problem; leave a port unset so the run holds one"
-  [ "$(psql_env database_url -X -tAc "select count(*) from pg_extension where extname = 'vector'" 2>/dev/null)" = 1 ] ||
+  [ "$(psql "$database_url" -X -tAc "select count(*) from pg_extension where extname = 'vector'" 2>/dev/null)" = 1 ] ||
     fail "DATABASE_URL must name a database that already holds the vector extension, which only the cluster's master role can install"
   [ $# -eq 0 ] || "$@"
   note "database host $db_host (URL not printed)"

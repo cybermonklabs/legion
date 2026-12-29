@@ -67,12 +67,11 @@ func (s *server) putIssuePullRequestAttestation(w http.ResponseWriter, r *http.R
 }
 
 func (s *server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, named bool) {
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	input := v2Body[attestationInput](r)
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "an attestation record")
 	if !ok {
 		return
 	}
@@ -118,7 +117,7 @@ func (s *server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 
 func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
 		return
 	}
 	attestations, err := workflowstore.IssueAttestations(r.Context(), s.deps.Store.Pool, key)

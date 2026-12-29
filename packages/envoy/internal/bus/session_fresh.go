@@ -188,7 +188,7 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 		}
 		return nil, err
 	}
-	filters := SessionConsumerFilters(SessionOwnSubjects(sessionID), subjects)
+	filters := SessionConsumerFilters(subjects)
 	if len(filters) == 0 {
 		return nil, fmt.Errorf("bus: no filter subject for the consumer of session %q", sessionID)
 	}
@@ -215,7 +215,15 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			startSeq = bound.firstStart()
 		}
 		config := s.freshConfig(name, sessionID, startSeq, filters)
-		info, err := s.createUnlessFaulted(ctx, name, config)
+		s.pendingMu.Lock()
+		fault := s.createFault
+		s.pendingMu.Unlock()
+		if fault != nil {
+			if err := fault(name); err != nil {
+				return nil, err
+			}
+		}
+		info, err := s.upsert(ctx, name, config, "create")
 		if errors.Is(err, ErrConsumerLimitReached) {
 			return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
 		}

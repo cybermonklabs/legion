@@ -1,16 +1,15 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  generateName: '@PREVIEW_BUILD_JOB_PREFIX@'
-  namespace: '@PREVIEW_NAMESPACE@'
+  generateName: dispatch-preview-build-
+  namespace: builds
   labels:
-    owner: '@PREVIEW_OWNER@'
-    project: '@PREVIEW_PROJECT@'
-    '@PREVIEW_SESSION_LABEL@': '@SESSION@'
+    owner: infra-6968-preview
+    project: infra
+    theorem.dev/omp-session: '@SESSION@'
   annotations:
-    '@JOB_MARKER_KEY@': '@JOB_MARKER_VALUE@'
-    '@PREVIEW_SESSION_TITLE_ANNOTATION@': '@TITLE@'
-    '@PREVIEW_COMMIT_ANNOTATION@': '@COMMIT@'
+    theorem.dev/omp-session-title: '@TITLE@'
+    preview.theorem.dev/commit: '@COMMIT@'
 spec:
   backoffLimit: 2
   podReplacementPolicy: Failed
@@ -25,13 +24,13 @@ spec:
   template:
     metadata:
       labels:
-        '@PREVIEW_KIND_LABEL@': dispatch-preview-build
-        '@PREVIEW_SESSION_LABEL@': '@SESSION@'
-        owner: '@PREVIEW_OWNER@'
-        project: '@PREVIEW_PROJECT@'
+        theorem.dev/kind: dispatch-preview-build
+        theorem.dev/omp-session: '@SESSION@'
+        owner: infra-6968-preview
+        project: infra
       annotations:
-        '@PREVIEW_SESSION_TITLE_ANNOTATION@': '@TITLE@'
-        '@PREVIEW_SIZE_ANNOTATION@': placeholder
+        theorem.dev/omp-session-title: '@TITLE@'
+        size.theorem.dev/source: placeholder
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -54,7 +53,6 @@ spec:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
         env:
         - {name: COMMIT, value: '@COMMIT@'}
-        - {name: PREVIEW_BUCKET, value: '@PREVIEW_BUCKET@'}
         - {name: ARCHIVE_PREFIX, value: '@ARCHIVE_PREFIX@'}
         - {name: HOME, value: /work/home}
         command: [/bin/bash, -c]

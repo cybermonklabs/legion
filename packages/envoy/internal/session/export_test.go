@@ -3,21 +3,11 @@ package session
 import (
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// SetupNATS is setupNATS for the package's external tests.
 var SetupNATS = setupNATS
-
-// GivenUpRegistry is givenUpRegistry for the package's external tests.
-var GivenUpRegistry = givenUpRegistry
-
-func withSessionTimerClock(c envoyclock.Clock) SessionRegistryOption {
-	return func(o *sessionRegistryOpts) { o.clock = c }
-}
 
 func withSessionFakeClock(c envoyclock.Clock) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) {
@@ -35,8 +25,4 @@ func withKnownSessionWatch(options ...kvwatch.Option) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		o.watch = append(o.watch, options...)
 	}
-}
-
-func withKnownSessionOpenings(wrap func(nats.JetStreamContext) nats.JetStreamContext) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.openings = wrap }
 }

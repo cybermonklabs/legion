@@ -90,18 +90,10 @@ func (o Options) IssueDisks() IssueDisks {
 	return IssueDisks{Sandbox: o.Sandbox, StorageClass: o.StorageClass, Volume: o.IssueVolume}
 }
 
-func (d IssueDisks) templates(project string, sandbox *unstructured.Unstructured) []volumeClaimTemplate {
-	mode, _, _ := unstructured.NestedString(sandbox.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
-	return d.templatesFor(project, sandbox.GetLabels()[labelIssue], mode == workspaceVirtual, storedOwnsScopedVolume(sandbox))
-}
-
-func (d IssueDisks) templatesFor(project, label string, virtual, scoped bool) []volumeClaimTemplate {
+func (d IssueDisks) templates(project, label string, virtual bool) []volumeClaimTemplate {
 	var microVM *MicroVM
 	if d.Sandbox.ofIssueLabel(label) == SandboxMicroVM {
 		microVM = d.Sandbox.MicroVM
-		if microVM != nil && scoped {
-			microVM = microVM.retainingVolume()
-		}
 	}
 	if !keptVolume(issuePod{}, microVM, virtual) {
 		return nil
@@ -137,9 +129,6 @@ func rejectLegacyIssueSandboxes(ctx context.Context, sandboxes dynamic.ResourceI
 		switch reason, replacement := treeVolumeLayout(object, kind, project, disks); {
 		case reason != "":
 			refused = append(refused, "Sandbox "+object.GetName()+reason)
-		case replacement != "" && storedOwnsScopedVolume(&object):
-			log.Warn("sandbox runtime: the issue Sandbox keeps a scoped disk that its next launch cannot replace",
-				"sandbox", object.GetName(), "reason", string(replacement))
 		case replacement != "":
 			log.Info("sandbox runtime: the issue Sandbox does not have the disk shape its launch renders, so the issue's next launch that starts a pod replaces it",
 				"sandbox", object.GetName(), "reason", string(replacement))
@@ -184,7 +173,8 @@ func treeVolumeLayout(object unstructured.Unstructured, kind podKind, project st
 	if !issue {
 		return "", ""
 	}
-	return "", diskShapeChange(held, disks.templates(project, &object))
+	mode, _, _ := unstructured.NestedString(object.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
+	return "", diskShapeChange(held, disks.templates(project, object.GetLabels()[labelIssue], mode == workspaceVirtual))
 }
 
 func legacyIssueSandbox(object unstructured.Unstructured, kind podKind) string {

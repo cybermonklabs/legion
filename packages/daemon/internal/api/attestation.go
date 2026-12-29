@@ -1,14 +1,11 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -18,36 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
-
-const rejectedKeyMark = ":rejected:"
 
 func failedTasksKey(tasks []string) string {
 	ordered := slices.Clone(tasks)
 	slices.Sort(ordered)
 	encoded, _ := json.Marshal(ordered)
 	return ":failedTasks:" + string(encoded)
-}
-
-func (s *server) takenAs(ctx context.Context, keys ...string) ([]string, error) {
-	var taken []string
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		taken = nil
-		for _, key := range keys {
-			key = storetext.Text(key)
-			under, err := record.ProcessedUnder(ctx, tx, "api", key)
-			if err != nil {
-				return err
-			}
-			taken = append(taken, slices.DeleteFunc(under, func(id string) bool {
-				return id != key && !strings.HasPrefix(id, key+rejectedKeyMark)
-			})...)
-		}
-		return nil
-	})
-	return taken, err
 }
 
 func (p completionPosition) attestationPlace() record.TaskPlace {
@@ -59,7 +33,7 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 
 const AttestationCaller = "attestation"
 
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, completionKey func(pass int, rejection *record.ReviewDecision) string) (*intake.AttestationRead, bool) {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64) (*intake.AttestationRead, bool) {
 	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
@@ -78,31 +52,6 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	row, run := p.roleRow(role), p.roleEntry(role)
 	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, run, head) {
 		return nil, true
-	}
-	if task.StepWait == record.StepWaitNone && record.AttestingStep(step) && !row.CompletedAt.IsZero() && p.pass > 0 {
-		keys := make([]string, p.pass)
-		for pass := range p.pass {
-			keys[pass] = completionKey(pass, nil)
-		}
-		earlier, err := s.takenAs(r.Context(), keys...)
-		if err != nil {
-			s.logRequestFailure(r, err, "api: read whether an earlier pass took this completion", "issue", p.issue.Key)
-			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-			return nil, false
-		}
-		for _, key := range earlier {
-			refused, err := s.spentOnRefusal(r.Context(), p.issue.Key, key)
-			if err != nil {
-				s.logRequestFailure(r, err, "api: read whether the workflow core refused a completion", "issue", p.issue.Key)
-				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-				return nil, false
-			}
-			if !refused {
-				s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step started again after it took this completion; "+
-					"the completion its earlier run sent stands; this call recorded nothing")
-				return nil, false
-			}
-		}
 	}
 	switch {
 	case task.StepWait == record.StepWaitNone:
@@ -182,10 +131,7 @@ func attestationWaitingMessage(stored *record.StoredPlan, task record.PlanTask) 
 	if task.StepWait != record.StepWaitVerifying {
 		return "this step waits for its inputs or its gate and accepts no completion; nothing was recorded"
 	}
-	of := "its issue"
-	if over, ok := stored.VerifyingTask(); ok {
-		of = "task " + over
-	}
-	return fmt.Sprintf("task %s waits for the verifying of %s, while which nothing re-attests, "+
-		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, of)
+	merging, _ := stored.MergingTask()
+	return fmt.Sprintf("task %s waits for the verifying of task %s, while which nothing re-attests, "+
+		"and accepts no completion until that verifying ends; nothing was recorded", task.Task, merging)
 }

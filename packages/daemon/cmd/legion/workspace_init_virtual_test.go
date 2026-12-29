@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,98 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
-
-func TestWorkspaceInitKeepsAReadyVirtualCheckoutWhenItsCreationRecordCannotBeRead(t *testing.T) {
-	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("this test needs the worker's unprivileged user to witness permission denied")
-	}
-	v := newIssueVolume(t).withRemote(t, "main")
-	v.provisionEnv()
-	v.onGitCache(t)
-	v.git(t, "--git-dir="+v.env["WINIT_REMOTE"], "config", "uploadpack.allowFilter", "true")
-	vwsd := vwstest.Serve(t, func(request *vwsv1.Request) *vwsv1.Envelope {
-		if request.GetStatus() != nil {
-			return vwstest.Status(vwsv1.StatusResult_READY, "")
-		}
-		if mount := request.GetMount(); mount != nil {
-			if err := os.MkdirAll(mount.GetWorkspacePath(), 0o755); err != nil {
-				return vwstest.Failure(vwsv1.Error_INTERNAL, err.Error())
-			}
-			return vwstest.Mounted("fixture-ready")
-		}
-		return vwstest.Failure(vwsv1.Error_INVALID, "the fixture serves status and mount alone")
-	})
-	v.proc.vwsRun = vwsd.Run
-	v.proc.virtualRoot = filepath.Join(t.TempDir(), "vws", "workspaces")
-	dir := filepath.Join(v.proc.virtualRoot, "acme", "widgets", "legion-42")
-	record := filepath.Join(dir, ".jj", "legion-created")
-	args := append(v.args("LEGION-42"), "--virtual")
-	if exit, stdout, stderr := v.run(args); exit != 0 {
-		t.Fatalf("initial virtual init exit %d, stdout %q, stderr %q", exit, stdout, stderr)
-	}
-	metadata, err := os.Stat(filepath.Join(dir, ".jj"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	localFile := filepath.Join(dir, "unpublished.txt")
-	const localContents = "unpublished fixture work\n"
-	if err := os.WriteFile(localFile, []byte(localContents), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(record)
-	if err != nil || len(before) == 0 {
-		t.Fatalf("the initial virtual init must register and record the checkout: %q, %v", before, err)
-	}
-	runGit := func(argv ...string) string {
-		return v.git(t, slices.Concat([]string{"-C", v.clone(), "config", "--local"}, argv)...)
-	}
-	runGit("--unset", "legion.agentMaintenanceMigration")
-	runGit("gc.auto", "0")
-	runGit("maintenance.auto", "false")
-	if err := os.Chmod(record, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := workspace.Created(dir); !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("control: workspace's creation record is readable or failed for another reason: %v", err)
-	}
-	exit, stdout, stderr := v.run(args)
-	t.Logf("workspace-init observed exit %d, stderr %q", exit, stderr)
-	if exit != 3 || !strings.Contains(stderr, "permission denied") || !strings.Contains(stderr, record) {
-		t.Errorf("ready virtual init exit %d, stderr %q, stdout %q, want the record permission failure with exit 3", exit, stderr, stdout)
-	}
-	if decision := runGit("--get", "legion.agentMaintenanceMigration"); decision != "complete" {
-		t.Errorf("the clone must have completed migration before the later read failure, decision %q", decision)
-	}
-	if err := os.Chmod(record, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if again, err := os.ReadFile(record); err != nil || string(again) != string(before) {
-		t.Fatalf("the failed provision must keep the exact existing creation record: %q, %v", again, err)
-	}
-	if exit, stdout, stderr := v.run(args); exit != 0 {
-		t.Fatalf("virtual init retry exit %d, stdout %q, stderr %q", exit, stdout, stderr)
-	}
-	for _, interrupted := range [][]byte{nil, before[:len(before)/2]} {
-		if err := os.WriteFile(record, interrupted, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		exit, stdout, stderr := v.run(args)
-		if exit != 0 {
-			t.Fatalf("retry with a %d-byte interrupted creation record: exit %d, stdout %q, stderr %q", len(interrupted), exit, stdout, stderr)
-		}
-		if _, recorded, err := workspace.Created(dir); err != nil || !recorded {
-			t.Fatalf("retry should write a valid creation record: present %v, error %v", recorded, err)
-		}
-		t.Logf("workspace-init repaired a %d-byte interrupted creation record at exit %d", len(interrupted), exit)
-	}
-	if after, err := os.Stat(filepath.Join(dir, ".jj")); err != nil || !os.SameFile(metadata, after) {
-		t.Fatalf("retry replaced the registered workspace metadata: %v", err)
-	}
-	if after, err := os.ReadFile(localFile); err != nil || string(after) != localContents {
-		t.Fatalf("retry did not preserve unpublished file contents: %q, %v", after, err)
-	}
-}
 
 func (v *issueVolume) onGitCache(t *testing.T) *fixturegit.GitCache {
 	t.Helper()
@@ -251,9 +158,8 @@ func TestWorkspaceInitHoldsTheGitCacheAddressToTheCharacterRule(t *testing.T) {
 		base string
 		ok   bool
 	}{
-		{"https://git-cache.example.test", true},
+		{"https://git-cache-serving.git-cache.svc.cluster.local", true},
 		{"https://host:8443/mirror", true},
-		{"https://git-cache.example:65535", true},
 		{"https://GIT-CACHE.example/Mirror_1.2~x", true},
 		{"HTTPS://git-cache.example/mirror", false},
 		{"HtTpS://git-cache.example/mirror", false},
@@ -269,8 +175,6 @@ func TestWorkspaceInitHoldsTheGitCacheAddressToTheCharacterRule(t *testing.T) {
 		{"https://user@git-cache.example/mirror", false},
 		{"https://git-cache.example//mirror", false},
 		{"https://git-cache.example:/mirror", false},
-		{"https://git-cache.example:0/mirror", false},
-		{"https://git-cache.example:65536/mirror", false},
 		{"https://git-cache_example/mirror", false},
 		{"http://git-cache.example", false},
 		{"https://git-cache.example?x=1", false},
@@ -282,7 +186,7 @@ func TestWorkspaceInitHoldsTheGitCacheAddressToTheCharacterRule(t *testing.T) {
 		switch {
 		case tc.ok && (err != nil || inputs.gitCache.URL != address):
 			t.Errorf("the address %s of base %s: %v (kept %q), want it taken as written", address, tc.base, err, inputs.gitCache.URL)
-		case !tc.ok && (err == nil || !strings.HasPrefix(err.Error(), workspace.GitCacheURLVariable+" ")):
+		case !tc.ok && (err == nil || !strings.Contains(err.Error(), "is not the address of "+winitRepo+" on a git cache")):
 			t.Errorf("the address %s of base %s: %v, want it refused as no git cache address", address, tc.base, err)
 		}
 	}

@@ -17,12 +17,11 @@ import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { decisionTextSource } from "../issue/decision-entries";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { EMPTY_CUT } from "../refs/task-comments";
-import type { TextSource } from "../refs/text-references";
+import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
@@ -75,8 +74,8 @@ export function DecisionCard({
   const href = route === undefined ? undefined : referenceHref(route);
   const active = selected || hovered;
   const unsure = decision.uncertainty === "high";
-  const source = decisionTextSource(
-    decision,
+  const source = textSourceOf(
+    "artifact",
     item.documentId,
     route !== undefined && "key" in route ? route.key : undefined
   );

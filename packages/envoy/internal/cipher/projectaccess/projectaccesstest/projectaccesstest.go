@@ -21,8 +21,6 @@ const (
 	personPath         = "/api/v1/access/person"
 )
 
-const releasedProjectPrefix = "/api/v1/access/projects/"
-
 type Row struct {
 	Visibility        string
 	Owner             string
@@ -38,7 +36,6 @@ type Server struct {
 	Token   string
 	Account StaticAccount
 
-	released     bool
 	mu           sync.Mutex
 	rows         map[string]Row
 	people       map[string]string
@@ -64,26 +61,11 @@ func (a StaticAccount) Read() (string, error) { return string(a), nil }
 
 func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Server {
 	t.Helper()
-	return newServer(t, rows, people, false)
-}
-
-// NewReleasedServer supports released brokers that still use the old project-access
-// route; current-tree tests must use NewServer to catch obsolete requests.
-func NewReleasedServer(t testing.TB, rows map[string]Row, people map[string]string) *Server {
-	t.Helper()
-	return newServer(t, rows, people, true)
-}
-
-func newServer(t testing.TB, rows map[string]Row, people map[string]string, released bool) *Server {
-	t.Helper()
 	var bearer [16]byte
 	if _, err := rand.Read(bearer[:]); err != nil {
 		t.Fatalf("mint the stand-in's bearer: %v", err)
 	}
-	s := &Server{
-		Token: "dispatch-access-" + hex.EncodeToString(bearer[:]), released: released,
-		rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, until: map[string]time.Time{},
-	}
+	s := &Server{Token: "dispatch-access-" + hex.EncodeToString(bearer[:]), rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, until: map[string]time.Time{}}
 	for key, row := range rows {
 		row.Listed, row.Repositories, row.Resolved = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved)
 		row.SlackChannels = slices.Clone(row.SlackChannels)
@@ -188,13 +170,9 @@ func (s *Server) SetRow(key string, row Row) {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
-	if key, old := strings.CutPrefix(path, releasedProjectPrefix); old && s.released {
-		path = membershipPrefix + key + membershipSuffix
-	}
 	s.mu.Lock()
 	s.calls++
-	projectRoute := strings.HasPrefix(path, membershipPrefix) || strings.HasPrefix(path, repositoriesPath)
+	projectRoute := strings.HasPrefix(r.URL.Path, membershipPrefix) || strings.HasPrefix(r.URL.Path, repositoriesPath)
 	if projectRoute {
 		s.projectCalls++
 	}
@@ -226,16 +204,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person := r.URL.Query().Get("person")
-	key, project := strings.CutPrefix(path, membershipPrefix)
+	key, project := strings.CutPrefix(r.URL.Path, membershipPrefix)
 	if project {
 		key, project = strings.CutSuffix(key, membershipSuffix)
 	}
-	repositoriesKey, repositories := strings.CutPrefix(path, repositoriesPath)
+	repositoriesKey, repositories := strings.CutPrefix(r.URL.Path, repositoriesPath)
 	if repositories {
 		repositoriesKey, repositories = strings.CutSuffix(repositoriesKey, repositoriesSuffix)
 	}
 	switch {
-	case path == personPath:
+	case r.URL.Path == personPath:
 		if person == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_QUERY", "error": "person is required"})
 			return

@@ -11,7 +11,6 @@ import {
   type RegisterInput,
 } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
-import { REGISTER_RETRY_BUDGET_MS } from "./register-retry-budget";
 import { ROLE_CLAIM_RETRY_FIRST_DELAY_MS } from "./role-claim-retry-delay";
 
 export interface LegionClaimHost {
@@ -24,7 +23,6 @@ export interface LegionClaimHost {
   readonly firstTurnBoundMs: number;
   readonly recordClaimStep?: ((step: ClaimStep) => void) | undefined;
   readonly roleClaimRetryFirstDelayMs?: number;
-  readonly registerRetryBudgetMs?: number;
   readonly signal?: AbortSignal;
   readonly onRoleRegained: (listener: (role: string, reason: string) => Promise<void>) => void;
   readonly log: (line: string) => void;
@@ -48,8 +46,10 @@ export interface LegionClaimBoot {
   readonly claimed: Promise<void>;
 }
 
-export async function registerWhileDaemonStarts(
-  host: Pick<LegionClaimHost, "daemon" | "registration" | "log">,
+const REGISTER_RETRY_BUDGET_MS = 20_000;
+
+async function registerWhileDaemonStarts(
+  host: LegionClaimHost,
   signal: AbortSignal
 ): Promise<LegionRegistration> {
   let waiting = false;
@@ -71,15 +71,16 @@ export async function registerWhileDaemonStarts(
 export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClaimBoot> {
   const { daemon } = host;
   let claim: LegionRegistration;
-  const budgetMs = host.registerRetryBudgetMs ?? REGISTER_RETRY_BUDGET_MS;
-  const deadline = AbortSignal.timeout(budgetMs);
+  const deadline = AbortSignal.timeout(REGISTER_RETRY_BUDGET_MS);
   const signal = host.signal ? AbortSignal.any([host.signal, deadline]) : deadline;
   try {
     claim = await registerWhileDaemonStarts(host, signal);
   } catch (error) {
     if (!host.signal?.aborted) {
       if (deadline.aborted) {
-        host.log(`claims/register did not answer within ${budgetMs} ms; ${host.stopping}`);
+        host.log(
+          `claims/register did not answer within ${REGISTER_RETRY_BUDGET_MS} ms; ${host.stopping}`
+        );
       } else if (error instanceof LegionDaemonApiError) {
         host.log(`claims/register registration failed (${error.status}): ${error.detail}`);
       } else {

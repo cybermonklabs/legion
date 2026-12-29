@@ -95,18 +95,15 @@ func StandInState(ctx context.Context, pool *store.Pool, project string, cards i
 		}
 		for field, value := range observed {
 			role, isClaim := strings.CutPrefix(field, legion.ClaimFieldPrefix)
-			claim := legion.Claim{State: legion.JSONString(value)}
-			if !isClaim || claim.State == "" {
+			claim := legion.JSONString(value)
+			if !isClaim || claim == "" {
 				continue
-			}
-			if inTurn, said := observed[legion.InTurnFieldPrefix+role]; said {
-				claim.InTurn = new(legion.InTurnObserved(inTurn))
 			}
 			if role == "architect" {
-				issue.Architect = &claim
+				issue.Architect = &legion.Claim{State: claim}
 				continue
 			}
-			issue.Workers[role] = legion.Worker{Claim: claim}
+			issue.Workers[role] = legion.Worker{Claim: legion.Claim{State: claim}}
 		}
 		state.Issues[one.key] = issue
 		if !trees[root] {

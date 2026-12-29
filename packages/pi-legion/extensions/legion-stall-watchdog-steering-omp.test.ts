@@ -7,10 +7,9 @@ import {
   BOUND_MS,
   COLD_PANE_GUARD_MS,
   conversation,
-  GRACE_MS,
   gone,
   ofKind,
-  quietPast,
+  QUIET_MS,
   runs,
   SHELL_DEADLINE_MS,
   STEER_TEXT,
@@ -108,7 +107,7 @@ test.skipIf(skip)(
     expect(await runs(shell)).toBe(true);
 
     await span(
-      quietPast(SHELL_DEADLINE_MS + GRACE_MS),
+      SHELL_DEADLINE_MS + QUIET_MS,
       "a closed record is judged by no sweep and so writes nothing, which neither a read of the pane's state nor a later action's effect can show: the span is the call's own deadline, the grace and several sweeps"
     );
     await pane.settled();

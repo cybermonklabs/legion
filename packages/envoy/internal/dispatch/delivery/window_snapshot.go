@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -177,13 +175,11 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 // pull request holds what its base requires of its reviews, and its code owners where that is a
 // code owner's review (windowReviewsOf).
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
-	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck,
-		EventCIEvidence: read.EventCIEvidence, Issues: map[string]mergewindow.IssueFacts{}}
+	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
 	var check mergewindow.ApprovalCheck
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
 		in.Private = r.Private
-		in.GitHubReadinessCompleteAt = r.GitHubReadinessCompleteAt
 		if read.ApprovalCheck.CheckMode(r.RequiredChecks) {
 			check = read.ApprovalCheck
 		}
@@ -231,13 +227,9 @@ func windowIssueKey(p WindowPullRequest) string {
 }
 
 func dispatchClaimKey(body string) string {
-	return dispatchClaimKeyOf(strings.SplitSeq(body, "\n"))
-}
-
-func dispatchClaimKeyOf(lines iter.Seq[string]) string {
-	for line := range lines {
+	for line := range strings.SplitSeq(body, "\n") {
 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
-		if ok && len(key) <= 21 && attributiontext.IsKey(key) {
+		if ok && key != "" && len(key) <= 21 && issueKeyCandidate.FindString(key) == key {
 			return key
 		}
 	}
@@ -247,7 +239,6 @@ func dispatchClaimKeyOf(lines iter.Seq[string]) string {
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{
 		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
-		CrossRepository: p.cross != nil && *p.cross,
 	}
 	if p.SelectedLayer {
 		pr.HeadRef = p.Head.HeadRef
@@ -271,8 +262,8 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	}
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.NotPassedChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.NotPassedChecks
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.CheckRuns = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.CheckRuns
+	pr.StatusContexts, pr.EventCIEvidence = f.StatusContexts, f.EventCIEvidence
 	pr.Labels = f.Labels
-	pr.GitHubReadiness = f.GitHubReadiness
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

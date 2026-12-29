@@ -15,7 +15,6 @@ go_library(
         "filter.go",
         "record.go",
         "search.go",
-        "stop.go",
         "token.go",
         "transform.go",
     ],

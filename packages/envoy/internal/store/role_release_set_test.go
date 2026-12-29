@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -22,14 +23,10 @@ func bucketClaims(t *testing.T, reg *Registry) []string {
 	return claims
 }
 
-func assertInterestRecordEmptied(t *testing.T, rig *repairRig, sessionID string) {
+func assertNoInterestRecord(t *testing.T, rig *repairRig, sessionID string) {
 	t.Helper()
-	entry, err := rig.interests.Get(sessionID)
-	if err != nil {
-		t.Fatalf("the interest bucket's read of %s's record answered %v, want its record with no topics: the deregistration empties it", sessionID, err)
-	}
-	if row, err := boundInterest(sessionID, entry.Value()); err != nil || len(row.Topics) != 0 {
-		t.Fatalf("the interest bucket holds %s's record as %+v (%v), want its record with no topics", sessionID, row, err)
+	if _, err := rig.interests.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("the interest bucket's read of %s's record answered %v, want ErrKeyNotFound: the deregistration deletes it", sessionID, err)
 	}
 }
 
@@ -73,7 +70,7 @@ func TestAReleaseSetFreesAClaimTheCopyLostWithOneReadPerRole(t *testing.T) {
 	if left := bucketClaims(t, rig.reg); len(left) != 0 {
 		t.Fatalf("the role bucket still holds %v after the deregistration, want neither of %s's claims", left, holder)
 	}
-	assertInterestRecordEmptied(t, rig, holder)
+	assertNoInterestRecord(t, rig, holder)
 }
 
 func TestAReleaseUnderARefusingViewFreesEveryClaim(t *testing.T) {
@@ -116,7 +113,7 @@ func TestAReleaseUnderARefusingViewFreesEveryClaim(t *testing.T) {
 		if len(after) != 0 {
 			t.Fatalf("the role bucket still holds %v after the deregistration, want neither of %s's claims", after, holder)
 		}
-		assertInterestTopicsForSession(t, reg, holder)
+		assertInterestMissing(t, reg, holder)
 		return scans
 	}
 

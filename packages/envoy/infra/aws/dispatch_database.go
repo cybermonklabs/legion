@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-const postgresImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
+const postgresImage = "postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
 
 type databaseServer struct {
 	endpoint        pulumi.StringOutput
@@ -127,14 +127,10 @@ func (b *dispatchBuild) newBootstrap() error {
 		if b.args.DatabaseTls != "require" && rdsHostRegion(host) != "" {
 			tls = "sslmode=verify-full&sslrootcert=" + brokerRDSCABundle
 		}
-		url := func(userinfo string) string {
-			return "postgres://" + userinfo + "@" + host + ":5432/" + s.databaseName + "?" + tls
-		}
 		return core.PyJSON(core.Object{
 			{Key: "username", Value: s.databaseUser},
 			{Key: "password", Value: pw},
-			{Key: "database_url", Value: url(s.databaseUser + ":" + percentEncode(pw))},
-			{Key: "database_url_without_password", Value: url(s.databaseUser)},
+			{Key: "database_url", Value: "postgres://" + s.databaseUser + ":" + percentEncode(pw) + "@" + host + ":5432/" + s.databaseName + "?" + tls},
 		}, core.PyJSONOptions{EnsureASCII: true})
 	}).(pulumi.StringOutput)
 	version, err := secretsmanager.NewSecretVersion(b.ctx, s.logical("database-credentials-value"), &secretsmanager.SecretVersionArgs{
@@ -201,12 +197,8 @@ func (b *dispatchBuild) newBootstrap() error {
 	if err != nil {
 		return err
 	}
-	triggers := pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn, version.VersionId, pulumi.String(b.args.Image)}
-	if b.args.ExistingDatabaseServer == nil {
-		triggers = append(triggers, pulumi.String(auroraEngineVersion))
-	}
-	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs,
-		onceTask{containerName: container, waitMinutes: databaseTaskWaitMinutes}, databaseTaskTimeout, triggers,
+	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs, onceTask{containerName: container}, "15m",
+		pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn, version.VersionId},
 		pulumi.DependsOn(append([]pulumi.Resource{task, version}, b.secretPolicies...)), b.keptPolicies())
 	return err
 }

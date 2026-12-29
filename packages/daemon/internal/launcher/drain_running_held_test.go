@@ -32,7 +32,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 	if os.Getpid() != 1 {
 		t.Fatal("the drain helper is not PID 1")
 	}
-	const waiter = `sh -c 'echo $$ >"$2"; while [ ! -e "$1" ]; do sleep 0.01; done' sh "$1" "$2"`
+	const waiter = `sh -c 'while [ ! -e "$1" ]; do sleep 0.01; done' sh "$1"`
 	for _, tc := range []struct{ name, script string }{
 		{"a held child", waiter + " && exit 5; exit 9"},
 		{"a held child that ignores SIGTERM", "trap '' TERM; " + waiter + " && exit 5; exit 9"},
@@ -40,29 +40,21 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			guard := &pidGuard{}
 			m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
-			marks := t.TempDir()
-			released, waiting := filepath.Join(marks, "released"), filepath.Join(marks, "waiting")
+			released := filepath.Join(t.TempDir(), "released")
 			end := endPIDOne(t)
 			ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
 			defer cancel()
-			held := exec.CommandContext(ctx, "/bin/sh", "-c", tc.script, "sh", released, waiting)
+			held := exec.CommandContext(ctx, "/bin/sh", "-c", tc.script, "sh", released)
 			pid, err := guard.start(held)
 			if err != nil {
 				t.Fatal(err)
 			}
 			waitHeld := end.own(held)
-			var own int
-			testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the held child's own child to write its pid", func() bool {
-				body, err := os.ReadFile(waiting)
-				if err != nil {
-					return false
-				}
-				own, err = strconv.Atoi(strings.TrimSpace(string(body)))
-				return err == nil && own > 0
+			children := fmt.Sprintf("/proc/%d/task/%d/children", pid, pid)
+			testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the held child's own child to start", func() bool {
+				body, err := os.ReadFile(children)
+				return err == nil && strings.TrimSpace(string(body)) != ""
 			})
-			if _, ppid, _, ok := statStateParentAndGroup("/proc", own); !ok || ppid != pid {
-				t.Fatalf("pid %d, which wrote %s, has parent %d (stat read %t), want the held child %d", own, waiting, ppid, ok, pid)
-			}
 			began := time.Now()
 			m.cleanExitedGeneration()
 			t.Logf("the drain returned after %s", time.Since(began).Round(time.Millisecond))

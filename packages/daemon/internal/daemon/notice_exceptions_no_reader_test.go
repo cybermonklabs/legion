@@ -111,7 +111,7 @@ func (rig *noReaderReholdRig) copies(t *testing.T) int {
 func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	t.Helper()
 	stopped, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, stopped, "LEGION-1", supervise.StateQueued, "ses_arch")
+	architectClaimOn(t, stopped, "LEGION-1", supervise.StateSuspended, "ses_arch")
 	rig.runner.supervisor = stopped
 }
 
@@ -233,11 +233,8 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 		rig.stopArchitect(t)
 		row := mustOutboxRow(t, "LEGION-1", rig.notice, rig.clock)
 		row.ID = rig.row
-		if err := rig.pool.QueryRow(ctx, `select created_at from outbox where id = $1`, rig.row).Scan(&row.CreatedAt); err != nil {
-			t.Fatalf("read the created_at of row %d: %v", rig.row, err)
-		}
 		if err := rig.runner.noticeAnswered(ctx, row, rig.notice, treeSnapshot{}, mustClaimToken(t, "LEGION-1", claim.RoleArchitect),
-			rig.notice.PublishKey(row), confirmedAnswer(notify.ReasonReceiptTimeout, "ses_arch")); err != nil {
+			confirmedAnswer(notify.ReasonReceiptTimeout, "ses_arch")); err != nil {
 			t.Fatalf("answer the publish: %v", err)
 		}
 		noCopy(t, rig)

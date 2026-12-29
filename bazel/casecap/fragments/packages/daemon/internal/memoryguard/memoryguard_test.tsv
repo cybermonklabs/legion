@@ -168,6 +168,7 @@
 ["TestMemoryGuardEndsTheGrownAgentWhereTheWaitPassedAndTheRiseGoesOn"]	300
 ["TestMemoryGuardEndsTheGrownAgentWhereTheWaitPassedWhileFlatCommandsHoldTheFloor"]	300
 ["TestMemoryGuardEndsTheHolderOfAnUnmappedMemfdAtItsSize"]	300
+["TestMemoryGuardEndsTheLargestFirstAtAnIntervalAboveTheWindow"]	300
 ["TestMemoryGuardEndsTheMostGrownFirstAndTheLargestWhereNoneGrew"]	300
 ["TestMemoryGuardEndsTheMostGrownSinceTheKillNextWhereReadingsComeWiderApartThanTheWindow"]	300
 ["TestMemoryGuardEndsTheNextInTheOrderAfterAFall"]	300

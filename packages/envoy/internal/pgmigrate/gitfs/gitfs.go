@@ -7,10 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"strconv"
 	"strings"
 	"testing/fstest"
-
-	"github.com/sjawhar/envoy/internal/gitblob"
 )
 
 func Read(repository, commit, dir string) (fstest.MapFS, error) {
@@ -19,7 +18,7 @@ func Read(repository, commit, dir string) (fstest.MapFS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list %s at %s: %w", dir, commit, err)
 	}
-	var paths, ids []string
+	var names, ids []string
 	for _, entry := range strings.Split(strings.TrimRight(string(listing), "\x00"), "\x00") {
 		if entry == "" {
 			continue
@@ -29,27 +28,50 @@ func Read(repository, commit, dir string) (fstest.MapFS, error) {
 		if len(fields) != 3 || fields[1] != "blob" {
 			return nil, fmt.Errorf("read %s at %s: git ls-tree lists %q, not a file", name, commit, meta)
 		}
-		paths = append(paths, path.Join(dir, name))
+		names = append(names, name)
 		ids = append(ids, fields[2])
 	}
 	empty, err := git(repository, nil, "hash-object", "-t", "tree", os.DevNull)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s at %s: name the empty tree: %w", dir, commit, err)
+		return nil, fmt.Errorf("name the empty tree: %w", err)
 	}
-	if _, err := git(repository, nil, "diff-tree", "-r", "--stat", "--end-of-options", strings.TrimSpace(string(empty)), tree, "--"); err != nil {
-		return nil, fmt.Errorf("fetch %s at %s: %w", dir, commit, err)
+	if _, err := git(repository, nil, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+		strings.TrimSpace(string(empty)), tree); err != nil {
+		return nil, fmt.Errorf("fetch %s at %s with git diff: %w", dir, commit, err)
 	}
-	texts, err := gitblob.Read(func(stdin io.Reader, args ...string) ([]byte, error) {
-		return git(repository, stdin, args...)
-	}, paths, ids)
+	texts, err := readBlobs(repository, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read %s at %s: %w", dir, commit, err)
 	}
 	files := fstest.MapFS{}
-	for i, file := range paths {
-		files[file] = &fstest.MapFile{Data: texts[i]}
+	for i, name := range names {
+		files[path.Join(dir, name)] = &fstest.MapFile{Data: texts[i]}
 	}
 	return files, nil
+}
+
+func readBlobs(repository string, ids []string) ([][]byte, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	out, err := git(repository, strings.NewReader(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	texts := make([][]byte, len(ids))
+	for i, id := range ids {
+		header, rest, _ := bytes.Cut(out, []byte("\n"))
+		fields := strings.Fields(string(header))
+		if len(fields) != 3 || fields[0] != id {
+			return nil, fmt.Errorf("git cat-file --batch answered %q for %s", header, id)
+		}
+		size, err := strconv.Atoi(fields[2])
+		if err != nil || size < 0 || len(rest) < size+1 {
+			return nil, fmt.Errorf("git cat-file --batch answered %q for %s and %d bytes after it", header, id, len(rest))
+		}
+		texts[i], out = rest[:size], rest[size+1:]
+	}
+	return texts, nil
 }
 
 func git(repository string, stdin io.Reader, args ...string) ([]byte, error) {

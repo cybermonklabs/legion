@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -23,10 +24,11 @@ func gitHubReaderReadKey(key githubauthority.ReaderKey) string {
 
 func (s *server) snippetReader(r *http.Request, caller model.Actor, human bool) (githubauthority.Reader, githubapp.Credential, error) {
 	var reader githubauthority.Reader
-	if !human || s.deps.GitHubConnections == nil {
+	principals, ok := s.deps.Identity.(identity.PrincipalIdentity)
+	if !human || !ok || s.deps.GitHubConnections == nil {
 		return reader, githubapp.Credential{}, nil
 	}
-	principal, found, _, err := s.browserPrincipal(r, caller.ID)
+	principal, found, err := principals.Principal(r, caller.ID)
 	if err != nil || !found {
 		return reader, githubapp.Credential{}, err
 	}

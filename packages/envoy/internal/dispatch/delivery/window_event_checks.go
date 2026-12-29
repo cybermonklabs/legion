@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -95,7 +94,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	failed, _, _, _ := windowCheckLists(in)
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}

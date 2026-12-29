@@ -7,7 +7,6 @@ go_library(
     srcs = [
         "argv.go",
         "claude.go",
-        "codex.go",
         "environment.go",
         "ghcredential.go",
         "launcher.go",
@@ -60,7 +59,6 @@ go_test(
         "argv_test.go",
         "claude_agent_test.go",
         "claude_test.go",
-        "codex_test.go",
         "controller_test.go",
         "credential_refresh_caller_test.go",
         "environment_inventory_test.go",
@@ -122,12 +120,10 @@ go_test(
         "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
+    env_inherit = ["LEGION_TEST_OMP"],  # keep
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
-    tools = [
-        "omp",
-        "tmux",
-    ],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

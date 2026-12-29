@@ -77,9 +77,7 @@ func aMentionThePreviousBuildDelivered(
 
 // A mention the previous build delivered is handed to its session once, however this build
 // resends the attempt that build left behind: the resend goes under the key the frame that landed
-// went under, so the recipient's host drops it and the attempt records a duplicate. The attempt to
-// adopt is old before the outbox starts: an outbox adopts when it takes its hold, and then once a
-// minute.
+// went under, so the recipient's host drops it and the attempt records a duplicate.
 func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *testing.T) {
 	t.Parallel()
 	const body = "The build that sent this one is gone."
@@ -90,11 +88,10 @@ func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *te
 	}{
 		{
 			name: "the relay's adoption resends the stranded attempt",
-			leave: func(t *testing.T, database *store.Store, commentID string) {
-				t.Helper()
-				ageAttempts(t, database, commentID)
+			resend: func(t *testing.T, deployed deployedMention) {
+				ageAttempts(t, deployed.database, deployed.comment)
+				wakeTheRelay(t, deployed.database)
 			},
-			resend: func(*testing.T, deployedMention) {},
 		},
 		{
 			name: "a same-mode Retry resends the attempt whose receipt timed out",

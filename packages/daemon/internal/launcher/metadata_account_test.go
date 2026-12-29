@@ -19,7 +19,6 @@ type metadataTestTransport func(*http.Request) (*http.Response, error)
 func (f metadataTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestMetadataImpersonatesOnlyItsConfiguredAccount(t *testing.T) {
-	t.Parallel()
 	const account = "guest-worker@example-project.iam.gserviceaccount.com"
 	const mintPath = "/v1/projects/-/serviceAccounts/" + account + ":generateAccessToken"
 	const projected = "fixture-projected-not-a-real-token"
@@ -27,7 +26,6 @@ func TestMetadataImpersonatesOnlyItsConfiguredAccount(t *testing.T) {
 	const minted = "fixture-minted-not-a-real-token"
 	for _, deny := range []bool{true, false} {
 		t.Run(fmt.Sprintf("mint denied: %t", deny), func(t *testing.T) {
-			t.Parallel()
 			file := filepath.Join(t.TempDir(), "token")
 			if err := os.WriteFile(file, []byte(projected), 0600); err != nil {
 				t.Fatal(err)

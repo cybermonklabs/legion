@@ -37,7 +37,7 @@ export function MarkdownPreview({
 }: {
   className?: string;
   elementTiming?: string;
-  fullTitle?: boolean | string;
+  fullTitle?: boolean;
   highlightClassName?: string;
   lead?: string;
   lines: 1 | 2 | 3;
@@ -120,8 +120,8 @@ export function MarkdownPreview({
   );
   useLayoutEffect(syncTiming, [syncTiming]);
   const { reads, text: title } = usePlainHeadline(
-    fullTitle === true ? tree : undefined,
-    fullTitle === true ? markdown : undefined,
+    fullTitle ? tree : undefined,
+    fullTitle ? markdown : undefined,
     { source, surface, taskComments }
   );
   return (
@@ -131,7 +131,7 @@ export function MarkdownPreview({
       data-markdown-pending={isPending || undefined}
       data-markdown-preview=""
       ref={root}
-      title={typeof fullTitle === "string" ? fullTitle : title?.text}
+      title={title?.text}
     >
       {reads}
       {}

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -48,7 +47,6 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storetest.WithTestDeadline(t, opened)
 	err = opened.MigrateSet(ctx, set.fs())
 	opened.Pool.Close()
 	if err != nil {

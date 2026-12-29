@@ -29,8 +29,8 @@ const (
 )
 
 const (
-	ListenerApplicationPrefix       = store.ListenerApplicationPrefix
-	roomSyncSenderApplicationPrefix = store.RoomSyncSenderApplicationPrefix
+	ListenerApplicationPrefix       = "dispatch-listener "
+	roomSyncSenderApplicationPrefix = "dispatch-sender "
 )
 
 const roomSyncMembership = `from pg_stat_activity

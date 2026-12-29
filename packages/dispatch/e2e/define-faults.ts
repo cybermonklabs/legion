@@ -572,14 +572,11 @@ async function defineCalls(): Promise<FakeModelRequest[]> {
   return (await modelRequests()).filter((call) => call.text.includes(DEFINE_PROMPT));
 }
 
-export async function routedRequests(
-  method: "GET" | "POST",
-  path: string
-): Promise<ProxiedRequest[]> {
+async function routedDefines(): Promise<ProxiedRequest[]> {
   const response = await fetch(`${baseUrl}/_proxy/requests`);
   expect(response.ok).toBe(true);
   return ((await response.json()) as ProxiedRequest[]).filter(
-    (request) => request.method === method && request.path === path
+    (request) => request.method === "POST" && request.path === DEFINITIONS_PATH
   );
 }
 
@@ -740,7 +737,7 @@ export async function checkDefineEnds(
         const firstSend = (await pageEvidence(page)).sends.find(
           (send) => send.method === "POST" && send.path === DEFINITIONS_PATH
         );
-        const routed = await routedRequests("POST", DEFINITIONS_PATH);
+        const routed = await routedDefines();
         expect(
           committedBeforeKill,
           "(g) A committed the definition before it was killed"
@@ -929,7 +926,7 @@ export async function checkDefineEnds(
       expect(ui.sends[0]?.status ?? 0, "(g) the original send got no successful answer").not.toBe(
         201
       );
-      const routed = await routedRequests("POST", DEFINITIONS_PATH);
+      const routed = await routedDefines();
       timeline.add("proxy-requests", routed);
       expect(
         routed.some((request) => request.upstream === "b"),

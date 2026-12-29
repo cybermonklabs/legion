@@ -11,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -86,7 +85,7 @@ func StartStandIn(t testing.TB, conn *nats.Conn, sessionID string, rule Rule) *S
 	}
 	s.sub = sub
 	t.Cleanup(s.Close)
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("listenertest: flush the stand-in's subscription of %s: %v", sessionID, err)
 	}
 	return s

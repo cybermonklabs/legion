@@ -86,7 +86,6 @@ const BOTH_API_TEXT_FIELDS = [
     "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
     ["attester_block_id", "task_block_id"],
   ],
-  ["POST", "/issues/{key}/result-carries", ["reason"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
   ["PUT", "/issues/{key}/steps/{id}", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],
@@ -108,6 +107,9 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v1/asks/{id}/decline", "none", ["note"]],
   ["POST", "/api/v1/asks/{id}/instructed-rewrites", "none", ["instructions"]],
   ["POST", "/api/v1/asks/{id}/resolve", "none", ["reason"]],
+  ["POST", "/api/v1/delivery/session-groups", "none", ["name"]],
+  ["PATCH", "/api/v1/delivery/session-groups/{id}", "none", ["name"]],
+  ["POST", "/api/v1/going/requests", "none", ["words"]],
   [
     "POST",
     "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
@@ -131,10 +133,10 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
-  ["PUT", "/api/v2/issues/{key}/runs/{run}/report", "none", ["body", "rating_reason", "summary"]],
-  ["PUT", "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", "none", ["reason"]],
   ["POST", "/api/v2/projects/{key}/legion-outages", "none", ["last_error"]],
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
+  ["POST", "/api/v2/session-groups", "none", ["name"]],
+  ["PATCH", "/api/v2/session-groups/{id}", "none", ["name"]],
 ];
 
 export const DOCUMENT_ROUTES = [

@@ -22,27 +22,29 @@ import (
 func TestEveryEventTypeIsSortedForTheKeywordFill(t *testing.T) {
 	t.Parallel()
 	members := make(map[string]bool, len(contracts.DispatchEventTypes))
+	var neither, both []string
 	for _, typ := range contracts.DispatchEventTypes {
 		members[typ] = true
-	}
-	text := make(map[string]bool, len(contracts.DispatchTextEventTypes))
-	var unread []string
-	for _, typ := range contracts.DispatchTextEventTypes {
-		text[typ] = true
-		if _, ok := versionRules[typ]; !ok {
-			unread = append(unread, typ)
-		}
-	}
-	var unchanging, strays []string
-	for typ := range versionRules {
+		_, starts := versionRules[typ]
+		_, unchanging := unchangingTypes[typ]
 		switch {
-		case !members[typ]:
-			strays = append(strays, typ)
-		case !text[typ]:
-			unchanging = append(unchanging, typ)
+		case starts && unchanging:
+			both = append(both, typ)
+		case !starts && !unchanging:
+			neither = append(neither, typ)
 		}
 	}
-	slices.Sort(unchanging)
+	var strays []string
+	for typ := range versionRules {
+		if !members[typ] {
+			strays = append(strays, typ)
+		}
+	}
+	for typ := range unchangingTypes {
+		if !members[typ] && !slices.Contains(strays, typ) {
+			strays = append(strays, typ)
+		}
+	}
 	slices.Sort(strays)
 	var unknown []string
 	for _, typ := range productionEventTypes(t) {
@@ -51,16 +53,16 @@ func TestEveryEventTypeIsSortedForTheKeywordFill(t *testing.T) {
 		}
 	}
 
-	if len(unread) > 0 {
-		t.Errorf("%d event types declare changes_text in EVENT_TYPE_MEMBERS (packages/contracts), and versionRules has no rule for them: %s",
-			len(unread), strings.Join(unread, ", "))
+	if len(neither) > 0 {
+		t.Errorf("%d of the %d event types are in neither versionRules nor unchangingTypes: %s",
+			len(neither), len(contracts.DispatchEventTypes), strings.Join(neither, ", "))
 	}
-	if len(unchanging) > 0 {
-		t.Errorf("versionRules has a rule for %d event types that declare no_text in EVENT_TYPE_MEMBERS (packages/contracts): %s",
-			len(unchanging), strings.Join(unchanging, ", "))
+	if len(both) > 0 {
+		t.Errorf("%d event types are in both versionRules and unchangingTypes: %s",
+			len(both), strings.Join(both, ", "))
 	}
 	if len(strays) > 0 {
-		t.Errorf("versionRules names %d types that are no member of contracts.DispatchEventTypes: %s",
+		t.Errorf("the rules name %d types that are no member of contracts.DispatchEventTypes: %s",
 			len(strays), strings.Join(strays, ", "))
 	}
 	if len(unknown) > 0 {

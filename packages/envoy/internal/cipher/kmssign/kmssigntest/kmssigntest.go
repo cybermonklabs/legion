@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"hash/crc32"
+	"net"
 	"sync"
 	"testing"
 
@@ -22,7 +23,6 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/sjawhar/envoy/internal/cipher/kmssign"
-	"github.com/sjawhar/envoy/internal/testgrpc"
 )
 
 type Fault int
@@ -75,10 +75,15 @@ func (s *Server) Hold(version string) (arrived <-chan struct{}, release func()) 
 
 func Start(t testing.TB) *Server {
 	t.Helper()
-	s := &Server{t: t, keys: map[string]*rsa.PrivateKey{}}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{addr: listener.Addr().String(), t: t, keys: map[string]*rsa.PrivateKey{}}
 	server := grpc.NewServer()
 	kmspb.RegisterKeyManagementServiceServer(server, s)
-	s.addr = testgrpc.Serve(t, server)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
 	return s
 }
 

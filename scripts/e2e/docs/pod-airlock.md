@@ -3,7 +3,7 @@
 `pod-airlock.sh` drives the path a pod's gh calls take through the secrets broker, on the broker's local stack with the stand-in GitHub answering GitHub's own names.
 
 It starts `packages/envoy/scripts/dev-airlock.sh` with `DEV_AIRLOCK_PROXIED_GITHUB=1` and `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s`.
-Two brokers then sit behind one API front and one proxy front, and the `github-tls` stand answers `github.com`, `api.github.com` and `uploads.github.com` on port 443 of the loopback address that the stack's `AIRLOCK_GITHUB_PROXIED_ADDRESS` names.
+Two brokers then sit behind one API front and one proxy front, and the `github-tls` stand answers `github.com`, `api.github.com` and `uploads.github.com` on 127.0.0.7:443.
 The script points those three names at that address in `/etc/hosts` and adds the stands' authority to the system store.
 So a direct call and a call through the brokers reach one stand, and nothing leaves the machine.
 

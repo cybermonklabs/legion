@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { closeSync, constants, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -22,11 +22,11 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { nkeys } from "nats"
 import codexPkg from "../codex/package.json" with { type: "json" }
@@ -44,7 +44,6 @@ import {
   type ChannelNotification,
   type ChannelNotifier,
   type ChannelSession,
-  type ChannelSessionOptions,
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
   postDispatchReply,
@@ -73,25 +72,23 @@ import {
   openDelivery,
   recordingClient,
   sessionOptions,
-  settledWithState,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
-import { collected } from "./row-deadline"
-import { reportReleaseFailures, rowReleases } from "./row-release"
+import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
+
+setDefaultTimeout(ROW_GUARD_MS)
+beforeEach(() => useRowGuard(ROW_GUARD_MS))
 
 isolatePaneEnvironment()
 
-const releases = rowReleases()
 const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")
 const harnessDirectory = temporaryDirectories("claude-envoy-harness")
-reportReleaseFailures(releases)
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
 function relayed(
@@ -346,8 +343,6 @@ async function paneSendHarness(
   const registrations: string[] = []
   const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
   const replies: { messageId: string; query: string; request: unknown }[] = []
-  const takes: { commentId: string; request: unknown; handled: string[] }[] = []
-  const commentReplies: { path: string; query: string; request: unknown }[] = []
   const sideTurns: string[] = []
   const pictureReads: string[] = []
   const writes: ChannelNotification[] = []
@@ -388,24 +383,6 @@ async function paneSendHarness(
           replies.push({ messageId: repliedTo, query: search, request: read })
           await options.replyGate
           return Response.json({})
-        }
-        const commentReplied = /^\/api\/v1\/comments\/[^/]+\/(?:direct-replies|reply)$/.test(path)
-        if (request.method === "POST" && commentReplied) {
-          commentReplies.push({ path, query: search, request: read })
-          return Response.json({})
-        }
-        const commentId = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/1\/state$/.exec(path)?.[1]
-        if (request.method === "PUT" && commentId !== undefined) {
-          const taken: unknown = await request.json()
-          const { handled } = await readUserTurnState(
-            userTurnStateFile(stateDirectory, identity.id),
-          )
-          takes.push({ commentId, request: taken, handled })
-          return Response.json({
-            comment_id: commentId,
-            body: options.acceptedBody ?? `stored ${commentId}`,
-            delivery: "steer",
-          })
         }
         const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
         if (request.method !== "POST" || messageId === undefined) {
@@ -521,7 +498,6 @@ async function paneSendHarness(
     }
     return {
       accepts,
-      commentReplies,
       channel,
       firstWrite,
       nextIdleOf: (index: number): Promise<void> => {
@@ -539,17 +515,17 @@ async function paneSendHarness(
       sideTurns,
       takeLanded: takeLanded.promise,
       takeStarted: takeStarted.promise,
-      takes,
       stateDirectory,
       writes,
-      async stop(stopping = channel.shutdown()) {
-        await settled("the harness's session to shut down", stopping).catch((error: unknown) => {
-          releases.push(() => Promise.reject(error))
-        })
-        Object.assign(configFile, { path: null, error: "the harness stopped" })
-        server.stop(true)
-        firstWrite.resolve()
-        secondWrite.resolve()
+      async stop() {
+        try {
+          await channel.shutdown()
+        } finally {
+          Object.assign(configFile, { path: null, error: "the harness stopped" })
+          server.stop(true)
+          firstWrite.resolve()
+          secondWrite.resolve()
+        }
       },
     }
   } catch (error) {
@@ -631,125 +607,6 @@ for (const first of ["Send", "card"] as const) {
         firstEvent,
         "evt-second",
       ])
-    } finally {
-      await stop()
-    }
-  })
-}
-
-const DIRECT_POST = "77777777-7777-4777-8777-777777777777"
-
-for (const host of ["Claude Code", "Codex"] as const) {
-  // If this test fails because it is brittle, delete it.
-  test(`a ${host} session takes a person's direct post at the comment take route as its own turn`, async () => {
-    const { firstWrite, nats, stop, takes, writes } = await paneSendHarness({ host })
-    try {
-      firstWrite.resolve()
-      const storedAt = relayed(
-        nats,
-        1,
-        personPostFrame({
-          session: "ses_claude",
-          eventId: "evt-post",
-          postId: DIRECT_POST,
-          body: "a forger's words",
-        }),
-      )
-      await waitFor(async () => writes.length === 1, "the post's write")
-
-      expect(takes).toEqual([
-        {
-          commentId: DIRECT_POST,
-          request: {
-            state: "accepted",
-            actor: { id: "ses_claude", kind: "session" },
-            ...expectedRelayTiming(takes[0]?.request, storedAt),
-          },
-          handled: [handledAttemptKey(DIRECT_POST, 1)],
-        },
-      ])
-      expect(writes[0]?.content).toBe(`stored ${DIRECT_POST}`)
-    } finally {
-      await stop()
-    }
-  })
-}
-
-// If this test fails because it is brittle, delete it.
-test("a Codex session answers a person's direct post that is a command at the direct-reply route", async () => {
-  const { commentReplies, nats, stop } = await paneSendHarness({
-    host: "Codex",
-    acceptedBody: "/compact",
-  })
-  try {
-    relayed(
-      nats,
-      1,
-      personPostFrame({
-        session: "ses_claude",
-        eventId: "evt-post",
-        postId: DIRECT_POST,
-        body: "/compact",
-      }),
-    )
-    await waitFor(async () => commentReplies.length === 1, "the command's answer")
-
-    expect(commentReplies).toEqual([
-      {
-        path: `/api/v1/comments/${DIRECT_POST}/direct-replies`,
-        query: "",
-        request: {
-          actor: { kind: "session", id: "ses_claude" },
-          attempt: 1,
-          body: `/compact was not run: ${CODEX_COMMAND_REFUSAL}`,
-          command_outcome: "refused",
-        },
-      },
-    ])
-  } finally {
-    await stop()
-  }
-})
-
-for (const [name, frame, route] of [
-  ["a direct post", {}, "direct-replies"],
-  ["a broadcast copy", { broadcastId: "66666666-6666-4666-8666-666666666666" }, "direct-replies"],
-  [
-    "an ownerless carried role post",
-    {
-      target: "role:reviewer",
-      owner: { direct_session_id: null, issue_key: null, artifact_id: null },
-    },
-    "direct-replies",
-  ],
-  [
-    "an issue comment's mention",
-    { owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null } },
-    "reply",
-  ],
-] as const) {
-  // If this test fails because it is brittle, delete it.
-  test(`a session answers ${name} at /api/v1/comments/{id}/${route}`, async () => {
-    const { commentReplies, nats, stop } = await paneSendHarness({ host: "Codex" })
-    try {
-      relayed(
-        nats,
-        1,
-        personPostFrame({
-          session: "ses_claude",
-          eventId: "evt-post",
-          postId: DIRECT_POST,
-          body: "which file?",
-          mode: "btw",
-          ...frame,
-        }),
-      )
-      await waitFor(async () => commentReplies.length === 1, "the answer")
-
-      expect(commentReplies.map(({ path }) => path)).toEqual([
-        `/api/v1/comments/${DIRECT_POST}/${route}`,
-      ])
-      expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: "which file?" })
     } finally {
       await stop()
     }
@@ -1208,45 +1065,6 @@ test("a card of any Dispatch message names that message, whoever wrote it", asyn
   ])
 })
 
-for (const host of ["Claude Code", "Codex"] as const) {
-  // If this test fails because it is brittle, delete it.
-  test(`the card a ${host} session gets of a targeted post shows its attempt`, async () => {
-    const cards: string[] = []
-    const delivery = createChannelDelivery({
-      identity: new SessionIdentity("ses_claude", "/tmp"),
-      notifier:
-        host === "Codex"
-          ? codexCardNotifier(async ({ content }) => void cards.push(content))
-          : { notification: async ({ content }) => void cards.push(content) },
-      reply: async () => undefined,
-      stderr: () => undefined,
-    })
-    const onIssue = { direct_session_id: null, issue_key: "CORE-1", artifact_id: null }
-    const post = { session: "ses_claude", eventId: "evt-attempt", body: "Look at the build." }
-    for (const attempt of [1, 2]) {
-      for (const raw of [
-        personPostFrame({ ...post, postId: DIRECT_POST, attempt }),
-        personSendFrame({ ...post, messageId: FIRST_SEND, attempt }),
-        personPostFrame({ ...post, postId: DIRECT_POST, attempt, owner: onIssue }),
-        personPostFrame({
-          ...post,
-          postId: DIRECT_POST,
-          attempt,
-          owner: onIssue,
-          target: "role:reviewer",
-        }),
-      ]) {
-        await delivery.enqueue({ subject: directSubject, raw }, openDelivery)
-      }
-    }
-
-    expect(cards.map((card) => /^ {4}attempt: (\d+)$/m.exec(card)?.[1])).toEqual([
-      ...Array<string>(4).fill("1"),
-      ...Array<string>(4).fill("2"),
-    ])
-  })
-}
-
 const WHOLE = "The whole stored body, past the cut."
 const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${FIRST_SEND}`
 const EDITED_AT = "2026-09-30T01:00:00Z"
@@ -1309,19 +1127,6 @@ test.each(CUT_READS)(
     expect(read?.message?.notes).toEqual(notes)
   },
 )
-
-test("a Codex status line reaches the thread's inbox as a status line", async () => {
-  const inbox: CodexInboxItem[] = []
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity("ses_claude", "/tmp"),
-    notifier: codexCardNotifier(async (item) => void inbox.push(item)),
-    reply: async () => undefined,
-    stderr: () => undefined,
-  })
-  const line = "envoy:\n  notice: Envoy inbound unavailable"
-  await delivery.status(line)
-  expect(inbox).toEqual([{ content: line, status: true }])
-})
 
 test("a /clear returns an accepted Aside while Claude Code is loading its pictures", async () => {
   const pictures = Promise.withResolvers<void>()
@@ -1625,12 +1430,12 @@ function heldOnTurnRecord(
         (failure: unknown) => failure,
       )
       if (unreleased !== undefined && unreleased !== error) failures.push(unreleased)
-      const late = await settledWithState(
-        "the held start to end once its turn record was released",
+      const late = await beforeTheGuard(
         starting.then(
           (session) => session.shutdown(),
           () => undefined,
         ),
+        "the held start to end once its turn record was released",
         () =>
           unreleased === undefined
             ? "the release wrote the empty record"
@@ -1813,7 +1618,8 @@ for (const stop of ["shutdown", "a return to the same session id"] as const) {
       }
     } finally {
       accept.resolve()
-      await cleanUp(shutdown)
+      await shutdown
+      await cleanUp()
     }
   })
 }
@@ -2229,6 +2035,7 @@ test("answers a rejected targeted frame on Dispatch instead of notifying the mod
         id: "44444444-4444-4444-8444-444444444444",
         attempt: 1,
         mode: "aside",
+        replyPath: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
         replyFields: {},
         issueKey: "CORE-1",
         body: "Can this ship?",
@@ -2270,6 +2077,7 @@ test("the Codex server names itself to Dispatch as codex-envoy and its release",
         id: "44444444-4444-4444-8444-444444444444",
         attempt: 1,
         mode: "btw",
+        replyPath: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
         replyFields: {},
         issueKey: null,
         body: "A message Codex was not handed.",
@@ -2353,6 +2161,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
           id: "66666666-6666-4666-8666-666666666666",
           attempt: 1,
           mode: "btw",
+          replyPath: "/api/v1/messages/66666666-6666-4666-8666-666666666666/reply",
           replyFields: {},
           issueKey: null,
           body: "A question the router took.",
@@ -2392,72 +2201,6 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
   }
 })
 
-test("a session reads its start options in their first order, so a stop during the User-Agent read starts it stopping", async () => {
-  const stopping = new AbortController()
-  const calls: string[] = []
-  const reads: string[] = []
-  const stateDirectory = scratchState()
-  const identity = new SessionIdentity("ses_order", "/tmp")
-  await writeFile(replayStateFile(stateDirectory, identity.id), "not JSON\n")
-  const base = sessionOptions(identity, stateDirectory, { client: recordingClient(calls) })
-  const options: ChannelSessionOptions = {
-    ...base,
-    get identity() {
-      reads.push("identity")
-      return identity
-    },
-    get connection() {
-      reads.push("connection")
-      return base.connection
-    },
-    get followSession() {
-      reads.push("followSession")
-      return async () => undefined
-    },
-    get userAgent() {
-      reads.push("userAgent")
-      stopping.abort()
-      return CLAUDE_ENVOY_USER_AGENT
-    },
-    get startSignal() {
-      reads.push("startSignal")
-      return stopping.signal
-    },
-  }
-  const stderr = spyOn(process.stderr, "write").mockImplementation(() => true)
-  try {
-    const outcome = await startChannelSession(options).then(
-      async (session) => {
-        await session.shutdown()
-        return "started"
-      },
-      (error: unknown) => (error instanceof Error ? error.message : String(error)),
-    )
-    const lines = stderr.mock.calls.map(([chunk]) => String(chunk))
-    expect({
-      outcome,
-      reads,
-      unreadState: lines.filter((line) => line.includes("could not read the delivery state")),
-      calls,
-    }).toEqual({
-      outcome: "the channel server stopped before its NATS subscriptions reached the server",
-      reads: [
-        "identity",
-        "connection",
-        "followSession",
-        "userAgent",
-        "startSignal",
-        "startSignal",
-        "startSignal",
-      ],
-      unreadState: [],
-      calls: [],
-    })
-  } finally {
-    stderr.mockRestore()
-  }
-})
-
 test("a replacement Claude session posts the reply without the old command's outcome", async () => {
   const sent: { readonly url: string; readonly body: unknown }[] = []
   const server = Bun.serve({
@@ -2478,6 +2221,7 @@ test("a replacement Claude session posts the reply without the old command's out
     const acceptingSessionId = identity.id
     identity.set("ses_after_clear")
     const id = "66666666-6666-4666-8666-666666666666"
+    const replyPath = `/api/v1/messages/${id}/reply`
 
     await postDispatchReply(
       identity,
@@ -2487,6 +2231,7 @@ test("a replacement Claude session posts the reply without the old command's out
         id,
         attempt: 1,
         mode: "steer",
+        replyPath,
         replyFields: {},
         issueKey: null,
         body: "/context",
@@ -2498,7 +2243,7 @@ test("a replacement Claude session posts the reply without the old command's out
 
     expect(sent).toEqual([
       {
-        url: `/api/v1/messages/${id}/reply?follow_up=true`,
+        url: `${replyPath}?follow_up=true`,
         body: {
           actor: { kind: "session", id: "ses_after_clear" },
           attempt: 1,
@@ -2644,6 +2389,7 @@ test("answers a malformed targeted comment through its supplied comment reply ad
         id: "33333333-3333-4333-8333-333333333333",
         attempt: 1,
         mode: "aside",
+        replyPath: "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply",
         replyFields: { target: "session:ses_claude" },
         issueKey: "CORE-1",
         body: "Please review this.",
@@ -2741,6 +2487,8 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
+beforeEach(rowStarted)
+
 async function runChannelServer(
   env: Readonly<Record<string, string>> & { readonly HOME: string },
   calls: readonly { readonly name: string; readonly arguments: object }[] = [],
@@ -2798,7 +2546,7 @@ async function runChannelServer(
         clientInfo: { name: "test", version: "0" },
       },
     })
-    await settledWithState("the channel server's answer to initialize", answered(1), state)
+    await beforeTheGuard(answered(1), "the channel server's answer to initialize", state)
     send({ jsonrpc: "2.0", method: "notifications/initialized" })
     send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })
     send({
@@ -2810,15 +2558,15 @@ async function runChannelServer(
     for (const [index, call] of calls.entries()) {
       send({ jsonrpc: "2.0", id: 4 + index, method: "tools/call", params: call })
     }
-    await settledWithState(
-      "the channel server's answers to requests 2 and on",
+    await beforeTheGuard(
       Promise.all([answered(2), answered(3), ...calls.map((_, index) => answered(4 + index))]),
+      "the channel server's answers to requests 2 and on",
       state,
     )
     await server.stdin.end()
-    const [exitCode] = await settledWithState(
-      "the channel server's exit once stdin ended",
+    const [exitCode] = await beforeTheGuard(
       Promise.all([server.exited, stderr.ended, reading]),
+      "the channel server's exit once stdin ended",
       state,
     )
     return { exitCode, responses, stderr: stderr.text() }
@@ -2981,8 +2729,7 @@ test("the server calls the listener with the file's envoy.token and signs in to 
     const stderr = collected(running.stderr)
     const state = () => `stderr: ${stderr.text()}`
 
-    await settledWithState(
-      "the channel server's registration and its NATS sign-in",
+    await beforeTheGuard(
       Promise.race([
         Promise.all([registered.promise, broker.until(() => broker.connects.length > 0)]),
         running.exited.then(async (code) => {
@@ -2991,6 +2738,7 @@ test("the server calls the listener with the file's envoy.token and signs in to 
           )
         }),
       ]),
+      "the channel server's registration and its NATS sign-in",
       state,
     )
     expect(broker.connects[0]).toMatchObject({ nkey: user.getPublicKey() })
@@ -2998,7 +2746,7 @@ test("the server calls the listener with the file's envoy.token and signs in to 
     expect(plugins[0]).toEqual({ plugin: "@sjawhar/claude-envoy", plugin_version: "source" })
     server.kill("SIGTERM")
     expect(
-      await settledWithState("the channel server's exit on SIGTERM", running.exited, state),
+      await beforeTheGuard(running.exited, "the channel server's exit on SIGTERM", state),
     ).toBe(0)
   } finally {
     server?.kill("SIGKILL")

@@ -43,7 +43,9 @@ func TestTheReleaseSuspendsClaimsBackfillsTokensAndTheWayBackWritesTheRoles(t *t
 	if before := rowsAsText(t, store, releaseColumns); slices.Contains(before, "claims") {
 		t.Fatalf("pod_releases before the migration hold the column claims, want none: %v", before)
 	}
-	migrateThrough(t, store, releaseSuspendsClaimsVersion)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the release suspends claims: %v", err)
+	}
 	if migrated := rowsAsText(t, store, releaseColumns); !slices.Contains(migrated, "claims") {
 		t.Fatalf("pod_releases after the migration have no column claims: %v", migrated)
 	}

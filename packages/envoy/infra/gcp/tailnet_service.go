@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -39,6 +40,7 @@ type tailnetServiceHost struct {
 	socks5Server              string
 	graceSeconds              int
 	certificate               string
+	stuckSeconds              int
 }
 
 func tailnetServiceName(name string) string { return "svc:" + name }
@@ -168,7 +170,7 @@ func tailnetAdvertiserScript(h tailnetServiceHost) string {
 		{"service", h.service()},
 		{"certificate", h.certificate},
 		{"grace", strconv.Itoa(h.graceSeconds)},
-		{"stuck_first", strconv.Itoa(tailnetAdvertiseStuckSeconds)},
+		{"stuck_first", strconv.Itoa(cmp.Or(h.stuckSeconds, tailnetAdvertiseStuckSeconds))},
 		{"stuck_max", strconv.Itoa(tailnetAdvertiseStuckMaxSeconds)},
 		{"pause", strconv.Itoa(tailnetDrainPauseSeconds)},
 		{"attempts", strconv.Itoa(tailnetCertOrderAttempts)},

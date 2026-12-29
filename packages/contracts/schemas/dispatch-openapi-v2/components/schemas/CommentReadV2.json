@@ -111,12 +111,6 @@
         "null"
       ]
     },
-    "question_document": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "replies": {
       "items": {
         "$ref": "#/components/schemas/CommentWithTrees"

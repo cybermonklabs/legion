@@ -24,9 +24,7 @@ export interface AskCardMenu {
   readonly asksBack: boolean;
   readonly define: () => (() => void) | undefined;
   readonly handOn: AskHandOnWrite;
-  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly overlays: ReactNode;
-  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
 }
 
@@ -158,12 +156,9 @@ export function useAskCardMenu({
           define,
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
-          rewrite:
-            isApproval || !isOpen ? undefined : () => rewriting.start(document.activeElement),
+          rewrite: isApproval || !isOpen ? undefined : rewriting.start,
           rewriteWithInstructions:
-            isApproval || !isOpen
-              ? undefined
-              : () => rewriting.startWithInstructions(document.activeElement),
+            isApproval || !isOpen ? undefined : rewriting.startWithInstructions,
           send: () => {
             if (!uploading) formRef.current?.requestSubmit();
           },

@@ -63,10 +63,10 @@ func (rig *recipientRig) removeInterest(t *testing.T, sessionID string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	if _, err := rig.harness.registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{}, nil); err != nil {
-		t.Fatalf("remove %s's interests: %v", sessionID, err)
+		t.Fatalf("remove %s's interest row: %v", sessionID, err)
 	}
-	if interest, cached := rig.harness.registry.CachedInterest(sessionID); !cached || len(interest.Topics) != 0 {
-		t.Fatalf("%s's interest row after the removal is %+v (held: %t), want it with no topics", sessionID, interest, cached)
+	if _, cached := rig.harness.registry.CachedInterest(sessionID); cached {
+		t.Fatalf("%s still has an interest row after removal", sessionID)
 	}
 }
 
@@ -102,13 +102,19 @@ func TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration(t *te
 			t.Fatalf("GET /v1/interests/%s: %d %s; want a stopped row keeping %v", id, response.Code, response.Body, topics)
 		}
 	}
+	requireGone := func(id string) {
+		t.Helper()
+		if response := get(id); response.Code != http.StatusNotFound {
+			t.Fatalf("GET /v1/interests/%s: %d %s; want no row", id, response.Code, response.Body)
+		}
+	}
 	requireKept(unsub, a, b)
 	rig.deregister(t, unsub, "")
 	requireKept(unsub, a, b)
 	rig.post(t, "/v1/interests/unsubscribe", unsubscribeBody(t, unsub, b))
 	requireKept(unsub, a)
 	rig.post(t, "/v1/interests/unsubscribe", unsubscribeBody(t, unsub, a))
-	requireKept(unsub)
+	requireGone(unsub)
 
 	requireKept(deregister, a, b)
 	response := httptest.NewRecorder()
@@ -116,7 +122,7 @@ func TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration(t *te
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/interests/%s: %d %s", deregister, response.Code, response.Body)
 	}
-	requireKept(deregister)
+	requireGone(deregister)
 }
 
 func (rig *recipientRig) publish(t *testing.T, topic, key string) *httptest.ResponseRecorder {

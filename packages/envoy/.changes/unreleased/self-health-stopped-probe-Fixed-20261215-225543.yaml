@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Envoy listener's self-health monitor probes nothing once the shutdown has begun, and does not count a probe the shutdown cut short, so a stopping listener no longer logs a failed probe or an ERROR, nor sends itself another SIGTERM.
+time: 2026-12-15T22:55:43.759232570Z
+custom:
+    Issue: self-health-stopped-probe

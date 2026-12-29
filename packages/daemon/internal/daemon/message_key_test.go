@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestPostCommentSendsTheRowsKeyOnEveryTry(t *testing.T) {
+func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var keys []string

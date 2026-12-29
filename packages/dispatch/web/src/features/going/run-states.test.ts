@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { GOING_ERROR_AGENT_UNAVAILABLE, GOING_ERROR_NO_MODEL_CONFIGURED } from "@legion/contracts";
 
-import { NO_MODEL_WORDS } from "./answer-status";
-import { endWords, providerRefused, reasonCode, withdrawalOf } from "./run-states";
+import { endWords, NO_MODEL_WORDS, providerRefused, reasonCode, withdrawalOf } from "./run-states";
 
 test("a bound reads as a pause at the run's level with what it did so far, and offers Continue", () => {
   expect(

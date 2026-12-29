@@ -32,7 +32,7 @@ func TestATakeoverCopyEndsOneWindowAfterItsMessageWasFirstKept(t *testing.T) {
 		keptAt[i] = now.Add(-r.keptAgo)
 		millis := keptAt[i].UnixMilli()
 		frame.KeptAt = &millis
-		ack, err := keepTakenRoleFrame(rig.ctx, cfg, originCopyTakeover, role, frame, uint64(i+1), bus.Keep{})
+		ack, err := keepTakenRoleFrame(rig.ctx, cfg, role, frame, uint64(i+1), bus.Keep{})
 		if err != nil {
 			t.Fatalf("copy the frame of %s to role %s's kept lane: %v", r.sender, role, err)
 		}
@@ -68,7 +68,7 @@ func TestATakeoverCopyOfADaemonsMessageNobodyTakesEndsWithOneDeadLetter(t *testi
 	frame := listenerCopy(role, receiptDaemon, "a daemon's message its holder never answered, first kept 50 minutes before")
 	millis := now.Add(-50 * time.Minute).UnixMilli()
 	frame.KeptAt = &millis
-	if _, err := keepTakenRoleFrame(rig.ctx, rig.listeners[0].cfg, originCopyTakeover, role, frame, 1, bus.Keep{Receipts: true}); err != nil {
+	if _, err := keepTakenRoleFrame(rig.ctx, rig.listeners[0].cfg, role, frame, 1, bus.Keep{Receipts: true}); err != nil {
 		t.Fatalf("copy the daemon's frame to role %s's kept lane: %v", role, err)
 	}
 	rig.holdClock(now.Add(15 * time.Minute))

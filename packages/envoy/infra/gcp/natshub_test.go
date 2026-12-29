@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/nats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -173,14 +172,10 @@ func runNamed(t *testing.T, name string, args *gcp.NatsHubArgs, check func(*gcp.
 
 func exampleArgs() *gcp.NatsHubArgs {
 	return &gcp.NatsHubArgs{
-		ProtectedConsumers: &gcp.ProtectedConsumersArgs{
-			Projects:           []string{"INFRA"},
-			ListenerMachineIDs: []string{"example-hub", "envoy-hub", "example-dispatch", "example-listener-a"},
-		},
 		Users: []gcp.NATSUserArgs{
 			{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
 			{Name: "example-operator", NKey: keyB, Permissions: &gcp.PermissionsArgs{
-				Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
+				Publish:   nats.RulesArgs{Allow: []string{">"}},
 				Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 			}},
 			{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},
@@ -436,9 +431,7 @@ func TestNatsHubDaemonUserGetsDaemonPermissions(t *testing.T) {
 
 	doc, _, err := gcp.CloudConfigOf(args)
 	require.NoError(t, err)
-	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
-	require.NoError(t, err)
-	grant := core.WithProtectedConsumerDenies(core.DaemonPermissions(), pc, natsgrant.DaemonOwner())
+	grant := core.DaemonPermissions()
 	want, err := core.Authorization{Users: []core.User{{
 		Name: "example-daemon", NKey: keyA, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true,
 	}}}.Render([]string{"Rendered by envoy-infra. Public keys only."})
@@ -529,7 +522,6 @@ func TestNatsHubDerivedNamesFitGCPForTheShortestAndLongestHostname(t *testing.T)
 		t.Run(fmt.Sprintf("%d characters", len(hostname)), func(t *testing.T) {
 			args := exampleArgs()
 			args.Hostname = hostname
-			args.ProtectedConsumers.ListenerMachineIDs[0] = hostname
 			var natsURL string
 			m, err := run(t, args, func(h *gcp.NatsHub) { natsURL = await(t, h.NatsUrl) }, true)
 			require.NoError(t, err)

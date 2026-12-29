@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The description of `POST /api/v1/issues/{key}/results` in `schemas/dispatch-openapi.json` lists
+  `+` among the punctuation a word of the pull-request body line may hold, as Dispatch now keeps a
+  word that holds `+` in that line.
+time: 2026-12-03T13:44:01Z
+custom:
+    Issue: pr6937

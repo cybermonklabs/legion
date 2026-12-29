@@ -122,14 +122,12 @@ for (const box of boxes) {
       await expect(field, "the words typed after Tab land in the indented item").toHaveValue(typed);
       await expectCaret(field, typed.length);
 
-      for (const text of ["Plain text", "# A heading", "> A quote"]) {
-        for (const key of ["Tab", "Shift+Tab"]) {
-          await field.fill(text);
-          await field.focus();
-          await field.press(key);
-          await expect(field, `${key} at the end of "${text}"`).not.toBeFocused();
-          await expect(field).toHaveValue(text);
-        }
+      for (const key of ["Tab", "Shift+Tab"]) {
+        await field.fill("Plain text");
+        await field.focus();
+        await field.press(key);
+        await expect(field).not.toBeFocused();
+        await expect(field).toHaveValue("Plain text");
       }
       if (list.kind === "bullet") {
         await field.fill("Steps:\n-");

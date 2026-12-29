@@ -21,6 +21,8 @@ import (
 
 const speedCustomPlans = 5
 
+const speedSettleReads = 5
+
 const speedAdvancesRatio = 2.0
 
 const speedPriorityFullName = "the whole priorities body"
@@ -74,9 +76,20 @@ const (
 	speedSummaryAllocsPerRelation = 9.5
 )
 
-//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process.
+var measuredSpeedReadings *speedReadings
+
+func speedCorpusReadings(t *testing.T) speedReadings {
+	t.Helper()
+	if measuredSpeedReadings == nil {
+		taken := measureSpeedCorpus(t)
+		measuredSpeedReadings = &taken
+	}
+	return *measuredSpeedReadings
+}
+
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestAdvancesListingSpeed(t *testing.T) {
-	readings := measureSpeedCorpus(t)
+	readings := speedCorpusReadings(t)
 	reference := readings.advancesUnread
 	t.Log(reference.String())
 	for _, read := range []struct {
@@ -105,9 +118,9 @@ func TestAdvancesListingSpeed(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process.
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestPrioritiesReadSpeed(t *testing.T) {
-	readings := measureSpeedCorpus(t)
+	readings := speedCorpusReadings(t)
 	paged := readings.pagedIssues
 	for _, read := range []speedRequestWork{paged, readings.prioritiesFull, readings.prioritiesLite} {
 		t.Log(read.String())
@@ -306,8 +319,6 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 		}()
 		statement, bound = analyze+"execute speed_statement"+speedLiterals(t, arguments), nil
 	}
-	stateBefore := speedCorpusState(t, connection)
-	var plansRead []analyzedNode
 	explain := func() speedWork {
 		var raw []byte
 		if err := connection.QueryRow(ctx, statement, bound...).Scan(&raw); err != nil {
@@ -320,14 +331,8 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 			t.Fatalf("read the plan of %s: %d plans, %v", name, len(plans), err)
 		}
 		top := plans[0].Plan
-		plansRead = append(plansRead, top)
-		work := speedWork{name: name, answered: top.Rows}
-		work.buffers, _ = scanBuffers(top)
+		work := speedWork{name: name, answered: top.Rows, buffers: top.SharedHitBlocks + top.SharedReadBlocks}
 		for _, node := range top.everyNode() {
-			if node.RelationName != "" && !slices.Contains(speedCountedTables, node.RelationName) {
-				t.Fatalf("%s reads %s, which is not among the tables a settle holds still (speedCountedTables), so a count of it can move with what autovacuum does to that table",
-					name, node.RelationName)
-			}
 			work.nodes++
 			if node.NodeType == "Recursive Union" {
 				work.walks++
@@ -336,89 +341,24 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 		}
 		return work
 	}
-	explain()
-	first, second := explain(), explain()
-	if stateAfter := speedCorpusState(t, connection); stateAfter != stateBefore {
-		t.Fatalf("the counted tables changed while %s was counted: %s before and %s after", name, stateBefore, stateAfter)
-	}
-	if second.rows != first.rows || second.answered != first.answered || second.nodes != first.nodes || second.walks != first.walks {
-		t.Fatalf("two counts of %s answer different work, %.0f rows answering %.0f over %d nodes and %d walks and then %.0f rows answering %.0f over %d nodes and %d walks: one is a count of a different plan",
-			name, first.rows, first.answered, first.nodes, first.walks, second.rows, second.answered, second.nodes, second.walks)
-	}
-	if second.buffers != first.buffers {
-		_, firstOther := scanBuffers(plansRead[1])
-		_, secondOther := scanBuffers(plansRead[2])
-		t.Fatalf("two counts of %s differ: %.0f buffer accesses of its scans and then %.0f (and %.0f and then %.0f of its other nodes); each node's own accesses, warm-up, first and second: %s",
-			name, first.buffers, second.buffers, firstOther, secondOther, nodeBuffers(plansRead))
-	}
-	if first.rows == 0 || first.buffers == 0 {
-		t.Fatalf("%s counted %.0f rows and %.0f buffer accesses of its scans over %d plan nodes: the plan was not read, so nothing was measured",
-			name, first.rows, first.buffers, first.nodes)
-	}
-	return first
-}
-
-func scanBuffers(plan analyzedNode) (scans, other float64) {
-	for _, node := range plan.everyNode() {
-		own := ownBuffers(node)
-		if strings.HasSuffix(node.NodeType, "Scan") && (node.RelationName != "" || node.IndexName != "") {
-			scans += own
-		} else {
-			other += own
+	warm := explain()
+	settled := warm
+	for range speedSettleReads {
+		read := explain()
+		if read.rows != settled.rows || read.answered != settled.answered || read.nodes != settled.nodes || read.walks != settled.walks {
+			t.Fatalf("two counts of %s answer different work, %.0f rows answering %.0f over %d nodes and %d walks and then %.0f rows answering %.0f over %d nodes and %d walks: one is a count of a different plan",
+				name, settled.rows, settled.answered, settled.nodes, settled.walks, read.rows, read.answered, read.nodes, read.walks)
+		}
+		if read.buffers < settled.buffers {
+			settled.buffers = read.buffers
 		}
 	}
-	return scans, other
+	if settled.rows == 0 || settled.buffers == 0 {
+		t.Fatalf("%s counted %.0f rows and %.0f buffer accesses over %d plan nodes: the plan was not read, so nothing was measured",
+			name, settled.rows, settled.buffers, settled.nodes)
+	}
+	return settled
 }
-
-func ownBuffers(node analyzedNode) float64 {
-	own := node.SharedHitBlocks + node.SharedReadBlocks
-	for _, child := range node.Plans {
-		own -= child.SharedHitBlocks + child.SharedReadBlocks
-	}
-	return own
-}
-
-func nodeBuffers(reads []analyzedNode) string {
-	nodes := make([][]analyzedNode, len(reads))
-	for i, read := range reads {
-		nodes[i] = read.everyNode()
-	}
-	var out []string
-	for i, node := range nodes[0] {
-		counts := make([]string, len(reads))
-		for r := range reads {
-			if i < len(nodes[r]) {
-				counts[r] = fmt.Sprintf("%.0f", ownBuffers(nodes[r][i]))
-			}
-		}
-		out = append(out, fmt.Sprintf("%d %s=%s", i, node.name(), strings.Join(counts, "/")))
-	}
-	return strings.Join(out, "; ")
-}
-
-func speedCorpusState(t *testing.T, connection *pgx.Conn) string {
-	t.Helper()
-	var state string
-	if err := connection.QueryRow(context.Background(), speedCorpusStateQuery, speedCountedTables).Scan(&state); err != nil {
-		t.Fatalf("read the counted tables' rows and counters: %v", err)
-	}
-	return state
-}
-
-var speedCorpusStateQuery = func() string {
-	branches := make([]string, len(speedCountedTables))
-	for at, table := range speedCountedTables {
-		branches[at] = fmt.Sprintf(`select %d as at, format('%%s rows=%%s newest_xmin=%%s', '%s', count(*), coalesce(max(xmin::text::bigint), 0)) as line from public.%s`,
-			at, table, pgx.Identifier{table}.Sanitize())
-	}
-	return `
-		select (select string_agg(line, '; ' order by at) from (` + strings.Join(branches, " union all ") + `) as counted) || '; ' || (
-			select coalesce(string_agg(format('%s vac=%s avac=%s an=%s aan=%s allvisible=%s',
-				s.relname, s.vacuum_count, s.autovacuum_count, s.analyze_count, s.autoanalyze_count,
-				c.relallvisible), '; ' order by s.relname), '')
-			from pg_stat_all_tables s join pg_class c on c.oid = s.relid
-			where s.schemaname = 'public' and s.relname = any($1))`
-}()
 
 type speedRequestWork struct {
 	name       string
@@ -503,7 +443,6 @@ type speedTrace struct {
 }
 
 type speedStatement struct {
-	sent      string
 	sql       string
 	arguments []any
 }
@@ -523,14 +462,7 @@ func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sent = append(s.sent, speedStatement{sent: sql, sql: cursorQuery(sql), arguments: arguments})
-}
-
-func cursorQuery(sent string) string {
-	if query, ok := splitCursorDeclare(sent); ok {
-		return query
-	}
-	return sent
+	s.sent = append(s.sent, speedStatement{sql: sql, arguments: arguments})
 }
 
 func (s *speedTrace) TraceQueryStart(ctx context.Context, connection *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -603,11 +535,10 @@ func speedLiterals(t *testing.T, arguments []any) string {
 			}
 			literals = append(literals, "array["+strings.Join(elements, ", ")+"]")
 		case []int16:
-			elements := make([]string, 0, len(value))
-			for _, element := range value {
-				elements = append(elements, strconv.Itoa(int(element)))
+			if len(value) > 0 {
+				t.Fatalf("write %v as a literal: only the empty list is written", value)
 			}
-			literals = append(literals, "'{"+strings.Join(elements, ",")+"}'")
+			literals = append(literals, "'{}'")
 		case *string:
 			if value == nil {
 				literals = append(literals, "null")
@@ -615,10 +546,6 @@ func speedLiterals(t *testing.T, arguments []any) string {
 			}
 			literals = append(literals, quote(*value))
 		case []byte:
-			if value == nil {
-				literals = append(literals, "null")
-				continue
-			}
 			if !json.Valid(value) {
 				t.Fatalf("write %q as a literal: only a JSON document is written", value)
 			}

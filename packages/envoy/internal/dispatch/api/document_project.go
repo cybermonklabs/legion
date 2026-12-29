@@ -84,9 +84,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			return
 		}
 		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
-			if !s.refusedBySocketCheck(w, r) {
-				socket.RefuseHiddenDocument(w)
-			}
+			socket.RefuseHiddenDocument(w)
 			return
 		}
 		ctx := r.Context()
@@ -96,9 +94,6 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			if read.epoch != s.socketAccess.Epoch() {
 				viewer, err := s.viewerOf(ctx, actor)
 				if err != nil {
-					if s.refusedBySocketCheck(w, r) {
-						return
-					}
 					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
 					socket.RefuseHiddenDocument(w)
 					return
@@ -109,22 +104,12 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		} else {
 			ctx = withSocketRequestReader(ctx, actor)
 		}
-		if s.refusedBySocketCheck(w, r) {
-			return
+		if record, held := ctx.Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
+			record.admitted = admissionOf(pageCaller{caller: reader.actor})
+			close(record.recorded)
 		}
-		reader.handOff.at = s.clock().Now()
-		close(reader.handOff.done)
 		socket.ServeHTTP(w, r.WithContext(ctx))
 	}
-}
-
-func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
-	ended := socketCheckEndOf(r)
-	if ended == nil {
-		return false
-	}
-	s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
-	return true
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {

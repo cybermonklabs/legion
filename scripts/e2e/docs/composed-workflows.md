@@ -135,7 +135,7 @@ Either way the driver holds it to the digest the release published, `ddaa889a342
 As an alternative, `--history-repo DIR` reads the same pins from an already provisioned Git repository with full history.
 Neither transport fetches Git history inside the capture job.
 
-`scripts/e2e/composed-workflows-obsolete-holds.sh` reads `scripts/e2e/composed-workflows-obsolete-holds-pins.json` from the branch under test.
+The hosted route reads `scripts/e2e/composed-workflows-obsolete-holds-pins.json` from the branch under test.
 Supply exactly `predecessor` and `migration`: the full lowercase commit hash of the predecessor and the 14-digit integer version of the obsolete-holds migration.
 The candidate must contain the predecessor, and the predecessor must not carry that migration.
 A run is provisional while its continuation with real agents does not run: it writes `"provisional": true` in `obsolete-holds-complete.json`, prints `PROVISIONAL`, and is not the recorded `v-in-flight` result.
@@ -149,11 +149,12 @@ This checks that the candidate descends from the predecessor; it does not make t
 ```sh
 bash scripts/e2e/composed-workflows.sh --cases obsolete-holds \
   --holds-pins "$PINS" --evidence-dir "$OUT/obsolete-holds"
-bash scripts/e2e/composed-workflows-obsolete-holds.sh --evidence-dir "$OUT/obsolete-holds-branch-pins"
+gh workflow run e2e.yaml --repo cybermonklabs/legion \
+  --ref <candidate branch> -f script=composed-workflows-obsolete-holds
 ```
 
-Both commands run `TestComposedWorkflowsLive/obsolete-holds` and require `obsolete-holds-complete.json` for both cohorts.
-The writer stops before the candidate migrates the same isolated PostgreSQL databases.
+The hosted and explicit candidate routes run `TestComposedWorkflowsLive/obsolete-holds` and require `obsolete-holds-complete.json` for both cohorts.
+The writer stops before the candidate migrates the same isolated PostgreSQL databases; the hosted route transfers them in place and uploads no database dumps.
 Before the candidate starts, each entered hold requires an ordinary open obligation for the exact saved claim, session, generation, task, place and entry.
 When the saved prompt can be sent without rejudging a review, the migration also queues one ordinary start.
 An unentered terminal place gets no wait on the children:
@@ -202,7 +203,7 @@ The receipt and archive records identify the loaded commits and executable diges
 ### The seed: `--seed writers|real-copy`
 
 `--seed` chooses the database the early cohort starts from.
-`writers`, the default, is the database the pinned earlier writers write, as above.
+`writers`, the default and the public hosted run's, is the database the pinned earlier writers write, as above.
 `real-copy` restores a copy of a real project's database off production, which a private Job names in `LEGION_E2E_COMPOSED_V87_COPY` (an absolute path or a `file://` URI) and which `pg_restore` restores with no owner, privilege or comment.
 It takes the gated documents of that project's issues from a dump of production's Dispatch database, which the Job names in `LEGION_E2E_COMPOSED_V87_COPY_DISPATCH` the same way.
 The names and the records of either never reach a tracked file, a commit, a pull request, a GitHub comment or a public run.

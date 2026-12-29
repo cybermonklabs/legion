@@ -31,7 +31,11 @@ func (kv losingUpdateKV) Update(string, []byte, uint64) (uint64, error) {
 func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	registry := givenUpRegistry(t, client)
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
 	const sessionID = "ses_lost_writes"
 	if err := registry.Put(sessionID, SessionEntry{MachineID: "listener-a"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -39,7 +43,7 @@ func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var updates atomic.Int64
-	registry.callThrough(t, losingUpdateKV{KeyValue: registry.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel})
+	useKV(t, registry, losingUpdateKV{KeyValue: registry.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel})
 	for _, write := range []struct {
 		what  string
 		write func() error
@@ -75,7 +79,11 @@ func (kv staleGetKV) Get(key string) (nats.KeyValueEntry, error) {
 func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	registry := givenUpRegistry(t, client)
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
 	const sessionID = "ses_stale_copy"
 	if err := registry.Put(sessionID, SessionEntry{MachineID: "listener-a"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -84,13 +92,9 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s's entry: %v", sessionID, err)
 	}
-	registry.callThrough(t, staleGetKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, stale: stale})
+	useKV(t, registry, staleGetKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, stale: stale})
 	registry.StopWatch()
-	js, err := jetStreamUntilGiveUp(t, client.Conn)
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	bucket, err := js.KeyValue(bus.SessionBucket)
+	bucket, err := client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
@@ -124,7 +128,15 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	writer, marker := givenUpRegistry(t, client), givenUpRegistry(t, client)
+	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the writing registry: %v", err)
+	}
+	marker, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the marking registry: %v", err)
+	}
+	t.Cleanup(marker.StopWatch)
 	ctx := t.Context()
 	stored := func(sessionID string) SessionEntry {
 		t.Helper()
@@ -187,7 +199,16 @@ func TestAGapMarkClearLeavesAMarkAnotherRelaySetSince(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	ctx := t.Context()
-	first, second := givenUpRegistry(t, client), givenUpRegistry(t, client)
+	relays := make([]*SessionRegistry, 2)
+	for i := range relays {
+		registry, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
+		if err != nil {
+			t.Fatalf("open relay %d's registry: %v", i, err)
+		}
+		t.Cleanup(registry.StopWatch)
+		relays[i] = registry
+	}
+	first, second := relays[0], relays[1]
 	stored := func() string {
 		t.Helper()
 		entry, err := second.Refresh(ctx, "ses_gap_handover")
@@ -230,7 +251,16 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	ctx := t.Context()
-	edge, other := givenUpRegistry(t, client), givenUpRegistry(t, client)
+	edge, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the edge's registry: %v", err)
+	}
+	t.Cleanup(edge.StopWatch)
+	other, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the other listener's registry: %v", err)
+	}
+	t.Cleanup(other.StopWatch)
 	const sessionID = "ses_renewal_raced"
 	read := func() (SessionEntry, uint64) {
 		t.Helper()
@@ -264,7 +294,7 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 	}
 
 	var asked []SessionEntry
-	err := edge.RenewWithin(ctx, sessionID, func(entry SessionEntry) bool {
+	err = edge.RenewWithin(ctx, sessionID, func(entry SessionEntry) bool {
 		asked = append(asked, entry)
 		if len(asked) == 1 {
 			if _, _, err := other.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-b", Title: "edge-b's", Projects: []string{"PRIV"}}, nil); err != nil {

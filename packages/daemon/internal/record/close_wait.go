@@ -36,7 +36,6 @@ type CloseFacts struct {
 	NextChangeFollowsRepo string
 	Told                  []string
 	Unmerged              []UnmergedHead
-	InFlight              []UnmergedHead
 }
 
 func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames, checks []dispatch.CheckBlock) (CloseFacts, error) {
@@ -110,7 +109,6 @@ type CloseWait struct {
 	OpenChange            bool
 	Tell, Told            []string
 	Unmerged              []UnmergedHead
-	InFlight              []UnmergedHead
 }
 
 type UnmergedHead struct {
@@ -160,17 +158,13 @@ type CheckWait struct {
 }
 
 type CheckReadAnswer struct {
-	Results       dispatch.IssueResults  `json:"results"`
-	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children      []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval      *CheckApproval         `json:"approval,omitempty"`
-	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
-	Unmerged      []UnmergedHead         `json:"unmerged,omitempty"`
-	InFlight      []UnmergedHead         `json:"in_flight,omitempty"`
-	// HeldLiveHeads are the heads of live unmerged-head reasons, carried by a change or not, that a
-	// merge of the issue holds. The stored name is the one a release before this change reads,
-	// which proves only the carried ones among them.
-	HeldLiveHeads []string `json:"held_carried_heads,omitempty"`
+	Results          dispatch.IssueResults  `json:"results"`
+	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
+	Children         []dispatch.IssueChild  `json:"children,omitempty"`
+	Approval         *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
+	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
 }
 
 type MergeAncestry struct {
@@ -205,16 +199,8 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 	if len(f.PullRequests) > 0 {
 		wait.PullRequests = f.PullRequests
 	}
-	if len(f.InFlight) > 0 {
-		wait.InFlight = f.InFlight
-	}
-	// The read names a pending head among the unmerged heads too, for a release before this change
-	// that reads only that field. Here the two are separate: a pending head holds the close and
-	// starts no change.
-	for _, head := range f.Unmerged {
-		if !slices.ContainsFunc(f.InFlight, func(pending UnmergedHead) bool { return pending.Head == head.Head }) {
-			wait.Unmerged = append(wait.Unmerged, head)
-		}
+	if len(f.Unmerged) > 0 {
+		wait.Unmerged = f.Unmerged
 	}
 	answer, counts := f.freshAnswer()
 	for _, defect := range f.Defects {
@@ -255,7 +241,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 func (w CloseWait) Done() bool {
 	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 && len(w.Unlisted) == 0 &&
 		!w.Unapproved && !w.Unread && w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange &&
-		len(w.Unmerged) == 0 && len(w.InFlight) == 0
+		len(w.Unmerged) == 0
 }
 
 func (f CloseFacts) passesAll(answer CheckReadAnswer, id string) bool {
@@ -442,7 +428,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 	if !known || merge.Head == "" {
 		return CheckWait{}, false
 	}
-	if check.PassStands.Answer == dispatch.PassStandsUnknown && dispatch.ReadsAsReadFailed(check.PassStands.Reason) {
+	if check.PassStands.Answer == dispatch.PassStandsUnknown && check.PassStands.Reason == dispatch.PassStandsReasonReadFailed {
 		return CloseCheckOf(check), true
 	}
 	subject, atHead := f.subjectAtHead(check, merge)

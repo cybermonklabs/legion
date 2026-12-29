@@ -12,4 +12,4 @@ go packages/envoy/internal/dispatch/api ^TestEveryReadRowWritesOnlyItsProofAndCa
 go packages/envoy/internal/dispatch/workflowstore ^TestAnAttestationIsReplacedOnlyByAWriteWhoseAttemptIsNotBelowIt$ packages/envoy/internal/dispatch/workflowstore/attestations_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestAttestationKeysKeepLegacyAndDistinguishBlockIDPairs$ packages/envoy/internal/dispatch/workflowstore/attestations_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestAttestationVisibilityUsesTheRegisteredPlanOfItsGeneration$ packages/envoy/internal/dispatch/workflowstore/attestations_test.go
-bun packages/pi-legion both.*named.*attestation.*routes.*exclude packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts packages/pi-legion/scripts/skill-scenarios/controller-p0-fixtures.ts
+bun packages/pi-legion both.*named.*attestation.*routes.*exclude packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts

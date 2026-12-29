@@ -93,7 +93,6 @@ type Caller struct {
 	ApproveOnly   bool
 	Delegated     bool
 	ActingSession string
-	DeploysOnly   bool
 	Approve       bool
 	Cut           time.Time
 	LegionStatus  bool
@@ -117,7 +116,6 @@ type Options struct {
 	ServesResults     bool
 	ServesApproveOnly bool
 	ServesDelegation  bool
-	ServesDeploys     bool
 }
 
 type Verifier struct {
@@ -137,7 +135,7 @@ type Verifier struct {
 	// as its introspection is sent plus its validity (introspect, known).
 	elapsed func() time.Duration
 	// began is Options.Now's reading as New ran, which turns a deadline back into an instant on
-	// that clock (LiveKeptUntil) with no second reading that a moving clock could split.
+	// that clock (KeptUntil, LiveKeptUntil) with no second reading that a moving clock could split.
 	began time.Time
 	arm   WaitArm
 
@@ -145,7 +143,6 @@ type Verifier struct {
 	servesResults     bool
 	servesApproveOnly bool
 	servesDelegation  bool
-	servesDeploys     bool
 }
 
 type proofOrigin struct {
@@ -223,7 +220,6 @@ func New(options Options) (*Verifier, error) {
 		servesResults:     options.ServesResults,
 		servesApproveOnly: options.ServesApproveOnly,
 		servesDelegation:  options.ServesDelegation,
-		servesDeploys:     options.ServesDeploys,
 	}, nil
 }
 
@@ -245,8 +241,7 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) 
 
 // Verified is a caller Verify decided with the answer it decided on, which VerifyHeld hands a
 // holder that runs a step of its own before it admits the caller, to hold that step to the
-// answer's deadline (Recheck), or a holder that reads the token's expiry from that answer
-// (Expires) in place of asking the broker again within the request.
+// answer's deadline (Recheck).
 type Verified struct {
 	Caller Caller
 	kept   timedAnswer
@@ -254,15 +249,10 @@ type Verified struct {
 	askedAgain bool
 }
 
-// Expires is the token's expiry as the answer v was decided on names it, and the zero time where
-// that answer names none: the instant LiveUntil answers for that answer.
-func (v Verified) Expires() time.Time { return expiryOf(v.kept.answer) }
-
-// VerifyHeld is Verify for a holder that needs the answer it decided the caller on. One runs a
-// step of its own between deciding the caller and admitting it, such as Dispatch's record of the
-// session the caller names (api.recordSessionToken), which can wait on a lock, and checks that
-// answer's deadline once more after its step (Recheck). Another reads the token's expiry from that
-// answer (Expires), such as the listener's relay socket upgrade, and asks the broker nothing more.
+// VerifyHeld is Verify for a holder that runs a step of its own between deciding the caller and
+// admitting it, such as Dispatch's record of the session the caller names
+// (api.recordSessionToken), which can wait on a lock: it answers the caller with the answer it was
+// decided on, so the holder checks that answer's deadline once more after its step (Recheck).
 func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {
 	token, kept, caller, err := v.live(ctx, r, true)
 	if err != nil {
@@ -317,6 +307,18 @@ func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time
 	return caller, expiryOf(kept.answer), nil
 }
 
+func (v *Verifier) KeptUntil(r *http.Request) time.Time {
+	token, ok := Presented(r)
+	if !ok {
+		return time.Time{}
+	}
+	kept, _, ok := v.cached(sha256.Sum256([]byte(token)))
+	if !ok {
+		return time.Time{}
+	}
+	return v.began.Add(kept.deadline)
+}
+
 func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	_, kept, caller, err := v.live(ctx, r, false)
 	if err != nil {
@@ -347,7 +349,7 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if err != nil {
 		return "", timedAnswer{}, Caller{}, err
 	}
-	caller, err := sessionCaller(kept.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation, v.servesDeploys)
+	caller, err := sessionCaller(kept.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
 	if err != nil {
 		return "", timedAnswer{}, Caller{}, err
 	}
@@ -377,10 +379,10 @@ func (a timedAnswer) check(now time.Duration) error {
 }
 
 func SessionCaller(answer Introspection) (Caller, error) {
-	return sessionCaller(answer, false, false, false, false, false)
+	return sessionCaller(answer, false, false, false, false)
 }
 
-func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation, servesDeploys bool) (Caller, error) {
+func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation bool) (Caller, error) {
 	if !answer.Active {
 		return Caller{}, ErrNotActive
 	}
@@ -395,7 +397,6 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
 		(shape == shapeDelegated && !servesDelegation) ||
-		(shape == shapeDeploys && !servesDeploys) ||
 		(named && len(answer.Projects) > 1) ||
 		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
 		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||

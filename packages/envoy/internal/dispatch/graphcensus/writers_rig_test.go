@@ -248,7 +248,7 @@ func (r *writersRig) askRun(t *testing.T, words string) string {
 	t.Helper()
 	run := decoded[struct {
 		ID string `json:"id"`
-	}](t, r.request(t, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": words, "project": "SIZE"},
+	}](t, r.request(t, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": words, "project": "SIZE"},
 		"alice", http.StatusCreated)).ID
 	r.awaitTrue(t, "run "+run+"'s answer storing its frame", `
 		select exists (select 1 from going_events where request_id = $1::uuid)
@@ -296,10 +296,8 @@ func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	})
 }
 
-// sweepUntil runs api.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
+// sweepUntil runs api.RunMaintenanceSweep, with a pass every 50 ms rather than a deployment's one
 // a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
-// A pass starts no statement past one interval (api's sweepStopped), so the interval is long
-// enough for a pass to reach the runs on a loaded machine.
 func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	t.Helper()
 	leases := storetest.Leases(t, r.database.Pool)
@@ -307,7 +305,7 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
+		api.RunMaintenanceSweep(sweeping, r.database.Pool, 50*time.Millisecond, leases, nil)
 	}()
 	defer func() {
 		stop()

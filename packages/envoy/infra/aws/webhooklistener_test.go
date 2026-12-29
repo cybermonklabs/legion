@@ -149,14 +149,6 @@ var listenerSignals = []struct {
 		alarm: "bucket-missing", metric: "BucketsMissing",
 		filters: []string{"bucket-missing-filter"},
 	},
-	{
-		alarm: "interest-row-held", metric: "InterestRowsHeld",
-		filters: []string{"interest-row-held-filter"},
-	},
-	{
-		alarm: "handover-pending", metric: "HandoversPending",
-		filters: []string{"handover-pending-filter"},
-	},
 }
 
 func readPolicy(arn string) string {
@@ -370,7 +362,7 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 			require.Equal(t, "/ecs/example-hooks", c.Inputs["logGroupName"].StringValue(), "%s's log group", name)
 		}
 	}
-	require.Equal(t, 9, alarms)
+	require.Equal(t, 7, alarms)
 }
 
 var regexTerm = regexp.MustCompile(`%[^%]+%`)

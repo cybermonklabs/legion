@@ -2,7 +2,6 @@ package agenthistory
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -39,7 +38,7 @@ func TestTheBootRestoresAProjectOfProductionSizeWellInsideItsBudget(t *testing.T
 		session, session_file, state, failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak,
 		abandoned_session)
 		select 'legion-sjawharlegion-legion-' || n || '-implementer', 'sjawharlegion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 1,
-			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'queued', '', 0, 0, 0, 0,
+			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'retired', '', 0, 0, 0, 0,
 			case when n % 2 = 0 then jsonb_build_object('session', a,
 				'sessionFile', '/state/sessions/--w--/2026-11-15T00-00-00-000Z_' || a || '.jsonl',
 				'why', 'a retry asked for a new session', 'at', '2026-11-16T00:00:00Z') end
@@ -89,8 +88,7 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 	ctx := context.Background()
 
 	reviewer := supervise.Claim{Token: token(t, "LEGION-9", claim.RoleReviewer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-9",
-		Role: claim.RoleReviewer, Session: "ses-reviewer", SessionFile: "/sessions/ses-reviewer.jsonl", LastReady: ready,
-		SessionRun: supervise.SessionRun{Backend: runtime.BackendOmp}}
+		Role: claim.RoleReviewer, Session: "ses-reviewer", SessionFile: "/sessions/ses-reviewer.jsonl", LastReady: ready}
 	controller := supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController,
 		Session: "ses-controller", SessionFile: "/sessions/ses-controller.jsonl"}
 	again := supervise.Claim{Token: registered.Token, Project: legionProject, Tree: "LEGION-1", Issue: registered.Issue, Role: registered.Role,
@@ -120,8 +118,8 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 		t.Fatalf("conversations = %+v; want the registered one, the reviewer's and the controller's", rows)
 	}
 	if got := bySession["ses-reviewer"]; got.Source != store.ConversationScanned || got.Token != reviewer.Token || !got.StartedAt.Equal(ready) ||
-		got.Location != reviewer.SessionFile || got.Harness != "omp" {
-		t.Fatalf("the reviewer's conversation = %+v; want it scanned as omp under its token, started when it was last ready, at its file", got)
+		got.Location != reviewer.SessionFile {
+		t.Fatalf("the reviewer's conversation = %+v; want it scanned under its token, started when it was last ready, at its file", got)
 	}
 	if got := bySession["ses-controller"]; got.Source != store.ConversationScanned || got.Token != controller.Token || got.Issue != "" ||
 		!got.StartedAt.Equal(backfillNow) {
@@ -130,29 +128,6 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 	if got := bySession[registered.Session]; got.Source != store.ConversationRegistered || got.Location != registered.Location ||
 		!got.StartedAt.Equal(registered.StartedAt) {
 		t.Fatalf("the registered conversation = %+v; want it as its registration wrote it, %+v", got, registered)
-	}
-}
-
-func TestAnUnreadIssueBackendDoesNotFallbackWhenRecordingHistory(t *testing.T) {
-	st, _ := migratedStore(t)
-	ctx := t.Context()
-	const issue = "LEGION-29"
-	c := supervise.Claim{Token: token(t, issue, claim.RoleImplementer), Project: legionProject, Tree: issue, Issue: issue,
-		Role: claim.RoleImplementer, Session: "ses-backend-unread"}
-	r := Recorder{Store: st, Harness: ompHarness, Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger(),
-		HarnessForIssue: func(context.Context, string, claim.Role) (runtime.Backend, error) {
-			return "", errors.New("could not read the issue admission")
-		}}
-	r.Restore(ctx, legionProject, []supervise.Claim{c})
-	r.Registered(ctx, c)
-	if row, found, err := st.AgentConversation(ctx, c.Session); err != nil || found {
-		t.Fatalf("history while the backend is unread = %+v, found %t, error %v; want no row", row, found, err)
-	}
-
-	c.SessionRun.Backend = runtime.BackendCodex
-	r.Restore(ctx, legionProject, []supervise.Claim{c})
-	if row, found, err := st.AgentConversation(ctx, c.Session); err != nil || !found || row.Harness != runtime.BackendCodex {
-		t.Fatalf("history with a recorded backend = %+v, found %t, error %v; want Codex", row, found, err)
 	}
 }
 
@@ -250,32 +225,32 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 	controllerReady := backfillNow.Add(-10 * time.Hour)
 
 	released := supervise.Claim{Token: token(t, "LEGION-9", claim.RoleReviewer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-9",
-		Role: claim.RoleReviewer, Generation: 3, State: supervise.StateQueued,
+		Role: claim.RoleReviewer, Generation: 3, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
 		Session: "ses-released", SessionFile: "/sessions/ses-released.jsonl", LastReady: ready,
 		Abandoned: supervise.AbandonedSession{Session: "ses-released-before", SessionFile: "/sessions/ses-released-before.jsonl",
 			Why: "a fresh session", At: backfillNow.Add(-5 * time.Hour)}}
 	controller := supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController,
-		Generation: 7, State: supervise.StateQueued, Session: "ses-controller", SessionFile: "/sessions/ses-controller.jsonl", LastReady: controllerReady}
+		Generation: 7, State: supervise.StateRetired, Session: "ses-controller", SessionFile: "/sessions/ses-controller.jsonl", LastReady: controllerReady}
 	failed := supervise.Claim{Token: token(t, "LEGION-10", claim.RoleTester), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-10",
 		Role: claim.RoleTester, Generation: 1, State: supervise.StateFailed, Failure: "its launches failed"}
 	retired := supervise.Claim{Token: registered.Token, Project: legionProject, Tree: "LEGION-1", Issue: registered.Issue, Role: registered.Role,
-		Generation: 2, State: supervise.StateQueued, Session: registered.Session, SessionFile: "/elsewhere.jsonl", LastReady: ready}
+		Generation: 2, State: supervise.StateRetired, Session: registered.Session, SessionFile: "/elsewhere.jsonl", LastReady: ready}
 	forgotten := supervise.Claim{Token: token(t, "LEGION-8", claim.RoleImplementer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-8",
-		Role: claim.RoleImplementer, Generation: 2, State: supervise.StateQueued,
+		Role: claim.RoleImplementer, Generation: 2, State: supervise.StateRetired,
 		Abandoned: supervise.AbandonedSession{Session: "ses-forgotten", SessionFile: "/sessions/ses-forgotten.jsonl",
 			Why: "an operator cleared it", At: backfillNow.Add(-7 * time.Hour)}}
 	taker := supervise.Claim{Token: token(t, "LEGION-11", claim.RoleReviewer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-11",
-		Role: claim.RoleReviewer, Generation: 1, State: supervise.StateQueued, Session: "ses-released-first", SessionFile: "/sessions/taken.jsonl"}
+		Role: claim.RoleReviewer, Generation: 1, State: supervise.StateRetired, Session: "ses-released-first", SessionFile: "/sessions/taken.jsonl"}
 	deleted, err := claim.AgentToken(legionProject, "LEGION-12", claim.Agent("implementer-2"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	subOwnerToken := token(t, "LEGION-13", claim.RoleTester)
 	subOwner := supervise.Claim{Token: subOwnerToken, Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-13", Role: claim.RoleSubOwner,
-		Generation: 1, State: supervise.StateQueued, Session: "ses-sub-owner", SessionFile: "/sessions/ses-sub-owner.jsonl",
+		Generation: 1, State: supervise.StateRetired, Session: "ses-sub-owner", SessionFile: "/sessions/ses-sub-owner.jsonl",
 		Abandoned: supervise.AbandonedSession{Session: "ses-sub-owner-before", SessionFile: "/sessions/ses-sub-owner-before.jsonl", Why: "a fresh session"}}
 	for _, c := range []supervise.Claim{released, controller, failed, retired, forgotten, taker} {
-		if _, err := st.PutClaim(ctx, c); err != nil {
+		if err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}

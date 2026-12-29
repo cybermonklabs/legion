@@ -11,31 +11,28 @@ import (
 type WriteClass string
 
 const (
-	Field        WriteClass = "field"
-	Link         WriteClass = "link"
-	Claim        WriteClass = "claim"
-	CreatePlain  WriteClass = "create_plain"
-	DocumentEdit WriteClass = "document"
+	Field       WriteClass = "field"
+	Link        WriteClass = "link"
+	Claim       WriteClass = "claim"
+	CreatePlain WriteClass = "create_plain"
 )
 
 // UndoKind identifies the recorded way to reverse a write, if any.
 type UndoKind string
 
 const (
-	WriteBack        UndoKind = "write_back"
-	Reverse          UndoKind = "reverse"
-	CloseCreated     UndoKind = "close_created"
-	NotUndone        UndoKind = "not_undone"
-	RejectSuggestion UndoKind = "reject_suggestion"
+	WriteBack    UndoKind = "write_back"
+	Reverse      UndoKind = "reverse"
+	CloseCreated UndoKind = "close_created"
+	NotUndone    UndoKind = "not_undone"
 )
 
 const (
-	issueClaim      = Issue + "/claim"
-	issuePatch      = http.MethodPatch + " " + Issue
-	claimIssue      = http.MethodPut + " " + issueClaim
-	releaseIssue    = http.MethodDelete + " " + issueClaim
-	askFollower     = "/api/v2/asks/{id}/followers/{session_id}"
-	suggestionState = "/api/v2/comments/{id}/state"
+	issueClaim   = Issue + "/claim"
+	issuePatch   = http.MethodPatch + " " + Issue
+	claimIssue   = http.MethodPut + " " + issueClaim
+	releaseIssue = http.MethodDelete + " " + issueClaim
+	askFollower  = "/api/v2/asks/{id}/followers/{session_id}"
 )
 
 type fieldWrite struct {
@@ -119,27 +116,6 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{{
 			Method: http.MethodDelete, Pattern: askFollower,
 			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
-		}},
-	},
-	"dispatch_suggest": {
-		class: DocumentEdit, undo: RejectSuggestion, event: "comment.created",
-		routes: []Route{
-			{
-				Method: http.MethodPost, Pattern: Issue + "/comments", Path: map[string]string{"key": "issue"},
-				Relations:  []string{"owned_by", "anchored_to", "mentions"},
-				UndoRoutes: []string{http.MethodPut + " " + suggestionState},
-			},
-			{
-				Method: http.MethodPost, Pattern: Document + "/comments", Path: map[string]string{"id": "artifact"},
-				Relations: []string{"owned_by", "anchored_to", "mentions"},
-			},
-		},
-	},
-	"dispatch_doc_edit": {
-		class: DocumentEdit, undo: NotUndone, event: "artifact.version",
-		routes: []Route{{
-			Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
-			Relations: []string{"mentions", "needs", "serves"},
 		}},
 	},
 }

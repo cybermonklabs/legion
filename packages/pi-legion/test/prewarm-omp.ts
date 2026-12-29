@@ -1,37 +1,17 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  linkTree,
-  nativesCache,
-  parseCachePath,
-  requireOmpCacheTime,
-  runOmpCacheCommand,
-  writeOrdinaryCacheSize,
-} from "@legion/pi-shared/test/omp-natives";
-import { keepParseCache, preparePrewarmParseCache } from "@legion/pi-shared/test/omp-parse-cache";
+import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
+import { keepParseCache, keptParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
-const { LEGION_DEADLINE_END: end } = process.env;
-if (end === undefined || !/^[0-9]+$/.test(end) || !Number.isSafeInteger(Number(end) * 1_000)) {
-  throw new Error(
-    `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not whole epoch seconds, so Oh My Pi cache setup has no deadline`
-  );
-}
-process.env.LEGION_PROOF_DEADLINE_MS = String(Number(end) * 1_000);
-requireOmpCacheTime("Oh My Pi cache setup start");
-const binary = Bun.which("omp");
-if (!binary) throw new Error("Oh My Pi cache setup finds no omp on PATH");
+const binary = process.env.LEGION_TEST_OMP;
+if (!binary) throw new Error("Oh My Pi cache setup requires the pinned binary (LEGION_TEST_OMP)");
 
 const home = await mkdtemp(path.join(tmpdir(), "pi-legion-warm-"));
-const failures: unknown[] = [];
 try {
-  requireOmpCacheTime("Oh My Pi cache HOME setup");
   await mkdir(path.join(home, ".omp", "agent"), { recursive: true });
-  const cache = await nativesCache(binary);
-  requireOmpCacheTime("Oh My Pi cache native linking");
-  await linkTree(cache, path.join(home, ".omp", "natives"));
-  await runOmpCacheCommand(
-    "Oh My Pi cache setup",
+  await linkOmpNatives(binary, home);
+  const probe = Bun.spawn(
     [
       binary,
       "models",
@@ -55,25 +35,15 @@ try {
         HTTPS_PROXY: "http://127.0.0.1:9",
         NO_PROXY: "127.0.0.1,localhost",
       },
+      stdin: "ignore",
       stdout: "ignore",
+      stderr: "pipe",
+      timeout: 60_000,
     }
   );
-  requireOmpCacheTime("Oh My Pi cache parse validation");
-  await preparePrewarmParseCache(home);
-  requireOmpCacheTime("Oh My Pi cache parse retention");
-  await keepParseCache(parseCachePath(cache), home);
-  requireOmpCacheTime("Oh My Pi cache size metadata");
-  await writeOrdinaryCacheSize(cache, binary);
-} catch (error) {
-  failures.push(error);
-}
-try {
+  const [code, stderr] = await Promise.all([probe.exited, new Response(probe.stderr).text()]);
+  if (code !== 0) throw new Error(`Oh My Pi cache setup exited ${code}: ${stderr}`);
+  await keepParseCache(await keptParseCache(binary), home);
+} finally {
   await rm(home, { recursive: true, force: true });
-} catch (error) {
-  failures.push(error);
 }
-if (failures.length === 1) throw failures[0];
-if (failures.length > 1) {
-  throw new AggregateError(failures, "Oh My Pi cache setup failed", { cause: failures[0] });
-}
-requireOmpCacheTime("Oh My Pi cache setup completion");

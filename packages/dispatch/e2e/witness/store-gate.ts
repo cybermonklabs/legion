@@ -45,7 +45,7 @@ export async function receivedWhileHeld<T>(
   return received();
 }
 
-interface GateEvent {
+export interface GateEvent {
   readonly at: number;
   readonly what: "started" | "acquired" | "committed" | "rolled back" | "ended" | "failed";
   readonly detail?: string;

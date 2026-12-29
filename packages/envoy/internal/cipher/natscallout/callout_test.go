@@ -110,7 +110,6 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
 		Services:       exampleServices,
-		Protected:      fixtureInventory(t),
 	}
 }
 
@@ -543,7 +542,6 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 		SeedFile:       write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
-		Protected:      fixtureInventory(t),
 		Services:       exampleServices,
 	}, Deps{}, Decide)
 	require.Error(t, err)
@@ -557,7 +555,6 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 		SeedFile:       write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
-		Protected:      fixtureInventory(t),
 		Services:       exampleServices,
 	}, Deps{}, Decide)
 	require.Error(t, err)

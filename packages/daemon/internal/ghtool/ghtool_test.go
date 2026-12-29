@@ -1355,54 +1355,6 @@ func TestNoValueOfAnAllowedCommandIsReadAsAnOption(t *testing.T) {
 	}
 }
 
-func TestTheGhToolRefusesAWatchAndAsksForOneRead(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, implementer, behaviour{Stdout: "ran"})
-	seq := 0
-	for _, tc := range []struct {
-		argv []string
-		want string
-	}{
-		{[]string{"run", "watch", "5", "-R", "acme/widgets"}, "read the run once with `gh run view <run_id> -R <owner>/<repo>`"},
-		{[]string{"run", "watch", "5", "-R", "acme/widgets", "--interval", "120", "--exit-status"}, "read the run once with `gh run view <run_id> -R <owner>/<repo>`"},
-		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch"}, "read the checks once with `gh pr checks <n> -R <owner>/<repo>`"},
-		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true", "-i", "5"}, "read the checks once with `gh pr checks <n> -R <owner>/<repo>`"},
-	} {
-		seq++
-		f.clearInvocations()
-		got := f.run(seq, tc.argv...)
-		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: ") || !strings.Contains(got.Output, tc.want) {
-			t.Errorf("gh %q = %+v; want a refusal saying to %s, gh never run", tc.argv, got, tc.want)
-		}
-		if strings.Contains(got.Output, "notifications.") {
-			t.Errorf("gh %q is refused with %q, which tells the answer to subscribe to Envoy, which it cannot", tc.argv, got.Output)
-		}
-		if ran := f.invocations(false); len(ran) != 0 {
-			t.Errorf("gh %q ran gh: %+v", tc.argv, ran)
-		}
-		if checked := f.checked(); checked != "" {
-			t.Errorf("gh %q ran the leak guard's check (%q); want the watch refused before it", tc.argv, checked)
-		}
-	}
-	for _, argv := range [][]string{
-		{"pr", "checks", "1", "-R", "acme/widgets"},
-		{"pr", "checks", "1", "-R", "acme/widgets", "--watch=false"},
-		{"run", "view", "5", "-R", "acme/widgets", "--exit-status"},
-	} {
-		seq++
-		f.clearInvocations()
-		if got := f.run(seq, argv...); !got.Ran || got.Exit != 0 || got.Output != "ran" {
-			t.Errorf("gh %q = %+v; want it run once", argv, got)
-		}
-		if ran := f.invocations(false); len(ran) != 1 || !slices.Equal(ran[0].Argv, argv) {
-			t.Errorf("gh %q ran gh as %+v; want it once, as written", argv, ran)
-		}
-	}
-	if !strings.Contains(f.checked(), checkedCall([]string{"pr", "checks", "1", "-R", "acme/widgets"})) {
-		t.Errorf("the leak guard's record is %q; want the allowed calls' checks, so its emptiness for a watch means the guard never ran", f.checked())
-	}
-}
-
 type ghReferenceCommand struct {
 	flags   map[string]flagSpec
 	aliases []string

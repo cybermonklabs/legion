@@ -8,7 +8,7 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
-import { settledWithState, waitFor } from "./channel-session-harness"
+import { waitFor } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
@@ -52,13 +52,6 @@ export function whileServing(
     if (afterExit?.()) return true
     throw new Error(`${ended}: ${run.state()}`)
   }
-}
-
-export function serverExit(
-  run: Pick<ReopenServer, "server" | "stderr">,
-  what: string,
-): Promise<number> {
-  return settledWithState(what, run.server.exited, () => `its stderr: ${run.stderr()}`)
 }
 
 export const CODEX_QUEUED = "queued.log"
@@ -136,7 +129,7 @@ export interface ReopenServerOptions {
     method: string,
     path: string,
     broker: FakeNatsServer,
-  ) => void | Response | Promise<void | Response>
+  ) => void | Promise<void>
   readonly awaitRegistration?: boolean
   readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   readonly gateOpen?: boolean
@@ -209,8 +202,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       if (read.refusal !== undefined) return read.refusal
       const url = new URL(request.url)
       requests.push(`${request.method} ${url.pathname}`)
-      const answered = await options.onRequest?.(request.method, url.pathname, broker)
-      if (answered instanceof Response) return answered
+      await options.onRequest?.(request.method, url.pathname, broker)
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
         const body = read.body as {
           session_id: string

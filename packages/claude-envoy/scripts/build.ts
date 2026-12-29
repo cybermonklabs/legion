@@ -357,30 +357,24 @@ export function assertPinnedBun(running: string, pinned: string): void {
   )
 }
 
-export async function buildBundles(
-  outdir: string,
-  entrypoints: readonly string[] = Object.values(BUNDLE_ENTRYPOINTS),
-): Promise<string[]> {
+export async function buildBundles(outdir: string): Promise<string[]> {
   assertPinnedBun(Bun.version, pinnedBunVersion)
   const target = resolve(outdir)
   const callerDirectory = process.cwd()
   process.chdir(packageRoot)
   try {
-    return await bundleFromPackageRoot(target, entrypoints)
+    return await bundleFromPackageRoot(target)
   } finally {
     process.chdir(callerDirectory)
   }
 }
 
-async function bundleFromPackageRoot(
-  outdir: string,
-  entrypoints: readonly string[],
-): Promise<string[]> {
+async function bundleFromPackageRoot(outdir: string): Promise<string[]> {
   const manifestPath = join(packageRoot, "package.json")
   const manifest = JSON.stringify(await pluginManifest())
   let manifestInlined = false
   const result = await Bun.build({
-    entrypoints: entrypoints.map((entry) => join(packageRoot, entry)),
+    entrypoints: Object.values(BUNDLE_ENTRYPOINTS).map((entry) => join(packageRoot, entry)),
     outdir,
     target: "bun",
     minify: false,
@@ -420,6 +414,7 @@ const PLUGIN_SOURCES = [
   ".omp-plugin",
   "bin",
   "hooks",
+  "package.json",
   "skills",
 ] as const
 
@@ -478,12 +473,9 @@ async function buildOut(out: string, reads: string | undefined): Promise<void> {
   await writeFile(join(out, "package.json"), `${JSON.stringify(await pluginManifest(), null, 2)}\n`)
   const bundles = await buildBundles(join(out, "dist"))
   const legion = await buildLegionPlugin(join(out, "legion"))
-  const codexRole = await buildBundles(join(out, "legion"), ["src/legion/codex-role-server.ts"])
   if (reads === undefined) return
   const record: BuildReads = {
-    bundles: [...new Set([...bundles, ...codexRole])]
-      .map((path) => relative(repoRoot, path))
-      .sort(),
+    bundles: bundles.map((path) => relative(repoRoot, path)).sort(),
     legion: legion.map((path) => relative(repoRoot, path)).sort(),
   }
   await mkdir(dirname(reads), { recursive: true })
@@ -545,35 +537,24 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
   }
   const skills = join(packageRoot, "skills")
   for (const name of (await readdir(skills)).sort()) {
-    const source = join(skills, name)
-    const { skill, openaiYaml } = codexSkill(name, await readFile(join(source, "SKILL.md"), "utf8"))
-    const target = resolve(out, "skills", name)
+    const target = join(out, "skills", name)
+    await cp(join(skills, name), target, { recursive: true, dereference: true })
     const skillFile = join(target, "SKILL.md")
-    const agents = join(target, "agents")
-    const openaiFile = join(agents, "openai.yaml")
-    await mkdir(openaiYaml === null ? target : agents, { recursive: true })
-    await cp(source, target, {
-      recursive: true,
-      dereference: true,
-      filter: (_source, dest) => dest !== skillFile && (openaiYaml === null || dest !== openaiFile),
-    })
-    await writeFile(skillFile, skill, { flag: "wx" })
-    if (openaiYaml !== null) await writeFile(openaiFile, openaiYaml, { flag: "wx" })
+    const { skill, openaiYaml } = codexSkill(name, await readFile(skillFile, "utf8"))
+    await writeFile(skillFile, skill)
+    if (openaiYaml !== null) {
+      await mkdir(join(target, "agents"), { recursive: true })
+      await writeFile(join(target, "agents", "openai.yaml"), openaiYaml)
+    }
   }
   if (dist === undefined) await buildBundles(join(out, "dist"))
   else await cp(dist, join(out, "dist"), { recursive: true })
-  const staticOutputs = CODEX_SOURCES.map((source) => join(out, source))
-  const dispatchShim = join(out, "bin", "dispatch")
   for (const path of [
     out,
     ...(await readdir(out, { recursive: true })).map((entry) => join(out, entry)),
   ]) {
     const entry = await lstat(path)
     if (entry.isSymbolicLink()) continue
-    if (staticOutputs.some((root) => path === root || path.startsWith(`${root}${sep}`))) {
-      await chmod(path, entry.isDirectory() || path === dispatchShim ? 0o755 : 0o644)
-      continue
-    }
     const mode = entry.mode & 0o7777
     const runnable = entry.isDirectory() || (mode & 0o100) !== 0
     await chmod(path, (mode & ~0o022) | 0o444 | (runnable ? 0o111 : 0))

@@ -71,8 +71,7 @@ const hookArguments = z.object({
 export function phaseHookToolDefinition() {
   return {
     name: PHASE_HOOK_TOOL_NAME,
-    description:
-      "Only Claude Code's lifecycle hooks should call this tool. Use `mcp__legion__legion` for workflow operations.",
+    description: PHASE_HOOK_REFUSAL,
     inputSchema: z.toJSONSchema(hookArguments),
   }
 }

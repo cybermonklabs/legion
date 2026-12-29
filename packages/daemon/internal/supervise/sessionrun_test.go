@@ -75,8 +75,8 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 	t.Parallel()
 	t.Run("a: a resumed session dies before ready twice", func(t *testing.T) {
 		h := controllerUp(t)
-		h.must(RequestEnd{Claim: h.token})
-		h.must(RequestSpawn{Claim: h.token, Exempt: true})
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 		h.wantState(StateLaunching)
 		h.wantEnds(0)
 
@@ -136,7 +136,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantEnds(1)
 	})
 
-	t.Run("e: the stale-plugin relaunch and the daemon's end of the session are not counted", func(t *testing.T) {
+	t.Run("e: the stale-plugin relaunch and an operator's suspension are not counted", func(t *testing.T) {
 		h := controllerUp(t)
 		h.deps.PluginRelaunchable = true
 		h.restart()
@@ -153,10 +153,10 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantEnds(1)
 
 		h.relaunched()
-		h.must(RequestEnd{Claim: h.token})
-		h.wantState(StateQueued)
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.wantState(StateSuspended)
 		resumes, spawns = h.startsSoFar()
-		h.must(RequestSpawn{Claim: h.token, Exempt: true})
+		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)

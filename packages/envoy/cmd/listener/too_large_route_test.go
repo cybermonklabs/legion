@@ -30,13 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 	t.Parallel()
-	client, url := recordSizeBus(t, 0, answeredRequests(t))
-	rig := newKnownSessionRigOn(t, client, url)
+	rig := newKnownSessionRig(t)
 	relay := startUnownedRelayRig(t, rig.sessionConsumerRig, rig.url, nil)
 	relay.relays.clock = clocktest.New(time.Unix(0, 0))
 	relay.relays.setOwned(true)
@@ -100,15 +98,12 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if answer.Code != row.status {
 				t.Fatalf("calibration: status %d, want %d; body %.400s", answer.Code, row.status, answer.Body.String())
 			}
-			overhead, headerBytes, originBytes := 0, 0, 0
+			overhead, headerBytes := 0, 0
 			subject := row.subject
 			if subject != "" {
 				stored := inventoryLastStored(t, rig.harness.client, subject)
 				overhead = len(stored.Data) - len(calibration)
-				withoutOrigin := maps.Clone(stored.Header)
-				withoutOrigin.Del(native.HeaderOriginSubject)
-				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: withoutOrigin})
-				originBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header}) - headerBytes
+				headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header})
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
 					t.Fatal("the stored calibration has no Nats-Msg-Id")
 				}
@@ -181,12 +176,8 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 						t.Fatalf("stored count on %s = %d, want %d", row.subject, after, before+1)
 					}
 					stored := inventoryLastStored(t, rig.harness.client, row.subject)
-					wantBytes := probe.data + headerBytes
-					if wantBytes+originBytes <= maxPayload {
-						wantBytes += originBytes
-					}
-					if storedBytes := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}); len(stored.Data) != probe.data || storedBytes != wantBytes {
-						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), storedBytes, probe.data, wantBytes)
+					if len(stored.Data) != probe.data || inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}) != probe.data+headerBytes {
+						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}), probe.data, probe.data+headerBytes)
 					}
 					var response contracts.Envelope
 					if err := json.Unmarshal(answer.Body.Bytes(), &response); err != nil {
@@ -302,7 +293,7 @@ func inventoryEnvelopeBytes(t *testing.T, path string, fields map[string]any, te
 	}
 	headerBytes := 0
 	if path == "send" && contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		header := natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(item, item.Topic)}}
+		header := natsgo.Header{natsgo.MsgIdHdr: []string{bus.ForwardMsgID(item.DedupeKey, item.Topic)}}
 		headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: header})
 	}
 	return len(marshalListenerEnvelope(t, item)), headerBytes
@@ -629,7 +620,7 @@ func storedSize(t *testing.T, item contracts.Envelope) int {
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	msgID := bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(item, item.Topic)}}})
+	msgID := bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.ForwardMsgID(item.DedupeKey, item.Topic)}}})
 	return len(encoded) + max(msgID, bus.RelayFrameHeaderBytes(item.Topic))
 }
 
@@ -715,7 +706,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	headerEnvelope := func(text string) contracts.Envelope {
 		return contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: limited, Message: text}, contracts.ExpectsReplyUnset), topic, headerKey)
 	}
-	msgIDReserve := bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(headerEnvelope(""), topic)}}})
+	msgIDReserve := bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.ForwardMsgID(headerKey, topic)}}})
 	if frameReserve := bus.RelayFrameHeaderBytes(topic); msgIDReserve <= frameReserve {
 		t.Fatalf("UNKNOWN: the header band's Nats-Msg-Id header takes %d bytes, not more than the relay's %d, so the frame's room and not the header would refuse it", msgIDReserve, frameReserve)
 	}

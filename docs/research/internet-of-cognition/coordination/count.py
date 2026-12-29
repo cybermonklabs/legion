@@ -4,9 +4,10 @@
 Input: window.json beside this file, $DISPATCH_URL, and the bearer token in the file
 $DISPATCH_TOKEN_FILE names.  The token is never printed.
 Output: one JSON object on stdout.
-Run, from the repository root:
+Run, from the repository root, as the committed evidence/count.json was written:
 
-  python3 docs/research/internet-of-cognition/coordination/count.py
+  python3 docs/research/internet-of-cognition/coordination/count.py \
+      >docs/research/internet-of-cognition/evidence/count.json
 
 It took 721 s on 2026-11-18; on 2026-11-24, reading every handoff too, it took 396 s.
 
@@ -744,6 +745,7 @@ def main():
 
 
 # ------------------------------------------------------------ a handoff's text
+# Read by main and by handoff_quotes.py beside this file, so the two read one text.
 
 
 def strings_in(value, out):

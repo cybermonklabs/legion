@@ -1,3 +1,4 @@
+["TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting"]	300
 ["TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed"]	300
 ["TestAPauseStopsAKeyedClaimNamesItInItsRow"]	300
 ["TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey"]	300

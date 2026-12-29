@@ -92,20 +92,28 @@ var (
 	sessionMoveStaleRefusal    = apicode.Refusal{Condition: apicode.SessionMoveStale, Code: apicode.AlreadyActioned}
 )
 
-func provesBoxSession(actor model.Actor) bool {
-	return actor.Kind == "session" && actor.Proven && actor.Owner != nil && model.CanonicalLogin(*actor.Owner) != "" &&
-		actor.Credential != nil && actor.ID != "" && actor.Credential.Session == actor.ID && !actor.Credential.Delegated &&
-		!actor.Credential.PersonPod && actor.Credential.BoxMachine != "" &&
-		actor.Credential.Holds(model.ScopePerson)
+func boxSessionPerson(actor model.Actor) string {
+	if actor.Kind != "session" || !actor.Proven || actor.Owner == nil || actor.Credential == nil ||
+		actor.ID == "" || actor.Credential.Session != actor.ID || actor.Credential.Delegated ||
+		actor.Credential.PersonPod || actor.Credential.BoxMachine == "" ||
+		!actor.Credential.Holds(model.ScopePerson) {
+		return ""
+	}
+	return model.CanonicalLogin(*actor.Owner)
 }
 
 func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	person := model.CanonicalLogin(*actor.Owner)
+	person := boxSessionPerson(actor)
+	if person == "" {
+		writeError(w, r, apicode.NotAuthor, "only a session's own box sign-in token may reserve the move of its id")
+		return
+	}
 	if len(s.deps.SessionMoveConsumers) == 0 {
 		writeError(w, r, apicode.NotAuthor, "session move reservations are disabled until a consumer is configured")
 		return
@@ -209,6 +217,9 @@ func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
 }
 
 func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSessionMoveWatch(w, r) {
+		return
+	}
 	ctx := r.Context()
 	var input sessionMoveConsumeInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -296,6 +307,20 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, consumed)
 }
 
+func (s *server) requireSessionMoveWatch(w http.ResponseWriter, r *http.Request) bool {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	if !listsServiceAccount(caller, s.deps.SessionMoveConsumers) {
+		writeError(w, r, apicode.SessionMoveConsumerRequired, "only a verified service-account token listed in "+
+			"DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment")
+		return false
+	}
+	return true
+}
+
 var (
 	sessionMoveGenerationPattern       = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|\+00:00)$`)
 	errStaleSessionMoveGeneration      = errors.New("the current assignment supersedes this move")
@@ -354,6 +379,9 @@ func liveMoveOwner(principal string) (string, error) {
 }
 
 func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
+	if !s.requireSessionMoveWatch(w, r) {
+		return
+	}
 	var input sessionMoveAssignInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)

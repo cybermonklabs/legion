@@ -12,6 +12,8 @@ import (
 
 const URLsVariable = "DISPATCH_LEGION_STATE_TOKEN_URLS"
 
+var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
 func StateURL(raw string) (stateURL, refusal string) {
 	trimmed := strings.TrimSuffix(strings.TrimSpace(raw), "/")
 	if trimmed == "" {
@@ -46,7 +48,6 @@ func Parse(value string) (map[string]string, error) {
 	if strings.TrimSpace(value) == "" {
 		return nil, nil
 	}
-	projectKey := regexp.MustCompile(contracts.ProjectKeyPattern)
 	entries := strings.Split(value, ",")
 	urls := make(map[string]string, len(entries))
 	for i, entry := range entries {

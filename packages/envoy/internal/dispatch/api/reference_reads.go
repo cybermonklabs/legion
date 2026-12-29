@@ -67,6 +67,11 @@ type referenceRead struct {
 }
 
 func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
 	query := v2Query[referenceReadsQuery](r)
 	if len(query.Read) == 0 {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "read is required, once per single read"))
@@ -81,7 +86,7 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := pageOf(query.Read, query.pageQuery)
-	ctx := r.Context()
+	ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
 	answers := make([]referenceRead, len(listed.Items))
 	var panicked atomic.Pointer[memberPanic]
 	var group errgroup.Group

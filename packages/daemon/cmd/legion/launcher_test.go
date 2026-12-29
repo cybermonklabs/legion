@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -218,21 +215,6 @@ func TestRoleInitIsHiddenAndRefusesToRunOutsideARolesNamespaces(t *testing.T) {
 	}
 }
 
-func TestRoleInitExitsZeroOnlyWhenItHasSeenItsRoleEnd(t *testing.T) {
-	t.Parallel()
-	for want, ended := range map[int]error{
-		0:                                nil,
-		launcher.RoleLeftExit:            fmt.Errorf("%w: a look failed", launcher.ErrRoleLeft),
-		launcher.RoleInitSetupFailedExit: errors.New("its setup failed"),
-	} {
-		var stdout, stderr bytes.Buffer
-		cmd := newRoleInitCommandRunning(&stdout, &stderr, func(context.Context, launcher.RoleInitConfig) error { return ended })
-		if code := clicmd.Execute(context.Background(), cmd, []string{"--roles-dir", "/r", "--role", "a", "--generation", "1", "--status-fd", "3", "--", "/bin/true"}); code != want {
-			t.Errorf("role-init that ended with %v: exit %d, %q; want %d", ended, code, stderr.String(), want)
-		}
-	}
-}
-
 func TestRoleInitsOwnLinesPrintNoCredentialAURLCarries(t *testing.T) {
 	t.Parallel()
 	const token = "FAKEtok3nZQ9x"
@@ -385,7 +367,7 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 		{"a microVM pod", true, "workspace-read: runs only under the launcher"},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, mergedHeads)
+			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, true, mergedHeads)
 			if err != nil {
 				t.Fatal(err)
 			}

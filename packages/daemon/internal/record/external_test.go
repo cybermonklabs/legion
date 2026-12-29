@@ -18,7 +18,6 @@ var (
 	migratedStore       = record.MigratedStore
 	inTx                = record.InTx
 	must                = record.Must
-	claimWritten        = record.ClaimWritten
 	issueFixture        = record.IssueFixture
 	readIssue           = record.ReadIssue
 	written             = record.Written

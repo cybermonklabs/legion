@@ -24,8 +24,10 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
-		if !ok {
+		r = s.withResolvedCaller(r)
+		caller, _, err := s.optionalActor(r)
+		if err != nil {
+			handler(w, r)
 			return
 		}
 		r = requestWithViewer(r, caller)
@@ -34,7 +36,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			s.writeAuthenticationError(w, r, viewerReadRefusal(err))
 			return
 		}
-		if access.SeesEveryRow(viewer) {
+		if viewerSeesEveryRow(viewer) {
 			handler(w, r)
 			return
 		}
@@ -48,6 +50,10 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			handler(w, r)
 		}
 	}
+}
+
+func viewerSeesEveryRow(viewer model.Viewer) bool {
+	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
 var (
@@ -168,9 +174,9 @@ func (s *server) markHiddenTargets(r *http.Request, documents, asks []string) (*
 	if len(documents) == 0 && len(asks) == 0 {
 		return r, nil
 	}
-	caller, _, ok := admittedCallerOf(r)
-	if !ok {
-		return r, errNoAdmittedCaller
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return r, err
 	}
 	r = requestWithViewer(r, caller)
 	hiddenDocuments, err := s.hiddenFromCaller(r.Context(), documentProjectsByID, documents)
@@ -192,7 +198,7 @@ func (s *server) unseenAsks(ctx context.Context, asks []string) ([]string, error
 		return nil, nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || access.SeesEveryRow(viewer) {
+	if err != nil || viewerSeesEveryRow(viewer) {
 		return nil, err
 	}
 	rows, err := s.deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenAsksStatement, asks, access.VisibilityArgument(viewer))

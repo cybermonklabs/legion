@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After a stack merge loses its reply, the bot goes on if the whole unit merged at its tested
+  heads on the expected commits. Otherwise it stops the group. Valid lower layers keep their
+  passing checks, and the bot posts failure on tested heads that did not merge.
+time: 2026-12-20T19:34:12Z
+custom:
+  Issue: pr11304

@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/_test/delete-mark",
-	Caller:  callerRule{Kind: callerSignedIn},
+	Auth:    authAny,
 	Sight:   sightPath,
 	Description: "Test hook: {action: mark} marks the document deleted by the caller and adds one to its count of deletes, " +
 		"announcing the removal to every process and closing this process's room of it; {action: clear} clears the mark " +

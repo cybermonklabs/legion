@@ -79,23 +79,6 @@
             }
           }
         }
-      },
-      "409": {
-        "description": "Conflict",
-        "content": {
-          "application/json": {
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
-                },
-                {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              ]
-            }
-          }
-        }
       }
     },
     "x-auth": "any",
@@ -114,7 +97,6 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
-      "DEPLOYS_ONLY_TOKEN": 403,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
@@ -215,9 +197,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"
-                },
-                {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
                 }
               ]
             }
@@ -243,7 +222,6 @@
       "BROKER_UNAVAILABLE": 503,
       "CAP_EXCEEDED": 400,
       "DELEGATION_ONLY_TOKEN": 403,
-      "DEPLOYS_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,

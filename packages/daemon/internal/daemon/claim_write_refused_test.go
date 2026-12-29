@@ -73,7 +73,7 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 
 func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	t.Parallel()
-	const checkConstraint = "claims_state_check"
+	const checkConstraint = "claims_suspended_by_check"
 	for _, tc := range []struct {
 		name                 string
 		issue                string
@@ -144,7 +144,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			}
 			refusal := supervise.WriteRefusal{
 				Claim: supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1", Issue: tc.issue,
-					Role: tc.role, Generation: 3, State: supervise.StateQueued},
+					Role: tc.role, Generation: 3, State: supervise.StateSuspended},
 				Store: call, Stored: supervise.StateIdle,
 				SQLState: tc.sqlstate, Constraint: tc.constraint, Err: err,
 			}
@@ -200,7 +200,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				}
 			}
 			notice := record.Notice{Reason: reason}
-			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "the refused state was queued",
+			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "was suspended",
 				strconv.Quote(tc.constraint), strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine)}
 			if tc.sqlstate != "" {
 				says = append(says, "The SQLSTATE is "+tc.sqlstate)
@@ -229,7 +229,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	}
 }
 
-func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *testing.T) {
+func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleImplementer, supervise.StateIdle})
@@ -239,9 +239,9 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 	if err != nil || !found {
 		t.Fatalf("read the seeded claim = %v, %v", found, err)
 	}
-	enrollment := supervise.Enrollment{ID: "enr-refused-end", Incarnation: seeded.Locator.Incarnation}
+	enrollment := supervise.Enrollment{ID: "enr-refused-suspend", Incarnation: seeded.Locator.Incarnation}
 	seeded.Enrollment = &enrollment
-	if _, err := rig.st.PutClaim(ctx, seeded); err != nil {
+	if err := rig.st.PutClaim(ctx, seeded); err != nil {
 		t.Fatalf("record the claim's enrollment: %v", err)
 	}
 
@@ -260,23 +260,24 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 	}
 	process := *machine.Claim().Locator
 
-	const constraint = "claims_refuse_this_end"
-	if _, err := rig.pool.Exec(ctx, fmt.Sprintf(`alter table claims add constraint %s check (token <> '%s' or state <> 'queued')`,
+	const constraint = "claims_refuse_this_suspension"
+	if _, err := rig.pool.Exec(ctx, fmt.Sprintf(`alter table claims add constraint %s check (token <> '%s' or state <> 'suspended')`,
 		constraint, strings.ReplaceAll(string(token), "'", "''"))); err != nil {
-		t.Fatalf("add the constraint that refuses the end of the claim's session: %v", err)
+		t.Fatalf("add the constraint that refuses the claim's suspension: %v", err)
 	}
 
-	err = rig.handle(claim.RoleImplementer, supervise.RequestEnd{Claim: token})
+	err = rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator})
 	var refusal *pgconn.PgError
 	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != constraint {
-		t.Fatalf("the end answered %v, want the server's 23514 naming %s", err, constraint)
+		t.Fatalf("the suspension answered %v, want the server's 23514 naming %s", err, constraint)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+
 	lines := loggedMessages(t, rig.logs.String(), supervise.RefusedWriteLine)
 	if len(lines) != 1 {
 		t.Fatalf("the refusal was logged %d times, want once:\n%s", len(lines), rig.logs.String())
 	}
-	for field, want := range map[string]any{"claim": string(token), "store": "PutClaim", "stored": "idle", "refused": "queued",
+	for field, want := range map[string]any{"claim": string(token), "store": "PutClaim", "stored": "idle", "refused": "suspended",
 		"generation": float64(1), "sqlstate": "23514", "constraint": constraint} {
 		if got := lines[0][field]; got != want {
 			t.Errorf("the refusal's line carries %s=%v, want %v: %v", field, got, want, lines[0])
@@ -287,7 +288,7 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 	}
 
 	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateIdle || stored != supervise.StateIdle {
-		t.Fatalf("after the refused end memory reads %s and the row %s, want both idle", held, stored)
+		t.Fatalf("after the refused suspension memory reads %s and the row %s, want both idle", held, stored)
 	}
 	row, _, err := rig.st.ReadClaim(ctx, token)
 	if err != nil {
@@ -318,7 +319,7 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 		string(record.OutboxKindControllerNotice), string(record.ClaimWriteRefusedNotice)).Scan(&reason); err != nil {
 		t.Fatalf("read the controller notice's reason: %v", err)
 	}
-	for _, words := range []string{"The SQLSTATE is 23514", strconv.Quote(constraint), "PutClaim", "is idle", "the refused state was queued"} {
+	for _, words := range []string{"The SQLSTATE is 23514", strconv.Quote(constraint), "PutClaim", "is idle", "was suspended"} {
 		if !strings.Contains(reason, words) {
 			t.Errorf("the controller notice's reason does not say %q:\n%s", words, reason)
 		}
@@ -334,11 +335,11 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 		t.Fatalf("drop the constraint: %v", err)
 	}
 	clock.advance(rig.sup.deps.Timeouts.Probe)
-	if err := rig.handle(claim.RoleImplementer, supervise.RequestEnd{Claim: token}); err != nil {
+	if err := rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateQueued || stored != supervise.StateQueued {
+	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateSuspended || stored != supervise.StateSuspended {
 		t.Fatalf("after the second suspension memory reads %s and the row %s, want both suspended", held, stored)
 	}
 	testwait.Eventually(t, "the suspension written to revoke the agent's capability", func() bool {

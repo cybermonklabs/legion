@@ -1,7 +1,6 @@
-import { expect, jest, spyOn, test } from "bun:test";
-import { PENDING_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { expect, spyOn, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { until } from "@legion/test-fixtures/wait";
 import { brokerCredential } from "../broker-credential";
 import { brokerStandIns } from "./broker-stand-ins";
 
@@ -61,7 +60,6 @@ test("an unregistered pod session's call fails at its deadline naming the sessio
   let registered = false;
   const broker = registeringBroker(() => registered);
   const warned = spyOn(console, "warn").mockImplementation(() => {});
-  jest.useFakeTimers();
   try {
     const credential = brokerCredential(
       podEnvironment(broker.url, "http://dispatch.test"),
@@ -70,7 +68,7 @@ test("an unregistered pod session's call fails at its deadline naming the sessio
     const url = "http://dispatch.test/v1/issues";
     const deadline = new AbortController();
     const call = credential.headers("GET", url, undefined, deadline.signal);
-    await turnsUntil("the pending registration's warning", () => warned.mock.calls.length === 1);
+    await until("the pending registration's warning", () => warned.mock.calls.length === 1);
     expect(String(warned.mock.calls[0]?.[0])).toContain(POD_SESSION);
     deadline.abort();
     const refused = await outcome(call);
@@ -81,12 +79,10 @@ test("an unregistered pod session's call fails at its deadline naming the sessio
     const waiting = credential.headers("GET", url);
     expect(await outcome(waiting)).toBe("pending");
     registered = true;
-    jest.advanceTimersByTime(PENDING_FIRST_WAIT_MS);
     const next = await credential.headers("GET", url, undefined, new AbortController().signal);
     expect(broker.minted.map((token) => `DPoP ${token}`)).toContain(next.Authorization);
     expect(((await waiting) as Record<string, string>).Authorization).toBe(next.Authorization);
   } finally {
-    jest.useRealTimers();
     warned.mockRestore();
   }
 });

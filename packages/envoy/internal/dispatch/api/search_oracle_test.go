@@ -1086,8 +1086,11 @@ const mainAt4975RelatedMeaningScopedQuery = mainAt4975RelatedMeaningOpener + mai
 var (
 	mainAt4975RelatedMeaningQuery = mainAt4975RelatedMeaningOpener +
 		strings.ReplaceAll(mainAt4975SearchMeaningArms, "$18", "$14") + mainAt4975RelatedMeaningTail
+	mainAt4975RelatedMeaningJoinedQuery = mainAt4975RelatedMeaningOpener +
+		strings.ReplaceAll(mainAt4975SearchMeaningArmsJoined, "$18", "$14") + mainAt4975RelatedMeaningTail
 	mainAt4975RelatedMeaningExcludingQuery       = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArms)
 	mainAt4975RelatedMeaningScopedExcludingQuery = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArmsScoped)
+	mainAt4975RelatedMeaningJoinedExcludingQuery = mainAt4975RelatedMeaningExcluding(mainAt4975SearchMeaningArmsJoined)
 )
 
 func mainAt4975RelatedMeaningExcluding(arms string) string {
@@ -2783,7 +2786,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						continue
 					}
 					through := parametersOf(other.project, other.filter)
-					through.limit = 1 << 20
+					offsets := offsetsOf(filters[other.filter])
+					through.limit += offsets[len(offsets)-1]
 					group = append(group, other)
 					reads = append(reads, searchReferenceRead{
 						statement: statement.selectText(mainAt4975Statements(uint8(through.kinds))),
@@ -2811,26 +2815,14 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				filter := filters[key.filter]
 				parameters := parametersOf(key.project, key.filter)
 				live := statement.selectText(parameters.kinds.statements())
-				var added []string
-				var addedRead bool
 				for _, offset := range offsetsOf(filter) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
 						page.offset = offset
 						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
-						original := reference(t, key)
-						if !addedRead {
-							whole := parameters
-							whole.limit = 1 << 20
-							reachable := readStatementAnswer(t, ctx, fixture.database, live,
-								bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
-							requireWholeAnswer(t, reachable)
-							added = re9AddedIssues(t, ctx, fixture.database, reachable.items, original.items, parameters.text)
-							addedRead = true
-						}
-						want := original.page(offset, page.limit)
+						want := reference(t, key).page(offset, page.limit)
 						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-						requirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
+						requirePresentAnswer(t, ctx, fixture.database, page, got, want)
 						switch filter.total {
 						case totalEvery:
 							matches := int64(searchResultsItems)

@@ -116,21 +116,6 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
-      ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"],
-      ["PUT", "/api/v2/issues/{key}/runs/{run}/report"],
-    ]),
-    fields: exclusions(["binding_id", "the launch binding's nonzero UUID"]),
-  },
-  {
-    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/report"]]),
-    fields: exclusions(
-      ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
-      ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
-      ["verdict", "state or routing tags (pass or fail)"]
-    ),
-  },
-  {
-    match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       [
@@ -283,23 +268,6 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
-      ["POST", "/api/v1/issues/{key}/result-carries"],
-      ["POST", "/api/v2/issues/{key}/result-carries"],
-    ]),
-    fields: exclusions(["carried_from", "references to code, deployments or attachments"]),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/result-carries/dry-run"],
-      ["POST", "/api/v2/issues/{key}/result-carries/dry-run"],
-    ]),
-    fields: exclusions(
-      ["carried_from", "references to code, deployments or attachments"],
-      ["reason", "result dry run; nothing is recorded"]
-    ),
-  },
-  {
-    match: routes([
       ["POST", "/api/v1/projects/{key}/delivery-rank"],
       ["POST", "/api/v2/projects/{key}/delivery-rank"],
     ]),
@@ -408,27 +376,6 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([["POST", "/api/v2/going-requests"]]),
-    fields: exclusions(
-      ["context.block context.path context.project", "unused context inputs on this route"],
-      [
-        "context.issue",
-        "current-page context hint, only presence affects answer validation, not stored or displayed prose",
-      ]
-    ),
-  },
-  {
-    match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
-    fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
-  },
-  {
-    match: routes([["PUT", "/api/v2/going-runs/{id}/plan-review"]]),
-    fields: exclusions(
-      ["decision", "state or routing tags (approve or reject)"],
-      ["version", "write precondition, not the replacement"]
-    ),
-  },
-  {
     match: routes([["POST", "/api/v2/going-runs"]]),
     fields: exclusions(
       [
@@ -499,13 +446,6 @@ const SCOPED_QUERY = [
     fields: exclusions(
       ["as", "test-only stream selector"],
       ["before", "test-only history cursor the hook answers"]
-    ),
-  },
-  {
-    match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
-    fields: exclusions(
-      ["cancel downgrade", "launch retirement flags (true or false)"],
-      ["obsolete_receipt", "the obsolete report receipt's nonzero UUID"]
     ),
   },
 ];

@@ -55,8 +55,8 @@ Two kinds of row keep an exact count.
   The carve-out would end only where that behaviour can be seen through an effect that does not itself move with delivery timing.
   There is no such effect today, those two lines included.
 
-A new row of either kind names its window, and the measurement that sized it, on this page, as the row of the first kind does above.
-A later reader changes the window, the handler or the keeper's period, and this page is what tells the reader which number the count rests on.
+The comment beside such a count names the window and the measurement that sized it.
+A later reader changes the window, the handler or the keeper's period, and that comment is what tells the reader which number the count rests on.
 
 The rule is measured.
 `TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction` asserted an exact running total of the statements that take the fact lock.

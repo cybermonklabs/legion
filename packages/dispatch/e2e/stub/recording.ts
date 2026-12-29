@@ -1,5 +1,4 @@
 import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
-import type { Page } from "@playwright/test";
 
 import { recordedOrigin } from "./origin";
 
@@ -77,82 +76,6 @@ const secretHeaders: Record<string, true> = {
   "set-cookie": true,
 };
 
-// The answers that carry a credential in plaintext: a minted personal token's. A recording run
-// never captures one (`capturable`), the normaliser refuses one, and the contract test refuses a
-// recorded answer whose declared schema holds a minted token and holds this list to those routes.
-const CREDENTIAL_ANSWERS = /^\/api\/v[12]\/me\/agent-tokens$/;
-
-/** The URLs a row records and replays: every `/api/v1`, `/api/github` and `/auth/whoami` request,
- *  and the Board's `/api/v2/projects/{key}/issues`. Playwright routes by URL alone, so
- *  `recordable` and `capturable` decide by method within them. */
-export const REPLAYED_ROUTES =
-  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/issues(?:\?|$)|api\/github\/|auth\/whoami)/;
-
-/** Whether a row records and replays this request: every request to the routes above but a write
- *  under `/api/v2`. */
-export function recordable(method: string, url: string): boolean {
-  return method === "GET" || !new URL(url).pathname.startsWith("/api/v2/");
-}
-
-/** Whether a recording run captures this request: what `recordable` takes but a token's mint,
- *  which shares its URL with the read of the token list. */
-export function capturable(method: string, url: string): boolean {
-  return (
-    recordable(method, url) &&
-    !(method === "POST" && CREDENTIAL_ANSWERS.test(new URL(url).pathname))
-  );
-}
-
-const TEXTUAL = /json|text|javascript|xml/;
-
-function harContent(body: Buffer, mimeType: string) {
-  return TEXTUAL.test(mimeType)
-    ? { mimeType, size: body.length, text: body.toString("utf8") }
-    : { encoding: "base64", mimeType, size: body.length, text: body.toString("base64") };
-}
-
-/**
- * Records a row's answers while it runs against the real harness. A request `capturable` takes is
- * sent on, its answer kept in memory, and the page answered with it; every other request goes to
- * the server and is kept nowhere, so a token's mint and a `/api/v2` write reach no file, raw or
- * written. Playwright's own HAR recording filters on the URL alone and writes each request it
- * takes to a raw file before `normalise` reads it.
- */
-export async function captureReads(page: Pick<Page, "route">): Promise<Har> {
-  const har: Har = { log: { entries: [], version: "1.2" } };
-  await page.route(REPLAYED_ROUTES, async (route) => {
-    const request = route.request();
-    if (!capturable(request.method(), request.url())) {
-      return route.continue().catch(() => undefined);
-    }
-    try {
-      const response = await route.fetch();
-      const body = await response.body();
-      const posted = request.postDataBuffer();
-      const postType = (await request.headerValue("content-type")) ?? "";
-      har.log.entries.push({
-        request: {
-          headers: await request.headersArray(),
-          method: request.method(),
-          url: request.url(),
-          ...(posted === null ? {} : { postData: harContent(posted, postType) }),
-        },
-        response: {
-          content: harContent(body, response.headers()["content-type"] ?? ""),
-          headers: response.headersArray(),
-          status: response.status(),
-          statusText: response.statusText(),
-        },
-      });
-      await route.fulfill({ body, response });
-    } catch {
-      // The row ended, or the server dropped the request: the page sees it fail.
-      await route.abort().catch(() => undefined);
-    }
-  });
-  return har;
-}
-
 function withoutFields<T extends Record<string, unknown>>(
   value: T,
   fields: readonly string[]
@@ -168,9 +91,7 @@ export function bodyUnread({ response }: HarEntry): boolean {
   return response.status > 0 && response.content.size === -1 && response.content.text === undefined;
 }
 export function normalise(har: Har, from: string): Har {
-  const entries = har.log.entries
-    .filter(({ request }) => recordable(request.method, request.url))
-    .map((entry, index) => ({ entry, index }));
+  const entries = har.log.entries.map((entry, index) => ({ entry, index }));
   entries.sort((a, b) => {
     const method = a.entry.request.method.localeCompare(b.entry.request.method);
     if (method !== 0) return method;
@@ -249,19 +170,6 @@ function refuseACredential(har: Har): void {
           );
         }
       }
-    }
-    const { pathname } = new URL(entry.request.url);
-    if (
-      entry.request.method === "POST" &&
-      CREDENTIAL_ANSWERS.test(pathname) &&
-      entry.response.status >= 200 &&
-      entry.response.status < 300
-    ) {
-      throw new Error(
-        `This recording holds the answer to POST ${pathname}, which carries a minted token in ` +
-          "plaintext. A recording is committed to a public repository, so the normaliser " +
-          "refuses it: keep the row that mints a token on the real stack."
-      );
     }
   }
 }

@@ -292,23 +292,12 @@ export interface ModCommandInfo {
 }
 
 export type ModUnreadMessage =
-  | {
-      readonly kind: "person"
-      readonly text: string
-      readonly messageId: string
-      readonly attempt?: number
-    }
+  | { readonly kind: "person"; readonly text: string; readonly messageId: string }
   | {
       readonly kind: "card"
       readonly text: string
       readonly dispatchMessageId?: string
     }
-
-/** A notice that asks nothing of the model: always a row, never the prompt of a new turn. */
-export interface ModStatusMessage {
-  readonly kind: "status"
-  readonly text: string
-}
 
 const PROMPT_FENCE_CHARS = 8
 
@@ -321,11 +310,9 @@ function promptFence(unread: readonly ModUnreadMessage[]): string {
 }
 
 function quotedUnread(message: ModUnreadMessage, fence: string): string {
-  if (message.kind === "card") {
-    return `[${fence}] An Envoy message delivered to this session, which nobody here typed:\n${message.text}`
-  }
-  const attempt = message.attempt === undefined ? "" : `, attempt ${message.attempt}`
-  return `[${fence}] Dispatch message ${message.messageId}${attempt}, the person's own words:\n${message.text}`
+  return message.kind === "person"
+    ? `[${fence}] Dispatch message ${message.messageId}, the person's own words:\n${message.text}`
+    : `[${fence}] An Envoy message delivered to this session, which nobody here typed:\n${message.text}`
 }
 
 export function unreadRowPrompt(unread: readonly ModUnreadMessage[]): string {
@@ -397,7 +384,7 @@ export interface ModCallArguments {
   "session.message": {
     readonly eventId?: string
     readonly content: readonly ModContentBlock[]
-    readonly message: ModUnreadMessage | ModStatusMessage
+    readonly message: ModUnreadMessage
   }
   "session.state": undefined
   "session.withdraw": {

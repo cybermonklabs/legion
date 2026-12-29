@@ -27,51 +27,39 @@ const (
 
 func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
-	appCfg, mergeWindow, boot, runner := state.appCfg, state.mergeWindow, state.boot, &state.runner
+	appCfg, mergeWindow := state.appCfg, state.mergeWindow
 	listenerHub := state.listenerHub
-	wakeFor := func(id jobID, channel string) <-chan struct{} {
-		if runner.allows(id) {
-			return listenerHub.Wake(channel)
-		}
-		return nil
-	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
 	if embedder != nil {
-		embeddingsWake = wakeFor(jobEmbeddingQueue, embedqueue.WakeChannel)
+		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
-	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
-	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
+	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
+	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	var blockIndexTestWake <-chan struct{}
 	if state.boot.BlockIndexTestWake {
-		blockIndexTestWake = wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel)
+		blockIndexTestWake = listenerHub.Wake(blockIndexTestWakeChannel)
 	}
-	eventsWake := wakeFor(jobSuggestionOutcomeSweep, api.EventsChannel)
-	checkStatesWake := wakeFor(jobCheckStates, api.CheckStatesOwedChannel)
-	factsEventsWake := wakeFor(jobLegionFacts, api.EventsChannel)
-	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
-	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
-	var factsWorkflow *legionfacts.WorkflowSignals
-	if runner.allows(jobLegionFacts) {
-		factsWorkflow = legionfacts.ListenForWorkflow(listenerHub)
-	}
-	var schemaWake <-chan struct{}
-	if runner.allows(jobSchemaInstaller) {
-		schemaWake = schemanodes.RegisterWake(listenerHub)
-	}
+	eventsWake := listenerHub.Wake(api.EventsChannel)
+	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
+	factsEventsWake := listenerHub.Wake(api.EventsChannel)
+	factsStateWake := listenerHub.Wake(legion.StateChannel)
+	factsChangesWake := listenerHub.Wake(delivery.ChangesChannel)
+	factsWorkflow := legionfacts.ListenForWorkflow(listenerHub)
+	schemaWake := schemanodes.RegisterWake(listenerHub)
 	if natsClient != nil && appCtx.GitHub() != nil {
-		settingsWake = wakeFor(jobDeliveryIntakes, delivery.SettingsChannel)
+		settingsWake = listenerHub.Wake(delivery.SettingsChannel)
 	}
 	if natsClient != nil {
-		legionSettingsWake = wakeFor(jobLegionIntake, legion.SettingsChannel)
-		privateProjectsWake = wakeFor(jobPrivateProjects, api.EventsChannel)
+		legionSettingsWake = listenerHub.Wake(legion.SettingsChannel)
+		privateProjectsWake = listenerHub.Wake(api.EventsChannel)
 	}
 	if appCfg != nil {
-		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
-		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, store.GitHubAuthorityChannel)
+		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
+		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
 	}
 	if state.boot.ClickHouse.Enabled() {
-		eventStoreWake = wakeFor(jobEventStoreMigrations, api.EventsChannel)
+		eventStoreWake = listenerHub.Wake(api.EventsChannel)
 	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
@@ -81,34 +69,29 @@ func (state *startupState) configureWakes() {
 	var windowRefreshWake <-chan struct{}
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
-		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
-		if runner.allows(jobMergeWindow) {
-			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
-		}
+		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
+		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
 	var mergeGroupCancelWake <-chan struct{}
 	if len(state.boot.MergeGroupCancels) > 0 && appCtx.GitHub() != nil {
-		mergeGroupCancelWake = wakeFor(jobMergeGroupCancel, mergecancel.Channel)
+		mergeGroupCancelWake = listenerHub.Wake(mergecancel.Channel)
 	}
-	deployFanOutWake := wakeFor(jobDeployFanOut, delivery.DeployFanOutChannel)
-	var textVersionsEventsWake, textVersionsReleasedWake <-chan struct{}
-	if !boot.SearchFillOff {
-		textVersionsEventsWake = wakeFor(jobKeywordFill, api.EventsChannel)
-		textVersionsReleasedWake = wakeFor(jobKeywordFill, duty.HoldReleasedChannel)
-	}
+	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
+	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
+	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
 	var pushEvents, pushReleased <-chan struct{}
-	if boot.Push.key != nil {
-		pushEvents = wakeFor(jobPushSender, api.EventsChannel)
-		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
+	if state.boot.Push.key != nil {
+		pushEvents = listenerHub.Wake(api.EventsChannel)
+		pushReleased = listenerHub.Wake(duty.HoldReleasedChannel)
 	}
-	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, api.EventsChannel)
-	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
-	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
-	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
-	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
-	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
+	searchItemsEventsWake := listenerHub.Wake(api.EventsChannel)
+	taskProgressOwedWake := listenerHub.Wake(docs.TaskProgressOwedChannel)
+	taskProgressMembershipWake := listenerHub.Wake(processes.MembershipChannel)
+	announcerMembershipWake := listenerHub.Wake(processes.MembershipChannel)
+	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
+	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
 	state.wakes = startupWakes{
-		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
+		ciServing:              listenerHub.Wake(cievents.ServingChannel),
 		embeddings:             embeddingsWake,
 		settings:               settingsWake,
 		legionSettings:         legionSettingsWake,

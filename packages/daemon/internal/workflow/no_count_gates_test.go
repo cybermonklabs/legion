@@ -1,8 +1,11 @@
 package workflow
 
 import (
+	"context"
 	"strconv"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -11,6 +14,15 @@ import (
 )
 
 const noGateMoves = 30
+
+func startWriteMark(t *testing.T, pool *pgxpool.Pool, id int64) int64 {
+	t.Helper()
+	var mark int64
+	if err := pool.QueryRow(context.Background(), "select write_mark from outbox where id = $1", id).Scan(&mark); err != nil {
+		t.Fatalf("read the write mark of start row %d: %v", id, err)
+	}
+	return mark
+}
 
 func TestNoCountGatesTheWork(t *testing.T) {
 	t.Parallel()
@@ -55,11 +67,12 @@ func TestNoCountGatesTheWork(t *testing.T) {
 			t.Fatalf("after move %d, %s, the issue holds %d start rows, want the one this move wrote: %+v", move, kind, len(starts), starts)
 		}
 		start := starts[0]
-		if start.id <= mark {
-			t.Fatalf("move %d, %s, wrote no start of its own: the row the outbox would deliver is still the one written before this move (row %d, and the move before it wrote %d), so this move handed the work to nobody",
-				move, kind, start.id, mark)
+		written := startWriteMark(t, pool, start.id)
+		if written <= mark {
+			t.Fatalf("move %d, %s, wrote no start of its own: the row the outbox would deliver is still the one written before this move (write mark %d, and the move before it wrote %d), so this move handed the work to nobody",
+				move, kind, written, mark)
 		}
-		mark = start.id
+		mark = written
 		if start.role != recordtest.LineRole(to) || start.stands != to || start.task == "" {
 			t.Fatalf("move %d, %s, wrote the start %+v, want the %s's, carrying a task and naming the %s phase it is for", move, kind, start, recordtest.LineRole(to), to)
 		}

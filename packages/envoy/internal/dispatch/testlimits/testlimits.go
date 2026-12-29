@@ -23,8 +23,8 @@ import (
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 140 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1143 to run all eight processes without shrinking their pools.
+// A server needs 8 x 137 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1119 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
@@ -37,7 +37,7 @@ const MaxProcessesAtOnce = 8
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget
 // (cmd/dispatch/connection_budget_test.go, untagged, so in every build of cmd/dispatch) starts
 // MaxProcessesAtOnce processes at once in a serial test, so the floor is MaxProcessesAtOnce and no
-// take lowers the processes: twobuild's priority-members row needs 2 and multiprocess's rows 3, and
+// take lowers the processes: twobuild's priority-members row needs 4 and multiprocess's rows 3, and
 // no test holds a process across t.Parallel. PoolBudget gives each process its share of a smaller
 // server, as little as store.MinBudget() on the smallest a suite runs on, so all MaxProcessesAtOnce
 // processes still fit. A reservation above MaxProcessesAtOnce names that ceiling
@@ -45,9 +45,9 @@ const MaxProcessesAtOnce = 8
 // is free, is refused by name (processSlots.poolSlot).
 const FewestProcesses = MaxProcessesAtOnce
 
-// RequiredConnections is what MaxProcessesAtOnce Dispatch processes running all roles would open
-// together at the default pool sizes, store.ConnectionsPerProcess each: without the test hooks'
-// listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
+// RequiredConnections is what MaxProcessesAtOnce Dispatch processes would open together at
+// production's pool sizes as a deployment runs them, store.ConnectionsPerProcess each: without the
+// test hooks' listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
 // (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 

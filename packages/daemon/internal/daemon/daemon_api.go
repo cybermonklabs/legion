@@ -58,7 +58,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
 	var claimTasks api.ClaimTaskReader
-	var claimTaskWorkingCopy func(context.Context, supervise.Claim, string) (string, error)
 	var completions workflowcore.CompletionRunner
 	var workingCopyArg func(record.Issue, string) string
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
@@ -84,7 +83,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		stateRun = workflow.stateRun
 		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
 		claimTasks = workflow.engine
-		claimTaskWorkingCopy = workflow.taskWorkingCopy
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
 	}
@@ -130,7 +128,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ControllerLaunched:      keeper != nil,
 		ControllerRegistered:    s.recorder.Registered,
 		PluginRelaunchable:      p.pluginRelaunchable,
-		NoPluginInstall:         noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
+		NoPluginInstall:         noPluginInstall(cfg),
 		Backend:                 cfg.BackendFor,
 		Stopping:                s.stopping,
 		Drained:                 s.draining,
@@ -152,7 +150,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		GitHubAPI:               githubAPI,
 		Grants:                  grants,
 		Releaser:                s.supervisor.deps.Runtime,
-		Trees:                   codexOperatorTrees{TreeLifecycles: st, policy: s.plan.codexIssues},
+		Trees:                   st,
 		Experiments:             cfg.ExperimentsDeclared(),
 		ClaimReady:              claimReadyHook(keeper, claimReady),
 		HandoffCompleted:        handoffCompleted,
@@ -161,6 +159,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PromptAgents:            promptAgents(p.roleReferences),
 		CapabilityReported:      s.capabilityReported,
 		RoleHoldersChanged:      roleHoldersChanged,
+		ReleaseRecords:          st,
 		ClaimActivity:           st,
 		ProjectReleaseHolds:     p.release.held,
 		ProjectRelease:          newProjectReleaser(s, st, workflow),
@@ -169,7 +168,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
 		ClaimTasks:              claimTasks,
-		ClaimTaskWorkingCopy:    claimTaskWorkingCopy,
 		Completions:             completions,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
@@ -218,6 +216,23 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			p.beforeServingLatched(serving)
 		}
 		ready.reach()
+		return nil
+	})
+	group.Go(func() error {
+		select {
+		case <-serverStarted:
+		case <-serving.Done():
+			return nil
+		}
+		report, cancel := context.WithTimeout(pg.Worker(serving, pg.ClassSupervise), strandedReportTimeout)
+		defer cancel()
+		if p.strandedReportContext != nil {
+			report = p.strandedReportContext(report)
+		}
+		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
+		if p.strandedReported != nil {
+			p.strandedReported()
+		}
 		return nil
 	})
 	group.Go(func() error {

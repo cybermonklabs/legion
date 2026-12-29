@@ -665,8 +665,8 @@ func TestTwoSecretsOfOneKindAreRefusedWhateverTheirVariables(t *testing.T) {
 		words []string
 		line  string
 	}{
-		{"two datadog secrets, each of its own variable", []string{"datadog.example.read=A", "datadog.example.write=B"},
-			sameKindLine("datadog.example.read", "datadog.example.write", "datadog")},
+		{"two datadog secrets, each of its own variable", []string{"datadog.theorem.read=A", "datadog.theorem.write=B"},
+			sameKindLine("datadog.theorem.read", "datadog.theorem.write", "datadog")},
 		{"two github secrets, each =VARIABLE refused on its own too", []string{"github.one=A", "github.two=B"},
 			sameKindLine("github.one", "github.two", "github")},
 		{"two github secrets, the first moved to a session variable", []string{"github.one=AGENT_SECRETS_URL", "github.two=B"},

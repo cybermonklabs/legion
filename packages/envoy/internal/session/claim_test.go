@@ -18,7 +18,11 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_PutWritesTheLatestClaimThrough(t *testing.T) {
 	t.Parallel()
-	reg := givenUpRegistry(t, setupNATS(t))
+	client := setupNATS(t)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Minute))
+	if err != nil {
+		t.Fatalf("failed to open session registry: %v", err)
+	}
 
 	if err := reg.Put("ses_rehomed", SessionEntry{MachineID: "m", Dir: "/work/bystander"}); err != nil {
 		t.Fatalf("bystander put failed: %v", err)
@@ -127,7 +131,13 @@ func TestTheRegistrationWritesAnswerTheTimeTheyStamped(t *testing.T) {
 	client := setupNATS(t)
 	now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
 	seam := &stampSeam{}
-	r := givenUpRegistry(t, client, WithSessionClock(now.Now), WithSessionBucketWrap(seam.wrap))
+	wait := untilGiveUp(t)
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(now.Now),
+		WithSessionRequestWait(wait), WithSessionBucketWrap(seam.wrap))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(r.StopWatch)
 	ctx := testwait.Context(t)
 	if err := r.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)

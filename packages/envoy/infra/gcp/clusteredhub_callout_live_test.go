@@ -175,12 +175,10 @@ func TestAClusteredHubsSeededListenerSkipsTheCallout(t *testing.T) {
 		require.NotEqual(t, conf, edited, "the edit must take the listener's key out of auth_users")
 		_, uri := testnats.StartConfig(t, edited, nil, true)
 		stub := startRefusingAuthService(t, uri, serviceSeed, issuer, curve)
-		_, err := testnats.ConnectSeed(t, uri, listenerSeed, natsgo.Timeout(testwait.UntilGiveUp(t)))
+		_, err := testnats.ConnectSeed(t, uri, listenerSeed, natsgo.Timeout(5*time.Second))
 		require.ErrorIs(t, err, natsgo.ErrAuthorization, "the listener was admitted although auth_users does not list it and the auth service refuses every client")
-		testwait.Until(t, "the stub to answer the listener's one request", func() (int64, bool) {
-			answered := stub.answered.Load()
-			return answered, answered == 1
-		})
+		require.Eventually(t, func() bool { return stub.answered.Load() == 1 }, 5*time.Second, 10*time.Millisecond,
+			"the stub answered %d requests, want the listener's one", stub.answered.Load())
 		require.Zero(t, stub.failed.Load(), "the stub could not answer a request")
 	})
 }
@@ -290,6 +288,7 @@ func requireRunning(t *testing.T, process *cmdtest.Process, name string) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 	t.Parallel()
 	const (

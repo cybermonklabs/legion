@@ -111,7 +111,7 @@ func closureWork(t *testing.T, issue linkedIntoIssue) map[string][]float64 {
 	for _, mode := range explaintest.PlanCacheModes {
 		for _, statement := range statements {
 			plan := explaintest.ExplainBuffered(t, ctx, issue.served.Pool, statement, mode, "json")
-			work[mode] = append(work[mode], explaintest.RowsHandled(explaintest.Nodes(t, plan)))
+			work[mode] = append(work[mode], planRowsHandled(explaintest.Nodes(t, plan)))
 		}
 		if rows := sumRows(work[mode]); rows < float64(issue.links) {
 			t.Fatalf("under %s the plans of refs.Closure's %d statements for %s handled %.0f rows (%s), fewer than its %d links",
@@ -129,7 +129,7 @@ func closureStatements(t *testing.T, ctx context.Context, issue linkedIntoIssue)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	recorded := &explaintest.RecordedTx{Tx: tx}
-	references, err := refs.Closure(ctx, recorded, recordedReader(t, tx, linkedIntoReader), issue.key, text.Origins{})
+	references, err := refs.Closure(ctx, recorded, linkedIntoReader, issue.key, text.Origins{})
 	if err != nil {
 		t.Fatalf("refs.Closure's read of the references of %s: %v", issue.key, err)
 	}
@@ -138,6 +138,14 @@ func closureStatements(t *testing.T, ctx context.Context, issue linkedIntoIssue)
 			issue.key, len(references.LinkedFrom), len(issue.linking))
 	}
 	return recorded.Sent
+}
+
+func planRowsHandled(nodes []explaintest.Node) float64 {
+	var rows float64
+	for _, node := range nodes {
+		rows += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByJoinFilter + node.RowsRemovedByIndexRecheck) * node.Loops
+	}
+	return rows
 }
 
 func sumRows(statements []float64) float64 {

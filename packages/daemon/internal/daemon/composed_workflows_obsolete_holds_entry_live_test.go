@@ -21,7 +21,6 @@ import (
 const keptEntryControlEnv = "LEGION_E2E_COMPOSED_KEPT_ENTRY_CONTROL"
 
 func TestComposedWorkflowsObsoleteHoldsKeptEntry(t *testing.T) {
-	t.Parallel()
 	control := os.Getenv(keptEntryControlEnv)
 	switch control {
 	case "", "kept-entry-no-split-log", "kept-entry-changed-text":

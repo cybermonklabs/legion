@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -260,8 +259,13 @@ func TestTheCarryMigrationTakesItsRowsInAdoptsOrder(t *testing.T) {
 	if err := adoption.Commit(ctx); err != nil {
 		t.Fatalf("the adoption's commit: %v", err)
 	}
-	if err := testwait.Receive(t, "the rewrite to complete once the adoption committed", migrated); err != nil {
-		t.Fatalf("the rewrite beside the adoption: %v", err)
+	select {
+	case err := <-migrated:
+		if err != nil {
+			t.Fatalf("the rewrite beside the adoption: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the rewrite did not complete within 30s once the adoption committed")
 	}
 	want := exchange.LaunchedBy(kubernetes.Principal(carryPodAccount), kubernetes.Principal(carryDaemonAccount))
 	for _, id := range ids {

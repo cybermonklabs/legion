@@ -102,7 +102,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued})
+		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	live := liveClaim(1, token, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "CAPTURE-1", "CAPTURE-1", claim.RoleReviewer, supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = first, live.Generation
-	machine, _, err := createPinnedForTest(t, sup, ctx, live)
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("re-adopt the reviewer past its step: %v", err)
 	}
@@ -384,7 +384,7 @@ func newHeldReviewMessage(t *testing.T, role claim.Role, commits stepplan.RoleCo
 	if role != claim.RoleReviewer {
 		live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, live)
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)
 	}
@@ -392,7 +392,8 @@ func newHeldReviewMessage(t *testing.T, role claim.Role, commits stepplan.RoleCo
 
 	payload := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
 	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
-	held := heldMessage{token: token, role: role, what: "the review message of LEGION-208",
+	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
+	held := heldMessage{issue: issue, token: token, role: role, what: "the review message of LEGION-208",
 		message: payload.Body, attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
 	return heldReviewMessage{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
@@ -435,20 +436,8 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	if err := h.attempt(); err != nil {
 		t.Fatalf("the attempt once the reviewer is ready at sha-2 = %v, want the message published", err)
 	}
-	_, delivered := h.publisher.snapshot()
-	if len(delivered) != 1 {
+	if _, delivered := h.publisher.snapshot(); len(delivered) != 1 || delivered[0].message != h.held.message {
 		t.Fatalf("delivered %+v, want the message once", delivered)
-	}
-	guidance, found := strings.CutPrefix(delivered[0].message, h.held.message)
-	if !found {
-		t.Fatalf("delivered %q, want it to begin with the held message %q", delivered[0].message, h.held.message)
-	}
-	if role == claim.RoleReviewer {
-		if !strings.Contains(guidance, "`legion review-read`") || strings.Contains(guidance, "sha-1") || strings.Contains(guidance, "sha-2") {
-			t.Fatalf("held reviewer guidance = %q, want instructions to read the recorded head without a saved head", guidance)
-		}
-	} else if guidance != "" {
-		t.Fatalf("the plan role received built-in reviewer guidance: %q", guidance)
 	}
 	if resumes := h.rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("the reviewer was resumed %d times, want once", len(resumes))

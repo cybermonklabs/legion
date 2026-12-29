@@ -8,19 +8,14 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type mentionFrame struct {
 	Event struct {
-		IssueKey   *string                   `json:"issue_key"`
-		ArtifactID *string                   `json:"artifact_id"`
-		Project    string                    `json:"project"`
-		Type       string                    `json:"type"`
-		Actor      model.Actor               `json:"actor"`
-		Payload    model.CommentEventPayload `json:"payload"`
+		IssueKey   *string `json:"issue_key"`
+		ArtifactID *string `json:"artifact_id"`
+		Project    string  `json:"project"`
+		Type       string  `json:"type"`
 	} `json:"event"`
 	Delivery struct {
 		Attempt   int    `json:"attempt"`
@@ -40,8 +35,7 @@ type mentionFrame struct {
 //
 // A process that died between its send and its settle leaves the attempt pending with its intent
 // pending under the claim its write wrote, so each road that resumes one is given its rows as that
-// process leaves them, written here directly (strandIntentsOf). The attempts to adopt are left
-// before the first outbox runs: an outbox adopts when it takes its hold, and then once a minute.
+// process leaves them, written here directly (strandIntentsOf).
 func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
@@ -82,64 +76,28 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 		}
 	}
 
-	type mentionRow struct {
-		project, path, issue, document string
-	}
-	document := func(project string) mentionRow {
-		id := createProjectDocument(t, handler, project, "Runbook", "# Runbook\n\nStep one.\n").ID
-		return mentionRow{project: project, path: "/api/v1/artifacts/" + id + "/comments", document: id}
-	}
-	issue := createTestIssue(t, handler, "TASK", "Runbook")
-	rows := map[string]mentionRow{
-		"a mention on a document of the session's own project carries that project": document("OWN"),
-		"a mention on a document of another project carries the other project":      document("OTHER"),
-		"a mention on an issue carries the issue's project":                         {project: "TASK", path: "/api/v1/issues/" + issue + "/comments", issue: issue},
-	}
-	body := map[string]any{
-		"body": "@s1 is step one right?", "mentions": []map[string]any{{"target": "session:s1"}},
-	}
-	requireFrames := func(t *testing.T, comment string, row mentionRow, roads []string, want []int) {
-		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
-		attempts := []int{}
-		for _, frame := range frames {
-			if frame.Delivery.CommentID != comment {
-				continue
-			}
-			road := "an unexpected send"
-			if len(attempts) < len(roads) {
-				road = roads[len(attempts)]
-			}
-			attempts = append(attempts, frame.Delivery.Attempt)
-			event := frame.Event
-			if event.Type != "comment.created" || deref(event.IssueKey) != row.issue || deref(event.ArtifactID) != row.document {
-				t.Errorf("%s's frame (attempt %d) carries a %s event of issue %q, document %q; want the comment.created of issue %q, document %q",
-					road, frame.Delivery.Attempt, event.Type, deref(event.IssueKey), deref(event.ArtifactID), row.issue, row.document)
-			}
-			if event.Project != row.project {
-				t.Errorf("%s's frame (attempt %d) names project %q, want its owner's project %q",
-					road, frame.Delivery.Attempt, event.Project, row.project)
-			}
-		}
-		if !slices.Equal(attempts, want) {
-			t.Fatalf("the listener was sent attempts %v of comment %s, want %v by %q", attempts, comment, want, roads)
-		}
-	}
-
-	owed := map[string]string{}
-	for name, row := range rows {
-		owed[name] = decodeMentionedComment(t, keyedRequest(t, handler, http.MethodPost, row.path, body, "alice", "owed-"+row.project)).ID
-		asAnOlderBuildsAttempts(t, database, owed[name], 2*time.Minute)
-	}
-
-	for name, row := range rows {
+	for name, row := range map[string]struct {
+		project string
+		issue   bool
+	}{
+		"a mention on a document of the session's own project carries that project": {project: "OWN"},
+		"a mention on a document of another project carries the other project":      {project: "OTHER"},
+		"a mention on an issue carries the issue's project":                         {project: "TASK", issue: true},
+	} {
 		t.Run(name, func(t *testing.T) {
-			settledCommentDeliveries(t, database, owed[name])
-			requireFrames(t, owed[name], row, []string{"the relay's adoption"}, []int{1})
-
+			var path, issue, document string
+			if row.issue {
+				issue = createTestIssue(t, handler, row.project, "Runbook")
+				path = "/api/v1/issues/" + issue + "/comments"
+			} else {
+				document = createProjectDocument(t, handler, row.project, "Runbook", "# Runbook\n\nStep one.\n").ID
+				path = "/api/v1/artifacts/" + document + "/comments"
+			}
+			body := map[string]any{
+				"body": "@s1 is step one right?", "mentions": []map[string]any{{"target": "session:s1"}},
+			}
 			key := "mention-" + row.project
-			comment := decodeMentionedComment(t, keyedRequest(t, handler, http.MethodPost, row.path, body, "alice", key))
+			comment := decodeMentionedComment(t, keyedRequest(t, handler, http.MethodPost, path, body, "alice", key))
 			settledCommentDeliveries(t, database, comment.ID)
 
 			strand(t, "leave attempt 1 pending after its send", `
@@ -147,7 +105,7 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 				where comment_id = $1 and attempt = 1
 			`, comment.ID)
 			strandIntentsOf(t, database, comment.ID)
-			if repeat := keyedRequest(t, handler, http.MethodPost, row.path, body, "alice", key); repeat.Code != http.StatusCreated || !replayed(repeat) {
+			if repeat := keyedRequest(t, handler, http.MethodPost, path, body, "alice", key); repeat.Code != http.StatusCreated || !replayed(repeat) {
 				t.Fatalf("repeat the create: status=%d body=%s, want the made comment replayed", repeat.Code, repeat.Body.String())
 			}
 			settledCommentDeliveries(t, database, comment.ID)
@@ -159,7 +117,40 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 			}
 			settledCommentDeliveries(t, database, comment.ID)
 
-			requireFrames(t, comment.ID, row, []string{"the create", "the keyed repeat", "the retry"}, []int{1, 1, 2})
+			strand(t, "leave attempt 3 owed", `
+				insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, created_at)
+				values ($1, 'session:s1', 3, 'steer', 'pending', now() - interval '2 minutes', now() - interval '2 minutes')
+			`, comment.ID)
+			wakeTheRelay(t, database)
+			settledCommentDeliveries(t, database, comment.ID)
+
+			mu.Lock()
+			defer mu.Unlock()
+			roads := []string{"the create", "the keyed repeat", "the retry", "the relay's adoption"}
+			attempts := []int{}
+			for _, frame := range frames {
+				if frame.Delivery.CommentID != comment.ID {
+					continue
+				}
+				road := "an unexpected send"
+				if len(attempts) < len(roads) {
+					road = roads[len(attempts)]
+				}
+				attempts = append(attempts, frame.Delivery.Attempt)
+				event := frame.Event
+				if event.Type != "comment.created" || deref(event.IssueKey) != issue || deref(event.ArtifactID) != document {
+					t.Errorf("%s's frame (attempt %d) carries a %s event of issue %q, document %q; want the comment.created of issue %q, document %q",
+						road, frame.Delivery.Attempt, event.Type, deref(event.IssueKey), deref(event.ArtifactID), issue, document)
+				}
+				if event.Project != row.project {
+					t.Errorf("%s's frame (attempt %d) names project %q, want its owner's project %q",
+						road, frame.Delivery.Attempt, event.Project, row.project)
+				}
+			}
+			if !slices.Equal(attempts, []int{1, 1, 2, 3}) {
+				t.Fatalf("the listener was sent attempts %v of comment %s, want 1 by %s, 1 by %s, 2 by %s and 3 by %s",
+					attempts, comment.ID, roads[0], roads[1], roads[2], roads[3])
+			}
 		})
 	}
 }

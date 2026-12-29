@@ -59,7 +59,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 	ready := func(t *testing.T, answer *workingCopyAnswer) *harness {
 		h := newBareHarness(t)
 		h.deps.WorkingCopy = answer.answer
-		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
@@ -125,7 +125,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 		h := ready(t, answer)
 		retro := RequestDeliver{Claim: testToken, ID: "outbox:31", Task: workingCopyTask(leftDirectory), Generation: 1, RetroRun: 1}
 		h.must(retro)
-		if sent, want := h.wantPrompts(1)[0].Message, workingCopyTask(movedDirectory)+workerTaskGuidance; sent != want {
+		if sent, want := h.wantPrompts(1)[0].Message, workingCopyTask(movedDirectory); sent != want {
 			t.Fatalf("the retro's task was sent as %q, naming the directory it was composed for at the close; want %q", sent, want)
 		}
 		p := h.pending()
@@ -166,7 +166,7 @@ func TestALaunchRecordsTheRepositoryItsProcessWorks(t *testing.T) {
 		t.Helper()
 		h := newBareHarness(t)
 		h.specs.names(repository)
-		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		place(h)
@@ -219,15 +219,15 @@ func TestALaunchRecordsTheRepositoryItsProcessWorks(t *testing.T) {
 		h.reach(StateReady)
 		wantWorking(t, h, &acme)
 
-		h.must(RequestEnd{Claim: h.token})
-		h.wantState(StateQueued)
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.wantState(StateSuspended)
 		if loc := h.claim().Locator; loc != nil {
 			t.Fatalf("the suspended claim records the process %+v, want none: the case's own premise", loc)
 		}
 		wantWorking(t, h, nil)
 
 		h.specs.names(zeta)
-		h.must(RequestSpawn{Claim: h.token, Exempt: true})
+		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 		h.wantState(StateLaunching)
 		wantWorking(t, h, &zeta)
 	})

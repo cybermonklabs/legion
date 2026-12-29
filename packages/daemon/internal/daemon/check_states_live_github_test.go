@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -251,13 +250,19 @@ func (g *statesGitHub) makerLocked(token, agent, path string) string {
 
 func (g *statesGitHub) awaitReconcileToken(since time.Time, within time.Duration) {
 	g.t.Helper()
-	if !testwait.Holds(within, 200*time.Millisecond, func() bool {
+	deadline := time.Now().Add(within)
+	for {
 		g.mu.Lock()
-		defer g.mu.Unlock()
-		return slices.ContainsFunc(g.listings, func(at time.Time) bool { return !at.Before(since) })
-	}) {
-		g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs within %s, so no pass of Dispatch's CI-results repair has run: %s",
-			within, g.summary(since))
+		listed := slices.ContainsFunc(g.listings, func(at time.Time) bool { return !at.Before(since) })
+		g.mu.Unlock()
+		if listed {
+			return
+		}
+		if time.Now().After(deadline) {
+			g.t.Fatalf("the stand-in of GitHub saw no listing of the CI-results runs within %s, so no pass of Dispatch's CI-results repair has run: %s",
+				within, g.summary(since))
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
@@ -491,9 +496,6 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 			return http.StatusOK, statesWorkflowRunObject(head, branch, run)
 		}
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
-	}
-	if path == "/repos/"+liveRepo {
-		return http.StatusOK, statesRepository(liveRepo)
 	}
 	rest, ours := strings.CutPrefix(path, "/repos/"+liveRepo+"/pulls/")
 	if ours {

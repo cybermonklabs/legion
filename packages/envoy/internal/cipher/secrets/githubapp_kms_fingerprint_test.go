@@ -25,11 +25,10 @@ func lineOf(logged, message string) string {
 
 // If this test fails because it is brittle, delete it.
 func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
-	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		var logged logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		r := newKMSRig(t)
-		r.app.Log = slog.New(slog.NewTextHandler(&logged, nil))
 		if refused {
 			r.kms.RefusePublicKey(codes.PermissionDenied)
 		}

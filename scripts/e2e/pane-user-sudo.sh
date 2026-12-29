@@ -100,24 +100,16 @@ the_pane_read_what_it_may() {
 }
 
 the_daemon_found_it() {
-  local claim state stored pane
+  local claim state pane
   claim=$(pane_rig_claim "$1") || fail "the daemon lists no claim $1"
   state=$(pane_rig_at "$claim" state)
   pane=$(pane_rig_at "$claim" locator.tmux.pane)
-  [ "$state" = starting ] ||
-    fail "the claim $1 is in the state $state, and a claim whose agent has not registered is starting"
-  stored=$(psql_env LEGION_E2E_PG_DSN -X -q -At -v ON_ERROR_STOP=1 2>>"$evidence/logs/psql.log" <<SQL
-\connect "$database"
-select state from claims where token = '$1';
-SQL
-  ) ||
-    fail "the stored state of the claim $1 could not be read; see $evidence/logs/psql.log"
-  [ "$stored" = shim_connected ] ||
-    fail "the store holds the claim $1 as $stored, and a claim whose shim said hello and whose agent has not registered is shim_connected"
+  [ "$state" = shim_connected ] ||
+    fail "the claim $1 is in the state $state, and a claim whose shim said hello and whose agent has not registered is shim_connected"
   [ -n "$pane" ] || fail "the claim $1 names no pane"
   [ "$(pane_rig_at "$claim" processGone)" != true ] ||
     fail "the daemon's probe reports the process of the claim $1 gone"
-  observed "legion claims list shows $1 on pane $pane in the state $state, and the store holds it as $stored: its shim's hello reached the daemon on $state_dir/worker-stream.sock, and the daemon's probe finds its process"
+  observed "legion claims list shows $1 on pane $pane in the state shim_connected: its shim's hello reached the daemon on $state_dir/worker-stream.sock, and the daemon's probe finds its process"
 }
 
 the_go_row() {
@@ -138,7 +130,7 @@ the_go_row() {
 }
 
 the_run() {
-  local report claim token first second started elapsed grace_ms stub_pid ignored pane said
+  local report claim token first second started elapsed grace_ms
   pane_user_box_daemon pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}" \
     "worker_stop_timeout_seconds: $stop_grace"
 
@@ -191,25 +183,13 @@ the_run() {
   begin the-second-claim-is-killed
   second_pane=$(pane_rig_pane_pid "$second") || fail "the pane of the claim $second is gone"
   second_start=$(proc_start "$second_pane")
-  stub_pid=$(pane_rig_at "$(pane_rig_report "$second")" pid)
-  ignored=$(awk '$1 == "SigIgn:" { print $2 }' "/proc/$stub_pid/status") ||
-    fail "the signals that the stub of $second, pid $stub_pid, ignores could not be read"
-  ((0x$ignored & 1 << 14)) ||
-    fail "the stub of $second, pid $stub_pid, does not ignore SIGTERM: its SigIgn is $ignored"
-  pane=$(pane_rig_at "$(pane_rig_claim "$second")" locator.tmux.pane)
-  said=$evidence/logs/pane-$second.log
-  : >"$said"
-  TMUX_TMPDIR=$tmux_tmpdir tmux -L "$daemon_socket" pipe-pane -o -t "$pane" "cat >>'$said'" ||
-    fail "the output of the pane $pane of $second could not be sent to $said"
   started=$(date +%s%3N)
   pane_rig_stop "$second"
   elapsed=$(($(date +%s%3N) - started))
   until_true 60 "the pane of the claim $second to be gone" pane_user_box_gone "$second_pane" "$second_start"
-  [ "$elapsed" -lt "$grace_ms" ] ||
-    fail "the stop of $second took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace: its stub ignores SIGTERM and the end of its input, and its shim did not kill its process tree"
-  until_true 10 "the shim of $second to have said in its pane, whose output is $said, that it stops the process tree on the daemon's shutdown" \
-    grep -qsF "[worker-shim] the daemon's shutdown: stopping the worker's process tree" "$said"
-  observed "the stop of $second returned in ${elapsed}ms, inside its ${grace_ms}ms stop grace, and its pane's process $second_pane is gone: its stub ignored SIGTERM and the end of its input, and its shim said that it stops the process tree on the daemon's shutdown"
+  [ "$elapsed" -ge "$grace_ms" ] ||
+    fail "the stop of $second took ${elapsed}ms, less than its ${grace_ms}ms stop grace: its stub was to ignore SIGTERM and the end of its input, so the stop had to kill its pane"
+  observed "the stop of $second took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace, and its pane's process $second_pane is gone: its stub ignored SIGTERM and the end of its input, so kill-pane is what ended it"
   pass
 
   begin the-pane-user-has-nothing-left

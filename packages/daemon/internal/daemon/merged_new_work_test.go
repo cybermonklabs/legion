@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -30,11 +29,6 @@ import (
 func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	t.Parallel()
 	d := newMNWDispatchWithMerge(t)
-	dispatchCall(t, d.server.base, http.MethodPost, "/api/v1/issues/"+mnwChild+"/results", map[string]string{
-		"check": mnwCheck, "role": "tester", "verdict": "pass", "commit": doneByChecksMergeCommit,
-		"surface": "cli", "run": "go test ./internal/widgets/", "observed": "The widgets passed at the merge.",
-		"negative_control": "The widget test failed with a broken widget.",
-	}, nil)
 	client := newMNWCountedDispatch(d.server.base, d.server.token)
 	r := newMNWRig(t, client, d.github.url)
 	r.liveTree(d.root.LastSeq, d.patch(mnwChild, map[string]any{"status": "done"}))
@@ -334,8 +328,8 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	rt.FailCleanupTree(errors.New("the runtime's release of the tree failed for now"))
 	r.apply("outbox", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
 	r.runAll()
-	if state := machine.Claim().State; state != supervise.StateQueued {
-		t.Fatalf("the architect after its tree's close = %s, want queued, its session ended", state)
+	if state := machine.Claim().State; state != supervise.StateRetired {
+		t.Fatalf("the architect after its tree's close = %s, want retired", state)
 	}
 	reserved("after the close whose release failed")
 	before := launches()

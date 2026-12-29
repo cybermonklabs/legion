@@ -100,7 +100,7 @@ func TestARefusalOfTheHeldSendThatComesBeforeItsOutcomeTakesTheTaskBackAtOnce(t 
 				t.Fatalf("a row moved the claim outside its ends:\n%s", logs)
 			}
 			busy := tc.outcome == runtime.OutcomeAgentBusy || tc.compactionRuns
-			wantTakenBack(t, c, before)
+			wantTakenBack(t, c, before, busy)
 			if busy && !tc.compactionRuns {
 				if got := h.state(); got != StateWorking {
 					t.Fatalf("the claim is %s after the busy refusal, want working for the turn the agent is in", got)

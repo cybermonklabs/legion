@@ -271,7 +271,7 @@ check=architect
 legion claims spawn --config legion.yaml --operator-token-file operator-token \
   --tree SHOP-2 --issue SHOP-2 --role architect >/dev/null
 until_true 240 "the SHOP-2 architect to be ready" sh -c \
-  "cd '$operator' && '$work/bin/legion' claims list --json --config legion.yaml --operator-token-file operator-token | jq -e '.claims[] | select(.issue == \"SHOP-2\" and .state == \"running\")'"
+  "cd '$operator' && '$work/bin/legion' claims list --json --config legion.yaml --operator-token-file operator-token | jq -e '.claims[] | select(.issue == \"SHOP-2\" and .state == \"ready\")'"
 
 cast_tmux() { tmux -L cast -f /dev/null "$@"; }
 type_keys() {

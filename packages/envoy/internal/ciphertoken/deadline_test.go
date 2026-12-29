@@ -256,7 +256,6 @@ func callersWait(t *testing.T, what string, callers ...uint64) {
 // costs the uncached row a second introspection; Recheck asking again where Verify did costs the
 // step after it a third introspection.
 func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
-	t.Parallel()
 	t.Run("the initial caller and a cached caller", func(t *testing.T) {
 		r := newDeadlineRig(t)
 		caller := newSigner(t)
@@ -719,7 +718,6 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 // leaves one introspection on its way at a time, and one keyed on the request costs one
 // introspection each; either fails the counts.
 func TestOneIntrospectionIsInFlightForEachToken(t *testing.T) {
-	t.Parallel()
 	const perToken = 4
 	r := newDeadlineRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Nanosecond, Burst: 100}
@@ -823,7 +821,6 @@ func (l liveForEveryToken) RoundTrip(request *http.Request) (*http.Response, err
 // Control: a capacity of 4,096 retains that many, and the second pass costs an introspection for
 // each token past it.
 func TestTheCacheHoldsFortyFourThousandAnswers(t *testing.T) {
-	t.Parallel()
 	if ciphertoken.CacheCapacity != 44_000 {
 		t.Fatalf("CacheCapacity = %d, want 44,000", ciphertoken.CacheCapacity)
 	}
@@ -872,7 +869,6 @@ func TestTheCacheHoldsFortyFourThousandAnswers(t *testing.T) {
 //
 // Control: the peak read as the cache's retained occupancy is two, and the test fails naming it.
 func TestTheVerifierExportsItsPeakOfLiveTokens(t *testing.T) {
-	t.Parallel()
 	r := newDeadlineRig(t)
 	ciphertoken.SetCacheCapacity(r.verifier, 2)
 	caller := newSigner(t)
@@ -934,7 +930,6 @@ func TestTheVerifierExportsItsPeakOfLiveTokens(t *testing.T) {
 // Control: a verifier that admits an answer naming no validity once, or keeps it for any time,
 // admits the old broker's first request, and the test fails naming it.
 func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
-	t.Parallel()
 	old := func(jkt string) ciphertoken.Introspection {
 		answer := liveToken(jkt, time.Hour)
 		answer.ValidFor = nil

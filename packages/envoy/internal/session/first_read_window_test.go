@@ -60,7 +60,15 @@ func endedUnfollowing(t *testing.T, r *SessionRegistry, waits *kvwatchtest.ReadW
 func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	r, other := givenUpRegistry(t, client), givenUpRegistry(t, client)
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	other, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the other listener's session registry: %v", err)
+	}
+	t.Cleanup(other.StopWatch)
 	awaitFollowing(t, other, "the other listener's first read to complete")
 	window, waits := windowedRead(t, r)
 	if err := other.Put("ses_elsewhere", SessionEntry{SelfSubscribed: true, MachineID: "other-machine", Dir: "/test/ses_elsewhere", Title: "Registered Elsewhere"}); err != nil {

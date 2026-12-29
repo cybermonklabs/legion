@@ -18,7 +18,7 @@ func TestTreeWaits(t *testing.T) {
 	t.Parallel()
 	binary := buildLegion(t)
 	const note = "dispatch://EX-2/comment/ace2045a-ae93-4318-ae9a-e76a567631a1"
-	const sha1Head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, row := range []struct {
 		name, deps, mergeable, apps, status, want, evidence, pr string
 	}{
@@ -33,15 +33,9 @@ func TestTreeWaits(t *testing.T) {
 		{"no-selection", `[]`, "true", "41", "queued", "unknown", "", ""},
 		{"unrelated-pr", `[]`, "false", "41", "queued", "unknown", "https://github.com/example/project/pull/9", "https://github.com/example/project/pull/9"},
 		{"explicit-issue-link", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/10", "https://github.com/example/project/pull/10"},
-		{"sha256-conflict", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7"},
-		{"sha256-required", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := t.TempDir()
-			head := sha1Head
-			if strings.HasPrefix(row.name, "sha256-") {
-				head = strings.Repeat("a", 64) // a pull request of a SHA-256 repository
-			}
 			extra := ""
 			total := "1"
 			if row.name == "ambiguous" {
@@ -52,9 +46,9 @@ func TestTreeWaits(t *testing.T) {
 				"dispatch": `#!/bin/sh
 [ "$1" = api ] && [ "$2" = --path ] && [ "$#" = 3 ] || exit 3
 case "$3" in
-  /api/v1/issues/EX-1\?referenced_by_count=none) echo '{"key":"EX-1","parent":null}' ;;
-  /api/v1/issues/EX-2\?referenced_by_count=none) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","blocked_by":` + row.deps + `,"resolved_repo":"example/project","external_links":[{"url":"https://github.com/example/project/pull/10"}],"pull_request":{"repo":"example/project","number":8}}' ;;
-  /api/v1/issues/EX-3\?referenced_by_count=none) echo '{"key":"EX-3","status":"testing"}' ;;
+  /api/v1/issues/EX-1) echo '{"key":"EX-1","parent":null}' ;;
+  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","blocked_by":` + row.deps + `,"resolved_repo":"example/project","external_links":[{"url":"https://github.com/example/project/pull/10"}],"pull_request":{"repo":"example/project","number":8}}' ;;
+  /api/v1/issues/EX-3) echo '{"key":"EX-3","status":"testing"}' ;;
   /api/v1/comments/ace2045a-ae93-4318-ae9a-e76a567631a1) echo '{"comment":{"id":"ace2045a-ae93-4318-ae9a-e76a567631a1","issue_key":"EX-2","body":"Deliver a result","deleted_at":null}}' ;;
   *) exit 1 ;;
 esac
@@ -129,9 +123,9 @@ func TestTreeWaitsScope(t *testing.T) {
 			client := `#!/bin/sh
 printf '%s\n' "$3" >> reads
 case "$3" in
-  /api/v1/issues/EX-1\?referenced_by_count=none) echo '{"key":"EX-1","parent":null}' ;;
-  /api/v1/issues/EX-2\?referenced_by_count=none) echo '{"key":"EX-2","parent":` + row.parent + `,"status":"in_progress","blocked_by":[]}' ;;
-  /api/v1/issues/EX-3\?referenced_by_count=none) echo '{"key":"EX-3","parent":"EX-1","status":"todo","blocked_by":["EX-2"]}' ;;
+  /api/v1/issues/EX-1) echo '{"key":"EX-1","parent":null}' ;;
+  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":` + row.parent + `,"status":"in_progress","blocked_by":[]}' ;;
+  /api/v1/issues/EX-3) echo '{"key":"EX-3","parent":"EX-1","status":"todo","blocked_by":["EX-2"]}' ;;
   /api/v1/comments/` + id + `) echo '{"comment":{"id":"` + id + `","issue_key":"` + row.noteIssue + `","body":"Deliver a result","deleted_at":` + row.deleted + `}}' ;;
   *) exit 1 ;;
 esac

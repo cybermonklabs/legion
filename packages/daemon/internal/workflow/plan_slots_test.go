@@ -70,7 +70,7 @@ func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T)
 				var reason string
 				switch {
 				case tc.volume != "":
-					reason = fmt.Sprintf("the role %s has the agent %s-2, whose slot in the earlier issue-pod layout would hold the volume %s, already named in runtime.kubernetes.pod.volumes; these names remain reserved for the controller and earlier issue pods.", tc.role, tc.role, tc.volume)
+					reason = fmt.Sprintf("the role %s has the agent %s-2, whose slot would hold the volume %s, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.", tc.role, tc.role, tc.volume)
 				default:
 					reason = fmt.Sprintf("the plan defines the role %s, the name of the GitHub directory the tmux runtime keeps for the agent %s-2 beside its files: the claim of that role would write its file where the directory is, and the later of the two to launch fails.", tc.planDirectory, tc.role)
 				}
@@ -146,7 +146,7 @@ func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 				}
 				return
 			}
-			want := intake.PlanRefused([]plan.Refusal{{Reason: "the role implementer has the agent implementer, whose slot in the earlier issue-pod layout would hold the volume gh-implementer, already named in runtime.kubernetes.pod.volumes; these names remain reserved for the controller and earlier issue pods."}})
+			want := intake.PlanRefused([]plan.Refusal{{Reason: "the role implementer has the agent implementer, whose slot would hold the volume gh-implementer, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name."}})
 			assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id, result, want, before)
 		})
 	}
@@ -201,7 +201,7 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 	}{
 		{name: "a configured model stays listed", role: "prober", model: "m-one",
 			deployment: plan.Deployment{Models: []string{"m-one"}, ModelsShown: []string{"m-one"}}},
-		{name: "a configured pod volume still collides", role: "prober", refusal: "would hold the volume gh-prober",
+		{name: "a configured pod volume still collides", role: "prober", refusal: "whose slot would hold the volume gh-prober",
 			deployment: plan.Deployment{PodSlots: true, PodVolumes: []string{"gh-prober"}}},
 		{name: "tmux still reserves the reviewer directory", role: "reviewer-gh", refusal: "the name of the GitHub directory",
 			deployment: plan.Deployment{GHDirBesideFiles: true}},
@@ -221,14 +221,14 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 			heldName: "tester-7", heldKey: "k", keep: true,
 			wantNames: []claim.Agent{"implementer", "tester-7"}, wantClaim: "tester-7"},
 		{name: "a retained claim owns the name before the current first step", role: "reviewer",
-			refusal: "would hold the volume gh-reviewer", steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
+			refusal: "whose slot would hold the volume gh-reviewer", steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
 			heldName: "tester-7", heldKey: "k", claimRole: claim.RoleTester, refuse: true},
 		{name: "a retained claim of the current role keeps its differently spelled name", role: "reviewer",
 			steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
 			heldName: "tester-7", heldKey: "k", claimRole: claim.RoleReviewer,
 			wantNames: []claim.Agent{"implementer", "tester-7"}, wantClaim: "tester-7"},
 		{name: "another canonical identity is reserved even when the claim holds this role", role: "reviewer",
-			refusal: "would hold the volume gh-reviewer", steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
+			refusal: "whose slot would hold the volume gh-reviewer", steps: []string{"implementer", "reviewer:k"}, deployment: reviewerVolume,
 			heldName: "tester", heldKey: "k", claimRole: claim.RoleReviewer, refuse: true},
 		{name: "a materialized retained name still has its volume checked", role: "reviewer",
 			steps:      []string{"implementer", "reviewer:k"},

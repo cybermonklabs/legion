@@ -2,11 +2,8 @@ package api
 
 import (
 	"encoding/json"
-	"iter"
-	"maps"
 	"net/http"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -170,7 +167,6 @@ type shapedAsk struct {
 	Options      []askOptionRead                     `json:"options"`
 	Answer       *displaymodel.AskAnswerWithTree     `json:"answer"`
 	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution,omitempty"`
-	model.NamedDocument
 }
 
 func (a *shapedAsk) shape(reader *displayTreeReader) {
@@ -178,7 +174,6 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 	a.Answer = askAnswerWithTree(a.Ask.Answer)
 	a.Resolution = askResolutionWithTree(a.Ask.Resolution)
 	a.Rewrite = newAskRewriteRead(a.Ask.Rewrite, reader)
-	a.NamedDocument = model.NamedDocumentOf(a.Scope)
 	registerAskTexts(reader, texttrees.AskContentOf(a.Ask), a.treeField)
 	registerChosenLabels(reader, a.Answer)
 }
@@ -300,14 +295,13 @@ func askWordingTreeField(question *displaymodel.DisplayTree, options []askOption
 type replyBlockRead struct {
 	model.ReplyBlock
 	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
-	model.NamedDocument
 }
 
 func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *replyBlockRead {
 	if block == nil {
 		return nil
 	}
-	read := &replyBlockRead{ReplyBlock: *block, NamedDocument: model.NamedDocumentOf(block.Scope)}
+	read := &replyBlockRead{ReplyBlock: *block}
 	owner, excerpt := replyBlockOwner(block.Node), block.Text
 	if itemBodyBlock(owner) {
 		excerpt = pmdoc.PieceMarkdown(excerpt)
@@ -320,12 +314,10 @@ type shapedComment struct {
 	model.Comment
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
-	model.NamedDocument
 }
 
 func (c *shapedComment) shape(reader *displayTreeReader) {
 	c.ReplyBlock = newReplyBlockRead(c.Comment.ReplyBlock, reader)
-	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.body(&c.BodyTree, c.Comment.Body)
 }
 
@@ -351,12 +343,10 @@ type shapedMessage struct {
 	model.Message
 	BodyTree   displaymodel.DisplayTree `json:"body_tree,omitempty"`
 	ReplyBlock *replyBlockRead          `json:"reply_block"`
-	model.NamedDocument
 }
 
 func (m *shapedMessage) shape(reader *displayTreeReader) {
 	m.ReplyBlock = newReplyBlockRead(m.Message.ReplyBlock, reader)
-	m.NamedDocument = model.NamedDocumentOf(m.Scope)
 	reader.body(&m.BodyTree, m.Message.Body)
 }
 
@@ -470,41 +460,33 @@ func shapeHandoffBody(reader *displayTreeReader, body string, trees *map[string]
 	if reader == nil {
 		return
 	}
-	for pointer, text := range handoffTexts(body) {
-		registerHandoffText(reader, trees, pointer, text)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
+		registerHandoffText(reader, trees, "", body)
+		return
+	}
+	for name, value := range fields {
+		pointer := "/" + handoffPointerToken.Replace(name)
+		if name == handoffProofField && len(value) > 0 && value[0] == '[' {
+			var entries []json.RawMessage
+			if json.Unmarshal(value, &entries) == nil {
+				for index, entry := range entries {
+					registerHandoffString(reader, trees, pointer+"/"+strconv.Itoa(index), entry)
+				}
+			}
+			continue
+		}
+		registerHandoffString(reader, trees, pointer, value)
 	}
 }
 
-func handoffTexts(body string) iter.Seq2[string, string] {
-	return func(yield func(string, string) bool) {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
-			yield("", body)
-			return
-		}
-		yieldString := func(pointer string, value json.RawMessage) bool {
-			if len(value) == 0 || value[0] != '"' {
-				return true
-			}
-			var text string
-			return json.Unmarshal(value, &text) != nil || yield(pointer, text)
-		}
-		for _, name := range slices.Sorted(maps.Keys(fields)) {
-			value := fields[name]
-			pointer := "/" + handoffPointerToken.Replace(name)
-			if name == handoffProofField && len(value) > 0 && value[0] == '[' {
-				var entries []json.RawMessage
-				if json.Unmarshal(value, &entries) == nil {
-					for index, entry := range entries {
-						if !yieldString(pointer+"/"+strconv.Itoa(index), entry) {
-							return
-						}
-					}
-				}
-			} else if !yieldString(pointer, value) {
-				return
-			}
-		}
+func registerHandoffString(reader *displayTreeReader, trees *map[string]displaymodel.DisplayTree, pointer string, value json.RawMessage) {
+	if len(value) == 0 || value[0] != '"' {
+		return
+	}
+	var text string
+	if json.Unmarshal(value, &text) == nil {
+		registerHandoffText(reader, trees, pointer, text)
 	}
 }
 

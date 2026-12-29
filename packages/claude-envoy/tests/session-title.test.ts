@@ -1,9 +1,8 @@
-import { expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -348,18 +347,12 @@ const titleTmuxDirectory = temporaryDirectories(tmuxPrefix, { root: tmuxParent }
 const stopTmuxDirectory = temporaryDirectories("stop-tmux", { root: tmuxParent })
 const standInTmuxDirectory = temporaryDirectories("title-tmux")
 
-function startProbeServer(socket: string): void {
-  execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"], {
-    env: { ...process.env, SHELL: "/bin/sh" },
-  })
-}
-
 test.skipIf(withoutTmux)(
   "a real tmux server answers a pane it does not have with no answer, and names its own pid",
   async () => {
     const directory = titleTmuxDirectory()
     const socket = join(directory, "tmux.sock")
-    startProbeServer(socket)
+    execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"])
     try {
       expect(await queryTmux(socket, "%999999999", "#{session_name}")).toBeUndefined()
       const pid = execFileSync("tmux", ["-S", socket, "display-message", "-p", "#{pid}"], {
@@ -396,7 +389,7 @@ test.skipIf(withoutTmux)(
   () => {
     const directory = titleTmuxDirectory()
     const socket = join(directory, "tmux.sock")
-    startProbeServer(socket)
+    execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"])
     try {
       const pane = execFileSync("tmux", ["-S", socket, "display-message", "-p", "#{pane_id}"], {
         encoding: "utf8",
@@ -590,7 +583,6 @@ type ForegroundSources = NonNullable<NonNullable<Parameters<typeof tmuxPaneInput
 function foregroundPane(
   foreground: ForegroundSources,
   row = `${SERVER_PID}\t%3\t${PANE_PID}\t0\tbun\n`,
-  limit: { readonly tmuxTimeoutMs?: () => number } = { tmuxTimeoutMs: timeLeft },
 ) {
   const directory = foregroundScratch()
   const sent = join(directory, "sent")
@@ -610,7 +602,7 @@ esac
   process.env["FOREGROUND_SENT"] = sent
   const input: TmuxPaneInput | undefined = tmuxPaneInput(
     { TMUX, TMUX_PANE: "%3" },
-    { ownPane: ours, foreground, ...limit },
+    { ownPane: ours, foreground, tmuxTimeoutMs: timeLeft },
   )
   if (input === undefined) throw new Error("expected a pane input")
   return { input, sent, directory }
@@ -685,33 +677,6 @@ test("Linux reads the actual group leader, not the inspected native child", asyn
     ),
   ).toBe(true)
   expect(readiness).toBe(1)
-})
-
-test("a pane that names no limit for tmux asks and writes under the one that ships", async () => {
-  const { input } = foregroundPane(
-    {
-      platform: "linux",
-      parentPid: () => 900,
-      proc: (path) =>
-        path === "/proc/900/stat" ? "900 (claude) S 800 800 800 1 800\n" : "/opt/bun\0",
-    },
-    undefined,
-    {},
-  )
-  jest.useFakeTimers()
-  try {
-    const wrote = input.key(
-      "Escape",
-      writing(
-        async () => true,
-        () => true,
-      ),
-    )
-    jest.advanceTimersByTime(999)
-    expect(await settledInRealTime("the key to reach the stand-in tmux", wrote)).toBe(true)
-  } finally {
-    jest.useRealTimers()
-  }
 })
 
 test.each([
@@ -840,7 +805,7 @@ test.each(["stale", "abort"] as const)(
       ),
       abort.signal,
     )
-    await settled("the foreground lookup reaching the held verification", checking.promise)
+    await checking.promise
     if (change === "stale") current = false
     else abort.abort()
     resume.resolve()

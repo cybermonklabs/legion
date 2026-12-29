@@ -364,7 +364,7 @@ func TestAHeldSummaryOlderThanAnAppliedEventRecordsNothingAtItsRelease(t *testin
 	}
 }
 
-func TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots(t *testing.T) {
+func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
@@ -377,10 +377,9 @@ func TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			for _, seed := range []struct{ key, rank string }{{"LEGION-HELD", "A"}, {"LEGION-NEXT", "B"}, {"LEGION-THIRD", "C"}} {
-				putIssue(t, pool, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: seed.key, Tree: seed.key, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: seed.rank, HandedOver: true, LastDispatchSeq: 1})
-			}
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			putIssue(t, pool, record.Issue{Key: "LEGION-HELD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-HELD", Tree: "LEGION-HELD", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+			putIssue(t, pool, record.Issue{Key: "LEGION-NEXT", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-NEXT", Tree: "LEGION-NEXT", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 			if tc.catchUp {
 				admission.HoldForCatchUp("LEGION-HELD")
 			}
@@ -388,11 +387,9 @@ func TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots(t *testing.
 			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 				{Key: "LEGION-HELD", ResolvedRepo: "acme/widgets", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: tc.heldLastSeq},
 				{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 1},
-				{Key: "LEGION-THIRD", ResolvedRepo: "acme/widgets", Title: "LEGION-THIRD", Status: "todo", Rank: "C", HandedOver: handed, LastSeq: 1},
 			}, 3, 1, false)
-			behind := []record.Slot{{Issue: "LEGION-NEXT", Index: 0, AdmittedAt: fixedNow}, {Issue: "LEGION-THIRD", Index: 1, AdmittedAt: fixedNow}}
-			assertSlots(t, pool, behind)
-			assertWaiting(t, pool, []string{"LEGION-HELD"})
+			assertSlots(t, pool, nil)
+			assertWaiting(t, pool, []string{"LEGION-HELD", "LEGION-NEXT"})
 
 			if tc.heldLastSeq > 1 {
 				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
@@ -405,8 +402,8 @@ func TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots(t *testing.
 			}
 
 			if tc.catchUp {
-				assertSlots(t, pool, behind)
-				assertWaiting(t, pool, []string{"LEGION-HELD"})
+				assertSlots(t, pool, nil)
+				assertWaiting(t, pool, []string{"LEGION-HELD", "LEGION-NEXT"})
 
 				admission.ReleaseCatchUp("LEGION-HELD")
 				if _, err := applyRankedFact(t, context.Background(), pool, "timer", "unrelated-after-catch-up", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{}, admission); err != nil {
@@ -414,8 +411,8 @@ func TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots(t *testing.
 				}
 			}
 
-			assertSlots(t, pool, append(behind, record.Slot{Issue: "LEGION-HELD", Index: 2, AdmittedAt: fixedNow}))
-			assertWaiting(t, pool, nil)
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-HELD", Index: 0, AdmittedAt: fixedNow}})
+			assertWaiting(t, pool, []string{"LEGION-NEXT"})
 		})
 	}
 }

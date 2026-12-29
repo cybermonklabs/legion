@@ -2,8 +2,6 @@ package api
 
 import (
 	"fmt"
-	"maps"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -143,13 +141,6 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 	}
 	for pattern, item := range paths {
 		spec.PathsEns().WithMapOfPathItemValuesItem(pattern, *item)
-	}
-	if version == apiV1 {
-		for _, kind := range slices.Sorted(maps.Keys(deliveryLiveKinds)) {
-			if _, err := emitter.schema(reflect.New(deliveryLiveKinds[kind].body).Interface()); err != nil {
-				return nil, nil, fmt.Errorf("the body of the %s live view: %w", kind, err)
-			}
-		}
 	}
 	if err := emitter.writeItemUnions(); err != nil {
 		return nil, nil, err

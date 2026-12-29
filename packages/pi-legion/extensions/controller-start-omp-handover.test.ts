@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { legionControllerNoticeSubject } from "@legion/contracts";
+import { legionControllerNoticeSubject, slackMentionTopic } from "@legion/contracts";
 import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
@@ -10,6 +10,7 @@ import {
   createControllerFixture,
   newHold,
   PROJECT,
+  SLACK_CHANNEL,
   START_MESSAGE,
   START_MESSAGE_JSON,
   settledOn,
@@ -21,21 +22,7 @@ const { skip, setup } = ompNatsGuard();
 const { cleanup, controllerInbound, startController, startDaemonController } =
   createControllerFixture();
 afterEach(async () => {
-  useRowGuard(COLD_PANE_GUARD_MS);
-  const failures: unknown[] = [];
-  for (const step of cleanup.splice(0).reverse()) {
-    try {
-      await step();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
-      cause: failures[0],
-    });
-  }
+  for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 
 test.skipIf(skip)(
@@ -171,6 +158,7 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const lane = legionControllerNoticeSubject(PROJECT);
+    const mentions = slackMentionTopic(SLACK_CHANNEL);
     const inbound = await controllerInbound(setup().nats);
     const registered: string[][] = [];
     const unregistered: string[] = [];
@@ -197,11 +185,13 @@ test.skipIf(skip)(
         onUnsubscribe: (topics) => unregistered.push(...topics),
         roleHeldBy: () => otherHolder,
       },
-      { heartbeatMs: 250 }
+      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 250 }
     );
     const claimed = await session.until("the controller role's claim", () => sid);
-    await session.until("the registration that carries the lane", () =>
-      registered.some((topics) => topics.includes(lane)) ? true : undefined
+    await session.until("the registration that carries the lane and the channel", () =>
+      registered.some((topics) => topics.includes(lane) && topics.includes(mentions))
+        ? true
+        : undefined
     );
 
     session.deliver(START_MESSAGE);
@@ -251,24 +241,28 @@ test.skipIf(skip)(
     expect(noticeWritten[0]).toContain('"custom_message"');
 
     otherHolder = "ses-controller-start-other";
-    await session.until("the lane taken out of the registry", () =>
-      unregistered.includes(lane) ? true : undefined
+    await session.until("the lane and the mention topic taken out of the registry", () =>
+      unregistered.includes(lane) && unregistered.includes(mentions) ? true : undefined
     );
     const ended = registered.length;
-    const after = await session.until("a registration that no longer carries the lane", () =>
-      registered.slice(ended).find((topics) => !topics.includes(lane))
+    const after = await session.until("a registration that carries neither topic", () =>
+      registered.slice(ended).find((topics) => !topics.includes(lane) && !topics.includes(mentions))
     );
     expect(after).toContain(`notifications.agent.${claimed}`);
 
     const afterNotice = inbound.storeNotice();
     await afterNotice.deliver(claimed);
+    const afterMention = inbound.storeMention(SLACK_CHANNEL);
+    await afterMention.deliver(claimed);
     const probe = `PROBE-${randomUUID().slice(0, 8)}`;
     session.deliver(probe);
     await read("the deliberate prompt after the role ended", probe);
     expect(await written(afterNotice.summary)).toEqual([]);
+    expect(await written(afterMention.summary)).toEqual([]);
     for (const { request } of session.turns) {
       expect(conversation(request)).not.toContain(afterNotice.summary);
+      expect(conversation(request)).not.toContain(afterMention.summary);
     }
   },
-  300_000
+  COLD_PANE_GUARD_MS
 );

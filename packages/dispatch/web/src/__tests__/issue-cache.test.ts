@@ -61,21 +61,6 @@ test("a PATCH that leaves the route alone keeps why it is unknown", () => {
   expect(cached.route_status_reason).toBe("refilling");
 });
 
-test("an issue read, of its documents or whole, asks for no count of what references the issue", async () => {
-  const queryClient = new QueryClient();
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(fixture);
-  try {
-    await queryClient.fetchQuery(issueQuery("CORE-1"));
-    await queryClient.fetchQuery(issueQuery("CORE-1", true));
-    expect(getIssue.mock.calls).toEqual([
-      ["CORE-1", { artifacts: "documents", referenced_by_count: "none", versions: "latest" }],
-      ["CORE-1", { referenced_by_count: "none" }],
-    ]);
-  } finally {
-    getIssue.mockRestore();
-  }
-});
-
 test("a slow GET answered after a PATCH leaves the PATCH's answer in place", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const read: IssueDetails = { ...fixture, status: "todo", updated_at: "2026-10-01T00:00:00.1Z" };

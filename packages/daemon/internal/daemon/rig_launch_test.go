@@ -173,7 +173,7 @@ func TestRigLaunch(t *testing.T) {
 			}
 		}
 		for name, want := range map[string]string{
-			"LEGION_CONTROLLER": "1", "LEGION_ROLE": "controller",
+			"LEGION_CONTROLLER": "1", "LEGION_ROLE": "controller", "LEGION_SLACK_CHANNELS": "",
 			"LEGION_PROJECT": "rig", "LEGION_BOOT_TOKEN_FILE": req.BootTokenFile,
 		} {
 			if value, present := got.Env[name]; !present || value != want {
@@ -367,7 +367,6 @@ type rigLaunchAnswer struct {
 	SystemPromptFile string             `json:"systemPromptFile"`
 	Env              map[string]string  `json:"env"`
 	Published        []rigLaunchPublish `json:"published"`
-	Start            string             `json:"start,omitempty"`
 }
 
 type rigLaunchPublish struct {
@@ -527,9 +526,6 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	for _, variable := range variables {
 		name, value, _ := strings.Cut(variable, "=")
 		answer.Env[name] = value
-	}
-	if role == claim.RoleController {
-		answer.Start = ControllerStartMessage
 	}
 
 	if len(req.Notices) > 0 && role != claim.RoleArchitect && role != claim.RoleController {

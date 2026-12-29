@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,10 +113,15 @@ const (
 	pastBoundCause    = "its turn stayed open longer than "
 )
 
-const endEnded = "the daemon ended its session"
+func endSuspended(by SuspendSource) string { return fmt.Sprintf("it was suspended (%s)", by) }
+
+var (
+	endSuspendedByController = endSuspended(SuspendedByController)
+	endSuspendedByOperator   = endSuspended(SuspendedByOperator)
+)
 
 func keepsWakePlace(cause string) bool {
-	return cause == endStopped
+	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
 }
 
 func stopsFirst(cause string) bool {
@@ -190,6 +196,9 @@ func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime
 func (m *Machine) endState() ClaimState {
 	if m.claim.State != StateWorking {
 		return m.claim.State
+	}
+	if m.heldStopBack != "" {
+		return m.heldStopBack
 	}
 	run := m.compacting
 	if run == nil {

@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -150,7 +149,6 @@ func onStore(ctx context.Context, databaseURL string, step func(database *store.
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
-	storetest.WithBuildDeadline(database)
 	defer database.Pool.Close()
 	return step(database)
 }

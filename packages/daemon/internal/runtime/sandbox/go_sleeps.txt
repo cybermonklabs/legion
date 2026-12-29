@@ -1,5 +1,4 @@
 # Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
-live_lifecycle_test.go 1 outside-process-or-server the cluster's event stream: it never says that all events of a relaunch have arrived, so checkStaleIncarnation gives late ones liveSettle before it reads which observations carry the new incarnation.
-live_lifecycle_test.go 1 timing-as-subject checkOrphanSweep: the orphan Sandbox must be older than the sweep's 1 s grace when ReconcileOrphans runs, and its age counts from the creation time the cluster's API server gave it, to the second.
-live_pod_update_test.go 1 outside-process-or-server the cluster's Sandbox controller: it gives no sign that nothing more will replace the drifted pod, so holdDriftedPod waits liveSettle, two probe intervals and 5 s, before it reads the observations, the pod, its Sandbox and each worker's probe.
-live_test.go 1 outside-process-or-server kubectl's credential plugin, gke-gcloud-auth-plugin: it runs only inside a kubectl call and gives no sign that it is ready again, so kubectl waits 2 s before its one second try.
+live_lifecycle_test.go 2 pending
+live_pod_update_test.go 1 pending
+live_test.go 1 pending

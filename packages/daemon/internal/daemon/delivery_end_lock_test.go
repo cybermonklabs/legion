@@ -28,8 +28,7 @@ func (s *admitBehindTheFactLock) AdmitClaim(ctx context.Context, c supervise.Cla
 	if err != nil {
 		return supervise.Claim{}, err
 	}
-	_, err = s.Store.PutClaim(ctx, admitted)
-	return admitted, err
+	return admitted, s.Store.PutClaim(ctx, admitted)
 }
 
 type endEntered struct {
@@ -77,7 +76,7 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 			return
 		}
 		go func() {
-			m, made, err := createPinnedForTest(t, sup, context.Background(), c)
+			m, made, err := createPinnedForTest(t, sup, context.Background(), c, "")
 			creates <- created{machine: m, created: made, err: err, at: time.Now()}
 		}()
 		bound := testwait.Bounded(t, rowEndBound, time.Second)

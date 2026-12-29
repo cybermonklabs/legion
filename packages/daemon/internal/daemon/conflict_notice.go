@@ -44,9 +44,9 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 	if err != nil {
 		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
 	}
-	return r.deliverHeld(ctx, row, heldMessage{token: token, role: role,
+	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: issue.Phase, token: token, role: role,
 		what: "the conflict notice for " + row.Issue, message: record.ConflictNotice(pr), attributes: attributes,
-		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed",
+		claimEnded: "outbox conflict notice finished undelivered: the role's claim has failed or retired",
 		delivered:  "outbox conflict notice delivered", reviews: reviews,
 		end: func(ctx context.Context, delivered bool, told uint64) error {
 			return store.TransactScoped(ctx, r.pool, "finish a conflict notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -61,7 +61,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 				if err != nil {
 					return err
 				}
-				if held.State != supervise.StateFailed {
+				if !supervise.FailedOrRetired(held.State) {
 					current = held.Generation
 				}
 				return workflow.ConflictNoticeEnded(ctx, r.records, tx, row.Issue, notice, token, delivered, told, current, r.now().UTC())

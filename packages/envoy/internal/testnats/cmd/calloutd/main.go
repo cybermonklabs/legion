@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,14 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -50,17 +45,12 @@ func run(args []string) error {
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")
-	holdPhase := flags.String("hold-phase", "", "the phase of the writer hold row the service reads, released, prepare or held; without it the service reads no row")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	services, err := config.ParseNATSServices(*listed, boot.Settings{})
 	if err != nil {
 		return fmt.Errorf("-services: %w", err)
-	}
-	protected, err := calloutinventory.Of(services)
-	if err != nil {
-		return fmt.Errorf("-services protected consumers: %w", err)
 	}
 	clickHouseIssuer, err := config.ParseNATSClickHouseIssuer(*clickHouse)
 	if err != nil {
@@ -82,10 +72,6 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	hold, err := holdView(*holdPhase)
-	if err != nil {
-		return err
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	service, err := natscallout.StartDeciding(ctx, natscallout.Settings{
@@ -95,13 +81,11 @@ func run(args []string) error {
 		XKeySeedFile:   filepath.Join(*keys, "xkey.seed"),
 		Services:       services,
 		Account:        *account,
-		Protected:      protected,
 	}, natscallout.Deps{
 		Introspect:       sessions,
 		ServiceToken:     tokens.caller,
 		Log:              slog.New(slog.NewTextHandler(os.Stdout, nil)),
 		ClickHouseIssuer: clickHouseIssuer,
-		Hold:             hold,
 	}, decide)
 	if err != nil {
 		return err
@@ -113,30 +97,6 @@ func run(args []string) error {
 	fmt.Println("calloutd: ready")
 	<-ctx.Done()
 	return nil
-}
-
-const holdID = "calloutd"
-
-func holdView(phase string) (*natscallout.HoldView, error) {
-	switch natsgrant.OperatorPhase(phase) {
-	case "":
-		return nil, nil
-	case natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld:
-	default:
-		return nil, fmt.Errorf("-hold-phase %q is no phase of the hold row: released, prepare or held", phase)
-	}
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("-hold-phase: make the row's key: %w", err)
-	}
-	signedAt := time.Now().UTC().Truncate(time.Microsecond)
-	sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, phase, holdID, signedAt))
-	if err != nil {
-		return nil, fmt.Errorf("-hold-phase: sign the row: %w", err)
-	}
-	row := natshold.Reading{Gen: 1, Phase: phase, HoldID: holdID, SignedAt: signedAt, Sig: sig}
-	read := func(context.Context) (natshold.Reading, bool, error) { return row, true, nil }
-	return natscallout.NewHoldView(read, []ed25519.PublicKey{public}, nil, nil), nil
 }
 
 func clickHouseDecision(path string) (natscallout.DecideFunc, error) {

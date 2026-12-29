@@ -202,7 +202,6 @@ func faultState(err error) string {
 }
 
 func TestCreatesTablesReadsTheVariableAsOhMyPiDoes(t *testing.T) {
-	t.Parallel()
 	for value, want := range map[string]bool{
 		"0": false, "false": false, "FALSE": false, " 0 ": false, "\tFalse\n": false,
 		"": true, "1": true, "true": true, "off": true, "00": true,

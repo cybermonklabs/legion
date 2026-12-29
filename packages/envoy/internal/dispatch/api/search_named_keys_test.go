@@ -34,40 +34,6 @@ func TestNamedIssueLeadsSearchUnlessExcluded(t *testing.T) {
 	}
 }
 
-func TestHistoricalSearchLeadsWithNamedIssuesInQueryOrder(t *testing.T) {
-	t.Parallel()
-	w := newSearchAtCutWorld(t, "KEYS", "Navigation instruments", "")
-	second := createSearchIssue(t, w.handler, "KEYS", "Tide gauge", "")
-	third := createSearchIssue(t, w.handler, "KEYS", "Harbour logbook", "")
-	cut := w.cut(t)
-	w.fill(t, cut)
-
-	want := []string{third, w.issue, second}
-	query := url.Values{
-		"q":             {strings.Join(want, " ") + " " + third},
-		"keywords_only": {"true"},
-		"limit":         {"3"},
-	}
-	for _, mode := range []string{"present", "historical"} {
-		t.Run(mode, func(t *testing.T) {
-			if mode == "historical" {
-				query.Set(asOfParameter, cut.String())
-			}
-			got := searchResponse(t, w.handler, query.Encode())
-			var ids []string
-			for _, hit := range got.Results {
-				if hit.Kind != "issue" || hit.Rank < searchOwnKeyLead {
-					t.Errorf("hit %s (%s) did not get the named issue lead: %v", hit.ID, hit.Kind, hit.Rank)
-				}
-				ids = append(ids, hit.ID)
-			}
-			if !slices.Equal(ids, want) {
-				t.Fatalf("named issues = %v; want query order %v", ids, want)
-			}
-		})
-	}
-}
-
 func TestSearchReadsTheKeysALongerQueryNames(t *testing.T) {
 	t.Parallel()
 	many := make([]string, contracts.SearchKindDepth+1)

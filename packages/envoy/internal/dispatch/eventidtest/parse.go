@@ -65,15 +65,11 @@ type parsedStatement struct {
 // and constant ts_stat and ts_rewrite queries it holds. Findings with Safe set draw no event id;
 // every other finding is an offence for its caller to report.
 func Analyze(sql string) (Analysis, error) {
-	return analyzeSQL(sql, nil)
-}
-
-func analyzeSQL(sql string, visitor *Visitor) (Analysis, error) {
 	statements, err := parseStatements(sql)
 	if err != nil {
 		return Analysis{}, err
 	}
-	walker := sqlWalker{seen: map[Finding]bool{}, visitor: visitor}
+	walker := sqlWalker{seen: map[Finding]bool{}}
 	for _, statement := range statements {
 		walker.statement, walker.location = statementText(sql, statement)
 		walker.statementKind = nodeKind(statement.stmt)
@@ -166,8 +162,6 @@ type sqlWalker struct {
 	// integerVars is each variable name of the PL/pgSQL routine being walked whose every
 	// declaration there is of an integer type (formatOfIntegers).
 	integerVars map[string]bool
-	visitor     *Visitor
-	plpgsqlTree json.RawMessage
 }
 
 func (w *sqlWalker) add(kind FindingKind, name string) {
@@ -185,7 +179,7 @@ func (w *sqlWalker) addFinding(finding Finding) {
 // that holds the nested text. An ordinary error leaves the caller free to choose its fallback;
 // a parserPanicError must be returned without retrying or adding an unreadable finding.
 func (w *sqlWalker) readNestedSQL(sql string) error {
-	analysis, err := analyzeSQL(sql, w.visitor)
+	analysis, err := Analyze(sql)
 	if err != nil {
 		return err
 	}
@@ -199,10 +193,10 @@ func (w *sqlWalker) readNestedSQL(sql string) error {
 
 func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 	if err := w.readNestedSQL(sql); err != nil {
-		if terminalWalkError(err) {
+		if isFatalParserError(err) {
 			return err
 		}
-		return w.unreadable(unreadable, sql, nil, false)
+		w.add(DynamicSQL, unreadable)
 	}
 	return nil
 }
@@ -214,15 +208,6 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 	if object, ok := objectFields(raw); ok {
 		for kind, body := range object {
-			if w.visitor != nil {
-				if err := w.visitNode(kind, body); err != nil {
-					return err
-				}
-				if err := w.walkSQLValue(body); err != nil {
-					return err
-				}
-				continue
-			}
 			var err error
 			switch kind {
 			case "FuncCall":
@@ -550,11 +535,13 @@ func (w *sqlWalker) readFunction(raw json.RawMessage) error {
 func (w *sqlWalker) readQueryArgument(fields map[string]json.RawMessage, index int, name string) error {
 	args, _ := rawList(fields["args"])
 	if index >= len(args) {
-		return w.unreadable(name, "", nil, false)
+		w.add(DynamicSQL, name)
+		return nil
 	}
 	query, ok := plainStringConstant(args[index])
 	if !ok {
-		return w.unreadable(name, "", args[index], false)
+		w.add(DynamicSQL, name)
+		return nil
 	}
 	return w.readNestedSQLOrFlag(query, "unreadable "+name)
 }
@@ -848,12 +835,13 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 		// strings. walkSQLValue visits their nodes after this method returns, including every
 		// nested call or statement. Only SQL (the implicit language too) admits this body.
 		if language != "" && !strings.EqualFold(language, "sql") {
-			return w.unreadable("unreadable "+language+" routine", "", nil, false)
+			w.add(DynamicSQL, "unreadable "+language+" routine")
 		}
 		return nil
 	}
 	if !ok {
-		return w.unreadable("unreadable routine", "", nil, false)
+		w.add(DynamicSQL, "unreadable routine")
+		return nil
 	}
 	if isDo && language == "" {
 		language = "plpgsql"
@@ -888,9 +876,7 @@ func (w *sqlWalker) readRoutine(raw json.RawMessage, isDo bool) error {
 				return err
 			}
 		default:
-			if err := w.unreadable("unreadable "+language+" routine", body, nil, false); err != nil {
-				return err
-			}
+			w.add(DynamicSQL, "unreadable "+language+" routine")
 		}
 	}
 	return nil
@@ -1027,7 +1013,8 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 		if isFatalParserError(err) {
 			return err
 		}
-		return w.unreadable("unreadable PL/pgSQL routine", body, nil, false)
+		w.add(DynamicSQL, "unreadable PL/pgSQL routine")
+		return nil
 	}
 	var functions []struct {
 		Function plpgsqlFunction `json:"PLpgSQL_function"`
@@ -1050,9 +1037,9 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	if holdsWholeName(strings.ToLower(body), "alias") {
 		vars = nil
 	}
-	outer, outerTree := w.integerVars, w.plpgsqlTree
-	w.integerVars, w.plpgsqlTree = vars, json.RawMessage(tree)
-	defer func() { w.integerVars, w.plpgsqlTree = outer, outerTree }()
+	outer := w.integerVars
+	w.integerVars = vars
+	defer func() { w.integerVars = outer }()
 	return w.walkPLValue(json.RawMessage(tree))
 }
 
@@ -1130,14 +1117,16 @@ func (w *sqlWalker) readRecordDefaults(lines []int, body string) error {
 		if isFatalParserError(err) {
 			return err
 		}
-		return w.unreadable("unreadable PL/pgSQL routine", body, nil, false)
+		w.add(DynamicSQL, "unreadable PL/pgSQL routine")
+		return nil
 	}
 	var tokens []lineToken
 	line, at := 1, 0
 	for _, token := range scan.GetTokens() {
 		start := int(token.GetStart())
 		if start < at || start > len(body) {
-			return w.unreadable("unreadable PL/pgSQL routine", body, nil, false)
+			w.add(DynamicSQL, "unreadable PL/pgSQL routine")
+			return nil
 		}
 		line += strings.Count(body[at:start], "\n")
 		at = start
@@ -1149,7 +1138,8 @@ func (w *sqlWalker) readRecordDefaults(lines []int, body string) error {
 	}
 	for _, recordLine := range lines {
 		if declaresDefault(tokens, recordLine) {
-			return w.unreadable("a PL/pgSQL record variable's default", body, nil, false)
+			w.add(DynamicSQL, "a PL/pgSQL record variable's default")
+			return nil
 		}
 	}
 	return nil
@@ -1280,7 +1270,8 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute bool) error {
 	fields, ok := objectFields(raw)
 	if !ok {
-		return w.unreadable("unreadable execute", "", nil, execute)
+		w.add(DynamicSQL, "unreadable execute")
+		return nil
 	}
 	value, present := fields[name]
 	if execute || (present && string(value) != "null") {
@@ -1306,11 +1297,13 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute b
 func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) error {
 	body, ok := namedNode(raw, "PLpgSQL_expr")
 	if !ok {
-		return w.unreadable("unreadable execute", "", nil, execute)
+		w.add(DynamicSQL, "unreadable execute")
+		return nil
 	}
 	fields, ok := objectFields(body)
 	if !ok {
-		return w.unreadable("unreadable execute", "", nil, execute)
+		w.add(DynamicSQL, "unreadable execute")
+		return nil
 	}
 	value, ok, err := selectedValue(rawString(fields["query"]))
 	if err != nil {
@@ -1327,7 +1320,8 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) err
 		}
 	}
 	if !ok || !readable {
-		return w.unreadable("execute", rawString(fields["query"]), value, execute)
+		w.add(DynamicSQL, "execute")
+		return nil
 	}
 	return w.readNestedSQLOrFlag(statement, "unreadable execute")
 }
@@ -1350,7 +1344,8 @@ func (w *sqlWalker) readPLExpression(raw json.RawMessage) error {
 			if isFatalParserError(err) {
 				return err
 			}
-			return w.unreadable("unreadable PL/pgSQL expression", query, nil, false)
+			w.add(DynamicSQL, "unreadable PL/pgSQL expression")
+			return nil
 		}
 		if found {
 			if err := w.readExpressionText(target); err != nil {
@@ -1389,8 +1384,9 @@ func (w *sqlWalker) readExpressionText(query string) error {
 	if _, syntaxError := err.(*pgparser.Error); syntaxError {
 		return w.readNestedSQLOrFlag("/* event-id guard */ select "+query, "unreadable PL/pgSQL expression")
 	}
-	if err != nil && !terminalWalkError(err) {
-		return w.unreadable("unreadable PL/pgSQL expression", query, nil, false)
+	if err != nil && !isFatalParserError(err) {
+		w.add(DynamicSQL, "unreadable PL/pgSQL expression")
+		return nil
 	}
 	return err
 }

@@ -5,26 +5,26 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		roles []podUpdateRole
-		waits func(*podUpdateRig)
+		drift func(*podUpdateRig)
 	}{
-		{name: "a start that waits on the pod", waits: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) }},
-		{name: "a claim of a role the pod lacks", roles: []podUpdateRole{suspendedChecker()}, waits: func(r *podUpdateRig) {
-			r.wantCheckerWaitsUncharged("the operator's resume", r.operatorResumes())
+		{name: "a start that waits on the pod", drift: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) }},
+		{name: "a claim of a role the pod lacks", drift: func(r *podUpdateRig) {
+			r.driftsBy(runtime.DriftReason{Kind: runtime.DriftRoles, Text: "roles implementer, tester, without checker"})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := podBuiltBeforeChecker(t, append(tc.roles, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))...)
+			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 			release := releasedMark(t)
 			rig.s.plan.release = release
-			tc.waits(rig)
+			tc.drift(rig)
 			sweep := func() {
 				rig.s.sweepOnce(rig.ctx)
 				for role := range rig.tokens {

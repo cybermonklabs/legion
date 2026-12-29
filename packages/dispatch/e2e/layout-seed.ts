@@ -4,6 +4,7 @@ import type { Actor } from "../web/src/api/types";
 import { type FakeSession, setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,
+  baseUrl,
   claimIssue,
   createAsk,
   createComment,
@@ -24,6 +25,7 @@ import {
   requestApproval,
   syncArchitectureSource,
   uploadAgentPicture,
+  userHeaders,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
@@ -157,6 +159,23 @@ function stressSession(index: number): FakeSession {
   return session;
 }
 
+async function seedSessionGroup(): Promise<void> {
+  const response = await fetch(new URL("/api/v1/delivery/session-groups", baseUrl), {
+    body: JSON.stringify({
+      name: "Layout stress crew",
+      sessions: stressSessions.slice(0, 11).map((session) => session.session_id),
+    }),
+    headers: {
+      ...(await userHeaders("alice")),
+      "Content-Type": "application/json",
+      "Idempotency-Key": crypto.randomUUID(),
+    },
+    method: "POST",
+  });
+  if (!response.ok) {
+    throw new Error(`session group: ${response.status} ${await response.text()}`);
+  }
+}
 async function seedGithub(issue: string): Promise<void> {
   const pulls: Record<string, { head_sha: string; state: string; title: string }> = {};
   const checkRuns: Record<
@@ -213,6 +232,7 @@ export async function seedLayoutStress({
   const review = await seedReviewRoutes({ boundMs });
   const issue = review.issue;
   await setLiveSessions([...workspaceSessions, ...stressSessions, excludedLongSession]);
+  await seedSessionGroup();
   await seedGithub(issue);
   await putArchitectureSource("CORE", { branch: "main", repo: ARCHITECTURE_REPO });
   const source = await syncArchitectureSource("CORE", ARCHITECTURE_REPO);

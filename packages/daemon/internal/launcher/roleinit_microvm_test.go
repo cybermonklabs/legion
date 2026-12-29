@@ -161,7 +161,6 @@ func listed(view string) []string {
 func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
-	requireNamespaceParents(t)
 	report, output := microVMStageReport(t, microVMPlan{Case: "namespaces"})
 	requireReadings(t, report, output, []reading{
 		{"stage status", "0", "role-init reports its agent's own exit"},
@@ -376,10 +375,9 @@ func TestMicroVMRoleStageHelper(t *testing.T) {
 }
 
 type microVMStage struct {
-	t      *testing.T
-	plan   microVMPlan
-	cover  RoleCover
-	launch roleInitLauncher
+	t     *testing.T
+	plan  microVMPlan
+	cover RoleCover
 }
 
 func runMicroVMStage(t *testing.T, plan microVMPlan) error {
@@ -389,7 +387,8 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 	if err := mountTmpfs(plan.Mount, "size=32m"); err != nil {
 		return err
 	}
-	s := &microVMStage{t: t, plan: plan, launch: roleInitHelperLaunch(t, stageSelf), cover: RoleCover{
+	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
+	s := &microVMStage{t: t, plan: plan, cover: RoleCover{
 		RolesDir: filepath.Join(plan.Mount, "roles"), Home: filepath.Join(plan.Mount, "home"),
 		HomeMounts: filepath.Join(plan.Mount, "home-mounts"), FixedRoot: filepath.Join(plan.Mount, "fixed"),
 	}}

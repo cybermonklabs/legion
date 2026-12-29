@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -61,10 +60,6 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	if err != nil {
 		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
 	}
-	protected, err := calloutinventory.Of(listed)
-	if err != nil {
-		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
-	}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	admin, err := nkeys.FromSeed([]byte(adminSeed))
@@ -92,7 +87,6 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
-			Protected: protected,
 		},
 	}
 	h.deps = natscallout.Deps{

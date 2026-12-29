@@ -16,12 +16,7 @@ import { readTextReferences, type TextSource } from "./text-references";
 
 const origin = "https://dispatch.test";
 
-const source = {
-  document: undefined,
-  id: "message-1",
-  issue: "CORE-1",
-  kind: "message",
-} as const satisfies TextSource;
+const source = { id: "message-1", issue: "CORE-1", kind: "message" } as const satisfies TextSource;
 
 const testWindow = window as unknown as HappyDOMWindow;
 let pageBefore = "about:blank";

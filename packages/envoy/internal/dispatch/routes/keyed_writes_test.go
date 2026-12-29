@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 var browserWrites = map[string]string{
@@ -28,7 +27,7 @@ var browserWrites = map[string]string{
 func mounted(t *testing.T, devSignIn bool) *routing.RecordingMux {
 	t.Helper()
 	mux := &routing.RecordingMux{}
-	_, background := mount(newKeyedCensusContext(t, devSignIn), mux, roles.All)
+	_, background := mount(newKeyedCensusContext(t, devSignIn), mux)
 	cleanupRouterBackground(t, background)
 	return mux
 }

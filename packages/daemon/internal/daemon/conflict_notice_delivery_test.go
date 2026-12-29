@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +25,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).claimDurableState)
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester))
 	publisher.setAbsent(topic)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
@@ -78,11 +77,11 @@ func relaunchConflictRecipient(t *testing.T, machine *supervise.Machine) {
 	t.Helper()
 	ctx := t.Context()
 	previous := machine.Claim()
-	if err := machine.Handle(ctx, supervise.RequestStop{Claim: previous.Token, By: supervise.AskedByOperator}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestStop{Claim: previous.Token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("stop the previous launch: %v", err)
 	}
 	testwait.Returns(t, "the previous launch to stop", machine.Wait)
-	if err := machine.Handle(ctx, supervise.RequestAskedRetry{Claim: previous.Token, By: supervise.AskedByOperator}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestAskedRetry{Claim: previous.Token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("retry the conflict notice recipient: %v", err)
 	}
 	testwait.Returns(t, "the recipient to begin its new launch", machine.Wait)
@@ -139,7 +138,7 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
 	var topics []string
 	for _, message := range delivered {
-		if strings.HasPrefix(message.message, want+"\n\n") {
+		if message.message == want {
 			topics = append(topics, message.topic)
 		}
 	}

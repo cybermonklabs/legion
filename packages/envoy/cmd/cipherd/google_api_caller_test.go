@@ -56,9 +56,7 @@ func startGoogleCallerBroker(t *testing.T, google *oidctest.Issuer, apiAccounts 
 	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": []}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	binary, giveUp := brokerGivingUp(t)
-	return startBroker(t, brokerOptions{Binary: binary, Env: []string{
-		giveUp,
+	return startBroker(t, brokerOptions{Env: []string{
 		"BROKER_DATABASE_URL=" + storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

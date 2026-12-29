@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 type codedRefusal struct {
@@ -55,7 +54,7 @@ func (r *signInRig) rebuilt(t *testing.T, change func(*AppContextOptions)) http.
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, _ := New(ctx, roles.All)
+	handler, _ := New(ctx)
 	return handler
 }
 
@@ -135,7 +134,7 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 			t.Fatalf("build context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, _ := New(ctx, roles.All)
+		handler, _ := New(ctx)
 		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("sami@d.example", 0, testSigningKey, true))
 		if err != nil {
 			t.Fatalf("parse session cookie: %v", err)

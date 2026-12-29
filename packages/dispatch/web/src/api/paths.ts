@@ -74,7 +74,7 @@ function pathSegment(value: string): string {
   return encodeURIComponent(value);
 }
 
-function queryString(values: object): string {
+export function queryString(values: object): string {
   const query = new URLSearchParams();
 
   for (const [key, value] of Object.entries(values)) {

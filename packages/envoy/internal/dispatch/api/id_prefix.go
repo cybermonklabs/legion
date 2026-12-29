@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -28,19 +27,10 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 		}
 	})
 	code, status := refusalPair(r, apicode.IDAmbiguous)
-	WriteJSON(w, status, ambiguousIDError{
-		Candidates: candidates,
-		Code:       code,
-		Error:      ambiguous.Error(),
-	})
-}
-
-func (route apiRoute) answersAmbiguousID() bool {
-	if route.IDs != nil && route.IDs.resolves() {
-		return true
-	}
-	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool {
-		return refusal.Code == apicode.IDAmbiguous
+	WriteJSON(w, status, map[string]any{
+		"error":      ambiguous.Error(),
+		"code":       code,
+		"candidates": candidates,
 	})
 }
 
@@ -77,18 +67,20 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		actor, human, ok := s.admittedCaller(w, r)
-		if !ok {
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
+			handler(w, r)
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		r, seen, resolved, err := s.requestViewerOf(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true}
-		if !resolved || access.SeesEveryRow(seen) {
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
+		if !resolved || viewerSeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
 		if id != "" {

@@ -194,7 +194,7 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 		DeviceLogin:    logins.LoginDevice,
 		TokenHooks:     logins.TokenHooks(),
 		Proof:          &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
-		LauncherLimits: &api.LauncherLimits{PerAddress: unbounded, PerLogin: unbounded, PerAccount: unbounded},
+		LauncherLimits: &api.LauncherLimits{PerAddress: unbounded, PerLogin: unbounded},
 	})
 	return &launcherAPI{url: srv.URL, issuer: issuer, key: key}
 }

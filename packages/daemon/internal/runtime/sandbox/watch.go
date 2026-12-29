@@ -110,7 +110,7 @@ func (r *Runtime) nameSession(loc runtime.Locator, l launch) {
 	case r.agentSecrets == nil || r.agentSecrets.ExchangeAudience == "":
 	case l.runsClaude():
 		session = l.claude.session
-	case l.runsOMP():
+	default:
 		session = l.omp.session
 	}
 	if session == "" {

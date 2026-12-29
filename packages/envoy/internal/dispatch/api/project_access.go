@@ -227,8 +227,8 @@ func (s *server) adminReaches(r *http.Request, viewer model.Viewer, key string) 
 	if viewer.Restricted || viewer.Person == "" || !slices.Contains(s.deps.Admins, viewer.Person) {
 		return false
 	}
-	caller, ownSignIn, ok := admittedCallerOf(r)
-	if !ok {
+	caller, ownSignIn, err := s.optionalActor(r)
+	if err != nil {
 		return false
 	}
 	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)

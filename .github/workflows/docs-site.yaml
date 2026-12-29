@@ -20,8 +20,6 @@ jobs:
           persist-credentials: false
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
-        with:
-          restore-repository-cache: 'false'
       - id: docs-outputs
         name: Find the docs test output directory
         run: |

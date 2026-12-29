@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -325,7 +324,7 @@ func (r *signInRig) build(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
 	r.ctx, r.handler = ctx, handler
 }
@@ -352,7 +351,7 @@ func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 	if err != nil {
 		t.Fatalf("build another process's context: %v", err)
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -591,7 +590,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the undiscovered process's context: %v", err)
 	}
-	undiscovered, background := New(ctx, roles.All)
+	undiscovered, background := New(ctx)
 	cleanupRouterBackground(t, background)
 
 	response := httptest.NewRecorder()
@@ -1040,7 +1039,7 @@ func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.H
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
 	return handler, ctx
 }
@@ -1364,6 +1363,26 @@ func TestStaticHandlerServesSpaShellForUnknownRoute(t *testing.T) {
 	}
 	if response.Body.String() != "<!doctype html>" {
 		t.Fatalf("unknown route body: got %q, want dashboard shell", response.Body.String())
+	}
+}
+
+func TestStaticHandlerServesIndexAtRoot(t *testing.T) {
+	t.Parallel()
+	webDist := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("<!doctype html>"), 0o600); err != nil {
+		t.Fatalf("write dashboard index: %v", err)
+	}
+	handler, context := newTestRouter(t)
+	context.WebDistDir = webDist
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("root status: got %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
+	}
+	if response.Body.String() != "<!doctype html>" {
+		t.Fatalf("root body: got %q, want dashboard shell", response.Body.String())
 	}
 }
 
@@ -2364,7 +2383,7 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
 	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
-		path := "/api/v1/projects/ACME/legion/board"
+		path := "/api/v1/delivery/runs/7"
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(`{}`)))
 		if response.Code != http.StatusNotFound {
@@ -2540,7 +2559,7 @@ func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *
 	if err != nil {
 		t.Fatalf("parse session cookie: %v", err)
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
 	return handler, cookie, people
 }
@@ -2637,7 +2656,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx)
 	cleanupRouterBackground(t, background)
 	now := fake.Now()
 	assertion := keys.Mint(t, signing, map[string]any{

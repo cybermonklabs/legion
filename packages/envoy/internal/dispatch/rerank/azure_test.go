@@ -348,7 +348,7 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 		change func(*AzureConfig)
 	}{
 		{"no endpoint", func(c *AzureConfig) { c.Endpoint = "" }},
-		{"a relative endpoint", func(c *AzureConfig) { c.Endpoint = "example-rerank.services.ai.azure.com" }},
+		{"a relative endpoint", func(c *AzureConfig) { c.Endpoint = "theorem-dispatch-models-rerank.services.ai.azure.com" }},
 		{"an endpoint with no host", func(c *AzureConfig) { c.Endpoint = "https:///models" }},
 		{"an unparsable endpoint", func(c *AzureConfig) { c.Endpoint = "https://exa mple/%zz" }},
 		{"an endpoint with a query", func(c *AzureConfig) { c.Endpoint += "?api-version=2024-05-01-preview" }},
@@ -368,17 +368,17 @@ func TestNewAzureRefusesAMisshapenConfig(t *testing.T) {
 
 func TestAzureIdentityAndRoute(t *testing.T) {
 	client, err := NewAzure(AzureConfig{
-		Endpoint:   "https://Example-Rerank.services.ai.azure.com/",
+		Endpoint:   "https://Theorem-Dispatch-Models-Rerank.services.ai.azure.com/",
 		Deployment: "Cohere-rerank-v4.0-pro",
 		Tokens:     staticTokens{token: "t"},
 	})
 	if err != nil {
 		t.Fatalf("NewAzure: %v", err)
 	}
-	if got, want := client.Identity(), "azure:example-rerank.services.ai.azure.com/Cohere-rerank-v4.0-pro"; got != want {
+	if got, want := client.Identity(), "azure:theorem-dispatch-models-rerank.services.ai.azure.com/Cohere-rerank-v4.0-pro"; got != want {
 		t.Errorf("Identity() = %q, want %q", got, want)
 	}
-	if got, want := client.url, "https://Example-Rerank.services.ai.azure.com/models/v1/rerank"; got != want {
+	if got, want := client.url, "https://Theorem-Dispatch-Models-Rerank.services.ai.azure.com/models/v1/rerank"; got != want {
 		t.Errorf("request URL = %q, want %q", got, want)
 	}
 }

@@ -18,17 +18,15 @@ import (
 )
 
 type botWindow struct {
-	h         *mergewindowtest.Harness
-	bot       *mergebot.Bot
-	store     *mergebotstore.Store
-	gh        *fakeReads
-	head      string
-	hooked    atomic.Int32
-	mu        sync.Mutex
-	failing   bool
-	undecided bool
-	records   []string
-	asked     int
+	h       *mergewindowtest.Harness
+	bot     *mergebot.Bot
+	store   *mergebotstore.Store
+	gh      *fakeReads
+	head    string
+	hooked  atomic.Int32
+	mu      sync.Mutex
+	failing bool
+	asked   int
 }
 
 func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
@@ -56,13 +54,10 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.asked++
-			if w.undecided {
-				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordUndecided: []string{"c-ready"}, RecordKeys: w.records}, nil
-			}
 			if w.failing {
-				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordKeys: w.records}, nil
+				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}}, nil
 			}
-			return mergebot.IssueResults{Read: true, RecordKeys: w.records}, nil
+			return mergebot.IssueResults{Read: true}, nil
 		}}
 	h.Evaluator.OnPass = w.bot.OnPass
 	h.Evaluator.WantsJudgement = w.bot.WantsJudgement

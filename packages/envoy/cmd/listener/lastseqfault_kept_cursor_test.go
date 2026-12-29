@@ -140,16 +140,14 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 			race.planted = lastSeqPlanted(trial)
 			first := &lastseqfault.Contender{
 				Name:  lastSeqFirstListener,
-				Write: func(ctx context.Context, _ func()) error { return race.walkFirst(ctx) },
+				Write: race.walkFirst,
 				Owns: func(data []byte) bool {
 					return slices.ContainsFunc(race.firstBodies, func(body []byte) bool { return bytes.Equal(body, data) })
 				},
 			}
 			second := &lastseqfault.Contender{
-				SendDeadline: publishGivesUp,
-				MayDecline:   true,
-				Name:         lastSeqSecondListener,
-				Write:        race.walkSecond,
+				Name:  lastSeqSecondListener,
+				Write: race.walkSecond,
 				Owns: func(data []byte) bool {
 					return slices.ContainsFunc(race.storedSecond(), func(m bus.StoredMessage) bool { return bytes.Equal(m.Data, data) })
 				},
@@ -269,9 +267,7 @@ func (r *cursorRace) walkFirst(ctx context.Context) error {
 // which, as a handover's pass does, it starts only where the head holds a copy past the cursor
 // (keptLaneHandover.pass). It answers the walk's error, or, for a walk that ended before it
 // finished a copy, why it ended.
-func (r *cursorRace) walkSecond(ctx context.Context, answered func()) error {
-	r.second.takeoverFaults.set.Store(&takeoverFaultSet{keptCursorAnswered: func(string) { answered() }})
-	defer r.second.takeoverFaults.set.Store(nil)
+func (r *cursorRace) walkSecond(ctx context.Context) error {
 	lane := keptLane{role: lsfKeptRole}
 	head, err := readKeptLaneHead(ctx, r.second.client, lane)
 	switch {

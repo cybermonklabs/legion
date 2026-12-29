@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
@@ -27,20 +28,25 @@ func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) 
 }
 
 type SlotsInputs struct {
-	Cap     int
-	Issues  []record.Issue
-	Slots   []record.Slot
-	Rows    map[string]Row
-	Facts   record.LineFacts
-	Line    []record.LineEntry
-	Blocked []record.BlockedIssue
-	Claims  []record.HolderClaim
+	Cap      int
+	Issues   []record.Issue
+	Slots    []record.Slot
+	Rows     map[string]Row
+	Facts    record.LineFacts
+	Line     []record.LineEntry
+	Blocked  []record.BlockedIssue
+	Claims   []record.HolderClaim
+	Stranded []supervise.Claim
 }
 
 func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder) {
 	byKey := make(map[string]record.Issue, len(in.Issues))
 	for _, issue := range in.Issues {
 		byKey[issue.Key] = issue
+	}
+	stranded := make(map[claim.Token]bool, len(in.Stranded))
+	for _, stopped := range in.Stranded {
+		stranded[stopped.Token] = true
 	}
 	claimsOf := make(map[string][]record.HolderClaim)
 	for _, c := range in.Claims {
@@ -54,7 +60,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 		if !own {
 			continue
 		}
-		state, since := slotHolderState(issue, slot, claimsOf[issue.Key], in.Rows, in.Facts)
+		state, since := slotHolderState(issue, slot, claimsOf[issue.Key], stranded, in.Rows, in.Facts)
 		holder := record.SlotHolder{Issue: issue, State: state, Since: since}
 		holders = append(holders, holder)
 		byHolder[issue.Key] = holder
@@ -98,11 +104,11 @@ func SlotWaiters(line []record.LineEntry, blocked []record.BlockedIssue) []strin
 	return waiting
 }
 
-func slotHolderState(issue record.Issue, slot record.Slot, claims []record.HolderClaim,
+func slotHolderState(issue record.Issue, slot record.Slot, claims []record.HolderClaim, stranded map[claim.Token]bool,
 	rows map[string]Row, facts record.LineFacts,
 ) (record.HolderState, *time.Time) {
 	holder := record.HolderFacts{Issue: issue, AdmittedAt: slot.AdmittedAt, WaitSince: slot.WaitsSince}
-	record.HolderClaimFacts(&holder, claims)
+	record.HolderClaimFacts(&holder, claims, stranded)
 	if issue.Hold != nil {
 		holder.HeldSince = issue.Hold.Since
 	}

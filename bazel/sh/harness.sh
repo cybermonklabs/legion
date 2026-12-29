@@ -2,8 +2,7 @@
 set -euo pipefail
 
 usage='usage: harness.sh [--parts <list flag> [--deadline <NAME>]] <harness from the root> [<argument>...]'
-list_flag=''
-deadline_name=''
+list_flag= deadline_name=
 while [ "$#" -gt 0 ]; do
   case $1 in
     --parts) list_flag=${2:?$usage}; shift 2 ;;
@@ -20,13 +19,9 @@ if [ -n "$deadline_name" ]; then
   export "$deadline_name=$((start_ms + (${TEST_TIMEOUT:?Bazel sets TEST_TIMEOUT} - 30) * 1000))"
 fi
 
-root=$TEST_SRCDIR/_main
-mkdir -p "$TEST_TMPDIR/home"
-if [ "${LEGION_HARNESS_READONLY_RUNFILES:-}" != yes ]; then
-  root=$TEST_TMPDIR/root
-  mkdir -p "$root"
-  cp -RL "$TEST_SRCDIR/_main/." "$root/"
-fi
+root=$TEST_TMPDIR/root
+mkdir -p "$root" "$TEST_TMPDIR/home"
+cp -RL "$TEST_SRCDIR/_main/." "$root/"
 export HOME=$TEST_TMPDIR/home
 cd "$root"
 

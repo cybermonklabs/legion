@@ -15,6 +15,8 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import {
   DataTable,
   type DataTableNames,
+  HAND_OFF_CONTAINER,
+  HAND_OFF_CONTAINER_ATTRIBUTE,
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
@@ -26,10 +28,6 @@ import {
   useFocusPlace,
 } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { IssueRow } from "../../components/list/IssueRow";
-import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
-import { OpenedLabelsContext } from "../../components/list/labels";
-import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
@@ -47,6 +45,7 @@ import {
   focusVisibleRing,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -66,7 +65,6 @@ import {
 import {
   answeredWhole,
   type IssueListing,
-  type ListingRead,
   listsQueued,
   readsInPages,
   useIssueTableItems,
@@ -99,8 +97,9 @@ import {
   IssueTableStatusWaiting,
   IssueTableToolbar,
 } from "./issues-table-page";
-import { GroupRow } from "./issues-table-rows";
+import { GroupRow, IssueRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
+import { OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
@@ -176,7 +175,6 @@ export function IssuesTable({
   label,
   layout: ownLayout,
   listing,
-  openRead,
   priorityTitles,
   stateKey,
 }: {
@@ -213,7 +211,6 @@ export function IssuesTable({
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
   listing: IssueListing;
-  openRead?: ListingRead;
   /** Each priority's title by its id, in the one order the priorities read answers them in.
    *  Given, the table has the Advances column, which names each priority a row advances by its
    *  place in that order and its title (`#3`, `PriorityChip`); unset, it has none
@@ -307,7 +304,7 @@ export function IssuesTable({
     listingError,
     missingParents,
     registry,
-  } = useIssueTableItems(listing, { openRead, readsRegistry, wantsDone });
+  } = useIssueTableItems(listing, { readsRegistry, wantsDone });
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
@@ -892,7 +889,6 @@ export function IssuesTable({
               )}
               renderRow={({ row, index, measure }) => (
                 <IssueRow
-                  allIn={issues.allIn}
                   busy={busy}
                   index={index}
                   measure={measure}

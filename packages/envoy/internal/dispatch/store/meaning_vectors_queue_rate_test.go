@@ -7,7 +7,7 @@ import (
 
 func TestMeaningVectorOwnerWritesQueueOnlyProjectChanges(t *testing.T) {
 	t.Parallel()
-	db := openProjectMoveTestStore(t)
+	db := openLabelTestStore(t)
 	ctx := context.Background()
 	exec := func(statement string, args ...any) {
 		t.Helper()

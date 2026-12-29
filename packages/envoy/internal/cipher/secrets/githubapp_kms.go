@@ -102,7 +102,7 @@ func (m GitHubApp) signKMSJWT(ctx context.Context, mint *mintRetry, source strin
 			return "", err
 		}
 		attrs := []any{"name", source, "app", secret.AppID, "kms_key_version", secret.KeyVersion}
-		logger := m.logger()
+		logger := slog.Default()
 		logger.Info(KMSAppCheckedMessage, attrs...)
 		go k.logFingerprint(context.WithoutCancel(ctx), logger, secret.KeyVersion, attrs)
 	}

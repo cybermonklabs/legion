@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
 import { cp, mkdir, rm } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -25,10 +25,7 @@ const scratch = temporaryDirectory("codex-pruned-build")
 const built = join(scratch, "codex-envoy")
 
 beforeAll(async () => {
-  const dist = process.env["BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT"]
-    ? resolve(import.meta.dir, "../dist")
-    : undefined
-  await settled("the Codex plugin's build", buildCodexPlugin(built, dist))
+  await settled("the Codex plugin's build", buildCodexPlugin(built))
 }, 150_000)
 
 const stops: (() => Promise<void>)[] = []

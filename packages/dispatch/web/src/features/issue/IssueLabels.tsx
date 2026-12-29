@@ -4,10 +4,10 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 
 import { projectLabelsQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
-import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
+import { CappedGroup } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pagePaperBg } from "../../theme/classes";
+import { pageLabelChip, pagePaperBg, surfaceMutedStrongBg } from "../../theme/classes";
 import {
   pageLineBorder,
   pageMutedText,
@@ -15,6 +15,7 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
+  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
@@ -99,7 +100,7 @@ export function labelsControlName(
 }
 
 export interface IssueLabelsProps {
-  readonly chip?: LabelChipShape;
+  readonly chipClassName?: string;
   readonly disabled: boolean;
   readonly externalLinks: readonly ExternalLink[];
   readonly issueKey?: string;
@@ -111,7 +112,7 @@ export interface IssueLabelsProps {
 }
 
 export function IssueLabels({
-  chip,
+  chipClassName,
   disabled,
   externalLinks,
   issueKey,
@@ -183,6 +184,24 @@ export function IssueLabels({
     }
     changeDraft([...draft, label]);
   };
+  const chips = displayLabels.map((label) => (
+    <span
+      className={
+        page === null
+          ? chipClassName === undefined
+            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`
+            : `inline-flex shrink-0 items-center whitespace-nowrap ${chipClassName}`
+          : chipClassName === undefined
+            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${pageLabelChip}`
+            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${chipClassName}`
+      }
+      key={label}
+      {...page?.authorText}
+    >
+      {label}
+    </span>
+  ));
+
   return (
     <>
       <div
@@ -193,7 +212,13 @@ export function IssueLabels({
         }
         data-testid="issue-labels"
       >
-        <EditorLabels chip={chip} labels={displayLabels} />
+        {page === null ? (
+          <CappedGroup className="contents" label="labels" name="labels">
+            {chips}
+          </CappedGroup>
+        ) : (
+          chips
+        )}
         <MultiSelect
           ariaDisabled={saving}
           disabled={disabled}

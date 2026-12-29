@@ -1,5 +1,4 @@
 import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
-import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
 import { customData } from "./custom-entry";
 import { grownFold } from "./grown-fold";
@@ -8,12 +7,6 @@ export interface AcceptedUserTurn {
   readonly messageId: string;
   readonly body: string;
   readonly mode: "aside" | "steer";
-}
-
-export function isTargetedPost(
-  delivery: DispatchDelivery | undefined
-): delivery is DispatchDelivery {
-  return delivery?.resource === "message" || delivery?.direct === true;
 }
 
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;

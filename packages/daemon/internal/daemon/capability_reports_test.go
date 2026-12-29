@@ -100,7 +100,7 @@ func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
 	working := reportingClaim("legion-LEGION-209-architect", claim.RoleArchitect, supervise.StateWorking)
 	idle := reportingClaim("legion-LEGION-209-tester", claim.RoleTester, supervise.StateIdle)
 	relaunched := reportingClaim("legion-LEGION-209-planner", claim.RolePlanner, supervise.StateReady)
-	suspended := reportingClaim("legion-LEGION-209-reviewer", claim.RoleReviewer, supervise.StateQueued)
+	suspended := reportingClaim("legion-LEGION-209-reviewer", claim.RoleReviewer, supervise.StateSuspended)
 	processless := reportingClaim("legion-LEGION-209-merger", claim.RoleMerger, supervise.StateReady)
 	bare := sessionReport(processless, "")
 	bare.Locator = runtime.Locator{Claim: processless.Token}
@@ -397,7 +397,7 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 
 	restarted := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	if after := restarted.claim(token); !claimHeldIn(after, supervise.StateReady, restarted.stored(token)) || !reflect.DeepEqual(after.Locator, ready.Locator) {
+	if after := restarted.claim(token); after.State != string(supervise.StateReady) || !reflect.DeepEqual(after.Locator, ready.Locator) {
 		t.Fatalf("after the restart the claim is %+v, want it re-adopted as %+v", after, ready)
 	}
 	wantStateRedacted(t, restarted, spawn.Issue, branches)
@@ -406,8 +406,8 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 func TestPromptAgentsAreSorted(t *testing.T) {
 	t.Parallel()
 	names := promptrefs.New()
-	names.Text("roles/architect.md", []byte(`task(agent="plan-gap-analyst") then task(agent="deep-worker")`))
-	names.Text("roles/reviewer.md", []byte(`task(agent="oracle") and skill://legion-worker`))
+	names.Text("roles/core/architect.md", []byte(`task(agent="plan-gap-analyst") then task(agent="deep-worker")`))
+	names.Text("roles/core/reviewer.md", []byte(`task(agent="oracle") and skill://legion-worker`))
 	if got, want := promptAgents(names), []string{"deep-worker", "oracle", "plan-gap-analyst"}; !slices.Equal(got, want) {
 		t.Errorf("promptAgents = %v, want %v", got, want)
 	}

@@ -55,13 +55,11 @@ function verifiedProof(sig: string): {
   return read;
 }
 
-const configFile = () => path.join(tempDir(), "envoy.json");
-
 async function resolved(
   env: EnvoyEnvironment,
-  file?: unknown,
-  config = configFile()
+  file?: unknown
 ): Promise<NatsCredential | { readonly off: string }> {
+  const config = path.join(tempDir(), "envoy.json");
   if (file !== undefined) writeFileSync(config, JSON.stringify(file));
   const settings = await envoySettings(
     env,
@@ -107,18 +105,13 @@ describe("which credential a session connects to NATS with", () => {
   // If this test fails because it is brittle, delete it.
   test("a hub with no auth service is refused naming the setting that chose the broker token", async () => {
     const env = podEnvironment("http://broker.test");
-    const config = configFile();
-    const fromFile = await resolved(
-      env,
-      { envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" } },
-      config
-    );
+    const fromFile = await resolved(env, {
+      envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" },
+    });
     if (!("kind" in fromFile) || fromFile.kind !== "broker")
       throw new Error("no broker credential");
     expect(() => fromFile.broker.authenticator(undefined)).toThrow(
-      new Error(
-        `envoy.natsAuth in ${config} is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub`
-      )
+      /^envoy\.natsAuth in \/.+\/envoy\.json is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub$/
     );
     const fromVariable = await resolved({ ...env, NATS_AUTH: "broker" });
     if (!("kind" in fromVariable) || fromVariable.kind !== "broker")
@@ -131,10 +124,10 @@ describe("which credential a session connects to NATS with", () => {
   test("envoy.natsAuth broker goes only to the servers written beside it", async () => {
     const env = podEnvironment("http://broker.test");
     for (const natsUrls of [["nats://nats.elsewhere.example:4222"], undefined]) {
-      const config = configFile();
-      expect(await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } }, config)).toEqual({
-        off: `ENVOY_NATS_URL names other servers than ${config}'s envoy.natsUrls; set NATS_AUTH=broker for them`,
-      });
+      const fromFile = await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } });
+      expect("off" in fromFile && fromFile.off).toMatch(
+        /^ENVOY_NATS_URL names other servers than \/.+\/envoy\.json's envoy\.natsUrls; set NATS_AUTH=broker for them$/
+      );
     }
     const fromVariable = await resolved(
       { ...env, NATS_AUTH: "broker" },
@@ -204,15 +197,15 @@ describe("which credential a session connects to NATS with", () => {
     expect(await resolved({ ...env, NATS_AUTH: "SUAPASTEDSEED" })).toEqual({
       off: "NATS_AUTH is neither broker nor none",
     });
-    const config = configFile();
-    expect(await resolved(env, { envoy: { natsAuth: "Broker" } }, config)).toEqual({
-      off: `envoy.natsAuth in ${config} is neither broker nor none`,
-    });
+    const fromFile = await resolved(env, { envoy: { natsAuth: "Broker" } });
+    expect("off" in fromFile && fromFile.off).toMatch(
+      /^envoy\.natsAuth in \/.+\/envoy\.json is neither broker nor none$/
+    );
   });
 
   test("a caller that opens no NATS connection resolves no credential", async () => {
     const env = { ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" };
-    const config = await readEnvoyConfig(configFile(), env, {
+    const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, { nats: false });
@@ -223,7 +216,7 @@ describe("which credential a session connects to NATS with", () => {
 
   test("NATS_AUTH=broker for a caller that names no session resolves inbound off naming it", async () => {
     const env = { ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" };
-    const config = await readEnvoyConfig(configFile(), env, {
+    const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, {});

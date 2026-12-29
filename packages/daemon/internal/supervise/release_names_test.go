@@ -24,10 +24,11 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		h := newHarness(t)
 		broker := h.withSecrets()
 		h.reach(StateReady)
-		h.must(RequestEnd{Claim: h.token})
-		h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
 		const fresh, freshFile = "ses_after_forget", "/state/sessions/after-forget.jsonl"
 		h.store.fillHolds(h.token, MaxHeldNamesPerClaim-h.store.heldBy(h.token)-len(RecordedHolds(fresh, freshFile))+1)
+		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
 		h.connect()
 		registerFresh := func() error {
 			return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: fresh, SessionFile: freshFile,
@@ -176,8 +177,8 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		h := newHarness(t)
 		broker := h.withSecrets()
 		h.reach(StateReady)
-		h.must(RequestEnd{Claim: h.token})
-		h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
 		h.store.mu.Lock()
 		for name, holder := range h.store.holds {
 			if holder == h.token {
@@ -207,8 +208,8 @@ func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
 	h := newHarness(t)
 	h.withSecrets()
 	h.reach(StateReady)
-	h.must(RequestEnd{Claim: h.token})
-	h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
 	held := h.store.heldBy(h.token)
 	if held == 0 {
 		t.Fatal("the claim holds no name of the session it abandoned, so a release would free nothing")
@@ -251,11 +252,11 @@ func (unlistedAnswer) UnlistedCarry() bool { return true }
 
 type lostAnswerStore struct{ Store }
 
-func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
-	if _, _, err := s.Store.ReleaseHolds(ctx, c, holds); err != nil {
-		return nil, false, err
+func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
+	if _, err := s.Store.ReleaseHolds(ctx, c, holds); err != nil {
+		return nil, err
 	}
-	return nil, false, cutAfterTheBegin
+	return nil, cutAfterTheBegin
 }
 
 func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {

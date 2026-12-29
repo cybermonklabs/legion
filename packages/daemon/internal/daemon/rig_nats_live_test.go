@@ -100,9 +100,9 @@ type rigNATS struct {
 	dir    string
 	grants rigGrants
 
-	host                         string
-	monitorPort                  int
-	url, dispatchURL, fixtureURL string
+	host             string
+	monitorPort      int
+	url, dispatchURL string
 
 	listenerSeedFile, daemonSeedFile string
 	adminSeed                        string
@@ -163,7 +163,7 @@ func (n *rigNATS) configuration() string {
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
-	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets) and of ClickHouse's durable, which no process under test is handed",
+	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets), which no process under test is handed",
 		map[string]any{"user": "fixture", "password": n.fixturePassword, "permissions": everything}))
 	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", nkey(n.sessionPublic, n.grants.Sessions)))
 	b.WriteString("  ]\n}\n")
@@ -232,7 +232,6 @@ func (n *rigNATS) start() {
 	address := net.JoinHostPort(n.host, strconv.Itoa(port))
 	n.url = "nats://" + address
 	n.dispatchURL = "nats://dispatch:" + url.QueryEscape(n.dispatchPassword) + "@" + address
-	n.fixtureURL = "nats://fixture:" + url.QueryEscape(n.fixturePassword) + "@" + address
 	admin, err := natsauth.Connect([]string{n.url}, n.adminSeed, "legion-rig harness",
 		nats.Timeout(10*time.Second), natsauth.ReconnectForever())
 	if err != nil {
@@ -265,8 +264,10 @@ func (n *rigNATS) end() {
 func (n *rigNATS) provisionCopiedBuckets() {
 	t := n.t
 	t.Helper()
+	address := strings.TrimPrefix(n.url, "nats://")
 	cmd := exec.Command(testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets"))
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "FIXTUREBUCKETS_URL=" + n.fixtureURL}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"),
+		"FIXTUREBUCKETS_URL=nats://fixture:" + url.QueryEscape(n.fixturePassword) + "@" + address}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the buckets a listener copies: %v\n%s", err, output)
 	}

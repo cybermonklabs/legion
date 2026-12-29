@@ -31,23 +31,12 @@ const ciIntakeDurable = bus.DispatchCIDurable
 // to acquire and release its hold, and one for the renewal goroutine. The server reserves these
 // connections even when NATS is not configured.
 func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
-	return callers.ForAll(CIIntakeLeaseCallers()...)
-}
-
-func CIIntakeLeaseCallers() []string {
-	var names []string
-	for _, name := range CIIntakeDuties() {
-		names = append(names, name, name+" renewal")
-	}
-	return names
-}
-
-func CIIntakeDuties() []string {
 	var names []string
 	for _, lane := range dedicatedCILanes {
-		names = append(names, intakeHoldName(lane.positionKey))
+		name := intakeHoldName(lane.positionKey)
+		names = append(names, name, name+" renewal")
 	}
-	return names
+	return callers.ForAll(names...)
 }
 
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own

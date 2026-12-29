@@ -420,7 +420,7 @@ func TestAWithheldRoleMessageCountsItsRefusalAndSendsNoReceipt(t *testing.T) {
 	if _, err := watcher.ChanSubscribe(frame.msg.Reply, answers); err != nil {
 		t.Fatalf("subscribe the frame's receipt subject: %v", err)
 	}
-	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 

@@ -139,7 +139,6 @@ func newSizes(scale float64) sizes {
 	if s.WindowDeliveries < s.OldSessionWindowDeliveries {
 		s.WindowDeliveries = s.OldSessionWindowDeliveries
 	}
-	s.Sessions = max(s.Sessions, 3)
 	if s.WindowSessions < 2 {
 		s.WindowSessions = 2
 	}

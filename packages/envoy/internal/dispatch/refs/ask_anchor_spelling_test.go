@@ -26,10 +26,9 @@ func TestAskNodeKeepsTheDocumentAnUpperCaseOrBracedAnchorNames(t *testing.T) {
 		"upper case": insertAnchoredReferenceAsk(t, tx, "00000000-0000-4000-8000-0000000000b1", "CORE-1", strings.ToUpper(specID), &blockID),
 		"braces":     insertAnchoredReferenceAsk(t, tx, "00000000-0000-4000-8000-0000000000b2", "CORE-1", "{"+specID+"}", &blockID),
 	}
-	wantParent := model.NodeParent{Kind: "artifact", ID: specID, Ref: "dispatch://" + specRefKey,
-		NamedDocument: model.NamedDocument{QuestionDocument: model.TextScope{Named: true, Document: specID}}}
+	wantParent := model.NodeParent{Kind: "artifact", ID: specID, Ref: "dispatch://" + specRefKey}
 	for spelling, askID := range spellings {
-		node, found, err := Node(ctx, tx, model.ServerReader, "ask", askID, false)
+		node, found, err := Node(ctx, tx, model.Actor{}, "ask", askID, false)
 		if err != nil || !found {
 			t.Fatalf("read the %s ask node: found=%t err=%v", spelling, found, err)
 		}

@@ -118,7 +118,7 @@ function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
     project: "CORE",
     progress: { children: null, tasks: null },
     rank: "U",
-    referenced_by_count: null,
+    referenced_by_count: 0,
     repo: null,
     resolved_repo: null,
     route: null,
@@ -3125,24 +3125,19 @@ test("a node holds the server's reading of its text where its read sends one", (
     return { source: node?.source, tree: node?.tree };
   };
   expect(held(blockNodeId(SPEC, "d1"))).toEqual({
-    source: {
-      document: "artifact-spec",
-      id: "artifact-spec",
-      issue: KEY,
-      kind: "artifact",
-    },
+    source: { id: "artifact-spec", issue: KEY, kind: "artifact" },
     tree: readingOf("decision"),
   });
   expect(held("ask-1")).toEqual({
-    source: { document: undefined, id: "ask-1", issue: KEY, kind: "ask" },
+    source: { id: "ask-1", issue: KEY, kind: "ask" },
     tree: readingOf("ask"),
   });
   expect(held("c1")).toEqual({
-    source: { document: undefined, id: "c1", issue: KEY, kind: "comment" },
+    source: { id: "c1", issue: KEY, kind: "comment" },
     tree: readingOf("comment"),
   });
   expect(held("m1")).toEqual({
-    source: { document: undefined, id: "m1", issue: KEY, kind: "message" },
+    source: { id: "m1", issue: KEY, kind: "message" },
     tree: readingOf("message"),
   });
   for (const id of [blockNodeId(SPEC, "r1"), blockNodeId(VERIFICATION, "c1"), "res-1"]) {

@@ -69,7 +69,6 @@ type Config struct {
 	Machine         *requests.Machine
 	Hold            *hold.Gate
 	Clock           clock.Clock
-	WaitArm         oidc.WaitArm
 }
 
 type Page struct {
@@ -88,7 +87,7 @@ func New(cfg Config) (*Page, error) {
 	if cfg.Store == nil || cfg.Machine == nil {
 		return nil, errors.New("approval: the page needs the store and the request machine")
 	}
-	signIn := oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain, oidc.WithWaitArm(cfg.WaitArm))
+	signIn := oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain)
 	if cfg.Clock != nil {
 		signIn.SpaceFailuresOn(cfg.Clock)
 	}

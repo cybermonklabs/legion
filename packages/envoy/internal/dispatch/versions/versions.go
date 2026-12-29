@@ -71,8 +71,7 @@ func CheckTransactionInserts(ctx context.Context, tx pgx.Tx, inserts int) error 
 }
 
 type Form struct {
-	schema        formSchema
-	taskRunStarts bool
+	schema formSchema
 }
 
 type formSchema uint8
@@ -85,7 +84,7 @@ const (
 
 var errUnsetForm = errors.New("versions: the zero Form names no schema. Use HeadForm, BaseForm or the Form ReadForm answers")
 
-var HeadForm = Form{schema: headSchema, taskRunStarts: true}
+var HeadForm = Form{schema: headSchema}
 
 var BaseForm = Form{schema: baseSchema}
 
@@ -101,8 +100,6 @@ func (f Form) head() bool {
 
 func (f Form) HasTextForm() bool { return f.head() }
 
-func (f Form) HasTaskRunStarts() bool { return f.taskRunStarts }
-
 func ReadForm(ctx context.Context, q Querier) (Form, error) {
 	return readForm(ctx, q, "artifact_version_forms")
 }
@@ -112,24 +109,19 @@ func ReadFormIn(ctx context.Context, q Querier, schema string) (Form, error) {
 }
 
 func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
-	var has, taskRunStarts bool
+	var has bool
 	err := q.QueryRow(ctx, `
 		select exists (
 			select 1
 			  from pg_class
 			 where oid = to_regclass($1)
 			   and relkind in ('r', 'p')
-		), exists (
-			select 1
-			  from pg_attribute
-			 where attrelid = to_regclass($1)
-			   and attname = 'task_run_starts' and attnum > 0 and not attisdropped
-		)`, relation).Scan(&has, &taskRunStarts)
+		)`, relation).Scan(&has)
 	if err != nil {
 		return Form{}, fmt.Errorf("read artifact_version_forms from catalog: %w", err)
 	}
 	if has {
-		return Form{schema: headSchema, taskRunStarts: taskRunStarts}, nil
+		return HeadForm, nil
 	}
 	return BaseForm, nil
 }
@@ -235,26 +227,19 @@ func (f Form) IsDocument(alias string) string {
 }
 
 func (f Form) CopyColumns() []string {
-	columns := [...]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at", "schema_version", "task_run_starts"}
-	if !f.head() {
-		return columns[:7]
+	if f.head() {
+		return []string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at", "schema_version"}
 	}
-	if !f.taskRunStarts {
-		return columns[:8]
-	}
-	return columns[:]
+	return []string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"}
 }
 
-func (f Form) CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int, taskRunStarts map[string]int) ([]any, error) {
+func (f Form) CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int) ([]any, error) {
 	if f.schema == noSchema {
 		return nil, errUnsetForm
 	}
 	if f.head() {
 		if err := CheckSchemaVersion(schemaVersion); err != nil {
 			return nil, err
-		}
-		if f.taskRunStarts {
-			return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion, taskRunStarts}, nil
 		}
 		return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion}, nil
 	}
@@ -269,25 +254,19 @@ type Copier interface {
 const makeCopiedVersions = `
 	create temporary table if not exists artifact_versions_copied (
 		id uuid, artifact_id uuid, number integer, markdown text, authors jsonb, named boolean,
-		created_at timestamptz, schema_version integer, task_run_starts jsonb
+		created_at timestamptz, schema_version integer
 	) on commit drop`
 
-const writeCopiedVersionsPrefix = `
+const writeCopiedVersions = `
 	with copied as (
 		delete from pg_temp.artifact_versions_copied returning *
 	), written as (
 		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
-		select id, artifact_id, number, markdown, authors, named, created_at from copied order by number desc
+		select id, artifact_id, number, markdown, authors, named, created_at from copied
 		returning id
-	)`
-
-const writeCopiedVersions = writeCopiedVersionsPrefix + `
+	)
 	insert into public.artifact_version_forms (version_id, schema_version)
 	select copied.id, copied.schema_version from copied join written on written.id = copied.id`
-
-const writeCopiedVersionsWithTaskRuns = writeCopiedVersionsPrefix + `
-	insert into public.artifact_version_forms (version_id, schema_version, task_run_starts)
-	select copied.id, copied.schema_version, copied.task_run_starts from copied join written on written.id = copied.id`
 
 func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 	if f.schema == noSchema {
@@ -305,11 +284,7 @@ func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "artifact_versions_copied"}, f.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("copy the version rows: %w", err)
 	}
-	statement := writeCopiedVersions
-	if f.taskRunStarts {
-		statement = writeCopiedVersionsWithTaskRuns
-	}
-	if _, err := tx.Exec(ctx, statement); err != nil {
+	if _, err := tx.Exec(ctx, writeCopiedVersions); err != nil {
 		return fmt.Errorf("write the copied version rows with their form rows: %w", err)
 	}
 	return nil
@@ -513,7 +488,6 @@ type InsertParams struct {
 	Args          []any
 	Markdown      string
 	SchemaVersion int
-	TaskRunStarts map[string]int
 }
 
 const (
@@ -525,13 +499,9 @@ func Insert(p InsertParams) (string, []any, error) {
 	if err := CheckSchemaVersion(p.SchemaVersion); err != nil {
 		return "", nil, err
 	}
-	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion, nil})
-	if p.TaskRunStarts != nil {
-		args[len(args)-1] = p.TaskRunStarts
-	}
+	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion})
 	markdown := ", $" + strconv.Itoa(len(p.Args)+1)
 	schemaVersion := "$" + strconv.Itoa(len(p.Args)+2)
-	taskRunStarts := "$" + strconv.Itoa(len(p.Args)+3)
 
 	var statement strings.Builder
 	if p.With != "" {
@@ -555,8 +525,7 @@ func Insert(p InsertParams) (string, []any, error) {
 		statement.WriteString(" from ")
 		statement.WriteString(p.From)
 	}
-	form := "insert into public.artifact_version_forms (version_id, schema_version, task_run_starts)\nselect id, " +
-		schemaVersion + ", " + taskRunStarts + "::jsonb from " + insertedVersion
+	form := "insert into public.artifact_version_forms (version_id, schema_version)\nselect id, " + schemaVersion + " from " + insertedVersion
 	if p.Returning == "" {
 		statement.WriteString("\nreturning id\n)\n")
 		statement.WriteString(form)

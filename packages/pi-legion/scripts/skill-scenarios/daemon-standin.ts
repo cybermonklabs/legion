@@ -1,15 +1,6 @@
 #!/usr/bin/env bun
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -54,8 +45,8 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <directory>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>] [--wake <fifo>]\n" +
-  "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>] [--wake <fifo>]";
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <directory>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
+  "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>]";
 
 function refuse(message: string): never {
   console.error(message);
@@ -83,7 +74,6 @@ const options: {
   dispatchUrl?: string;
   dispatchTokenFile?: string;
   dispatchWrites?: string;
-  wake?: string;
 } = {};
 const optionWords = firstOption < 0 ? [] : words.slice(firstOption);
 const take = (option: string): string => {
@@ -93,7 +83,7 @@ const take = (option: string): string => {
 };
 while (optionWords.length > 0) {
   const option = optionWords.shift() ?? "";
-  if (controller && option !== "--label" && option !== "--notices" && option !== "--wake")
+  if (controller && option !== "--label" && option !== "--notices")
     refuse(`${option} is no controller option; ${USAGE}`);
   if (!controller && option === "--notices")
     refuse(`--notices is a controller's option alone; ${USAGE}`);
@@ -128,9 +118,6 @@ while (optionWords.length > 0) {
       break;
     case "--dispatch-writes":
       options.dispatchWrites = take(option);
-      break;
-    case "--wake":
-      options.wake = take(option);
       break;
     case "--dispatch":
       options.dispatchUrl = take(option);
@@ -718,14 +705,13 @@ function noPostRoute(route: string): Answer {
 
 const OUTBOX_NUMBER_MOST = 9_223_372_036_854_775_807n;
 
-function outboxKeyRow(key: string): { id: bigint; row: string | undefined } | undefined {
-  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*)(?::r([1-9][0-9]*))?)?$/.exec(key);
+function outboxKeyRow(key: string): { id: bigint; timed: boolean } | undefined {
+  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*))?$/.exec(key);
   if (parts?.[1] === undefined) return undefined;
   const id = BigInt(parts[1]);
-  if (parts.slice(1).some((part) => part !== undefined && BigInt(part) > OUTBOX_NUMBER_MOST)) {
-    return undefined;
-  }
-  return { id, row: parts[2] === undefined ? undefined : `legion-outbox:${parts[1]}:${parts[2]}` };
+  if (id > OUTBOX_NUMBER_MOST) return undefined;
+  if (parts[2] !== undefined && BigInt(parts[2]) > OUTBOX_NUMBER_MOST) return undefined;
+  return { id, timed: parts[2] !== undefined };
 }
 
 async function controllerNotice(body: unknown): Promise<Response> {
@@ -758,9 +744,7 @@ async function controllerNotice(body: unknown): Promise<Response> {
     }
   }
   const kept = published.find((each) =>
-    asked.row === undefined
-      ? outboxKeyRow(each.key)?.id === asked.id
-      : outboxKeyRow(each.key)?.row === asked.row
+    asked.timed ? each.key === key : outboxKeyRow(each.key)?.id === asked.id
   );
   if (kept?.issue === undefined || kept.notice === undefined) {
     return failure(
@@ -946,26 +930,8 @@ const server = Bun.serve({
         : {}),
     };
     await appendFile(logFile, `${JSON.stringify(line)}\n`);
-    if (route === "/legion/v1/claims/ready") wakeRig();
     return response;
   },
 });
-
-function wakeRig(): void {
-  if (options.wake === undefined) return;
-  let fd: number;
-  try {
-    fd = openSync(options.wake, constants.O_WRONLY | constants.O_NONBLOCK);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENXIO" || code === "ENOENT") return;
-    throw error;
-  }
-  try {
-    writeSync(fd, ".");
-  } finally {
-    closeSync(fd);
-  }
-}
 
 console.log(`listening on http://127.0.0.1:${server.port}`);

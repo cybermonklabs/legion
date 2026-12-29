@@ -26,24 +26,18 @@ type unreadHead struct {
 	stamped     bool
 	expiresAt   pgtype.Timestamptz
 	readCarried bool
-	wholeAsked  bool
-	expired     bool
-	via         string
 }
 
 const (
 	currentCIStamp = `(h.ci_read_sha is not distinct from h.head_sha
 		and h.ci_read_version is not distinct from h.ci_head_version
 		and coalesce(h.ci_read_version, 0) > 0)`
-	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null and lower(h.read_via) <> lower(h.repo))`
 	headsQuerySelect = `
-	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
-	  h.ci_read_whole_sha is not distinct from h.head_sha, coalesce(h.ci_record_expires_at <= now(), false),
-	  case when ` + wholeReadVia + ` then h.read_via else '' end
+	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at
 	from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
 	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha
-	where h.state = 'open' and h.head_sha <> '' and (h.ci_gave_up_sha is distinct from h.head_sha or ` + wholeReadVia + `)`
+	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha`
 	headsQueryOrder = `
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
 	  and not exists (
@@ -54,17 +48,12 @@ const (
 )
 
 const (
-	unreadHeadsQuery = headsQuerySelect + ` and (not ` + currentCIStamp + ` or h.ci_read_whole_sha = h.head_sha) and ` +
-		authoritativeRow + headsQueryOrder
-	openHeadsQuery = headsQuerySelect + ` and ` + authoritativeRow + headsQueryOrder
+	unreadHeadsQuery = headsQuerySelect + ` and not ` + currentCIStamp + ` and ` + authoritativeRow + headsQueryOrder
+	openHeadsQuery   = headsQuerySelect + ` and ` + authoritativeRow + headsQueryOrder
 )
 
 const authoritativeRow = `not exists (select 1 from pull_request_heads c
 	    where lower(c.repo) = lower(h.repo) and c.number = h.number and c.repo < h.repo)`
-
-const passedForGood = `'-infinity'::timestamptz`
-
-const notLeftUnread = `(h.ci_read_sha = h.head_sha or h.ci_record_expires_at > ` + passedForGood + `)`
 
 func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit int, now time.Time, marks, stamped bool) ([]unreadHead, int, error) {
 	pending := r.waitingHeads(now, marks)
@@ -83,7 +72,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired, &head.via); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt); err != nil {
 			return nil, held, err
 		}
 		heads = append(heads, head)
@@ -91,10 +80,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	return heads, held, rows.Err()
 }
 
-const keptExpiry = `case when not $5::boolean and ci_record_expires_at <= now() then ci_record_expires_at
-	  else greatest(ci_record_expires_at, $4::timestamptz) end`
-
-func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHead, marks bool, created time.Time, landed bool) {
+func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHead, marks bool, created time.Time) {
 	if marks {
 		delete(r.headWaits, head.key())
 	} else {
@@ -105,11 +91,11 @@ func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHe
 		set ci_read_sha = $3,
 		    ci_head_version = coalesce(nullif(ci_head_version, 0), 1),
 		    ci_read_version = coalesce(nullif(ci_head_version, 0), 1),
-		    ci_record_expires_at = `+keptExpiry+`
+		    ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
 		where repo = $1 and number = $2 and head_sha = $3
-		  and state = 'open' and ci_head_version is not distinct from $6::bigint
-		  and (not `+currentCIStamp+` or ci_record_expires_at is distinct from `+keptExpiry+`)
-	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created), landed, head.headVersion); err != nil {
+		  and state = 'open' and ci_head_version is not distinct from $5::bigint
+		  and (not `+currentCIStamp+` or ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz))
+	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created), head.headVersion); err != nil {
 		r.Logger.Warn("ci reconcile did not stamp a head it took up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -170,15 +156,15 @@ func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unre
 	return expires, true
 }
 
-func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadHead, created time.Time, landed bool) {
+func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadHead, created time.Time) {
 	expires := r.recordExpiry(writer, created)
 	if !expires.Valid {
 		return
 	}
 	if _, err := r.Pool.Exec(ctx, `
-		update pull_request_heads set ci_record_expires_at = `+keptExpiry+`
-		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is distinct from `+keptExpiry+`
-	`, head.repo, head.number, head.sha, expires, landed); err != nil {
+		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
+		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
+	`, head.repo, head.number, head.sha, expires); err != nil {
 		r.Logger.Warn("ci reconcile did not keep when a head's CI record expires", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -237,7 +223,7 @@ func (r *Reconciler) forgetGivenUp(now time.Time) {
 	}
 }
 
-func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unreadHead, landed bool) {
+func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unreadHead) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -252,7 +238,7 @@ func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unre
 		}
 	}
 	if exists {
-		r.keepExpiry(ctx, writer, head, created, landed)
+		r.keepExpiry(ctx, writer, head, created)
 		return
 	}
 	if r.markHead(ctx, r.Pool, head) {
@@ -265,7 +251,7 @@ func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp b
 		hooks.beforeClear(head)
 	}
 	if _, err := r.Pool.Exec(ctx, `
-		update pull_request_heads set ci_record_expires_at = case when $5::boolean and ci_record_expires_at <= now() then `+passedForGood+` end,
+		update pull_request_heads set ci_record_expires_at = null,
 		  ci_read_sha = case when $5::boolean then null else ci_read_sha end
 		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz
 	`, head.repo, head.number, head.sha, head.expiresAt, unstamp); err != nil {
@@ -323,7 +309,7 @@ func (row winningRow) sameHeadVersion(other winningRow) bool {
 
 const authoritativeHeadQuery = `
 	select w.repo, w.state, coalesce(w.head_sha, ''), w.event_at, w.ci_head_version,
-	  w.state = 'open' and exists (select 1 from pull_request_former_heads f
+	  exists (select 1 from pull_request_former_heads f
 	          where lower(f.repo) = lower($1) and f.number = $2 and f.head_sha = $3)
 	from pull_request_heads w
 	where lower(w.repo) = lower($1) and w.number = $2
@@ -417,23 +403,12 @@ type passHooks struct {
 	beforeClear   func(head unreadHead)
 }
 
-const leaveUnreadTimeout = 2 * time.Second
-
 func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveUnreadTimeout)
-	defer cancel()
-	if _, err := r.Pool.Exec(write, `
-		update pull_request_heads set ci_read_sha = null, ci_read_version = null
+	if _, err := r.Pool.Exec(ctx, `
+		update pull_request_heads set ci_read_sha = null
 		where repo = $1 and number = $2 and head_sha = $3 and ci_read_sha = $3
-		  and ci_head_version is not distinct from $4::bigint
-	`, head.repo, head.number, head.sha, head.headVersion); err != nil {
-		r.Logger.Warn("ci reconcile did not leave unread a head it stamped", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-	}
-}
-
-func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
-	if err := delivery.ClearCIWholeRead(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
-		r.Logger.Warn("ci reconcile did not clear the whole-read request of a head it read whole", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	`, head.repo, head.number, head.sha); err != nil {
+		r.Logger.Warn("ci reconcile did not leave unread a head whose record carries nothing", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
 
@@ -495,7 +470,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		_, at, where = r.takeUp(ctx, writer, rest, &c, time.Time{}, expired)
 	}
 	for _, head := range expired {
-		r.leftUnstamped(ctx, writer, head, false)
+		r.leftUnstamped(ctx, writer, head)
 	}
 	if at != nil {
 		githubreads.NoteFailure(ctx, at.ended("at "+where))
@@ -540,9 +515,6 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 }
 
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
-	if head.via != "" {
-		return r.takeUpWholeReadVia(ctx, writer, head, c)
-	}
 	if _, held := r.givenUp[head.key()]; held {
 		c.gaveUp++
 		r.giveUp(ctx, writer, head)
@@ -558,16 +530,16 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	number := strconv.Itoa(head.number)
 	first, carried, ok := r.carriesHead(writer, owner, name, number, head, c)
 	if !ok {
-		r.leftUnstamped(ctx, writer, head, false)
+		r.leftUnstamped(ctx, writer, head)
 		return nil
 	}
-	if carried && !head.readCarried && !head.wholeAsked && !head.expired {
+	if carried && !head.readCarried {
 		c.recorded++
-		r.stampRead(ctx, writer, head, c.marks, first.Created, false)
+		r.stampRead(ctx, writer, head, c.marks, first.Created)
 		return nil
 	}
 	if at := r.limited(ctx, githubapp.AppScope); at != nil {
-		r.leftUnstamped(ctx, writer, head, false)
+		r.leftUnstamped(ctx, writer, head)
 		return at
 	}
 	if current, err := r.stillCurrent(ctx, r.Pool, head); err != nil || !current {
@@ -592,11 +564,11 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		retry := r.headFailed(head, r.clock())
 		r.Logger.Warn("ci reconcile did not read a head", "repository", head.repo, "pr", head.number, "sha", head.sha,
 			"retry_in", retry.String(), "error", err)
-		r.leftUnstamped(ctx, writer, head, false)
+		r.leftUnstamped(ctx, writer, head)
 	}
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
-		r.leftUnstamped(ctx, writer, head, false)
+		r.leftUnstamped(ctx, writer, head)
 		return at
 	}
 	if err != nil {
@@ -607,14 +579,14 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	scope := r.GitHub.TokenScope(token)
 	if at := r.limited(ctx, scopes(scope)...); at != nil {
-		r.leftUnstamped(ctx, writer, head, false)
+		r.leftUnstamped(ctx, writer, head)
 		return at
 	}
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
 	answer, err := r.readWhole(ctx, pull, c)
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
-			r.leftUnstamped(ctx, writer, head, false)
+			r.leftUnstamped(ctx, writer, head)
 			return at
 		}
 		if !r.cutShort(ctx, c) {
@@ -627,13 +599,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	before, err := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
 	judged := err == nil
-	if err := r.readWorkflowRuns(ctx, pull, before, &answer, c); err != nil {
-		if at := r.stopAt(err, scope); at != nil {
-			r.leftUnstamped(ctx, writer, head, false)
-			return at
-		}
-		return nil
-	}
 	c.heads++
 	c.mark(pull)
 	var changed, landed bool
@@ -648,7 +613,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			retry := r.headFailed(head, r.clock())
 			r.Logger.Warn("ci reconcile wrote nothing of a head it read: it did not hold the lock of the pull request's head",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String(), "error", err)
-			r.leftUnstamped(ctx, writer, head, false)
+			r.leftUnstamped(ctx, writer, head)
 		}
 		return nil
 	}
@@ -663,7 +628,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if !landed {
 		c.failed++
 		r.headFailed(head, r.clock())
-		r.leftUnstamped(ctx, writer, head, false)
+		r.leftUnstamped(ctx, writer, head)
 		return nil
 	}
 	var clearRefused bool
@@ -677,33 +642,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			return nil
 		}
 	}
-	if head.wholeAsked && answer.workflowsUnread {
-		c.failed++
-		if head.stamped {
-			r.leaveUnread(ctx, head)
-		}
-		if clearRefused {
-			r.headRetryNextPass(head)
-		} else {
-			r.headWorkflowFailed(head, r.clock())
-		}
-		r.leftUnstamped(ctx, writer, head, true)
-		return nil
-	}
 	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
 	if !ok {
-		if head.stamped {
-			r.leaveUnread(ctx, head)
-		}
 		return nil
-	}
-	if head.wholeAsked {
-		if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
-			r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
-				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-		} else {
-			r.clearWholeRead(ctx, head)
-		}
 	}
 	candidate := !carried && c.marks && !first.Stopped
 	var how string
@@ -751,114 +692,10 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			r.Logger.Info("ci reconcile reads a head again later: its record carries nothing on by itself",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String())
 		}
-		r.leftUnstamped(ctx, writer, head, true)
+		r.leftUnstamped(ctx, writer, head)
 		return nil
 	}
-	r.stampRead(ctx, writer, head, c.marks, last.Created, true)
-	return nil
-}
-
-func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
-	fail := func(err error) {
-		githubreads.NoteFailure(ctx, err)
-		fields := []any{"repository", head.repo, "read_via", head.via, "pr", head.number, "sha", head.sha, "error", err}
-		if permanentVerifyFailure(err) {
-			c.gaveUp++
-			r.Logger.Warn("ci reconcile dropped a whole read through the repository its row was read through: no later read of it mends its failure", fields...)
-			r.clearWholeRead(ctx, head)
-			return
-		}
-		c.failed++
-		retry := r.headFailed(head, r.clock())
-		r.Logger.Warn("ci reconcile did not read a head whole through the repository its row was read through", append(fields, "retry_in", retry.String())...)
-	}
-	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.via))
-	if err != nil {
-		c.gaveUp++
-		r.Logger.Warn("ci reconcile dropped a whole read through a repository whose name GitHub does not allow",
-			"repository", head.repo, "read_via", head.via, "pr", head.number, "error", err)
-		r.clearWholeRead(ctx, head)
-		return nil
-	}
-	if at := r.limited(ctx, githubapp.AppScope); at != nil {
-		return at
-	}
-	if current, err := r.stillCurrent(ctx, r.Pool, head); err != nil || !current {
-		if err != nil && !r.cutShort(ctx, c) {
-			fail(err)
-		}
-		return nil
-	}
-	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
-	if at := r.stopAt(err, githubapp.AppScope); at != nil {
-		return at
-	}
-	if err != nil {
-		if !r.cutShort(ctx, c) {
-			fail(err)
-		}
-		return nil
-	}
-	scope := r.GitHub.TokenScope(token)
-	if at := r.limited(ctx, scopes(scope)...); at != nil {
-		return at
-	}
-	number := strconv.Itoa(head.number)
-	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
-	answer, err := r.readWhole(ctx, pull, c)
-	if err != nil {
-		if at := r.stopAt(err, scope); at != nil {
-			return at
-		}
-		if !r.cutShort(ctx, c) {
-			fail(err)
-		}
-		return nil
-	}
-	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.via, answer.suites); ok {
-		pull.owner, pull.repo = gitHubOwner, gitHubName
-	}
-	before, _ := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
-	if err := r.readWorkflowRuns(ctx, pull, before, &answer, c); err != nil {
-		return r.stopAt(err, scope)
-	}
-	c.heads++
-	c.mark(pull)
-	var changed, landed bool
-	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
-		return r.stillCurrent(ctx, tx, head)
-	}, func() {
-		changed, landed = r.record(ctx, writer, pull, answer)
-	})
-	switch {
-	case err != nil:
-		if !r.cutShort(ctx, c) {
-			fail(err)
-		}
-		return nil
-	case !wrote:
-		return nil
-	}
-	if changed {
-		c.records++
-	}
-	if !landed {
-		c.failed++
-		r.headFailed(head, r.clock())
-		return nil
-	}
-	if answer.workflowsUnread {
-		c.failed++
-		r.headWorkflowFailed(head, r.clock())
-		return nil
-	}
-	if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
-		r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
-			"repository", head.repo, "read_via", head.via, "pr", head.number, "sha", head.sha, "error", err)
-		return nil
-	}
-	delete(r.headWaits, head.key())
-	r.clearWholeRead(ctx, head)
+	r.stampRead(ctx, writer, head, c.marks, last.Created)
 	return nil
 }
 
@@ -875,7 +712,6 @@ const dueHeadsQuery = `
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
 	  and (h.ci_record_expires_at <= now() or (h.ci_read_sha = h.head_sha and h.ci_record_expires_at is null))
-	  and ` + notLeftUnread + `
 	  and ` + authoritativeRow + `
 	order by h.ci_record_expires_at nulls first, h.repo, h.number
 	limit $1`
@@ -918,13 +754,11 @@ func (r *Reconciler) checkExpired(ctx context.Context, writer Writer, c *counts,
 			if head.expiresAt.Valid {
 				r.markHead(ctx, r.Pool, head)
 			}
-		case exists && !head.expiresAt.Valid:
-			r.advanceExpiry(ctx, head, r.recordExpiry(writer, created))
-		case exists && !reading:
 		case exists:
-			r.leaveExpired(ctx, head)
+			r.advanceExpiry(ctx, head, r.recordExpiry(writer, created))
 		case reading:
 			if left, ok := r.leaveExpired(ctx, head); ok {
+				delete(r.headWaits, head.key())
 				remember(&expired, head.key(), left)
 			}
 		default:
@@ -975,11 +809,8 @@ func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadH
 		return unreadHead{}, false
 	}
 	if err != nil {
-		r.Logger.Warn("ci reconcile did not leave unread a head whose CI record is gone or past its deadline", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		r.Logger.Warn("ci reconcile did not leave unread a head whose CI record is gone", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return unreadHead{}, false
-	}
-	if wait := r.headWaits[head.key()]; wait.failures == 0 && wait.workflowFailures == 0 {
-		delete(r.headWaits, head.key())
 	}
 	return left, true
 }
@@ -991,7 +822,6 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		  from pull_request_heads h
 		  where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 		    and h.ci_record_expires_at is not null and h.ci_record_expires_at <= now()
-		    and `+notLeftUnread+`
 		    and `+authoritativeRow+`
 		  order by h.ci_record_expires_at, h.repo, h.number
 		  limit $1
@@ -1068,9 +898,6 @@ func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head
 		r.headFailed(head, r.clock())
 		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return headCarriage{}, false, false
-	}
-	if c.marks && !carriage.Overflowed && carriage.AskedWaits {
-		carriage.Carried, carriage.Created = false, time.Time{}
 	}
 	if c.marks {
 		return carriage, carriage.Carried, true

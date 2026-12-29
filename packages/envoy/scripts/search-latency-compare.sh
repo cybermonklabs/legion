@@ -18,19 +18,11 @@ trap 'rm -rf "$workdir"' EXIT
 (cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
 (cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
 
-readonly corpus_benchmark='^BenchmarkSearchLatencyOnRestoredCorpus$'
-base_selector=(-test.run '^TestSearchLatencyOnCorpus$')
-if base_list="$("${workdir}/base.test" -test.list "$corpus_benchmark")" &&
-   [[ "$base_list" == BenchmarkSearchLatencyOnRestoredCorpus ]]; then
-  base_selector=(-test.run '^$' -test.bench "$corpus_benchmark" -test.benchtime=1x)
-fi
-
 measure() {
   local round="$1" name="$2" envoy="$3" measured
-  shift 3
-  if ! (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" "$@" -test.count=1 -test.v) \
-    >"${workdir}/${name}.log" 2>&1 ||
-    ! measured="$(grep -o 'p50=[^ ]* p95=[^ ]*' "${workdir}/${name}.log")"; then
+  (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" -test.run '^TestSearchLatencyOnCorpus$' -test.count=1 -test.v) \
+    >"${workdir}/${name}.log" 2>&1 || true
+  if ! measured="$(grep -o 'p50=[^ ]* p95=[^ ]*' "${workdir}/${name}.log")"; then
     printf '%s produced no measurement; its log:\n' "$name" >&2
     cat "${workdir}/${name}.log" >&2
     exit 1
@@ -39,8 +31,8 @@ measure() {
 }
 
 for round in $(seq 1 "$rounds"); do
-  measure "$round" base "$base_envoy" "${base_selector[@]}"
-  measure "$round" head "$head_envoy" -test.run '^$' -test.bench "$corpus_benchmark" -test.benchtime=1x
+  measure "$round" base "$base_envoy"
+  measure "$round" head "$head_envoy"
 done
 
 python3 - "${workdir}/runs.txt" <<'PY'

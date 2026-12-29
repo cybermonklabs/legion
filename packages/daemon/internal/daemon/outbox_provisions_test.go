@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,50 +27,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-type storeSteps struct {
-	inStore, worst atomic.Int32
-	came           map[string]chan struct{}
-}
-
-func newStoreSteps(issues ...string) *storeSteps {
-	steps := &storeSteps{came: map[string]chan struct{}{}}
-	for _, issue := range issues {
-		steps.came[issue] = make(chan struct{}, 2)
-	}
-	return steps
-}
-
-func storeStep(t *testing.T, request workspace.Request, steps *storeSteps) {
+func storeStep(t *testing.T, request workspace.Request, inStore, worst *atomic.Int32) {
 	t.Helper()
 	if request.StoreLock == nil {
 		t.Errorf("the provision of %s was handed no store lock", request.Issue)
 		return
 	}
-	steps.came[request.Issue] <- struct{}{}
 	request.StoreLock.Lock()
 	defer request.StoreLock.Unlock()
-	now := steps.inStore.Add(1)
-	defer steps.inStore.Add(-1)
-	for seen := steps.worst.Load(); now > seen && !steps.worst.CompareAndSwap(seen, now); seen = steps.worst.Load() {
+	now := inStore.Add(1)
+	defer inStore.Add(-1)
+	for seen := worst.Load(); now > seen && !worst.CompareAndSwap(seen, now); seen = worst.Load() {
 	}
-	for issue, came := range steps.came {
-		if issue == request.Issue {
-			continue
-		}
-		select {
-		case <-came:
-		case <-time.After(20 * time.Second):
-			t.Errorf("the store step of %s waited 20s for the provision of %s to come to its own", request.Issue, issue)
-		}
-	}
-	if testwait.Holds(10*time.Millisecond, testwait.Poll, func() bool { return steps.worst.Load() > 1 }) {
-		t.Errorf("%d store steps ran at once, want one at a time", steps.worst.Load())
-	}
+	time.Sleep(10 * time.Millisecond)
 }
 
 func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 	t.Parallel()
-	steps := newStoreSteps("WIDGETS-1", "WIDGETS-2")
+	var inStore, worst atomic.Int32
 	var checkouts atomic.Int32
 	overlapped := make(chan struct{})
 	var once sync.Once
@@ -83,7 +56,7 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 			locksMu.Lock()
 			locks[request.Issue] = request.StoreLock
 			locksMu.Unlock()
-			storeStep(t, request, steps)
+			storeStep(t, request, &inStore, &worst)
 			if checkouts.Add(1) == 2 {
 				once.Do(func() { close(overlapped) })
 			}
@@ -92,7 +65,7 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 			case <-time.After(20 * time.Second):
 				return workspace.Workspace{}, fmt.Errorf("the provision of %s never overlapped another's", request.Issue)
 			}
-			storeStep(t, request, steps)
+			storeStep(t, request, &inStore, &worst)
 			return workspace.Workspace{}, nil
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
@@ -110,7 +83,7 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 		}(key)
 	}
 	testwait.Returns(t, "the two provisions", wg.Wait)
-	if got := steps.worst.Load(); got != 1 {
+	if got := worst.Load(); got != 1 {
 		t.Errorf("%d store steps ran at once, want one at a time", got)
 	}
 	if locks["WIDGETS-1"] == nil || locks["WIDGETS-1"] != locks["WIDGETS-2"] {
@@ -132,57 +105,53 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 
 func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		var running, most atomic.Int32
-		release := make(chan struct{})
-		r := &outbox{
-			stateDir: t.TempDir(), tokens: outboxTokens{}, log: quietLogger(),
-			acts: outboxActs{provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-				if request.CheckoutSlot == nil {
-					return workspace.Workspace{}, fmt.Errorf("the provision of %s was handed no checkout place to wait for", request.Issue)
-				}
-				done, err := request.CheckoutSlot(ctx)
-				if err != nil {
-					return workspace.Workspace{}, err
-				}
-				defer done()
-				now := running.Add(1)
-				defer running.Add(-1)
-				for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
-				}
-				<-release
-				return workspace.Workspace{}, nil
-			}},
-			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
-			now: time.Now,
-		}
-		repo := ghrepo.MustParse("acme/widgets")
-		var wg sync.WaitGroup
-		for i := range provisionConcurrency + 1 {
-			wg.Add(1)
-			go func(key string) {
-				defer wg.Done()
-				if err := r.provisionIn(context.Background(), key, repo, "main", false); err != nil {
-					t.Errorf("provision %s: %v", key, err)
-				}
-			}(fmt.Sprintf("WIDGETS-%d", i+1))
-		}
-		synctest.Wait()
-		synctest.Sleep(100 * time.Millisecond)
-		if got := running.Load(); got != provisionConcurrency {
-			t.Errorf("%d checkouts run at once with %d asked for, want %d", got, provisionConcurrency+1, provisionConcurrency)
-		}
-		close(release)
-		finished := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(finished)
-		}()
-		testwait.ReceiveWithin(t, testwait.DefaultSpan, "the provisions", "released checkouts must all finish", finished)
-		if got := most.Load(); got != provisionConcurrency {
-			t.Errorf("at most %d checkouts ran at once, want %d", got, provisionConcurrency)
-		}
-	})
+	var running, most atomic.Int32
+	release := make(chan struct{})
+	r := &outbox{
+		stateDir: t.TempDir(), tokens: outboxTokens{}, log: quietLogger(),
+		acts: outboxActs{provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
+			if request.CheckoutSlot == nil {
+				return workspace.Workspace{}, fmt.Errorf("the provision of %s was handed no checkout place to wait for", request.Issue)
+			}
+			done, err := request.CheckoutSlot(ctx)
+			if err != nil {
+				return workspace.Workspace{}, err
+			}
+			defer done()
+			now := running.Add(1)
+			defer running.Add(-1)
+			for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
+			}
+			<-release
+			return workspace.Workspace{}, nil
+		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
+	}
+	repo := ghrepo.MustParse("acme/widgets")
+	var wg sync.WaitGroup
+	for i := range provisionConcurrency + 1 {
+		wg.Add(1)
+		go func(key string) {
+			defer wg.Done()
+			if err := r.provisionIn(context.Background(), key, repo, "main", false); err != nil {
+				t.Errorf("provision %s: %v", key, err)
+			}
+		}(fmt.Sprintf("WIDGETS-%d", i+1))
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for running.Load() < provisionConcurrency && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := running.Load(); got != provisionConcurrency {
+		t.Errorf("%d checkouts run at once with %d asked for, want %d", got, provisionConcurrency+1, provisionConcurrency)
+	}
+	close(release)
+	testwait.Returns(t, "the provisions", wg.Wait)
+	if got := most.Load(); got != provisionConcurrency {
+		t.Errorf("at most %d checkouts ran at once, want %d", got, provisionConcurrency)
+	}
 }
 
 func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreLock(t *testing.T) {
@@ -215,11 +184,6 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 		now: time.Now,
 	}
 	var wg sync.WaitGroup
-	release := sync.OnceFunc(func() { close(hold) })
-	t.Cleanup(func() {
-		release()
-		testwait.Returns(t, "the provisions of acme/widgets once they are let go", wg.Wait)
-	})
 	for i := range provisionConcurrency + 1 {
 		wg.Add(1)
 		go func(key string) {
@@ -229,9 +193,10 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 			}
 		}(fmt.Sprintf("WIDGETS-%d", i+1))
 	}
-	testwait.Eventually(t, "every provision of acme/widgets to come to its store lock", func() bool {
-		return waiting.Load() == provisionConcurrency+1
-	})
+	deadline := time.Now().Add(20 * time.Second)
+	for waiting.Load() < provisionConcurrency+1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	other := make(chan error, 1)
 	go func() { other <- r.provisionIn(context.Background(), "GADGETS-1", gadgets, "main", false) }()
 	select {
@@ -242,26 +207,21 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 	case <-time.After(10 * time.Second):
 		t.Errorf("a provision of acme/gadgets waited 10s behind %d provisions of acme/widgets (%d of them waiting on its store lock), want it to check out at once", provisionConcurrency+1, waiting.Load()-1)
 	}
-	release()
+	close(hold)
 	testwait.Returns(t, "the provisions of acme/widgets", wg.Wait)
 }
 
 func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 	t.Parallel()
 	var provisions atomic.Int32
-	proceed := make(chan struct{})
 	stateDir := t.TempDir()
 	repo := ghrepo.MustParse("acme/widgets")
-	located, err := workspace.Location(stateDir, repo, "WIDGETS-7")
-	if err != nil {
-		t.Fatal(err)
-	}
 	r := &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
 		acts: outboxActs{
 			provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 				provisions.Add(1)
-				<-proceed
+				time.Sleep(50 * time.Millisecond)
 				located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
 				if err != nil {
 					return workspace.Workspace{}, err
@@ -281,11 +241,6 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 		now: time.Now,
 	}
 	var wg sync.WaitGroup
-	release := sync.OnceFunc(func() { close(proceed) })
-	t.Cleanup(func() {
-		release()
-		testwait.Returns(t, "the two provisions of WIDGETS-7 once they are let go", wg.Wait)
-	})
 	for range 2 {
 		wg.Add(1)
 		go func() {
@@ -295,16 +250,6 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 			}
 		}()
 	}
-	testwait.Eventually(t, "the second launch to wait for WIDGETS-7's turn, or to provision it too", func() bool {
-		r.provisions.issues.mu.Lock()
-		defer r.provisions.issues.mu.Unlock()
-		turn := r.provisions.issues.locks[located.Dir]
-		return (turn != nil && turn.users == 2 && provisions.Load() == 1) || provisions.Load() == 2
-	})
-	if testwait.Holds(50*time.Millisecond, testwait.Poll, func() bool { return provisions.Load() > 1 }) {
-		t.Error("the second launch began to provision the missing workspace while the first one provisioned it")
-	}
-	release()
 	testwait.Returns(t, "the two provisions of WIDGETS-7", wg.Wait)
 	if got := provisions.Load(); got != 1 {
 		t.Errorf("two launches provisioned the missing workspace %d times, want once", got)

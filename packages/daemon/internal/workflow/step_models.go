@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -229,17 +228,13 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		if end == nil && !liveNow {
 			end = usedRead(reads, key, launch)
 		}
-		var endTotals *shimwire.Totals
 		if end != nil {
-			endTotals = &end.Totals
+			span.end = &end.Totals
 			used = append(used, spanRead{key: key, read: *end, final: final})
-		}
-		if endTotals != nil && (final || generation >= now.Generation) {
-			span.end = endTotals
 		} else if (!liveNow && !(starting && generation == now.Generation)) || (liveNow && pending[key]) {
 			awaits = append(awaits, record.AwaitedEnd{Span: len(spans), Generation: generation})
 		}
-		known := []*shimwire.Totals{endTotals, span.start}
+		known := []*shimwire.Totals{span.end, span.start}
 		if launch != nil && launch.Newest != nil {
 			known = append(known, &launch.Newest.Totals)
 		}
@@ -320,12 +315,6 @@ func (e *Engine) latestProfile(ctx context.Context, tx pgx.Tx, agent claim.Token
 	return profile, nil
 }
 
-func countsUnavailable(spans []launchSpan) bool {
-	return slices.ContainsFunc(spans, func(span launchSpan) bool {
-		return span.end != nil && span.end.Unavailable
-	})
-}
-
 func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 	if len(spans) == 0 {
 		none := []record.ModelCalls{}
@@ -339,9 +328,6 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
 	}
 	if !steprecord.AgentTextHolds(setModel) {
 		setModel = ""
-	}
-	if countsUnavailable(spans) {
-		return setModel, nil, "model call totals are unavailable"
 	}
 	sums := map[string]uint64{}
 	for _, span := range spans {
@@ -410,17 +396,7 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	if e.cfg.ReadTotals == nil {
 		return nil
 	}
-	pending := factPending(ctx)
-	if now.Live && e.cfg.FinalWriteStarted != nil {
-		key := record.LaunchKey{Claim: agent, Generation: now.Generation}
-		if !pending[key] && e.cfg.FinalWriteStarted(key) {
-			refreshed := make(FactPendingFinals, len(pending)+1)
-			maps.Copy(refreshed, pending)
-			refreshed[key] = true
-			pending = refreshed
-		}
-	}
-	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, factReads(ctx), pending)
+	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, factReads(ctx), factPending(ctx))
 	setModel, answers, _ := countStep(spans)
 	if setModel != "" {
 		write.SetModel = &setModel
@@ -459,7 +435,7 @@ func (e *Engine) startingLaunch(ctx context.Context, tx pgx.Tx, agent claim.Toke
 		return false, err
 	}
 	held, ok := claims[agent]
-	return ok && held.State == supervise.StateLaunching, nil
+	return ok && (held.State == supervise.StateLaunching || held.State == supervise.StateLaunchUncertain), nil
 }
 
 func endedBy(ctx context.Context, agent claim.Token) string {
@@ -500,7 +476,7 @@ const usedReadLine = "workflow: a step used a read of its agent's calls"
 
 func (e *Engine) logUsedRead(ctx context.Context, read stepRead) {
 	counts := read.read.Totals.Counts
-	if counts == nil && !read.read.Totals.Unavailable {
+	if counts == nil {
 		counts = []shimwire.ModelCount{}
 	}
 	args := []any{"step", read.step, "issue", read.issue, "task", read.place.Task, "kind", read.place.Kind, "place", read.place.Place,
@@ -508,9 +484,6 @@ func (e *Engine) logUsedRead(ctx context.Context, read stepRead) {
 		"claim", string(read.key.Claim), "generation", read.key.Generation, "read", read.read.Totals.Read, "final", read.final,
 		"setModel", read.read.Totals.SetModel, slog.Any("counts", counts), "outsideForm", read.read.Totals.OutsideForm,
 		"overflowed", read.read.Totals.Overflowed, "readAt", read.read.At}
-	if read.read.Totals.Unavailable {
-		args = append(args, "unavailable", true)
-	}
 	if read.side == "end" {
 		args = append(args, "endedBy", read.endedBy)
 	}

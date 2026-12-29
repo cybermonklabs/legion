@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 	"time"
@@ -15,17 +16,19 @@ import (
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name           string
-		started        bool
-		rootTo         string
-		releaseStopped bool
-		wakes          bool
+		name        string
+		started     bool
+		rootTo      string
+		suspendedBy string
+		wakes       bool
 	}{
 		{name: "a retro after a close of the tree is open", started: true, rootTo: "done", wakes: true},
 		{name: "no retro of the tree is open", rootTo: "done"},
 		{name: "a retro after a close of the tree is open, the root moved to backlog and not closed", started: true, rootTo: "backlog", wakes: true},
 		{name: "a retro after a close of the tree is open, its architect stopped by the project release", started: true, rootTo: "done",
-			releaseStopped: true, wakes: true},
+			suspendedBy: "project_release", wakes: true},
+		{name: "a retro after a close of the tree is open, its architect suspended by the operator", started: true, rootTo: "done",
+			suspendedBy: "operator"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -39,11 +42,7 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 			r.person(t, "LEGION-209", "done")
 			r.person(t, "LEGION-208", tc.rootTo)
 			lingering(t, r.pool, "LEGION-208")
-			if tc.releaseStopped {
-				seedReleaseStoppedRun(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "session-architect")
-			} else {
-				seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
-			}
+			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", cmp.Or(tc.suspendedBy, "daemon"), "session-architect")
 
 			mark := lastOutboxID(t, r.pool)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
@@ -92,7 +91,7 @@ func TestARetroWakeStandsForTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 			r.runTo(t, "LEGION-208", phase.Implementing)
 			r.person(t, "LEGION-208", "done")
 			lingering(t, r.pool, "LEGION-208")
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
+			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
 			if result := r.report(t, "LEGION-208", 1); result.Refusal != nil {
 				t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)
 			}

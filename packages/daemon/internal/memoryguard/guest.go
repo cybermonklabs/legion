@@ -64,9 +64,6 @@ type GuestConfig struct {
 	Logf         func(format string, args ...any)
 	Clock        Clock
 	SessionDrain time.Duration
-	// Self is the PID of the watch's own process, which it never raises; zero is os.Getpid(). A test
-	// sets a PID no kernel assigns, so the processes of its fake /proc can carry any PID.
-	Self int
 }
 
 const guestInterval = time.Duration(shimwire.MemoryGuardIntervalDefault) * time.Millisecond
@@ -124,7 +121,7 @@ func NewGuest(cfg GuestConfig) *Guest {
 		cgroupDir:     cfg.Cgroup,
 		classify:      cfg.Classify,
 		clock:         cfg.Clock,
-		self:          cmp.Or(cfg.Self, os.Getpid()),
+		self:          os.Getpid(),
 		pageSize:      uint64(os.Getpagesize()),
 		writeScore:    writeScoreFile,
 		watchModified: watchModified,

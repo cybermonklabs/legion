@@ -19,7 +19,7 @@ The daemon relaunches no controller of this kind.
 So once the daemon runs this release, stop `legion controller start` and run it again with this release's `legion` and `pi-legion` installed.
 
 **The operator's `legion issue status` takes `--sequence`.**
-This release's `legion issue status <KEY> <status> --sequence <last_seq> --operator-token-file <file>` requires `--sequence`, the issue's `last_seq` in Dispatch (`dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq`), and exits 2 without it.
+This release's `legion issue status <KEY> <status> --sequence <last_seq> --operator-token-file <file>` requires `--sequence`, the issue's `last_seq` in Dispatch (`dispatch api --path /api/v1/issues/<KEY> | jq .last_seq`), and exits 2 without it.
 An earlier `legion` sends no `expectedSequence`, and this daemon refuses it with `400 MISSING_FIELD`.
 This release's `legion` sends one, and an earlier daemon refuses it.
 So run the `legion` of the daemon's own release.

@@ -120,36 +120,6 @@ func parsedFieldsOneTime(t *testing.T) []string {
 	return statements
 }
 
-func parsedFieldExpressions() (stored, parsed []string) {
-	for _, field := range parsedFields {
-		stored = append(stored, field.name)
-		parsed = append(parsed, field.parse)
-	}
-	return stored, parsed
-}
-
-func readDeliveries(t *testing.T, store *telemetrytest.Store, fields []string) string {
-	t.Helper()
-	return store.Query(t, telemetrytest.Admin, "SELECT fact_key, "+strings.Join(fields, ", ")+" FROM events.github_deliveries ORDER BY fact_key")
-}
-
-func requireParsedFieldsEqualTheLiveParse(t *testing.T, store *telemetrytest.Store, stage string) {
-	t.Helper()
-	stored, parsed := parsedFieldExpressions()
-	if got, want := readDeliveries(t, store, stored), readDeliveries(t, store, parsed); got != want {
-		t.Errorf("%s, the parsed columns differ from the live parse; by fact_key (%s):\n%s\nwant:\n%s", stage, strings.Join(stored, ", "), got, want)
-	}
-}
-
-func requireParsedFieldsHiddenFromTheReader(t *testing.T, store *telemetrytest.Store) {
-	t.Helper()
-	for _, field := range parsedFields {
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT "+field.name+" FROM events.github_deliveries_public LIMIT 0"); err == nil {
-			t.Errorf("legion_reader reads %s through events.github_deliveries_public", field.name)
-		}
-	}
-}
-
 // The parsed fields of events.github_deliveries, MATERIALIZED columns, equal the live parse of every
 // fixture payload (parsedFieldsDeliveries: pull requests, reviews, other kinds, payloads that are
 // not JSON or not the listener's), each a column of its type, inserted as the reader inserts: in
@@ -199,7 +169,21 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 		}
 		return columns.String()
 	}
-	stored, parsed := parsedFieldExpressions()
+	var stored, parsed []string
+	for _, field := range parsedFields {
+		stored = append(stored, field.name)
+		parsed = append(parsed, field.parse)
+	}
+	answer := func(fields []string) string {
+		t.Helper()
+		return store.Query(t, telemetrytest.Admin, "SELECT fact_key, "+strings.Join(fields, ", ")+" FROM events.github_deliveries ORDER BY fact_key")
+	}
+	compare := func(stage string) {
+		t.Helper()
+		if got, want := answer(stored), answer(parsed); got != want {
+			t.Errorf("%s, the parsed columns differ from the live parse; by fact_key (%s):\n%s\nwant:\n%s", stage, strings.Join(stored, ", "), got, want)
+		}
+	}
 
 	merges := func(action string) {
 		t.Helper()
@@ -211,10 +195,9 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	before := shape()
 	merges("STOP")
 	insert(telemetrytest.Admin, parsedFieldsDeliveries(t, "before"))
-	if applied := migrateThrough(t, store, parsedFieldsVersion); !slices.Equal(applied, []int{parsedFieldsVersion}) {
-		t.Fatalf("the run after the fixture applied %v, want %d alone", applied, parsedFieldsVersion)
+	if applied := store.Migrate(t); len(applied) == 0 || applied[0] != parsedFieldsVersion {
+		t.Fatalf("the run after the fixture applied %v, want %d first", applied, parsedFieldsVersion)
 	}
-	store.StartReader(t)
 	insert(telemetrytest.Connect, parsedFieldsDeliveries(t, "after"))
 	if rows := count(t, store, "SELECT count() FROM events.github_deliveries"); rows != 18 {
 		t.Fatalf("events.github_deliveries holds %d rows, want the 9 deliveries before the migration and the 9 after it", rows)
@@ -224,7 +207,11 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	if after := shape(); after != before {
 		t.Errorf("SELECT * answers other columns after the migration:\n%s\nbefore it:\n%s", after, before)
 	}
-	requireParsedFieldsHiddenFromTheReader(t, store)
+	for _, field := range parsedFields {
+		if _, err := store.Client(telemetrytest.Reader).Query(ctx, "SELECT "+field.name+" FROM events.github_deliveries_public LIMIT 0"); err == nil {
+			t.Errorf("legion_reader reads %s through events.github_deliveries_public", field.name)
+		}
+	}
 	var want strings.Builder
 	for _, field := range parsedFields {
 		fmt.Fprintf(&want, "%s\t%s\tMATERIALIZED\n", field.name, strings.ReplaceAll(field.typ, "'", `\'`))
@@ -241,7 +228,7 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	if before, after := held("github.before-opened"), held("github.after-opened"); before != 0 || after != len(parsedFields) {
 		t.Errorf("before the one-time step the part written before the migration holds %d parsed columns and the part written after it %d, want 0 and %d", before, after, len(parsedFields))
 	}
-	requireParsedFieldsEqualTheLiveParse(t, store, "before the one-time step")
+	compare("before the one-time step")
 	merges("START")
 
 	steps := parsedFieldsOneTime(t)
@@ -251,7 +238,7 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 			t.Fatalf("the one-time step's %q: %v", statement, err)
 		}
 	}
-	requireParsedFieldsEqualTheLiveParse(t, store, "after the one-time step")
+	compare("after the one-time step")
 	parts := store.Query(t, telemetrytest.Admin, "SELECT name, countIf(column IN ('"+strings.Join(stored, "', '")+"')) FROM system.parts_columns "+
 		"WHERE database = 'events' AND table = 'github_deliveries' AND active GROUP BY name ORDER BY name")
 	for line := range strings.Lines(parts) {
@@ -287,11 +274,11 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	if again := shape(); again != before {
 		t.Errorf("SELECT * answers other columns after the migration ran again:\n%s\nbefore it:\n%s", again, before)
 	}
-	requireParsedFieldsEqualTheLiveParse(t, store, "after the migration ran again")
+	compare("after the migration ran again")
 
 	changed := slices.Clone(parsed)
 	changed[0] = strings.Replace(changed[0], "lower(", "upper(", 1)
-	if readDeliveries(t, store, changed) == readDeliveries(t, store, stored) {
+	if answer(changed) == answer(stored) {
 		t.Errorf("control: a state computed with upper compares equal to the stored column")
 	}
 	for _, field := range parsedFields {

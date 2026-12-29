@@ -9,13 +9,10 @@ func (state *startupState) prepareServiceTokens() {
 }
 
 func (state *startupState) startIssuers() {
-	runner := &state.runner
-	if signIn := state.signIn; signIn != nil && runner.allows(jobSignIn) {
-		runner.startJob(jobSignIn, func() { signIn.Run(state.ctx) })
-		state.issuerHealth.signIn = signIn
+	if state.signIn != nil {
+		go state.signIn.Run(state.ctx)
 	}
-	if serviceTokens := state.serviceTokens; serviceTokens != nil && runner.allows(jobServiceTokens) {
-		runner.startJob(jobServiceTokens, func() { serviceTokens.Run(state.ctx) })
-		state.issuerHealth.serviceTokens = serviceTokens
+	if state.serviceTokens != nil {
+		go state.serviceTokens.Run(state.ctx)
 	}
 }

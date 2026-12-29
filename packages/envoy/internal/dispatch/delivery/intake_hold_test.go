@@ -348,14 +348,9 @@ func startIntakeProcessOn(t *testing.T, pool *store.Pool, natsURL string, block 
 }
 
 type holdTries struct {
-	clock    *clocktest.Fake
-	renewals *renewalTicks
-	events   testwait.Stream[holdTryEvent]
-	reports  atomic.Uint64
-
-	mu    sync.Mutex
-	hold  *duty.Hold
-	taken int
+	clock   *clocktest.Fake
+	events  testwait.Stream[holdTryEvent]
+	reports atomic.Uint64
 }
 
 type holdTryEvent struct {
@@ -366,67 +361,25 @@ type holdTryEvent struct {
 	armedBefore []time.Time
 }
 
-func newHoldTries() *holdTries {
-	c := fakeIntakeClock()
-	return &holdTries{clock: c, renewals: &renewalTicks{Fake: c}}
-}
+func newHoldTries() *holdTries { return &holdTries{clock: fakeIntakeClock()} }
 
 func (h *holdTries) on(intake *Intake) {
-	intake.holdClock = h.renewals
+	intake.holdClock = h.clock
 	report := func(event holdTryEvent) {
 		event.number = h.reports.Add(1)
 		h.events.Add(event)
 	}
-	onOwnTries(intake, func() {
-		h.noteHold(intake.hold)
-		report(holdTryEvent{delivering: intakeDelivers(intake)})
-	})
+	onOwnTries(intake, func() { report(holdTryEvent{delivering: intakeDelivers(intake)}) })
 	own, before := &intake.heldDurable, intake.tuning.retrying.Load()
 	retrying := func(d *heldDurable, wait time.Duration) {
 		if before != nil {
 			(*before)(d, wait)
 		}
 		if d == own {
-			h.noteHold(d.hold)
 			report(holdTryEvent{retryWait: wait, retryFrom: h.clock.Now(), armedBefore: h.clock.Armed()})
 		}
 	}
 	intake.tuning.retrying.Store(&retrying)
-}
-
-func (h *holdTries) noteHold(hold *duty.Hold) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if hold != nil && hold != h.hold {
-		h.taken++
-	}
-	h.hold = hold
-}
-
-func (h *holdTries) renewalParked() (string, bool) {
-	h.mu.Lock()
-	hold, taken := h.hold, h.taken
-	h.mu.Unlock()
-	loops, live, earliest := h.renewals.activeState()
-	now := h.clock.Now()
-	switch {
-	case loops < taken:
-		return fmt.Sprintf("%d of the %d holds the intake took have not armed their renewal loop's first tick (duty.Hold.renew), with the hold clock at %s",
-			taken-loops, taken, now), false
-	case hold == nil || closedChannel(hold.Lost()):
-		return "the intake holds no live hold", true
-	case live == 0:
-		return fmt.Sprintf("the live hold's renewal loop stopped its ticker, with the hold clock at %s (duty.Hold.renew)", now), false
-	case !earliest.After(now):
-		return fmt.Sprintf("the live hold's renewal loop armed its ticker for %s, with the hold clock at %s: a renewal is due, or on its way to the database or back (duty.Hold.renew)",
-			earliest, now), false
-	}
-	return fmt.Sprintf("the live hold's renewal loop armed its ticker for %s, past the hold clock at %s", earliest, now), true
-}
-
-func (h *holdTries) awaitRenewalParked(t *testing.T, what string) {
-	t.Helper()
-	testwait.Until(t, what+": the hold's renewal loop to wait on its next tick before the hold clock moves", h.renewalParked)
 }
 
 func onOwnTries(intake *Intake, tried func()) {
@@ -464,14 +417,11 @@ func (h *holdTries) passRetry(t *testing.T, what string, event holdTryEvent) {
 	t.Helper()
 	earliest := event.retryFrom.Add(event.retryWait)
 	latest := h.clock.Now().Add(event.retryWait)
-	testwait.Until(t, what, func() (string, bool) {
+	testwait.Until(t, what, func() ([]time.Time, bool) {
 		if h.reports.Load() != event.number {
-			return "a later try's event was reported", true
+			return h.clock.Armed(), true
 		}
-		if reading, parked := h.renewalParked(); !parked {
-			return reading, false
-		}
-		pending, moved := h.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		return h.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			before := event.armedBefore
 			for _, at := range armed {
 				if at.Before(earliest) {
@@ -490,7 +440,6 @@ func (h *holdTries) passRetry(t *testing.T, what string, event holdTryEvent) {
 			}
 			return time.Time{}, false
 		})
-		return fmt.Sprintf("the retry's wait is not armed among %v", pending), moved
 	})
 }
 
@@ -501,7 +450,6 @@ func (h *holdTries) first(t *testing.T, what string) bool {
 
 func (h *holdTries) next(t *testing.T, what string) bool {
 	t.Helper()
-	h.awaitRenewalParked(t, what)
 	h.clock.Advance(durableBindInterval)
 	return h.ended(t, what)
 }

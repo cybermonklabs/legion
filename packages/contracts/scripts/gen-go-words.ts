@@ -5,51 +5,18 @@ export function goWord(word: string): string {
     .join("");
 }
 
-export function goNamedValues(prefix: string, values: readonly string[], type?: string): string {
-  const typed = type === undefined ? "" : ` ${type}`;
-  return values
-    .map((value) => `\t${prefix}${goWord(value)}${typed} = ${JSON.stringify(value)}`)
-    .join("\n");
-}
-
-export function goWordList(
-  prefix: string,
-  list: string,
-  noun: string,
-  source: string,
-  values: readonly string[],
-  type?: string
-): string {
-  return `const (
-${goNamedValues(prefix, values, type)}
-)
-
-// ${list} is every ${noun}, in ${source}'s order.
-var ${list} = []${type ?? "string"}{${values.map((value) => `${prefix}${goWord(value)}`).join(", ")}}`;
-}
-
-function flaglessSource(pattern: RegExp): string {
-  if (pattern.flags !== "") {
-    throw new Error(`${pattern} has flags, which a Go regexp writes another way`);
-  }
-  return pattern.source;
-}
-
-function goRawString(text: string): string {
-  return text.includes("`") ? JSON.stringify(text) : `\`${text}\``;
+export function goNamedValues(prefix: string, values: readonly string[]): string {
+  return values.map((value) => `\t${prefix}${goWord(value)} = ${JSON.stringify(value)}`).join("\n");
 }
 
 export function goRegexp(pattern: RegExp): string {
-  return `regexp.MustCompile(${goRawString(flaglessSource(pattern))})`;
-}
-
-/** The Go string of a pattern anchored at both ends, with its two anchors removed. */
-export function goRegexpShape(pattern: RegExp): string {
-  const source = flaglessSource(pattern);
-  if (!source.startsWith("^") || !source.endsWith("$") || source.endsWith("\\$")) {
-    throw new Error(`${pattern} is not anchored at both ends, so it has no unanchored shape`);
+  if (pattern.flags !== "") {
+    throw new Error(`${pattern} has flags, which a Go regexp writes another way`);
   }
-  return goRawString(source.slice(1, -1));
+  const source = pattern.source.includes("`")
+    ? JSON.stringify(pattern.source)
+    : `\`${pattern.source}\``;
+  return `regexp.MustCompile(${source})`;
 }
 
 export function splitAtSentinels(built: string, ...sentinels: string[]): string[] {

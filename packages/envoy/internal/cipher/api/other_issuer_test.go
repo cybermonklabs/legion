@@ -51,7 +51,7 @@ func otherIssuerAnswers(t *testing.T) map[string]string {
 	for _, route := range api.KeySetRoutes() {
 		path := concretePath(route.Pattern)
 		switch route.Class {
-		case api.KeySetOperator, api.KeySetHoldRead:
+		case api.KeySetOperator:
 			answers[route.Method+" "+route.Pattern] = bearer(hold.url, route.Method, path, tokenOf(holdOperatorAccount, "", holdNATSAudience))
 		case api.KeySetService:
 			answers[route.Method+" "+route.Pattern] = bearer(ts.URL, route.Method, path, tokenOf(daemonAccount, "", podAudience))
@@ -113,8 +113,6 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/launcher-credentials/{id}/revoke-by-approver": "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/machine-logins/lookup":                        "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/nats-hold/restore":                            "403 not_operator",
-		"POST /v1/oauth/exchange/actor-bindings":                "401 ACCOUNT_TOKEN_INVALID",
-		"POST /v1/oauth/exchange/actor-bindings/end":            "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions (pod token)":      "401 POD_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions":                  "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions/release":          "401 ACCOUNT_TOKEN_INVALID",

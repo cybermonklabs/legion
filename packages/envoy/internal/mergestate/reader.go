@@ -3,7 +3,6 @@ package mergestate
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -44,7 +43,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		}
 		canonicals, err := resolve(ctx, rec.PullRequest)
 		if err == nil && len(canonicals) == 0 {
-			err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
+			err = errors.New("merge-state topic resolves to no canonical repositories")
 		}
 		if err == nil {
 			for _, canonical := range canonicals {
@@ -78,11 +77,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		}
 		if err != nil {
 			r.log().Warn("merge state repository resolution failed", "repo", rec.Owner+"/"+rec.Repo, "error", err)
-			wait := LadderWait
-			if errors.Is(err, ErrNoInstalledRepository) {
-				wait = UnresolvedWait
-			}
-			recs[i].NextReadAt = ms(r.now().Add(wait))
+			recs[i].NextReadAt = ms(r.now().Add(LadderWait))
 			_, _, _ = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq != rec.OwedSeq || current.Resolved {
 					return ErrUnchanged

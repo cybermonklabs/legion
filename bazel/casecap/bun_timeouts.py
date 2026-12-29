@@ -14,7 +14,6 @@ import tomllib
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
-from bazel_patterns import manifest_of
 from casecap.graph import EXCEPTIONS, read_rows
 
 DEFAULT_MS = 5_000
@@ -50,11 +49,7 @@ def command_words(command, manifest):
         return command[2:]
     if len(command) < 3 or command[:2] != ["bun", "run"]:
         raise ValueError("expected one `bun test` or `bun run <test script>` command")
-    # The manifest comes shaped (bazel_patterns.manifest_shape), so its scripts are an object of
-    # strings or absent; a text no reader shaped, which only a caller of this function alone can
-    # give, is passed over here rather than ending the run.
-    shaped = manifest_of("a manifest", manifest)[0] or {}
-    script = shaped.get("scripts", {}).get(command[2])
+    script = json.loads(manifest).get("scripts", {}).get(command[2])
     if isinstance(script, str):
         script = script.removeprefix(BLACKHOLE)
     if not isinstance(script, str) or not ONE_TEST.fullmatch(script.strip()):
@@ -97,107 +92,24 @@ def track_words(words):
     return includes, excludes, preloads
 
 
-def manifest_object(text, path="a manifest"):
-    """The manifest a text holds, of the shape every check reads (bazel_patterns.manifest_shape),
-    or None where it is no such manifest: JSON of another shape, an array or scripts that are a
-    list among them, and a consumer passes it over rather than raising on it. One rule judges
-    both sides, so a manifest of the change base, which no one can fix, is passed over here and
-    recorded by its reader (shaped_manifests), never the end of the run."""
-    return manifest_of(path, text)[0]
-
-
-def shaped_manifests(files, problems, where):
-    """`files` without the manifests this check cannot read, with a reason for each named against
-    its path and `where` (the head, or the change base it came from). The files that are not
-    manifests stand as they are."""
-    kept = {}
-    for path, text in files.items():
-        if PurePosixPath(path).name != "package.json":
-            kept[path] = text
-            continue
-        manifest, wrong = manifest_of(f"{where}{path}", text)
-        if manifest is None:
-            problems.append(f"{wrong}, so this comparison reads none of it, and every other finding stands")
-            continue
-        kept[path] = text
-    return kept
-
-
-# The conditions pinned Bun activates when it resolves an import, beside "default", which always
-# matches. Read from Bun 1.4.5 on 2026-12-26 by resolving an export whose only key is each
-# condition in turn: default, import, bun, node and node-addons matched; require, module-sync,
-# browser, development, production and worker did not. (`bun -e 'import("probe")'` over a package
-# whose exports name one condition.)
-BUN_CONDITIONS = frozenset(("import", "bun", "node", "node-addons"))
-
-
-NO_MATCH = object()
-
-
-def export_target(value, conditions=BUN_CONDITIONS):
-    """The `./` string target a package export's value resolves to for a reader whose active
-    conditions are `conditions`, or None where it resolves to nothing.
-
-    This is Bun's own conditional resolution, read from Bun 1.4.5 on this box by importing a
-    package whose exports hold each shape (`bun -e 'import("probe")'`), and held to it by a
-    differential case of the harness, which asks Bun for every shape it generates:
-
-    * a condition object is read in its declared order, and each key of the active set is an
-      alternative: the first that resolves to a target or a block answers, and one that resolves
-      to no match at all, a nested object with no active key among them, goes on to the next,
-      the enclosing object's later keys included.
-    * a null is a block, never a miss: `{"node": null, "default": "./x.js"}` with node active
-      resolves to nothing.
-    * a fallback array is read in its own order, and an empty one blocks, as Bun's resolver
-      does; a string that is no relative path blocks; a number or a boolean blocks.
-    * only an object with no active key, and nothing else, is no match.
-
-    The inventory does not ask Bun itself: a manifest of the change base names files that this
-    working tree does not hold, and Bun's resolver answers only for a file that exists, so the
-    base's exports could not be resolved by it at all.
-
-    An explicit stack walks it, so no nesting can overflow a call stack, and nothing here refuses
-    a manifest or raises: the rule is strict only in the target it reads."""
-    stack = [value]
-    while stack:
-        current = stack.pop(0)
-        if isinstance(current, str):
-            return current if current.startswith("./") else None
-        if current is None:
-            return None
-        if isinstance(current, dict):
-            matched = [held for name, held in current.items()
-                       if isinstance(name, str) and (name == "default" or name in conditions)]
-            stack[0:0] = matched
-            continue
-        if isinstance(current, list):
-            if not current:
-                return None
-            stack[0:0] = current
-            continue
-        return None
-    return None
-
-
 def workspace_exports(files):
     exports = {}
     for path, text in files.items():
         if not path.endswith("/package.json"):
             continue
-        manifest = manifest_object(text)
-        if manifest is None:
-            continue
+        manifest = json.loads(text)
         name = manifest.get("name")
         entries = manifest.get("exports")
         if not name:
             continue
-        if not isinstance(entries, dict) or not any(isinstance(key, str) and key.startswith(".") for key in entries):
+        if not isinstance(entries, dict) or not any(key.startswith(".") for key in entries):
             entries = {".": entries or manifest.get("module") or manifest.get("main")}
         for key, entry in entries.items():
-            target = export_target(entry)
-            if isinstance(key, str) and key.startswith(".") and target is not None:
+            while isinstance(entry, dict):
+                entry = next((entry[condition] for condition in ("bun", "import", "default") if condition in entry), None)
+            if isinstance(entry, str) and entry.startswith("./"):
                 suffix = "" if key == "." else key.removeprefix(".")
-                exports[name + suffix] = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+                exports[name + suffix] = posixpath.normpath(posixpath.join(posixpath.dirname(path), entry))
     return exports
 
 
@@ -255,11 +167,7 @@ def tracked_files(base=None):
     return set(subprocess.check_output(["git", *args], text=True).rstrip("\0").split("\0")) - {""}
 
 
-def git_files(base, paths, problems=None):
-    """The text of each path of `paths` at `base`, read as the head's files are read: bytes whose
-    text this check cannot read are a reason naming that path, recorded in `problems` where a
-    caller gives one, and the file is left out rather than ending the run. The base is history
-    and no one can fix it."""
+def git_files(base, paths):
     paths = sorted(paths)
     if not paths:
         return {}
@@ -271,15 +179,8 @@ def git_files(base, paths, problems=None):
         if kind != b"blob":
             raise ValueError(f"{base}:{path}: expected a blob")
         start, size = end + 1, int(size)
-        raw = output[start:start + size]
+        result[path] = output[start:start + size].decode()
         pos = start + size + 1
-        try:
-            result[path] = raw.decode()
-        except UnicodeDecodeError as error:
-            if problems is None:
-                raise ValueError(f"{base}:{path}: its bytes are no UTF-8 text ({error.reason})") from None
-            problems.append(f"{base}:{path}: its bytes are no UTF-8 text ({error.reason}), so this comparison reads "
-                            "none of it, and every other finding stands")
     return result
 
 
@@ -319,6 +220,53 @@ def build_calls(source):
         yield call.func.id, {item.arg: item.value for item in call.keywords}, call.lineno
 
 
+def literal_args(node, bindings):
+    if node is None:
+        return []
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return literal_args(node.left, bindings) + literal_args(node.right, bindings)
+    if isinstance(node, ast.ListComp):
+        # Repository macros use this for globs of test paths, never for flags.
+        return []
+    if isinstance(node, ast.List):
+        value = [bindings.get(arg.id) if isinstance(arg, ast.Name) else ast.literal_eval(arg) for arg in node.elts]
+    else:
+        value = bindings.get(node.id) if isinstance(node, ast.Name) else ast.literal_eval(node)
+    if not isinstance(value, list) or not all(isinstance(arg, str) for arg in value):
+        raise ValueError("Bun args must be a literal list of strings")
+    return value
+
+
+def source_commands(files):
+    budgets = {}
+    for path, source in files.items():
+        if path.rsplit("/", 1)[-1] not in ("BUILD.bazel", "BUILD") or "bun_test(" not in source:
+            continue
+        pkg = str(PurePosixPath(path).parent)
+        bindings = {}
+        for statement in ast.parse(source).body:
+            if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name):
+                try:
+                    bindings[statement.targets[0].id] = ast.literal_eval(statement.value)
+                except (ValueError, TypeError):
+                    continue
+        for kind, attrs, _line in build_calls(source):
+            if kind != "bun_test":
+                continue
+            try:
+                name = ast.literal_eval(attrs["name"])
+                directory = ast.literal_eval(attrs["directory"]) if "directory" in attrs else pkg
+                script = ast.literal_eval(attrs["script"]) if "script" in attrs else "test"
+                args = literal_args(attrs.get("bun_args"), bindings)
+            except (KeyError, ValueError):
+                continue  # The expanded head graph still reads generated commands.
+            command = ["bun", "run", script, *args] if script else ["bun", "test", *args]
+            manifest = str(PurePosixPath(directory or ".") / "package.json")
+            words = command_words(command, files.get(manifest, "{}"))
+            budgets[f"//{pkg if pkg != '.' else ''}:{name}"] = (directory, words)
+    return budgets
+
+
 def expanded_bun_runner(graph, public):
     if graph.rules[public].kind != "timed_service_test":
         return public
@@ -354,14 +302,11 @@ def graph_commands(graph, files, problems):
             problems.append(f"{rule}: {error}")
 
 
-def manifest_commands(files):
+def manifest_commands(files, *, enforce):
     for path, text in files.items():
         if PurePosixPath(path).name != "package.json":
             continue
-        manifest = manifest_object(text)
-        if manifest is None:
-            continue
-        for name, script in (manifest.get("scripts") or {}).items():
+        for name, script in (json.loads(text).get("scripts") or {}).items():
             if not isinstance(script, str) or "bun test" not in script:
                 continue
             lexer = shlex.shlex(script, posix=True, punctuation_chars=";&|")
@@ -371,7 +316,7 @@ def manifest_commands(files):
             for i, word in enumerate(words[:-1]):
                 if word == "bun" and words[i + 1] == "test":
                     end = next((j for j in range(i + 2, len(words)) if words[j] in ("&&", "||", ";", "&", "|")), len(words))
-                    yield (path, name, occurrence), command_timeout(words[i + 2:end], enforce=False)
+                    yield (path, name, occurrence), command_timeout(words[i + 2:end], enforce=enforce)
                     occurrence += 1
 
 
@@ -659,15 +604,6 @@ def site(call):
 
 
 
-def literal_rows(answer):
-    """The rows a scanned file registers under a literal name, or None where the file registers a
-    name the code computes: only a complete census of a file can prove a name went away, and a
-    file with a computed name has none, however many literal names it holds beside it."""
-    if not answer or answer.get("computedNames"):
-        return None
-    return answer.get("staticRows")
-
-
 def stale_source_rows(previous, current, existing):
     """Only a complete literal registration census can prove a name went away."""
     if previous is None or current is None:
@@ -675,27 +611,8 @@ def stale_source_rows(previous, current, existing):
     return sorted(set(existing) & {tuple(row) for row in previous} - {tuple(row) for row in current})
 
 
-def head_texts(paths, preloaded=None, rejected=frozenset()):
-    """The text of each path of `paths` at this head: the inventory's loader read every manifest
-    once and gives it here (`preloaded`), and a path it rejected (`rejected`) is left out rather
-    than opened again. Only a path no loader read is opened here.
-
-    A path is matched by what the file system resolves it to, so another spelling of a file the
-    loader read, `./pkg/package.json` beside `pkg/package.json`, is that file, not a second one."""
-    preloaded = preloaded or {}
-    by_file = {os.path.realpath(path): text for path, text in preloaded.items()}
-    refused = {os.path.realpath(path) for path in rejected}
-    read = {}
-    for path in paths:
-        real = os.path.realpath(path)
-        if real in by_file:
-            read[path] = by_file[real]
-        elif real not in refused and Path(path).is_file():
-            read[path] = Path(path).read_text()
-    return read
-
-
-def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozenset()):
+def check(graph, scratch, base):
+    """Called with the existing rule graph and the target-budget gate's trusted base."""
     try:
         has_trusted_base = bool(base)
         if not base:
@@ -713,8 +630,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         if scope is None:
             relevant = source_candidates() | {path for path in changed if SOURCE.search(path)}
-            if str(EXCEPTIONS) not in old_files:
-                manifests.update(("BUILD.bazel", "BUILD"))
+            manifests.update(("BUILD.bazel", "BUILD"))
         else:
             relevant = scope.copy()
         relevant.update(
@@ -723,22 +639,16 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         )
         if str(EXCEPTIONS) not in old_files:
             relevant.update(_TABLE_HEAD_FILES)
-        head = head_texts(relevant & head_files, preloaded, rejected)
+        head = {path: Path(path).read_text() for path in relevant & head_files if Path(path).is_file()}
         old = {path: text for path, text in head.items() if path in old_files and path not in changed}
-        old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files, problems))
-        # The base is read to compare, not to judge: a manifest of it this check cannot read is a
-        # reason naming it, and every finding of the head still reports. No one can fix history.
-        head = shaped_manifests(head, problems, "")
-        old = shaped_manifests(old, problems, f"{base}:")
+        old.update(git_files(base, (changed | (old_files - head_files)) & relevant & old_files))
+        problems = []
         current_commands = list(graph_commands(graph, head, problems))
         if not current_commands:
             if any(graph.values(rule, "tags") and "bun-case-cap" in graph.values(rule, "tags") for rule in graph.tests()):
                 raise ValueError("no commands for Bun case-cap actions")
             return
-        old_commands = {
-            label: (directory, words)
-            for label, directory, words in graph_commands(previous_graph, old, problems)
-        } if previous_graph is not None else {}
+        old_commands = source_commands(old)
         old_exports, head_exports = workspace_exports(old), workspace_exports(head)
         preload_sources = set()
         file_commands = []
@@ -758,13 +668,10 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             scope = None  # Other sources can inherit the changed command default.
             preload_sources.update(source_candidates())
         additional = preload_sources - relevant
-        head.update(shaped_manifests(head_texts(additional & head_files, preloaded, rejected), problems, ""))
+        head.update({path: Path(path).read_text() for path in additional & head_files if Path(path).is_file()})
         old.update({path: head[path] for path in additional & head.keys() & old_files - changed})
-        old.update(shaped_manifests(
-            git_files(base, (changed | (old_files - head_files)) & additional & old_files, problems),
-            problems, f"{base}:"))
-        for read in (manifest_commands, config_values):
-            current, previous = dict(read(head)), dict(read(old))
+        old.update(git_files(base, (changed | (old_files - head_files)) & additional & old_files))
+        for current, previous in ((dict(manifest_commands(head, enforce=True)), dict(manifest_commands(old, enforce=False))), (dict(config_values(head)), dict(config_values(old)))):
             for key in current.keys() | previous.keys():
                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
                 if after > MAX_MS or (key in previous and after > before):
@@ -816,18 +723,18 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 table_bounds=old_tables.get(path),
             )
         for path in changed & by_file.keys():
-            prior = literal_rows(scanned.get(before_ids.get(path)))
+            prior = scanned.get(before_ids.get(path), {}).get("staticRows")
             current = (
-                literal_rows(scanned.get(after_ids.get(path))) if path in head_files else []
+                scanned.get(after_ids.get(path), {}).get("staticRows") if path in head_files else []
             )
             lost = set(stale_source_rows(prior, current, [case for _, case in by_file[path]]))
             for target, case in by_file[path]:
                 if case in lost:
                     problems.append(f"{target} bun {json.dumps(case, ensure_ascii=False)}: stale row: remove it")
         if problems:
-            problems[:] = sorted(set(problems))
-            return
+            raise ValueError("\n".join(sorted(set(problems))))
         population = "registration sources" if scope is None else "changed registration sources"
         print(f"Bun timeout ratchet: compared {len(current_commands)} commands and {len(checked)} {population} with {base}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        problems.append(str(error))
+        print(f"::error::Bun timeout ratchet: {error}", file=sys.stderr)
+        raise SystemExit(1) from error

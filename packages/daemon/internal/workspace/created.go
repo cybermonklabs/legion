@@ -66,18 +66,7 @@ func RecordCreated(dir string, at time.Time) error {
 	return nil
 }
 
-// ErrCreationRecordRead covers errors accessing a record that may become readable on retry.
-var ErrCreationRecordRead = errors.New("workspace creation record could not be read")
-
-var errInvalidCreationRecord = errors.New("not an RFC 3339 instant")
-
-func Created(dir string) (at time.Time, ok bool, err error) {
-	at, ok, err = created(dir, nil)
-	if err != nil && !errors.Is(err, errInvalidCreationRecord) {
-		err = fmt.Errorf("%w: %w", ErrCreationRecordRead, err)
-	}
-	return at, ok, err
-}
+func Created(dir string) (at time.Time, ok bool, err error) { return created(dir, nil) }
 
 func created(dir string, held func()) (at time.Time, ok bool, err error) {
 	jj, err := openJJ(dir, held)
@@ -107,35 +96,7 @@ func created(dir string, held func()) (at time.Time, ok bool, err error) {
 	}
 	at, err = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(body)))
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("the creation record %s holds %q, %w", record, body, errInvalidCreationRecord)
+		return time.Time{}, false, fmt.Errorf("the creation record %s holds %q, not an RFC 3339 instant", record, body)
 	}
 	return at, true, nil
-}
-
-func creationRecorded(dir string) (bool, error) {
-	_, recorded, err := Created(dir)
-	if errors.Is(err, errInvalidCreationRecord) {
-		return false, nil
-	}
-	return recorded, err
-}
-
-func maintenanceCreationRecorded(clone string, dirs []string) (bool, error) {
-	var readErr error
-	for _, dir := range dirs {
-		if dir == "" {
-			continue
-		}
-		if _, err := guardWorkspace(dir, clone, true); err != nil {
-			continue
-		}
-		recorded, err := creationRecorded(dir)
-		if recorded {
-			return true, nil
-		}
-		if err != nil {
-			readErr = errors.Join(readErr, err)
-		}
-	}
-	return false, readErr
 }

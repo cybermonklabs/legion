@@ -242,8 +242,6 @@ func TestATmuxProviderKeyIsRefusedForAVariablePaneEnvMayNotSet(t *testing.T) {
 		{runtime.RoleIdentitiesVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleIdentitiesVariable},
 		{runtime.RoleProfileVariable, "a secretsd key", runtime.RoleProfileVariable + "_TESTS"},
 		{runtime.RoleProfileVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleProfileVariable},
-		{runtime.RoleTypeVariable, "a secretsd key", runtime.RoleTypeVariable + "_TESTS"},
-		{runtime.RoleTypeVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleTypeVariable},
 		{runtime.SessionExclusiveVariable, "a secretsd key", runtime.SessionExclusiveVariable + "_TESTS"},
 		{"ENVOY_TOKEN_FILE", "a secretsd key", "ENVOY_TOKEN_FILE_TESTS"},
 	} {

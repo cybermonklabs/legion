@@ -59,10 +59,6 @@ const LONG_SESSION_STEPS = 52_606;
 
 const MIN_SENDS = 20;
 
-function seconds(ms: number): string {
-  return (ms / 1_000).toFixed(1);
-}
-
 async function newestEntries(sessions: string): Promise<unknown[]> {
   const newest = (await readdir(sessions))
     .filter((name) => name.endsWith(".jsonl"))
@@ -91,15 +87,12 @@ function runningTurn(frames: readonly AgentStreamTurnFrame[]): string | undefine
 export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): LongSessionCase {
   const { cleanup, close, openSession, skip } = liveStopFixture(extensionDirectory);
 
-  let transcriptWriteMs = Number.NaN;
   async function startLongSession(storedSteps: number, extensions: readonly string[] = []) {
     return await openSession(extensions, {
       profile: ["display:", "  collapseCompacted: false"],
       listsSends: true,
       start(binary, host, failed) {
-        const writing = performance.now();
         const resumed = writeLongSession(host.sessions, host.workspace, storedSteps);
-        transcriptWriteMs = performance.now() - writing;
         const terminal = spawnInteractive(
           binary,
           { ...host, args: ["--resume", resumed] },
@@ -135,9 +128,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       loopTimer,
       loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), blocksFile)
     );
-    const began = performance.now();
     const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
-    const sessionStarted = performance.now();
     const sends: { readonly body: string; readonly id: Promise<string> }[] = [];
     const sendNow = (body: string) => {
       const id = session.send(body);
@@ -216,7 +207,6 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       if (newest.includes(done)) return { stream: partial };
       return newest.includes(opener) ? "case" : read;
     });
-    const sendsDone = performance.now();
     const windowIds = await settled("the Sends' frames", Promise.all(sends.map(({ id }) => id)));
     const newestSend = windowIds.at(-1);
     await session.observe("the host to settle after the Sends", async () => {
@@ -226,7 +216,6 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       );
       return taken && session.frames.at(-1)?.running === false;
     });
-    const settledAfterSends = performance.now();
     await session.card(opener);
     const check = await session.nextModel("the request of the turn the Stop ends");
     const stoppedTurn = await session.observe("the turn's running frame", () =>
@@ -332,32 +321,6 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
         `the session's event loop blocked ${block.ms} ms, ${block.at - pressedAt} ms after the Stop`
       );
     }
-    const pluginWaits = ids
-      .map((id) => session.pluginAccept.get(id))
-      .filter((ms): ms is number => ms !== undefined)
-      .toSorted((a, b) => a - b);
-    const pluginP90 = pluginWaits[Math.ceil(pluginWaits.length * 0.9) - 1] ?? Number.NaN;
-    const epoch = Date.now() - performance.now();
-    const firstSend = Math.min(...ids.map((id) => session.sentAt.get(id) ?? Number.NaN)) + epoch;
-    const lastAccept = Math.max(...ids.map((id) => session.accepted.get(id) ?? Number.NaN)) + epoch;
-    const duringSends = blocks.filter(
-      (block) => block.ms > 0 && overlaps(block, firstSend, Math.min(lastAccept, pressedAt))
-    );
-    const afterStop = blocks.filter(
-      (block) => block.ms > 0 && overlaps(block, pressedAt, windowEnd)
-    );
-    const most = (list: readonly { ms: number }[]) => Math.max(0, ...list.map((block) => block.ms));
-    console.log(
-      [
-        `live Stop case: ${ids.length} Sends`,
-        `Send wait p90 ${Math.round(p90)} ms, longest ${Math.round(longest)} ms`,
-        `plugin receipt to accept p90 ${Math.round(pluginP90)} ms, longest ${Math.round(pluginWaits.at(-1) ?? Number.NaN)} ms`,
-        `Stop answered in ${Math.round(stopOutcome.ms)} ms`,
-        `session loop blocks of 300 ms or more during the Sends: ${duringSends.length}, longest ${most(duringSends)} ms`,
-        `from the Stop to ${stopWatchMs} ms after the turn: ${afterStop.length}, longest ${most(afterStop)} ms`,
-        `phases: start ${seconds(sessionStarted - began)} s (writing the transcript ${seconds(transcriptWriteMs)} s), card turn and Sends ${seconds(sendsDone - sessionStarted)} s, settle ${seconds(settledAfterSends - sendsDone)} s, Stop and watch ${seconds(performance.now() - settledAfterSends)} s`,
-      ].join("; ")
-    );
     return found;
   }
 

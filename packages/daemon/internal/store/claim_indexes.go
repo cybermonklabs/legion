@@ -19,19 +19,11 @@ type claimIndex struct {
 
 var claimIndexes = []claimIndex{{
 	name:      "claims_architect",
-	build:     `create index concurrently if not exists claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not over`,
+	build:     `create index concurrently if not exists claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not retired`,
 	drop:      `drop index concurrently if exists claims_architect`,
 	method:    "btree",
 	key:       "tree",
-	predicate: "((role = 'architect'::text) AND (NOT over))",
-	options:   "deduplicate_items=off",
-}, {
-	name:      "claims_release_stopped",
-	build:     `create index concurrently if not exists claims_release_stopped on claims (project) with (deduplicate_items = off) where release_stopped`,
-	drop:      `drop index concurrently if exists claims_release_stopped`,
-	method:    "btree",
-	key:       "project",
-	predicate: "release_stopped",
+	predicate: "((role = 'architect'::text) AND (NOT retired))",
 	options:   "deduplicate_items=off",
 }}
 

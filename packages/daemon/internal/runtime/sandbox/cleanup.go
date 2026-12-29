@@ -21,15 +21,8 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 		if len(sandboxes) == 0 {
 			return nil
 		}
-		retained := 0
 		for _, object := range sandboxes {
-			kept, err := r.cleanupTreeSandbox(ctx, tree, object)
-			if err == nil {
-				if kept {
-					retained++
-				}
-				continue
-			}
+			err := r.deleteSandbox(ctx, object)
 			if fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
 				select {
 				case <-ctx.Done():
@@ -38,47 +31,11 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 				}
 				break
 			}
-			return err
+			if err != nil {
+				return err
+			}
 		}
-		if retained == len(sandboxes) {
-			return nil
-		}
 	}
-}
-
-func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *unstructured.Unstructured) (bool, error) {
-	if !storedOwnsScopedVolume(object) {
-		return false, r.deleteSandbox(ctx, object)
-	}
-	release, err := r.lockPod(ctx, object.GetName())
-	if err != nil {
-		return false, err
-	}
-	defer release()
-
-	s, err := decodeSandbox(object)
-	if err != nil {
-		return false, err
-	}
-	issue, provisioned := provisionedIssue(s.Spec.PodTemplate.Spec)
-	if !provisioned {
-		issue = s.Labels[labelIssue]
-	}
-	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
-	if err != nil {
-		return false, err
-	}
-	if kept, err := r.liveOtherSandboxHome(ctx, tree, home); err != nil || kept {
-		return kept, err
-	}
-	return false, r.deleteSandbox(ctx, object)
-}
-
-func (r *Runtime) liveOtherSandboxHome(ctx context.Context, tree, home string) (bool, error) {
-	if home == "" || home == tree {
-		return false, nil
-	}
-	return r.store.TreeLive(ctx, r.project, home)
 }
 
 func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructured.Unstructured, error) {
@@ -126,13 +83,14 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 }
 
 type sandboxTaken struct {
-	uid types.UID
+	uid      types.UID
+	released bool
 }
 
 func (r *Runtime) noteTaken(name string, took sandboxTaken) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.caughtUp(name, took) {
+	if !r.caughtUp(name, took, nil) {
 		r.taken[name] = took
 	}
 }
@@ -145,8 +103,8 @@ func (r *Runtime) storedTaken(name string) (*unstructured.Unstructured, sandboxT
 	return u, took, held, err
 }
 
-func (r *Runtime) dropCaughtUp(name string) {
-	if took, held := r.taken[name]; held && r.caughtUp(name, took) {
+func (r *Runtime) dropCaughtUp(name string, event *unstructured.Unstructured) {
+	if took, held := r.taken[name]; held && r.caughtUp(name, took, event) {
 		delete(r.taken, name)
 	}
 }
@@ -157,9 +115,15 @@ func (r *Runtime) forgetTaken(name string) {
 	delete(r.taken, name)
 }
 
-func (r *Runtime) caughtUp(name string, took sandboxTaken) bool {
+func (r *Runtime) caughtUp(name string, took sandboxTaken, event *unstructured.Unstructured) bool {
 	u, err := r.storedObject(name)
-	return err == nil && (u == nil || u.GetUID() != took.uid)
+	switch {
+	case err != nil:
+		return false
+	case u == nil || u.GetUID() != took.uid:
+		return true
+	}
+	return took.released && (recordsRelease(u, took.uid) || recordsRelease(event, took.uid))
 }
 
 func recordsRelease(u *unstructured.Unstructured, uid types.UID) bool {

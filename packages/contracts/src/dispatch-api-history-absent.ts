@@ -5,7 +5,6 @@ import {
   HistoricalIssueTreeReadSchema,
   type HistoricalTreeMemberClass,
 } from "./dispatch-api-history";
-import { lazySchema } from "./lazy-schema";
 
 export type HistoricalTreeMemberRule = {
   readonly class: HistoricalTreeMemberClass;
@@ -87,8 +86,6 @@ const WHY = {
     "No original record, event or version gives this member of the linked node at the version.",
   pin: "No comparison of the pinned version with the version's cut is proved.",
   frames: "Only a run of the command bar carries frames, and no run is a decision's link target.",
-  readerDocument:
-    "The historical contract never carries a current read's reader-specific question-map document binding.",
 } as const;
 
 const R = { class: "required" } as const;
@@ -246,7 +243,6 @@ export const HISTORICAL_TREE_SHAPES = {
       uncertainty: U(WHY.decisionValue),
       uncertainty_reason: U(WHY.decisionValue),
       waiting_change: of(U(WHY.waitingChange), "HistoricalTreeWaitingChange"),
-      question_document: X(WHY.readerDocument),
     },
   },
   DecisionLink: {
@@ -286,10 +282,9 @@ export const HISTORICAL_TREE_SHAPES = {
       text: UN(WHY.linkedNode),
       pin: of(UN(WHY.pin), "BlockPin"),
       frames: X(WHY.frames),
-      question_document: X(WHY.readerDocument),
     },
   },
-  NodeParent: { members: { kind: R, id: R, ref: N, question_document: X(WHY.readerDocument) } },
+  NodeParent: { members: { kind: R, id: R, ref: N } },
   BlockPin: {
     members: {
       version: R,
@@ -616,20 +611,16 @@ export function historicalTreeAbsentProblems(
   return problems;
 }
 
-export const HistoricalIssueTreeAnswerSchema = /* @__PURE__ */ lazySchema(
-  "HistoricalIssueTreeAnswerSchema",
-  () =>
-    z
-      .strictObject({
-        body: HistoricalIssueTreeReadSchema,
-        absent: z.array(z.string()).readonly(),
-      })
-      .superRefine(({ body, absent }, context) => {
-        for (const message of historicalTreeAbsentProblems(body, absent)) {
-          context.addIssue({ code: "custom", path: ["absent"], message });
-        }
-      })
-      .readonly()
-);
+export const HistoricalIssueTreeAnswerSchema = z
+  .strictObject({
+    body: HistoricalIssueTreeReadSchema,
+    absent: z.array(z.string()).readonly(),
+  })
+  .superRefine(({ body, absent }, context) => {
+    for (const message of historicalTreeAbsentProblems(body, absent)) {
+      context.addIssue({ code: "custom", path: ["absent"], message });
+    }
+  })
+  .readonly();
 
 export type HistoricalIssueTreeAnswer = z.output<typeof HistoricalIssueTreeAnswerSchema>;

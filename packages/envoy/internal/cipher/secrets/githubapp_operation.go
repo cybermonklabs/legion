@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -65,7 +66,7 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 	}
 	renewed, err := token.again(ctx)
 	if err != nil {
-		m.logger().Warn(AppOperationUnrenewedMessage, "app", appID, "method", request.Method, "path", request.Path, "error", err)
+		slog.Warn(AppOperationUnrenewedMessage, "app", appID, "method", request.Method, "path", request.Path, "error", err)
 		return response, nil
 	}
 	response.Body.Close()

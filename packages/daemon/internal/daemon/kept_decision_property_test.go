@@ -284,9 +284,7 @@ func (s *keptForgetStore) tellingFailed(row int64) bool {
 type keptClaimStore struct{ *store.Store }
 
 func (s keptClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	over, err := s.PutClaim(ctx, c)
-	c.Over = over
-	return c, err
+	return c, s.PutClaim(ctx, c)
 }
 
 func (keptClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -359,10 +357,6 @@ type keptGate struct {
 const keptBusyRefusal = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 
 var keptBusy = &keptRefusal{reason: keptBusyRefusal, code: shimwire.CodeSessionBusy}
-
-func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
-	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
-}
 
 const keptSendBound = 5 * time.Second
 
@@ -735,7 +729,7 @@ func (r *keptRun) restart() {
 		r.sup.stop()
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
-	sup := newSupervisor(r.ctx, r.claims.Store, "legion", "LEGION", r.stateDir, quietLogger())
+	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		RootHears:      answers.rootHears,
@@ -1100,7 +1094,7 @@ func (r *keptRun) park() {
 	if !lingers {
 		r.closeTreeLifecycle(keptRoot)
 	}
-	r.enqueue(keptRoot, record.SuperviseRequest{Op: "end_session", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
+	r.enqueue(keptRoot, record.SuperviseRequest{Op: "suspend", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
 		Generation: r.root.issue.Generation, Reason: "the tree left the workflow"})
 	r.tracef("park status=%s lingers=%t merge-ready-child=%t generation=%d suspend-row=%d", r.root.issue.Status, lingers,
 		mode == keptParkOverAMergeReadyChild, r.root.issue.Generation, r.lastRow())
@@ -2129,44 +2123,21 @@ func (r *keptRun) turn(tree *keptTree) {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
 	if machine.Claim().State != supervise.StateWorking {
-		if !r.turnEvent(tree, machine, supervise.StreamTurnStart{Claim: tree.token}) {
-			return
-		}
+		r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
 		r.waitMachines()
 	}
 	tree.conn.SetStreaming(false)
-	if !r.endTurn(tree, machine) {
-		return
-	}
+	r.endTurn(tree, machine)
 	r.waitMachines()
 	r.tracef("turn tree=%s state=%s pending=%t", tree.key, machine.Claim().State, machine.Claim().Pending != nil)
 }
 
-func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) bool {
+func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) {
 	pending := machine.Claim().Pending
-	if !r.turnEvent(tree, machine, supervise.StreamTurnEnd{Claim: tree.token}) {
-		return false
-	}
+	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 	if pending != nil && !pending.ConfirmedAt.IsZero() {
-		return r.turnEvent(tree, machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+		r.handle(machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
 	}
-	return true
-}
-
-func (r *keptRun) turnEvent(tree *keptTree, machine *supervise.Machine, ev supervise.Event) bool {
-	r.t.Helper()
-	err := machine.Handle(r.ctx, ev)
-	if !errors.Is(err, supervise.ErrEvicted) {
-		if err != nil {
-			r.fatalf("handle %T: %v", ev, err)
-		}
-		return true
-	}
-	if held := machine.Published(); !supervise.ClaimOver(&held) {
-		r.fatalf("handle %T: %v, and the claim %s is not over (state %s)", ev, err, tree.token, held.State)
-	}
-	r.tracef("turn tree=%s: the claim is over, and its machine left the supervisor; the %T reached nothing", tree.key, ev)
-	return false
 }
 
 func (r *keptRun) awaitingConfirmation(tree *keptTree) bool {
@@ -2881,7 +2852,7 @@ func keptRowOfDelivery(id string) int64 {
 }
 
 func keptRowOfKey(key string) int64 {
-	row, _, _, ok := record.ParseOutboxKey(key)
+	row, _, ok := record.ParseOutboxKey(key)
 	if !ok {
 		return 0
 	}

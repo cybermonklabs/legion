@@ -32,8 +32,7 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
+	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on"})
 	live := newLiveBroker(broker.Addr, key)
 

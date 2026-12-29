@@ -54,6 +54,7 @@ type RunAnswer struct {
 
 const (
 	ActProvision     = "provision"
+	ActRemove        = "remove"
 	ActRemoveIssue   = "remove-issue"
 	ActState         = "state"
 	ActPrepareReview = "prepare-review"
@@ -123,13 +124,6 @@ type FindSessionAnswer struct {
 	Searched []SearchedDir `json:"searched,omitempty"`
 	Skipped  []string      `json:"skipped,omitempty"`
 	Error    string        `json:"error,omitempty"`
-}
-
-type VerifyCodexThreadRequest struct {
-	Root       string `json:"root"`
-	Generation uint64 `json:"generation"`
-	Session    string `json:"session"`
-	Transcript string `json:"transcript"`
 }
 
 type CarrySessionRequest struct {

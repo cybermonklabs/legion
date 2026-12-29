@@ -7,7 +7,6 @@ import {
   brokerCredential,
   brokerRouteConfigured,
 } from "./broker-credential";
-import { bindCodexCredential } from "./codex-pane";
 import {
   type EnvoyConfig,
   type EnvoyConfigEnvironment,
@@ -187,10 +186,8 @@ async function natsCredential(
   section: EnvoyFileSettings,
   namedNatsUrls: readonly string[],
   filePath: string,
-  session: BrokerSessionName | undefined,
-  brokerOnly = false
+  session: BrokerSessionName | undefined
 ): Promise<NatsCredential> {
-  if (brokerOnly) return sessionBrokerNatsCredential(env, session, NATS_AUTH_VAR);
   const named = nonEmpty(env.NATS_AUTH);
   const auth =
     named !== undefined
@@ -211,20 +208,11 @@ async function natsCredential(
     return { kind: "seed", seed };
   }
   if (auth?.value !== "broker") return { kind: "none" };
-  const credential = sessionBrokerNatsCredential(env, session, auth.source);
-  if (named === undefined) requireFileServers(section, namedNatsUrls, filePath, "NATS_AUTH=broker");
-  return credential;
-}
-
-function sessionBrokerNatsCredential(
-  env: EnvoyEnvironment,
-  session: BrokerSessionName | undefined,
-  source: string
-): NatsCredential {
-  if (session === undefined) throw new NoSessionNamedError(source);
   const route = brokerRouteConfigured(env);
-  if (!route.traded) throw new Error(`${source} is broker, but ${route.gap}`);
-  return { kind: "broker", broker: sessionNatsCredential(env, session, source) };
+  if (!route.traded) throw new Error(`${auth.source} is broker, but ${route.gap}`);
+  if (named === undefined) requireFileServers(section, namedNatsUrls, filePath, "NATS_AUTH=broker");
+  if (session === undefined) throw new NoSessionNamedError(auth.source);
+  return { kind: "broker", broker: sessionNatsCredential(env, session, auth.source) };
 }
 
 const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
@@ -270,11 +258,8 @@ export async function envoySettings(
   options: {
     readonly nats?: boolean | undefined;
     readonly session?: BrokerSessionName | undefined;
-    readonly codexThread?: string | undefined;
   } = {}
 ): Promise<EnvoySettings> {
-  const { codexThread } = options;
-  const session = codexThread ?? options.session;
   if (config.kind === "failed") return offWithError(config.error);
   const section = config.envoy;
   if (section.enabled === false) {
@@ -330,29 +315,23 @@ export async function envoySettings(
   let credential: RequestCredential | undefined;
   let noBrokerRoute = "";
   try {
-    const source =
-      codexThread !== undefined || usesTokenFile(env)
-        ? ({ kind: "none" } as const)
-        : await bearerSource(env, "ENVOY", () =>
-            section.token === undefined
-              ? undefined
-              : {
-                  token: section.token,
-                  field: "envoy.token",
-                  path: config.path,
-                  server: listener,
-                  checkout: false,
-                }
-          );
+    const source = usesTokenFile(env)
+      ? ({ kind: "none" } as const)
+      : await bearerSource(env, "ENVOY", () =>
+          section.token === undefined
+            ? undefined
+            : {
+                token: section.token,
+                field: "envoy.token",
+                path: config.path,
+                server: listener,
+                checkout: false,
+              }
+        );
     if (source.kind === "none") {
       const route = brokerRouteConfigured(env);
-      if (!route.traded) {
-        if (codexThread !== undefined) return offWithError(route.gap);
-        noBrokerRoute = route.gap;
-      } else {
-        const broker = brokerCredential(env, session);
-        credential = codexThread === undefined ? broker : bindCodexCredential(broker, codexThread);
-      }
+      credential = route.traded ? brokerCredential(env, options.session) : undefined;
+      if (!route.traded) noBrokerRoute = route.gap;
     } else {
       credential = bearerCredential(
         source.kind === "variable" ? source.token : await fileBearer(source, url, "ENVOY", env)
@@ -367,7 +346,12 @@ export async function envoySettings(
   else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
     inbound = { off: `${choice.source} is neither nats nor listener` };
   } else if (choice?.value === "listener") {
-    inbound = listenerInbound(choice.source, natsSetting, credential ?? { noBrokerRoute }, session);
+    inbound = listenerInbound(
+      choice.source,
+      natsSetting,
+      credential ?? { noBrokerRoute },
+      options.session
+    );
   } else if (natsSetting === undefined) inbound = { off: NO_NATS_SERVER };
   else {
     try {
@@ -379,8 +363,7 @@ export async function envoySettings(
           section,
           namedNatsUrls,
           config.path,
-          session,
-          codexThread !== undefined
+          options.session
         ),
       };
     } catch (error) {

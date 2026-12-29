@@ -85,8 +85,17 @@ type ProjectResumeResponse struct {
 
 type PauseFailure struct {
 	Failure
-	Pause     *PauseView `json:"pause,omitempty"`
-	LastPause *PauseView `json:"lastPause,omitempty"`
+	Setting   string             `json:"setting,omitempty"`
+	Pause     *PauseView         `json:"pause,omitempty"`
+	LastPause *PauseView         `json:"lastPause,omitempty"`
+	HeldPods  []PauseHeldPodView `json:"heldPods,omitempty"`
+}
+
+type PauseHeldPodView struct {
+	Issue  string        `json:"issue"`
+	Pause  int64         `json:"pause"`
+	HeldAt time.Time     `json:"heldAt"`
+	Claims []claim.Token `json:"claims"`
 }
 
 const projectPaused = "PROJECT_PAUSED"
@@ -152,8 +161,9 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 	}
 	began, err := s.pause.Pause(r.Context(), by, reason)
 	var (
-		standing  *store.AlreadyPausedError
-		releasing *store.ProjectReleasingError
+		unavailable *pause.UnavailableError
+		standing    *store.AlreadyPausedError
+		releasing   *store.ProjectReleasingError
 	)
 	switch {
 	case err == nil:
@@ -161,6 +171,11 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 	case errors.Is(err, pause.ErrReasonRequired):
 		s.writeFailure(w, r, http.StatusBadRequest, pause.CodeReasonRequired,
 			"a pause needs a reason: say in reason why the project is paused; nothing was paused")
+	case errors.As(err, &unavailable):
+		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{
+			Failure: Failure{Code: pause.CodeUnavailable, Error: unavailable.Error() + "; nothing was paused"},
+			Setting: string(unavailable.Setting),
+		})
 	case errors.As(err, &standing):
 		view := pauseViewOf(standing.Standing)
 		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{

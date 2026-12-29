@@ -2,11 +2,8 @@ package launcher
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -329,75 +326,10 @@ func (d *fakePoolDaemon) serve(conn net.Conn) {
 	}
 }
 
-// The pool launcher becomes ready, which starts its roles, only once the daemon has read all of the
-// adoption's answer. A write to a net.Pipe returns only when its last byte is read, so a launcher
-// that became ready before its answer was written is ready when the answer's first byte arrives.
-func TestPoolLauncherIsReadyOnlyOnceItsAnswerIsRead(t *testing.T) {
-	t.Parallel()
-	dir := poolRolesDir(t)
-	link := newTestPoolLink(t, dir)
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	daemon, launcher := net.Pipe()
-	context.AfterFunc(ctx, func() { _, _ = daemon.Close(), launcher.Close() })
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		_, _ = link.converse(ctx, launcher, "pipe")
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-ended
-	})
-	writer := shimwire.NewWriter(daemon)
-	if frame, err := readFrame(shimwire.NewReader(daemon)); err != nil {
-		t.Fatalf("the pool hello: %v", err)
-	} else if hello, ok := frame.(shimwire.LauncherHello); !ok || !hello.Pool {
-		t.Fatalf("the first frame is %+v, want the pool hello", frame)
-	}
-	for _, frame := range []shimwire.Frame{shimwire.LauncherHelloAck{}, testAdoption(dir, "ACME-7")} {
-		if err := writer.WriteFrame(frame); err != nil {
-			t.Fatal(err)
-		}
-	}
-	first := make([]byte, 1)
-	if _, err := io.ReadFull(daemon, first); err != nil {
-		t.Fatalf("the adoption's answer: %v", err)
-	}
-	select {
-	case <-link.ready:
-		t.Fatal("the pool launcher is ready though the daemon has not read its answer")
-	default:
-	}
-	frame, err := readFrame(shimwire.NewReader(io.MultiReader(bytes.NewReader(first), daemon)))
-	if err != nil {
-		t.Fatalf("the adoption's answer: %v", err)
-	}
-	if answer, ok := frame.(shimwire.LauncherAdoptResult); !ok || !answer.OK {
-		t.Fatalf("the adoption's answer is %+v, want OK", frame)
-	}
-	select {
-	case <-link.ready:
-	case <-ctx.Done():
-		t.Fatal("the pool launcher is not ready though the daemon has read its answer")
-	}
-}
-
-func received[T any](ctx context.Context, t *testing.T, frames <-chan T, done <-chan error, what string) T {
-	t.Helper()
-	select {
-	case frame := <-frames:
-		return frame
-	case err := <-done:
-		t.Fatalf("Run returned before %s: %v", what, err)
-	case <-ctx.Done():
-		t.Fatalf("no sign of %s before the test's context ended: %v", what, context.Cause(ctx))
-	}
-	panic("unreachable")
-}
-
 // A warm pod's launcher run as `legion launcher --pool` says hello with the pod's pool token and
-// no role, and once the daemon has adopted the pod it says hello for each role with the launcher
-// token the adoption carried, after the provision ran.
+// no role, serves no role until the daemon adopts the pod, and then says hello for each role with
+// the launcher token the adoption carried, after the provision ran. The control is the order: no
+// role's hello arrives before the adoption's answer.
 func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -411,19 +343,29 @@ func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- Run(ctx, cfg) }()
-	pool := received(ctx, t, d.hellos, done, "the pool hello")
+	var pool shimwire.LauncherHello
+	select {
+	case pool = <-d.hellos:
+	case err := <-done:
+		t.Fatalf("Run returned before its pool hello: %v", err)
+	}
 	if !pool.Pool || pool.Role != "" || pool.Token != "pool-token" || pool.Sandbox != cfg.Sandbox {
 		t.Fatalf("the first hello is %+v, want the pool hello with the pod's pool token and no role", pool)
 	}
-	if answer := received(ctx, t, d.answers, done, "the adoption's answer"); !answer.OK {
-		t.Fatalf("the adoption's answer is %+v, want OK", answer)
+	select {
+	case answer := <-d.answers:
+		if !answer.OK {
+			t.Fatalf("the adoption's answer is %+v, want OK", answer)
+		}
+	case hello := <-d.hellos:
+		t.Fatalf("control: a role said hello (%+v) before the adoption was answered", hello)
 	}
 	if body, err := os.ReadFile(filepath.Join(dir, "provisioned")); err != nil || string(body) != "provisioned ACME-7\n" {
 		t.Fatalf("the provision's mark is %q, %v; want it run once for ACME-7", body, err)
 	}
 	tokens := map[string]string{}
 	for len(tokens) < len(poolRoles) {
-		hello := received(ctx, t, d.hellos, done, fmt.Sprintf("a role's hello, after those of %v", slices.Sorted(maps.Keys(tokens))))
+		hello := <-d.hellos
 		if hello.Pool {
 			continue
 		}
@@ -458,89 +400,5 @@ func TestPoolLauncherConfigRefusals(t *testing.T) {
 	told.Workspace = "/vws/workspaces/acme/widgets/acme-7"
 	if err := told.validate(); err == nil || !strings.Contains(err.Error(), "--"+WorkspaceFlag) {
 		t.Errorf("a pool launcher told a workspace = %v, want a refusal naming --%s", err, WorkspaceFlag)
-	}
-}
-
-func TestStartupCopiesEachSlotsFilesFromOneProjection(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	projection := filepath.Join(dir, RoleCredentialsDir)
-	for _, role := range poolRoles {
-		for _, path := range []string{RoleLauncherDir, filepath.Join(RoleGHDir, "owner")} {
-			if err := os.MkdirAll(filepath.Join(projection, "..version", role, path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.Symlink(filepath.Join("..data", role), filepath.Join(projection, role)); err != nil {
-			t.Fatal(err)
-		}
-		for path, value := range map[string]string{
-			filepath.Join(RoleLauncherDir, LauncherTokenFile): "launcher-" + role,
-			filepath.Join(RoleGHDir, "owner", "hosts.yml"):    "gh-" + role,
-		} {
-			if err := os.WriteFile(filepath.Join(projection, "..version", role, path), []byte(value), 0o440); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := os.Symlink("..version", filepath.Join(projection, "..data")); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := prepareRoleFiles(Config{RolesDir: dir, Roles: poolRoles}, filepath.Join(dir, "absent-broker-token")); err != nil {
-		t.Fatal(err)
-	}
-	for _, role := range poolRoles {
-		want := map[string]string{
-			filepath.Join(RoleLauncherDir, LauncherTokenFile): "launcher-" + role + "\n",
-			filepath.Join(RoleGHDir, "owner", "hosts.yml"):    "gh-" + role,
-		}
-		if files := filesUnder(t, filepath.Join(dir, role)); !maps.Equal(files, want) {
-			t.Fatalf("slot %s has files %v, want only %v", role, files, want)
-		}
-	}
-}
-
-func TestStartupMakesEachSlotsBrokerKeyDirOnlyWithAToken(t *testing.T) {
-	t.Parallel()
-	for _, mounted := range []bool{true, false} {
-		name := "without token"
-		if mounted {
-			name = "with token"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			roles := t.TempDir()
-			token := filepath.Join(t.TempDir(), "token")
-			if mounted {
-				if err := os.WriteFile(token, []byte("broker-test-token"), 0o400); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, role := range poolRoles {
-				dir := filepath.Join(roles, RoleCredentialsDir, role, RoleLauncherDir)
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(dir, LauncherTokenFile), []byte(role+"-launcher"), 0o400); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := prepareRoleFiles(Config{RolesDir: roles, Roles: poolRoles}, token); err != nil {
-				t.Fatal(err)
-			}
-			for _, role := range poolRoles {
-				dir := filepath.Join(roles, ".broker-keys", role)
-				if !mounted {
-					if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
-						t.Errorf("unenrolled %s: Stat(%s) = %v, want not found", role, dir, err)
-					}
-					continue
-				}
-				if err := os.WriteFile(filepath.Join(dir, "enrollment"), []byte(role), 0o600); err != nil {
-					t.Errorf("enrolled %s cannot write its broker key directory: %v", role, err)
-				}
-			}
-		})
 	}
 }

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -110,13 +108,13 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 	return nil
 }
 
-// settleDocumentSearchFill marks done the one-time document_search fill, which only a build older
-// than this one runs. The version trigger wrote each seeded document's row, and such a build
-// started on the seeded database would write every row again before it served.
 func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
-	if _, err := r.database.Pool.Exec(ctx, `update document_search_backfill set done = true`); err != nil {
-		return fmt.Errorf("mark the document_search fill done: %w", err)
+	started := time.Now()
+	written, err := r.database.FillDocumentSearch(ctx, r.form)
+	if err != nil {
+		return fmt.Errorf("run the document_search fill: %w", err)
 	}
+	fmt.Fprintf(r.out, "  document_search fill rows %d in %s\n", written, time.Since(started).Round(time.Millisecond))
 	return nil
 }
 
@@ -127,12 +125,8 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		var taken int
-		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			taken, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form)
-			return err
-		}); err != nil {
+		taken, err := r.database.DrainSearchItemsQueue(ctx, r.form)
+		if err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
 		done += taken
@@ -164,7 +158,8 @@ const owedWorkCounts = `
 	       (select count(*) from comment_block_state where owed_at is not null)
 	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
-	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null)`
+	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
+	       (select count(*) from document_search_backfill where not done)`
 
 const staleExcerptCounts = `
 	select (select count(*) from refs r
@@ -191,8 +186,8 @@ const searchItemsOwed = `select count(*) from search_items_queue`
 const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
 
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, stale, staleDocuments, search, tasks int
-	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts); err != nil {
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks int
+	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
 	staleCounts := staleExcerptCountsBeforeFreshness
@@ -212,9 +207,9 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 			return fmt.Errorf("count the issues owed their task count: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|stale|staleDocuments|search|tasks != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
-			blocks, grammar, items, excerpts, stale, staleDocuments, search, tasks)
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|tasks != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks)
 	}
 	return nil
 }
@@ -249,6 +244,9 @@ func (r *seedRun) vacuum(ctx context.Context) error {
 		defer cancel()
 		_ = connection.Close(closeCtx)
 	}()
+	if _, err := connection.Exec(ctx, `set statement_timeout = 0`); err != nil {
+		return err
+	}
 	_, err = connection.Exec(ctx, `vacuum (analyze)`)
 	return err
 }

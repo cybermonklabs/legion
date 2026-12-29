@@ -56,11 +56,8 @@ func (b *dispatchBuild) newService() error {
 	if args.Tailnet != nil {
 		readArns = append(readArns, args.Tailnet.ClientSecretArn)
 	}
-	if es := args.EventStore; es != nil {
-		readArns = append(readArns, es.SchemaPasswordSecretArn)
-		if es.ReadUser != nil {
-			readArns = append(readArns, es.ReadPasswordSecretArn)
-		}
+	if args.EventStore != nil {
+		readArns = append(readArns, args.EventStore.SchemaPasswordSecretArn)
 	}
 	read, err := b.inlinePolicy("execution-secrets-read", b.roles.execution, pulumi.All(readArns...).ApplyT(func(v []any) string {
 		arns := make([]string, len(v))
@@ -243,9 +240,6 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 	}
 	if es := args.EventStore; es != nil {
 		inputs["eventStoreUrl"], inputs["eventStoreUser"], inputs["eventStorePassword"] = es.Url, es.SchemaUser, es.SchemaPasswordSecretArn
-		if es.ReadUser != nil {
-			inputs["eventStoreReadUser"], inputs["eventStoreReadPassword"] = es.ReadUser, es.ReadPasswordSecretArn
-		}
 	}
 	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
 		var missing []string
@@ -284,23 +278,14 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_LEGION_ENVOY_CONFIG", config),
 			environment("ENVOY_URL", str("envoyUrl")),
 			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
-		reads := args.EventStore != nil && args.EventStore.ReadUser != nil
 		if args.EventStore != nil {
 			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")
-			var readUser *string
-			if reads {
-				user := str("eventStoreReadUser")
-				readUser = &user
-			}
-			if err := refuseEventStoreValues(storeURL, storeUser, readUser); err != nil {
+			if err := refuseEventStoreValues(storeURL, storeUser); err != nil {
 				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
 			}
 			env = append(env,
 				environment("DISPATCH_CLICKHOUSE_URL", storeURL),
 				environment("DISPATCH_CLICKHOUSE_SCHEMA_USER", storeUser))
-			if reads {
-				env = append(env, environment("DISPATCH_CLICKHOUSE_READ_USER", *readUser))
-			}
 		}
 		mounts := []core.Object{}
 		if br := args.Broker; br != nil {
@@ -322,9 +307,6 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		}
 		if args.EventStore != nil {
 			secrets = append(secrets, secretFrom("DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", str("eventStorePassword")))
-		}
-		if reads {
-			secrets = append(secrets, secretFrom("DISPATCH_CLICKHOUSE_READ_PASSWORD", str("eventStoreReadPassword")))
 		}
 		containers := []core.Object{{
 			{Key: "name", Value: s.name},

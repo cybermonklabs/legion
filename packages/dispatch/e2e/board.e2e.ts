@@ -691,7 +691,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await backAtTop();
 
     const priority = listTrigger(alphaCard, `Priority of ${alpha.key}`);
-    await priority.tap();
+    await touchHold(page, await centerOf(priority), 0);
     await expect(priority).toHaveAttribute("aria-expanded", "true");
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
     await page.keyboard.press("Escape");
@@ -706,7 +706,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
       await expect(priority).toHaveAttribute("aria-expanded", "false");
     }
 
-    await alphaCard.getByRole("link").tap();
+    await touchHold(page, await centerOf(alphaCard.getByRole("link")), 0);
     await expect(page).toHaveURL(new RegExp(`/issues/${alpha.key}$`));
     await page.goBack();
     await expect(todo.getByRole("article")).toHaveCount(7);

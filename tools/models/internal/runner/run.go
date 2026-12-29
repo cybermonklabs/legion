@@ -106,11 +106,6 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 	if err := errors.Join(reportErr, s.results.WriteSummary(r.Stdout, options.Summary)); err != nil {
 		return 1, err
 	}
-	if cases := s.env["XML_OUTPUT_FILE"]; cases != "" {
-		if err := s.results.WriteCases(cases); err != nil {
-			return 1, err
-		}
-	}
 	if s.results.Interrupted {
 		return 1, nil
 	}
@@ -126,13 +121,11 @@ type session struct {
 	java     bool
 	apalache string
 	leanEnv  checker.Env
-
-	slots       *slots
-	tla         *tlaCache
-	server      *apalacheServer
-	isolateJava bool
-	clock       *clock
-	lane        *lane
+	slots    *slots
+	tla      *tlaCache
+	server   *apalacheServer
+	clock    *clock
+	lane     *lane
 }
 
 func noResult(detail string) verdict.Verdict {
@@ -156,10 +149,6 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 	if s.options.Depth == "sim" {
 		depth = s.simDepth(depth)
 		depth.Limit = m.Depths["sim"].Limit
-	}
-	s.isolateJava = slices.Contains(model.Stages, "exhaustive") && depth.Exhaustive.NeedsIsolatedTLC()
-	if s.isolateJava {
-		s.server.stop()
 	}
 	checks := checksFor(model, depth)
 	if checks.lean {
@@ -253,15 +242,6 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 
 func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
-	if model.Leg.SeparateObligation() {
-		return s.stage("inductive", func() error { return s.ciInductiveObligation(ctx, model, depth) })
-	}
-	switch model.Leg.Part {
-	case manifest.PartHold, manifest.PartWitness:
-		return s.stage("simulate", func() error { return s.ciSample(ctx, model, *depth.Simulate) })
-	case manifest.PartFaults:
-		return s.stage("faults", func() error { return s.ciFaults(ctx, model, *depth.Simulate) })
-	}
 	if slices.Contains(model.Stages, "typecheck") {
 		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth) }); err != nil {
 			return err
@@ -283,16 +263,6 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 				return nil
 			}
 			return c.stage("test", func() error { return c.quintTest(ctx, m, depth) })
-		},
-		func(c *session) error {
-			st, err := stages()
-			if err != nil || st == nil {
-				return err
-			}
-			if st.ind == nil {
-				return st.inductiveStage(ctx, c)
-			}
-			return c.stage("inductive", func() error { return st.inductiveStage(ctx, c) })
 		},
 		func(c *session) error {
 			defer simulated()
@@ -439,13 +409,6 @@ func (s *session) leanChecks(ctx context.Context, model selection.Model, depth m
 }
 
 func (s *session) recordMissing(model selection.Model, start int, fuzz, expired string) {
-	if model.Leg.SeparateObligation() {
-		return
-	}
-	switch model.Leg.Part {
-	case manifest.PartHold, manifest.PartWitness, manifest.PartFaults:
-		return
-	}
 	m, stages := model.Model, model.Stages
 	ran := map[[2]string]bool{}
 	for _, row := range s.results.Rows[start:] {
@@ -512,7 +475,7 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	backend := "Lean " + strings.TrimSpace(string(toolchain))
 	buildCtx, buildMeter := metered(ctx)
 	start := time.Now()
-	out, baseline, exe, env, err := s.leanBuild(buildCtx, m, dir, manifest.LeanBuildBound)
+	out, baseline, exe, env, err := s.leanBuild(buildCtx, m, dir)
 	at := since(start)
 	if err := interruptErr(ctx); err != nil {
 		return "", err
@@ -574,9 +537,9 @@ func (s *session) lean(ctx context.Context, model selection.Model, tree string, 
 	return exe, nil
 }
 
-func (s *session) leanBuild(ctx context.Context, m manifest.Model, dir string, bound time.Duration) (checker.Output, verdict.BuildResult, string, checker.Env, error) {
+func (s *session) leanBuild(ctx context.Context, m manifest.Model, dir string) (checker.Output, verdict.BuildResult, string, checker.Env, error) {
 	env := s.leanEnv
-	out := s.capture(ctx, checker.Command{Args: []string{"lake", "build"}, Dir: dir, Env: env, Timeout: bound})
+	out := s.capture(ctx, checker.Command{Args: []string{"lake", "build"}, Dir: dir, Env: env, Timeout: 30 * time.Minute})
 	baseline, err := verdict.LeanBuild(out, m.Lean.Proofs, dir)
 	exe := filepath.Join(dir, ".lake", "build", "bin", m.Lean.Exe)
 	if info, err := os.Stat(exe); baseline.Status == verdict.Pass && (err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0) {

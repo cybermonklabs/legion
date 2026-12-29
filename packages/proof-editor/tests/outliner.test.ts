@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from "bun:test";
-import { settled } from "@legion/test-fixtures/wait";
 import type { Node } from "@milkdown/kit/prose/model";
 import {
   AllSelection,
@@ -922,12 +921,9 @@ for (const pending of ["Undo", "Redo"] as const) {
         const { view } = construction;
         const building = construction.bind();
         try {
-          expect(
-            await settled(
-              "the build stopping at its hold after batch 1, or ending",
-              Promise.race([held.promise, building.then(() => "ended" as const)])
-            )
-          ).toBe("held");
+          expect(await Promise.race([held.promise, building.then(() => "ended" as const)])).toBe(
+            "held"
+          );
           expect(root.dataset.writePath).toBe("live");
           expect(root.style.display).not.toBe("none");
           expect(view.editable).toBe(true);
@@ -1913,12 +1909,9 @@ for (const { name, rest, hidden } of [
         const { view } = construction;
         const building = construction.bind();
         try {
-          expect(
-            await settled(
-              "the build stopping at its hold after batch 1, or ending",
-              Promise.race([held.promise, building.then(() => "ended" as const)])
-            )
-          ).toBe("held");
+          expect(await Promise.race([held.promise, building.then(() => "ended" as const)])).toBe(
+            "held"
+          );
           expect(blockTexts(view.state.doc)).toEqual(firstBatchTexts);
           const folded = paragraph(view.state.doc, "Folded").pos;
           caretIn(view, "Intro", 0);

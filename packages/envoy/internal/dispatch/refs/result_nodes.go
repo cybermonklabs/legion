@@ -23,18 +23,11 @@ func allowsResultNodes(ctx context.Context) bool {
 	return allowed
 }
 
-var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes).withAccess(resultSourceReadable))
-
-func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	if !allowsResultNodes(ctx) {
 		return nil
 	}
 	storedJoin, storedColumns := storedNode(ResultNodeKind, "r.id::text")
-	args := []any{ids, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, ResultNodeKind, "r.id::text", false)
-	if err != nil {
-		return err
-	}
 	rows, err := q.Query(ctx, `
 		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
 		       r.actor, r.created_at, `+storedColumns+`
@@ -43,8 +36,8 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 		`+storedJoin+`
 		where r.id::text = any($1)
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
-		  and `+VisibleKind("issue", "r.check_issue_key", "$2")+readable,
-		args...)
+		  and `+VisibleKind("issue", "r.check_issue_key", "$2"),
+		ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load result nodes: %w", err)
 	}

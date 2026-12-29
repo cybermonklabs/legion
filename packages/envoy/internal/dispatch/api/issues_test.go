@@ -756,17 +756,17 @@ func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plan mode: %v", err)
 	}
-	if _, err := tx.Exec(ctx, "prepare list_open_asks (text, jsonb) as "+readerIssueAsksQueryOpen); err != nil {
+	if _, err := tx.Exec(ctx, "prepare list_open_asks (text) as "+listIssueAsksQueryOpen); err != nil {
 		t.Fatalf("prepare open asks query: %v", err)
 	}
 	for i := range 6 {
-		if _, err := tx.Exec(ctx, "execute list_open_asks('nonexistent-issue', null)"); err != nil {
+		if _, err := tx.Exec(ctx, "execute list_open_asks('nonexistent-issue')"); err != nil {
 			t.Fatalf("execute open asks query %d: %v", i, err)
 		}
 	}
 
 	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) execute list_open_asks('nonexistent-issue', null)").Scan(&planJSON); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) execute list_open_asks('nonexistent-issue')").Scan(&planJSON); err != nil {
 		t.Fatalf("explain execute open asks query: %v", err)
 	}
 	var plans []struct {
@@ -968,43 +968,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if listed := listedKeys(t, handler, "project=CORE&label=legion"); !slices.Contains(listed, labelled.Key) || slices.Contains(listed, lookAlike.Key) {
 		t.Fatalf("issues matching legion = %v, want %s listed and %s not listed", listed, labelled.Key, lookAlike.Key)
 	}
-
-	punctuated := create("Punctuated", []string{`say "hi"`, `back\slash`, "a,b", "{braced}", "Null", "two words"})
-	kelvin := create("Kelvin", []string{"\u212aelvin"})
-	keys := url.Values{}
-	for _, issue := range []model.Issue{first, second, third, umlaut, lookAlike, labelled, punctuated, kelvin} {
-		keys.Add("key", issue.Key)
-	}
-	listedV2 := func(query string) []string {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?"+query, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("list /api/v2/issues?%s: status=%d body=%s", query, response.Code, response.Body.String())
-		}
-		var listed []string
-		for _, item := range decodeV2IssueListPage(t, response).Items {
-			listed = append(listed, item.Key)
-		}
-		slices.Sort(listed)
-		return listed
-	}
-	for _, labels := range [][]string{
-		{`SAY "HI"`}, {`BACK\SLASH`}, {"A,B"}, {"{BRACED}"}, {"null"}, {"TWO WORDS"}, {"kelvin"},
-		{"a,b", "NULL"}, {"frontend", "docs"},
-	} {
-		filter := url.Values{"label": labels}
-		want := listedKeys(t, handler, "project=CORE&"+filter.Encode())
-		if len(want) == 0 {
-			t.Fatalf("the listing lists no issue labelled %q, so it holds /api/v2 to nothing", labels)
-		}
-		slices.Sort(want)
-		if got := listedV2("project=CORE&" + filter.Encode()); !slices.Equal(got, want) {
-			t.Errorf("/api/v2/issues labelled %q lists %v, want %v as the listing lists them", labels, got, want)
-		}
-		if got := listedV2(keys.Encode() + "&" + filter.Encode()); !slices.Equal(got, want) {
-			t.Errorf("/api/v2/issues of the corpus's keys labelled %q lists %v, want %v as the listing lists them", labels, got, want)
-		}
-	}
 }
 
 func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
@@ -1197,123 +1160,6 @@ func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	}
 }
 
-func TestIssuePatchRefusesAnotherIssuesGitHubLinkRegardlessOfCase(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	keys := createListedIssues(t, handler, "CLSH", 2)
-	patch := func(key, link string) *httptest.ResponseRecorder {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
-			"external_links": []map[string]string{{"url": link}},
-		}, "alice")
-		t.Logf("PATCH %s with %s: %d", key, link, response.Code)
-		return response
-	}
-	checkAccepted := func(key, link string) {
-		t.Helper()
-		if response := patch(key, link); response.Code != http.StatusOK {
-			t.Fatalf("PATCH %s: status=%d body=%s, want 200", key, response.Code, response.Body.String())
-		}
-		links := readTestIssue(t, handler, key).ExternalLinks
-		if len(links) != 1 || links[0].URL != link {
-			t.Fatalf("%s links = %#v, want %s alone", key, links, link)
-		}
-	}
-	checkAccepted(keys[0], "https://github.com/acme/widgets/pull/200")
-	checkAccepted(keys[0], "https://github.com/acme/widgets/pull/200")
-
-	const alternate = "https://github.com/Acme/Widgets/pull/200"
-	taken := patch(keys[1], alternate)
-	resolve := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/resolve?ref=acme%2Fwidgets%23200", nil, "alice")
-	t.Logf("GET resolve for acme/widgets#200: %d %s", resolve.Code, resolve.Body.String())
-	if taken.Code != http.StatusConflict {
-		t.Errorf("PATCH %s: status=%d body=%s, want 409 EXTERNAL_LINK_TAKEN", keys[1], taken.Code, taken.Body.String())
-	} else if code, message := refusalOf(t, taken); code != "EXTERNAL_LINK_TAKEN" || message != alternate+" is already linked from "+keys[0] {
-		t.Errorf("PATCH %s: got %s %q, want EXTERNAL_LINK_TAKEN naming %s and %s", keys[1], code, message, alternate, keys[0])
-	}
-	if resolve.Code != http.StatusOK {
-		t.Errorf("resolve: status=%d body=%s, want 200 with key %s", resolve.Code, resolve.Body.String(), keys[0])
-	} else if got := decodeBody[struct{ Key string }](t, resolve); got.Key != keys[0] {
-		t.Errorf("resolve: got key %q, want %s", got.Key, keys[0])
-	}
-	if links := readTestIssue(t, handler, keys[1]).ExternalLinks; len(links) != 0 {
-		t.Errorf("%s links = %#v, want none after the refused patch", keys[1], links)
-	}
-	checkAccepted(keys[1], "https://github.com/Acme/Widgets/pull/201")
-	const lowercase = "https://github.com/acme/widgets/pull/201"
-	if response := patch(keys[0], lowercase); response.Code != http.StatusConflict {
-		t.Errorf("PATCH against a mixed-case stored link: status=%d body=%s, want 409", response.Code, response.Body.String())
-	} else if code, message := refusalOf(t, response); code != "EXTERNAL_LINK_TAKEN" || message != lowercase+" is already linked from "+keys[1] {
-		t.Errorf("PATCH against a mixed-case stored link: got %s %q, want EXTERNAL_LINK_TAKEN naming %s and %s", code, message, lowercase, keys[1])
-	}
-}
-
-func TestIssuePatchComparesGitHubLinkSuffixesExactly(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	keys := createListedIssues(t, handler, "LINK", 2)
-	patch := func(key, link string) *httptest.ResponseRecorder {
-		t.Helper()
-		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
-			"external_links": []map[string]string{{"url": link}},
-		}, "alice")
-	}
-	const original = "http://github.com/Acme/Widgets/issues/200/?label=Bug#IssueComment"
-	if response := patch(keys[0], original); response.Code != http.StatusOK {
-		t.Fatalf("store issue link: status=%d body=%s, want 200", response.Code, response.Body.String())
-	}
-	const alternate = "http://github.com/acme/widgets/issues/200/?label=Bug#IssueComment"
-	if response := patch(keys[1], alternate); response.Code != http.StatusConflict {
-		t.Errorf("store alternate spelling: status=%d body=%s, want 409", response.Code, response.Body.String())
-	} else if code, message := refusalOf(t, response); code != "EXTERNAL_LINK_TAKEN" || message != alternate+" is already linked from "+keys[0] {
-		t.Errorf("store alternate spelling: got %s %q, want EXTERNAL_LINK_TAKEN naming %s and %s", code, message, alternate, keys[0])
-	}
-	const different = "http://github.com/acme/widgets/issues/200/?label=bug#IssueComment"
-	if response := patch(keys[1], different); response.Code != http.StatusOK {
-		t.Fatalf("store link with a different query value: status=%d body=%s, want 200", response.Code, response.Body.String())
-	}
-}
-
-func TestIssuePatchKeepsItsOwnLinkWhenAnotherIssueHoldsAnOlderCaseVariant(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	keys := createListedIssues(t, handler, "CLSH", 2)
-	const held = "https://github.com/Acme/Widgets/pull/200"
-	const other = "https://github.com/acme/widgets/pull/200"
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url'), ($3, $4, 'url')
-	`, keys[0], held, keys[1], other); err != nil {
-		t.Fatalf("store the two historical links: %v", err)
-	}
-	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{
-		"external_links": []map[string]string{{"url": held}},
-	}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("re-PATCH %s: status=%d body=%s, want 200", keys[0], response.Code, response.Body.String())
-	}
-	for i, want := range []string{held, other} {
-		links := readTestIssue(t, handler, keys[i]).ExternalLinks
-		if len(links) != 1 || links[0].URL != want {
-			t.Errorf("%s links = %#v, want %s alone", keys[i], links, want)
-		}
-	}
-}
-
-func TestIssuePatchKeepsOtherURLPathsCaseSensitive(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	keys := createListedIssues(t, handler, "PATH", 2)
-	for i, links := range [][]map[string]string{
-		{{"url": "https://example.com/Guide"}, {"url": "https://github.com/acme/widgets/blob/main/Guide.md"}},
-		{{"url": "https://example.com/guide"}, {"url": "https://github.com/acme/widgets/blob/main/guide.md"}},
-	} {
-		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[i], map[string]any{"external_links": links}, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("PATCH %s: status=%d body=%s, want 200", keys[i], response.Code, response.Body.String())
-		}
-	}
-}
-
 // the first write (refuseTakenExternalLinks), and the request's own repeat is refused there, in
 func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testing.T) {
 	t.Parallel()
@@ -1398,94 +1244,6 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+second.Key, nil, "alice")
 	if links := decodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
 		t.Fatalf("%s external links = %#v, want none after the refused patch", second.Key, links)
-	}
-}
-
-func TestIssuePatchRefusesBothURLFormsOfTheSameGitHubNumber(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	keys := createListedIssues(t, handler, "ALIAS", 2)
-	patch := func(key, link string) *httptest.ResponseRecorder {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
-			"external_links": []map[string]string{{"url": link}},
-		}, "alice")
-		t.Logf("PATCH %s with %s returned %d", key, link, response.Code)
-		return response
-	}
-	for _, pair := range [][2]string{
-		{"https://github.com/acme/widgets/issues/200", "https://github.com/Acme/Widgets/pull/200"},
-		{"https://github.com/acme/widgets/pull/200", "https://github.com/Acme/Widgets/issues/200"},
-	} {
-		if response := patch(keys[0], pair[0]); response.Code != http.StatusOK {
-			t.Fatalf("seed %s: %d %s", pair[0], response.Code, response.Body.String())
-		}
-		response := patch(keys[1], pair[1])
-		if response.Code != http.StatusConflict {
-			t.Errorf("second spelling %s: got %d, want 409", pair[1], response.Code)
-		} else if code, message := refusalOf(t, response); code != "EXTERNAL_LINK_TAKEN" || !strings.Contains(message, keys[0]) {
-			t.Errorf("second spelling %s: got %s %q, want EXTERNAL_LINK_TAKEN naming %s", pair[1], code, message, keys[0])
-		}
-		for _, different := range []string{
-			"https://github.com/acme/widgets/pull/201",
-			"https://github.com/acme/gadgets/pull/200",
-			"https://github.com/other/widgets/pull/200",
-			"https://example.com/acme/widgets/pull/200",
-		} {
-			if response := patch(keys[1], different); response.Code != http.StatusOK {
-				t.Errorf("different link %s: got %d, want 200", different, response.Code)
-			}
-		}
-	}
-}
-
-func TestExternalIssueLinkWritersWaitAndReadTheCommittedOwner(t *testing.T) {
-	t.Parallel()
-	for _, method := range []string{http.MethodPatch, http.MethodPost} {
-		t.Run(method, func(t *testing.T) {
-			t.Parallel()
-			handler, database, _ := newTestServer(t, testServerOptions{})
-			keys := createListedIssues(t, handler, "RACE", 2)
-			other, err := database.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			testcleanup.Add(t, func() { _ = other.Rollback(context.Background()) })
-			if _, err := other.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`, "acme/widgets#500"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := other.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-				keys[0], "https://github.com/Acme/Widgets/pull/500"); err != nil {
-				t.Fatal(err)
-			}
-			path, body := "/api/v1/issues", map[string]any{"project": "RACE", "external": "acme/widgets#500"}
-			if method == http.MethodPatch {
-				path += "/" + keys[1]
-				body = map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/issues/500"}}}
-			}
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- dispatchRequest(t, handler, method, path, body, "alice") }()
-			waitForLockWait(t, database, "%pg_advisory_xact_lock%external-link:%", answered)
-			if err := other.Commit(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			answer := awaitResponse(t, answered)
-			if method == http.MethodPatch {
-				if code, message := refusalOf(t, answer); answer.Code != http.StatusConflict || code != "EXTERNAL_LINK_TAKEN" || !strings.Contains(message, keys[0]) {
-					t.Fatalf("PATCH after commit: %d %s %q, want 409 EXTERNAL_LINK_TAKEN naming %s", answer.Code, code, message, keys[0])
-				}
-			} else if answer.Code != http.StatusOK || decodeBody[model.Issue](t, answer).Key != keys[0] {
-				t.Fatalf("import after commit: %d %s, want 200 with %s", answer.Code, answer.Body.String(), keys[0])
-			}
-			var owners int
-			if err := database.Pool.QueryRow(t.Context(), `select count(distinct issue_key) from issue_external_links
-				where lower(url) = any($1)`, []string{"https://github.com/acme/widgets/issues/500", "https://github.com/acme/widgets/pull/500"}).Scan(&owners); err != nil {
-				t.Fatal(err)
-			}
-			if owners != 1 {
-				t.Errorf("stored owners = %d, want one", owners)
-			}
-		})
 	}
 }
 

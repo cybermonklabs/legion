@@ -1,12 +1,9 @@
 package subreaper
 
 import (
-	"bufio"
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -28,8 +25,6 @@ const helperEnv = "LEGION_SUBREAPER_TEST_HELPER"
 const helperBoundEnv = "LEGION_SUBREAPER_TEST_HELPER_BOUND"
 
 const helperDirEnv = "LEGION_SUBREAPER_TEST_HELPER_DIR"
-
-const helperNonChildEnv = "LEGION_SUBREAPER_TEST_HELPER_NON_CHILD"
 
 func TestMain(m *testing.M) {
 	if helper := os.Getenv(helperEnv); helper != "" {
@@ -69,16 +64,6 @@ func runHelper(helper string) int {
 		err = h.noSpin()
 	case "retry":
 		err = h.retry()
-	case "retry-shipped-timer":
-		err = h.retryOnTheShippedTimer()
-	case "drain-reparented":
-		err = h.drainReparented()
-	case "drain-past-a-stuck-entry":
-		err = h.drainPastAStuckEntry(true)
-	case "drain-past-a-failure-to-no-child":
-		err = h.drainPastAStuckEntry(false)
-	case "drain-with-no-children-file":
-		err = h.drainWithNoChildrenFile()
 	default:
 		err = fmt.Errorf("no helper case %q", helper)
 	}
@@ -355,179 +340,6 @@ func (h *helperRun) retry() error {
 	return nil
 }
 
-func (h *helperRun) retryOnTheShippedTimer() error {
-	const missing = "/proc/no-such-directory"
-	var failedAt, reapedAt time.Time
-	failed := 0
-	record := h.guard.passed
-	h.guard.passed = func(reaped []int, woke string) {
-		h.guard.mu.Lock()
-		read := h.guard.proc
-		h.guard.proc = "/proc"
-		h.guard.mu.Unlock()
-		h.mu.Lock()
-		if read == missing {
-			failed++
-			failedAt = time.Now()
-		}
-		if len(reaped) > 0 {
-			reapedAt = time.Now()
-		}
-		h.mu.Unlock()
-		record(reaped, woke)
-	}
-	h.guard.exits = make(chan os.Signal, 1)
-	if err := h.serve(); err != nil {
-		return err
-	}
-	release := h.dir + "/release"
-	defer func() { _ = os.WriteFile(release, nil, 0o600) }()
-	first, _, waited := h.guarded(fmt.Sprintf(`/bin/sh -c 'while [ ! -e "$1" ] && kill -0 "$2" 2>/dev/null; do /bin/sleep 0.01; done' orphan %s %d </dev/null >/dev/null 2>&1 & echo $!`,
-		shellprefix.Literal(release), os.Getpid()))
-	if waited != nil {
-		return fmt.Errorf("the shell's own wait: %w", waited)
-	}
-	orphan, err := strconv.Atoi(first)
-	if err != nil {
-		return fmt.Errorf("the shell printed %q, not the orphan's pid", first)
-	}
-	if !h.awaitPasses(2) {
-		return fmt.Errorf("the start's and the shell's Done passes did not both run within their share of the wait-allocation deadline %s", h.deadline.Format(time.RFC3339Nano))
-	}
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
-		return fmt.Errorf("release the orphan: %w", err)
-	}
-	if state := awaitZombie(orphan, h.share()); state != "zombie" {
-		return fmt.Errorf("the orphan did not become a zombie within its share of the wait-allocation deadline %s; last read: %s", h.deadline.Format(time.RFC3339Nano), state)
-	}
-	h.guard.mu.Lock()
-	h.guard.proc = missing
-	h.guard.mu.Unlock()
-	h.guard.again <- struct{}{}
-	gone := awaitGone(orphan, h.share())
-	if gone == "reaped" {
-		h.awaitReaps(orphan, 1)
-	}
-	h.mu.Lock()
-	woke, failures, wait := h.reapWake[orphan], failed, reapedAt.Sub(failedAt)
-	h.mu.Unlock()
-	fmt.Printf("failed-passes=%d\norphan=%s\norphan-wake=%s\nretry-wait=%s\n", failures, gone, woke, wait)
-	return nil
-}
-
-func (h *helperRun) drainReparented() error {
-	if err := h.serve(); err != nil {
-		return err
-	}
-	cmd := exec.Command("/bin/sh", "-c", `setsid /bin/sleep 61 </dev/null >/dev/null 2>&1 & echo $!; exec /bin/sleep 60`)
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	pid, err := h.guard.Start(cmd)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = cmd.Process.Kill() }()
-	line, err := bufio.NewReader(out).ReadString('\n')
-	go func() {
-		_ = cmd.Wait()
-		h.guard.Done(pid)
-	}()
-	if err != nil {
-		return fmt.Errorf("read the detached grandchild's pid: %w", err)
-	}
-	grandchild, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil {
-		return fmt.Errorf("the shell printed %q, not the detached grandchild's pid", line)
-	}
-	parent, _, _, err := statOf(grandchild)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	drained := h.guard.KillChildren(ctx)
-	left := awaitGone(grandchild, 0)
-	if left == "running" {
-		_ = syscall.Kill(grandchild, syscall.SIGKILL)
-	}
-	fmt.Printf("grandchild-parent-was-self=%t drain-failed=%t grandchild=%s\n", parent == os.Getpid(), drained != nil, left)
-	return drained
-}
-
-func (h *helperRun) drainPastAStuckEntry(hide bool) error {
-	tasks := h.dir + "/proc/" + strconv.Itoa(os.Getpid()) + "/task"
-	if err := os.MkdirAll(tasks+"/1/children", 0o700); err != nil {
-		return err
-	}
-	children := []*exec.Cmd{exec.Command("/bin/sleep", "60")}
-	if hide {
-		children = append(children, exec.Command("/bin/sleep", "60"))
-	}
-	defer func() {
-		for _, cmd := range children {
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
-		}
-	}()
-	for _, cmd := range children {
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		go func() { _ = cmd.Wait() }()
-	}
-	writer := children[0]
-	if err := os.MkdirAll(tasks+"/2", 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(tasks+"/2/children", []byte(strconv.Itoa(writer.Process.Pid)+" "), 0o600); err != nil {
-		return err
-	}
-	h.guard.proc = h.dir + "/proc"
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	drained := h.guard.KillChildren(ctx)
-	hidden := "none"
-	if hide {
-		hidden = awaitGone(children[1].Process.Pid, 0)
-	}
-	fmt.Printf("stuck-writer=%s stuck-hidden=%s stuck-failed=%t stuck-unreadable-reported=%t stuck-bound-reported=%t\n",
-		awaitGone(writer.Process.Pid, time.Second), hidden, drained != nil,
-		errors.Is(drained, syscall.EISDIR), errors.Is(drained, context.DeadlineExceeded))
-	return nil
-}
-
-func (h *helperRun) drainWithNoChildrenFile() error {
-	proc := h.dir + "/proc"
-	if err := os.MkdirAll(proc+"/"+strconv.Itoa(os.Getpid())+"/task/1", 0o700); err != nil {
-		return err
-	}
-	writer := exec.Command("/bin/sleep", "60")
-	if err := writer.Start(); err != nil {
-		return err
-	}
-	defer func() { _ = writer.Process.Kill() }()
-	go func() { _ = writer.Wait() }()
-	if err := os.Mkdir(proc+"/"+strconv.Itoa(writer.Process.Pid), 0o700); err != nil {
-		return err
-	}
-	nonChild := os.Getenv(helperNonChildEnv)
-	if _, err := strconv.Atoi(nonChild); err != nil {
-		return fmt.Errorf("%s=%q is no pid: the test hands this case a live process that is not the helper's child", helperNonChildEnv, nonChild)
-	}
-	if err := os.Mkdir(proc+"/"+nonChild, 0o700); err != nil {
-		return err
-	}
-	h.guard.proc = proc
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	drained := h.guard.KillChildren(ctx)
-	fmt.Printf("unlisted-writer=%s unlisted-failed=%t\n", awaitGone(writer.Process.Pid, time.Second), drained != nil)
-	return nil
-}
-
 func forwardChildSignals(exits chan<- os.Signal) func() int {
 	raw := make(chan os.Signal, 1)
 	signal.Notify(raw, syscall.SIGCHLD)
@@ -646,10 +458,9 @@ func helperCommand(t *testing.T, name string) *exec.Cmd {
 	return helper
 }
 
-func runCase(t *testing.T, name string, env ...string) (map[string]string, string) {
+func runCase(t *testing.T, name string) (map[string]string, string) {
 	t.Helper()
 	helper := helperCommand(t, name)
-	helper.Env = append(helper.Env, env...)
 	out, err := helper.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the %s helper: %v\n%s", name, err, out)
@@ -713,86 +524,6 @@ func TestAFailedPassIsTriedAgainWithNoFurtherEvent(t *testing.T) {
 	t.Logf("orphan-wake=%s\n%s", report["orphan-wake"], out)
 	if !strings.Contains(out, "trying again in") {
 		t.Errorf("no pass failed, so the case shows nothing of the retry\n%s", out)
-	}
-}
-
-func TestAFailedPassIsTriedAgainByTheShippedTimerAlone(t *testing.T) {
-	report, out := runCase(t, "retry-shipped-timer")
-	if report["failed-passes"] != "1" {
-		t.Errorf("%q passes failed, want exactly the one that would have reaped the orphan\n%s", report["failed-passes"], out)
-	}
-	if report["orphan"] != "reaped" || report["orphan-wake"] != "retry" {
-		t.Errorf("the orphan is %q, reaped by wake %q, want reaped by the pass the shipped retry timer woke\n%s", report["orphan"], report["orphan-wake"], out)
-	}
-	t.Logf("the retried pass came %s after the failed one\n%s", report["retry-wait"], out)
-}
-
-func TestTheDrainKillsADetachedGrandchildThatComesToTheGuard(t *testing.T) {
-	report, out := runCase(t, "drain-reparented")
-	if report["grandchild-parent-was-self"] != "false" {
-		t.Errorf("the grandchild was the guard's child before the drain, so the case shows nothing of a reparenting\n%s", out)
-	}
-	if report["drain-failed"] != "false" || report["grandchild"] != "reaped" {
-		t.Errorf("the drain failed %q and left the detached grandchild %q, want no failure and the grandchild killed and reaped\n%s",
-			report["drain-failed"], report["grandchild"], out)
-	}
-}
-
-func TestTheDrainGoesOnPastAnEntryItCannotStopAndReportsIt(t *testing.T) {
-	report, out := runCase(t, "drain-past-a-stuck-entry")
-	if report["stuck-writer"] != "reaped" {
-		t.Errorf("the writer listed after an unreadable entry is %q, want killed and reaped\n%s", report["stuck-writer"], out)
-	}
-	if report["stuck-hidden"] != "running" {
-		t.Errorf("the child the listing hides is %q, want running, so the drain ran on to its bound\n%s", report["stuck-hidden"], out)
-	}
-	if report["stuck-unreadable-reported"] != "true" || report["stuck-bound-reported"] != "true" {
-		t.Errorf("the drain's error names the unreadable entry %q and its bound %q, want both\n%s",
-			report["stuck-unreadable-reported"], report["stuck-bound-reported"], out)
-	}
-}
-
-func TestADrainThatLeavesNoChildReportsNoFailure(t *testing.T) {
-	report, out := runCase(t, "drain-past-a-failure-to-no-child")
-	if report["stuck-writer"] != "reaped" {
-		t.Errorf("the writer listed after an unreadable entry is %q, want killed and reaped\n%s", report["stuck-writer"], out)
-	}
-	if report["stuck-failed"] != "false" {
-		t.Errorf("the drain failed %q although no child was left at its end, want no failure\n%s", report["stuck-failed"], out)
-	}
-}
-
-func TestTheDrainFindsTheChildrenOfAThreadWithNoChildrenFile(t *testing.T) {
-	nonChild := exec.Command("/bin/sh", "-c", `read -r question && echo "$question"`)
-	ask, err := nonChild.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	answers, err := nonChild.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := nonChild.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = nonChild.Process.Kill()
-		_ = nonChild.Wait()
-	})
-	report, out := runCase(t, "drain-with-no-children-file", helperNonChildEnv+"="+strconv.Itoa(nonChild.Process.Pid))
-	if report["unlisted-writer"] != "reaped" || report["unlisted-failed"] != "false" {
-		t.Errorf("with no children file for a live thread the writer is %q and the drain failed %q, want the writer killed and reaped and no failure\n%s",
-			report["unlisted-writer"], report["unlisted-failed"], out)
-	}
-	answer := make(chan string, 1)
-	go func() {
-		line, _ := bufio.NewReader(answers).ReadString('\n')
-		answer <- line
-	}()
-	_, asked := io.WriteString(ask, "after-the-drain\n")
-	if got := testwait.Receive(t, "the non-child's answer after the drain", answer); asked != nil || got != "after-the-drain\n" {
-		t.Errorf("the test's own shell, listed in the fake /proc but not the helper's child, answered %q after the drain (asking it: %v), want %q: the drain killed it\n%s",
-			got, asked, "after-the-drain\n", out)
 	}
 }
 

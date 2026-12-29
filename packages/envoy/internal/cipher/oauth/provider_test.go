@@ -86,7 +86,7 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		DeviceLifetime:  15 * time.Minute,
 		AccessLifetime:  15 * time.Minute,
 		RefreshLifetime: time.Hour,
-		ProofSkew:       time.Minute,
+		ProofSkew:       10 * time.Second,
 		VerificationURL: "https://dispatch.example/credentials/machine",
 		Exchange:        oauth.ExchangeConfig{Registry: identities{}.registry(t)},
 	}
@@ -122,9 +122,6 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		provider.Token(w, r, hooks)
-	})
-	mux.HandleFunc("POST /actor-bindings/{id}/renew", func(w http.ResponseWriter, r *http.Request) {
-		provider.RenewActorBinding(w, r, f.url+r.URL.Path, r.PathValue("id"))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -434,11 +431,8 @@ func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
 		t.Fatalf("refresh with a proof 15 s ahead under a 60 s skew = %d %v, want 200", status, body)
 	}
 	next, _ := body["refresh_token"].(string)
-	if status, body := post(next, time.Now().Add(-90*time.Second)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
-		t.Fatalf("refresh with a proof 90 s old under a 60 s skew = %d %v, want invalid_dpop_proof", status, body)
-	}
-	if status, body := post(next, time.Now().Add(3*time.Minute)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
-		t.Fatalf("refresh with a proof 3 minutes ahead under a 60 s skew = %d %v, want invalid_dpop_proof", status, body)
+	if status, body := post(next, time.Now().Add(90*time.Second)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
+		t.Fatalf("refresh with a proof 90 s ahead = %d %v, want invalid_dpop_proof", status, body)
 	}
 }
 

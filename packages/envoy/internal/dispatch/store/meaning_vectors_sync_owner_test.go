@@ -10,7 +10,7 @@ func TestMeaningVectorOwnerMetadataChangesAfterRepair(t *testing.T) {
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "normal", true: "trigger disabled"}[control], func(t *testing.T) {
 			t.Parallel()
-			db := openProjectMoveTestStore(t)
+			db := openLabelTestStore(t)
 			ctx := context.Background()
 			exec := func(sql string) {
 				t.Helper()

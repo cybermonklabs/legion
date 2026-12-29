@@ -76,7 +76,6 @@ func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing
 	}
 }
 
-//nolint:paralleltest // the daemon sets the process-wide GitHub REST transport.
 func TestTokenModeWithoutAppOperationsBootsAsBefore(t *testing.T) {
 	rig := newTokenModeBoot(t, false, nil)
 	if err := rig.boot(t); err != nil {
@@ -96,7 +95,6 @@ func TestTokenModeWithoutAppOperationsBootsAsBefore(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // the daemon sets the process-wide GitHub REST transport.
 func TestTokenModeAppOperationRefusalStopsBoot(t *testing.T) {
 	for _, op := range []string{"getApp", "listInstallations"} {
 		t.Run(op, func(t *testing.T) {
@@ -122,7 +120,6 @@ func TestTokenModeAppOperationRefusalStopsBoot(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // the daemon sets the process-wide GitHub REST transport.
 func TestTokenModeTransientAppOperationRetriesAtBoot(t *testing.T) {
 	rig := newTokenModeBoot(t, true, func(w http.ResponseWriter, op string, page, attempt int) bool {
 		switch {
@@ -157,7 +154,6 @@ func TestTokenModeTransientAppOperationRetriesAtBoot(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // the daemon sets the process-wide GitHub REST transport.
 func TestTokenModeFailedInstallationListWritesARateError(t *testing.T) {
 	rig := newTokenModeBoot(t, true, func(w http.ResponseWriter, op string, page, attempt int) bool {
 		if op != "listInstallations" || page != 2 || attempt == 1 {

@@ -42,8 +42,9 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 }
 
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
 	if !credentialProvesSession(caller) && !actorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson) {
@@ -478,10 +479,7 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
 	if action == "accept" {
-		var ok bool
-		if r, ok = s.withDocumentWriter(w, r); !ok {
-			return
-		}
+		r = s.withDocumentWriter(r)
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -489,44 +487,12 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	defer tx.Rollback(r.Context())
-	mutation := goingMutation(r.Context())
-	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	comment, err := s.lockedComment(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	var keep func(context.Context, pgx.Tx) error
-	if mutation != nil {
-		effect := mutation.reject
-		if action != "reject" || effect == nil || effect.Comment != comment.ID ||
-			comment.IssueKey == nil || *comment.IssueKey != effect.Item {
-			s.writeHandlerError(w, r, errGoingMutation)
-			return
-		}
-		keep = func(ctx context.Context, tx pgx.Tx) error {
-			return mutation.keep(ctx, tx, nil, http.StatusOK)
-		}
-		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
-			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
-			mutation.keptRejection()
-			if err := ledger.CommitReading(r.Context(), keep); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
-			return
-		}
-		if comment.Anchor.ArtifactID != effect.Artifact || comment.Anchor.MarkID != comment.ID {
-			s.writeHandlerError(w, r, errGoingMutation)
-			return
-		}
-		documentCtx = docs.WithReplacementRejection(documentCtx)
 	}
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
 	if err != nil {
@@ -605,21 +571,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
-				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
-					mutation.keptRejection()
-					if err := ledger.CommitReading(r.Context(), keep); err != nil {
-						s.writeHandlerError(w, r, err)
-						return
-					}
-					WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
-					return
-				}
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
 					s.writeHandlerError(w, r, markErr)
 					return
-				}
-				if mutation != nil {
-					mutation.keptRejection()
 				}
 				changed := !comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
@@ -633,7 +587,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 						return
 					}
 				}
-				if err := ledger.CommitReading(r.Context(), keep); err != nil {
+				if err := ledger.Commit(r.Context()); err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}
@@ -739,7 +693,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

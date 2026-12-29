@@ -52,8 +52,8 @@ func (r *personHandoverRig) stillPending(run pendingRun, what string) {
 	}
 }
 
+//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
-	t.Parallel()
 	t.Run("running", func(t *testing.T) {
 		held := &outboxHold{}
 		r, run, retro := heldSetBackWorld(t, held, []string{"Harbour crane anemometer", "Port logistics refit"})

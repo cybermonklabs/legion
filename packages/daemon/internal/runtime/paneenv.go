@@ -60,8 +60,6 @@ func urlPassword(value string) bool {
 
 func PaneVariableRefusal(name, value string) string {
 	switch {
-	case slices.Contains(CodexRuntimeVariables, name):
-		return "the runtime sets it for a Codex launch"
 	case slices.Contains(SessionPlacingNames, name):
 		return "it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"
 	case name == ClaudeConfigDirVariable || slices.Contains(ClaudeDisabledFeatures, name):
@@ -74,8 +72,6 @@ func PaneVariableRefusal(name, value string) string {
 		return "every launch sets it (the identities of the issue's roles, which the push step reads)"
 	case name == RoleProfileVariable:
 		return "every launch sets it (the role catalog the agent runs)"
-	case name == RoleTypeVariable:
-		return "the launch of a custom plan role sets it (the type of its step, which picks its skills)"
 	case name == GitBaseURLVariable:
 		return "the daemon tells every launch its git base URL itself (git_base_url in legion.yaml)"
 	}

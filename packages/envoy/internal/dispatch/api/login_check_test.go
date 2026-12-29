@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func pressedAs(t *testing.T, handler http.Handler, method, target string, body any, caller string, pressed *string, key string) *httptest.ResponseRecorder {
@@ -97,7 +96,7 @@ func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 	}
 	if unresolved := pressedAs(t, handler, http.MethodPost, comments,
 		map[string]any{"body": "Signed out."}, "", &alice, "signed-out"); unresolved.Code != http.StatusUnauthorized {
-		t.Errorf("a caller that resolves to nobody: status=%d body=%s, want the caller gate's 401", unresolved.Code, unresolved.Body.String())
+		t.Errorf("a caller that resolves to nobody: status=%d body=%s, want the keyed layer's 401", unresolved.Code, unresolved.Body.String())
 	}
 	if read := pressedAs(t, handler, http.MethodGet, comments, nil, "alice", &bob, ""); read.Code != http.StatusOK {
 		t.Errorf("a read naming another login: status=%d, want it answered as ever", read.Code)
@@ -155,24 +154,14 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			}
 			path = append(path, segment)
 		}
-		callers := []string{"alice"}
-		if len(route.Caller.scopes()) == 0 {
-			callers = append(callers, "agent-token")
+		refused := pressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, "alice", &bob, "")
+		var refusal struct {
+			Code string `json:"code"`
 		}
-		for _, caller := range callers {
-			refused := pressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, caller, &bob, "")
-			var refusal struct {
-				Code string `json:"code"`
-			}
-			_ = json.Unmarshal(refused.Body.Bytes(), &refusal)
-			status, code := http.StatusConflict, contracts.DispatchLoginChanged
-			if caller == "agent-token" && route.Caller.Kind == callerBrowserSignIn {
-				status, code = http.StatusForbidden, apicode.BrowserSignInRequired.Name()
-			}
-			if refused.Code != status || refusal.Code != code {
-				t.Errorf("%s %s pressed by bob and sent as %s: status=%d body=%.200s, want %d %s",
-					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
-			}
+		_ = json.Unmarshal(refused.Body.Bytes(), &refusal)
+		if refused.Code != http.StatusConflict || refusal.Code != contracts.DispatchLoginChanged {
+			t.Errorf("%s %s pressed by bob on alice's session: status=%d body=%.200s, want 409 %s",
+				route.Method, route.Pattern, refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
 		}
 	}
 	if writes == 0 {

@@ -162,28 +162,26 @@ func (s *newsModelStore) PutDelivery(ctx context.Context, token claim.Token, d s
 	return nil
 }
 
-func (s *newsModelStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+func (s *newsModelStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
 	if err := s.take(c.Token); err != nil {
-		return false, err
+		return err
 	}
-	over, err := s.Store.PutClaimAndDelivery(ctx, c, d)
-	if err != nil {
-		return false, err
+	if err := s.Store.PutClaimAndDelivery(ctx, c, d); err != nil {
+		return err
 	}
 	s.land(c.Token, &d)
-	return over, nil
+	return nil
 }
 
-func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, id string) (bool, error) {
+func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, id string) error {
 	if err := s.take(c.Token); err != nil {
-		return false, err
+		return err
 	}
-	over, err := s.Store.RetireDelivery(ctx, c, id)
-	if err != nil {
-		return false, err
+	if err := s.Store.RetireDelivery(ctx, c, id); err != nil {
+		return err
 	}
 	s.land(c.Token, nil)
-	return over, nil
+	return nil
 }
 
 func (s *newsModelStore) MarkDeliveryRan(ctx context.Context, token claim.Token, id string) error {

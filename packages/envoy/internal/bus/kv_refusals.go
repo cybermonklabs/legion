@@ -59,7 +59,7 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 	firstCtx := caller
 	if callerDeadline, ok := caller.Deadline(); ok {
 		var cancelFirst context.CancelFunc
-		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-NoStreamMargin))
+		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-noStreamMargin))
 		defer cancelFirst()
 	}
 	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
@@ -73,7 +73,7 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 		deadline := kv.noStreamDeadlineFrom(caller, started)
 		span, cancelSpan := context.WithDeadline(caller, deadline)
 		defer cancelSpan()
-		retrySends, cancelRetries := context.WithDeadline(caller, deadline.Add(-NoStreamMargin))
+		retrySends, cancelRetries := context.WithDeadline(caller, deadline.Add(-noStreamMargin))
 		defer cancelRetries()
 		return sentAgainOn(kv, span, value, err, func() (T, error) {
 			if retrySends.Err() == nil {

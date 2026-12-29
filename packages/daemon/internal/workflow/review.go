@@ -22,7 +22,7 @@ import (
 
 const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
 
-func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) (intake.Result, error) {
+func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Token) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
@@ -48,7 +48,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, fact.StatusesUnread)
+	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken, fact.StatusesUnread)
 }
 
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
@@ -314,6 +314,8 @@ func namedConclusions(shown map[string]string) string {
 
 const skippedRanNothing = "a skipped check ran nothing on this head"
 
+const neutralWord = "neutral"
+
 func skippedClause(shown map[string]string) string {
 	for _, word := range shown {
 		if word == string(record.RunSkipped) {
@@ -349,7 +351,7 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 
 const settlementUnnamedLine = "workflow: a CI settlement left out a recipient whose claim the daemon cannot name"
 
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, statusesUnread bool) error {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
@@ -451,21 +453,13 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	delivered, err := deliveredCheckFailures(ctx, tx, *pr)
-	if err != nil {
-		return err
-	}
-	bodyOf := func(pr record.PullRequest) string {
-		checks, statuses := ciListed(pr, statusesUnread)
-		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(settledViewOf(pr).shown) + statuses + ciMessageEnd
-	}
-	body := bodyOf(*pr)
+	checks, statuses := ciListed(*pr, statusesUnread)
+	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
 	for _, to := range addressed {
-		message := body
-		if remaining := withoutDeliveredCheckFailures(*pr, delivered[string(to.token)]); len(remaining.Failing) != len(pr.Failing) {
-			message = bodyOf(remaining) + " Failures already reported are omitted from this summary."
+		if slices.Contains(woken, to.token) {
+			continue
 		}
-		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: message}); err != nil {
+		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
 			return err
 		}
 	}
@@ -604,14 +598,10 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	state := strings.ToLower(fact.State)
 	decides := fact.Decides() || dismissal
 	if decides {
-		raised, err := e.store.EntryRaisedAt(ctx, tx, entry)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if why, seen := earlierRound(fact, entry, raised, byApp, s.walk.Wait); why != "" {
+		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait); why != "" {
 			e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "submitted_entry", submission(fact).Entry,
-				"entry", entry.Entry.Entry, "entry_raised_at", raised, "run_started_at", entry.StartedAt)
+				"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
 			if seen {
 				return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
 			}
@@ -896,16 +886,7 @@ func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if err != nil {
 		return false, err
 	}
-	submitted, err := e.store.SubmittedReviewOf(ctx, tx, pr.Repo, kept.Order.ID)
-	if err != nil {
-		return false, err
-	}
-	if submitted != nil {
-		raised, err := e.store.EntryRaisedAt(ctx, tx, entry)
-		if err != nil || askedBefore(*submitted, raised) {
-			return false, err
-		}
-	} else if started := entry.StartedAt; !kept.Order.SubmittedAt.IsZero() && !started.IsZero() && kept.Order.SubmittedAt.Before(started.Add(-answerSkew)) {
+	if raised := entry.StartedAt; !kept.Order.SubmittedAt.IsZero() && !raised.IsZero() && kept.Order.SubmittedAt.Before(raised.Add(-answerSkew)) {
 		return false, nil
 	}
 	own, err := e.scopePullRequestRow(ctx, tx, s)
@@ -974,23 +955,22 @@ func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) stri
 	return ""
 }
 
-func askedBefore(submitted record.SubmittedReview, raised time.Time) bool {
-	return !submitted.RecordedAt.IsZero() && submitted.RecordedAt.Before(raised)
-}
-
-func earlierRound(review intake.PullRequestReview, entry record.Run, raised time.Time, byApp bool, wait record.StepWait) (why string, seen bool) {
+func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait) (why string, seen bool) {
 	if byApp && wait == record.StepWaitAgent {
 		return fmt.Sprintf("a step of its task waits for its agent, so no round has begun since the reviewer's run stood at entry %d, the round the review is of", entry.Entry.Entry), true
 	}
-	if submitted := submission(review); askedBefore(submitted, raised) {
-		return fmt.Sprintf("its reviewer asked for it at %s, before entry %d was raised at %s",
-			submitted.RecordedAt, entry.Entry.Entry, raised), false
-	}
-	started := entry.StartedAt
-	if byApp || review.SubmittedAt.IsZero() || started.IsZero() || !review.SubmittedAt.Before(started.Add(-answerSkew)) {
+	raised := entry.StartedAt
+	if review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew)) {
 		return "", false
 	}
-	return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, started), false
+	if !byApp {
+		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised), false
+	}
+	if submitted := submission(review).Entry; submitted != 0 && submitted != entry.Entry.Entry {
+		return fmt.Sprintf("it was submitted at entry %d, at %s, before entry %d was raised at %s",
+			submitted, review.SubmittedAt, entry.Entry.Entry, raised), false
+	}
+	return "", false
 }
 
 func reviewFresh(pr record.PullRequest, review intake.PullRequestReview) bool {
@@ -1079,8 +1059,6 @@ func (r round) stuckAs(other round) bool {
 		r.cause == other.cause && r.head == other.head
 }
 
-const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no check run of it is stored"
-
 func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome) string {
 	held := ""
 	switch outcome {
@@ -1090,12 +1068,8 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 	case classify.MergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", *pr.ReviewsRequested)
 	}
-	checks := headChecks(pr)
-	if checks == "" {
-		checks = headChecksUnrecorded
-	}
 	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s",
-		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, checks)
+		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
 }
 
 func mergesInRound(pr record.PullRequest, own bool) bool {

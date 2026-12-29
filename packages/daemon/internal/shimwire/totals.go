@@ -33,7 +33,6 @@ type Totals struct {
 	Counts      []ModelCount `json:"counts"`
 	OutsideForm uint64       `json:"outsideForm"`
 	Overflowed  bool         `json:"overflowed"`
-	Unavailable bool         `json:"unavailable,omitempty"`
 }
 
 type ModelTotals struct {
@@ -93,20 +92,10 @@ func (f ModelTotalsResult) Validate() error {
 }
 
 func (f ModelTotalsFinal) Validate() error {
-	t := f.Totals
-	if !t.Unavailable {
-		return t.check(TypeModelTotalsFinal)
-	}
-	if t.Read != 0 || t.SetModel != "" || t.Counts != nil || t.OutsideForm != 0 || t.Overflowed {
-		return fmt.Errorf("%w: model_totals_final is unavailable and carries counted totals", ErrMalformedFrame)
-	}
-	return nil
+	return f.Totals.check(TypeModelTotalsFinal)
 }
 
 func (t Totals) check(frameType string) error {
-	if t.Unavailable {
-		return fmt.Errorf("%w: %s must refuse unavailable totals", ErrMalformedFrame, frameType)
-	}
 	if t.Read == 0 {
 		return fmt.Errorf("%w: %s totals are numbered read 0", ErrMalformedFrame, frameType)
 	}

@@ -32,10 +32,9 @@ func TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItC
 		legacy []bool
 		err    error
 	}
-	calling, callPID := singleConnection(t, database)
 	answered := make(chan answer, 1)
 	go func() {
-		tx, err := calling.Pool.Begin(ctx)
+		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			answered <- answer{err: err}
 			return
@@ -54,7 +53,7 @@ func TestALastReleaseOwnerLockCallThatWaitsBehindTheGateRetirementAnswersOnceItC
 		})
 		answered <- answer{legacy: legacy, err: err}
 	}()
-	waitForPIDQueuedBehind(t, holder, int32(callPID))
+	waitForQueuedLock(t, database, "owner_lock_legacy_mark", "AccessShareLock")
 	through := migrationsThrough(t, ownerLockGateRetiredVersion)
 	migrated := make(chan error, 1)
 	go func() { migrated <- database.migrate(ctx, through) }()

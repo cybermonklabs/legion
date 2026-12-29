@@ -41,7 +41,6 @@ var hostOps = map[string]func(*hostSession, context.Context, paneuser.Request) e
 	paneuser.OpGate:                (*hostSession).gate,
 	paneuser.OpWarmCodegraph:       (*hostSession).warmCodegraph,
 	paneuser.OpFindSession:         (*hostSession).findSession,
-	paneuser.OpVerifyCodexThread:   (*hostSession).verifyCodexThread,
 	paneuser.OpCarrySession:        (*hostSession).carrySession,
 	paneuser.OpEnd:                 (*hostSession).end,
 }
@@ -310,6 +309,11 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
 			}
 		}
+	case paneuser.ActRemove:
+		var located workspace.Workspace
+		if located, err = workspaceOf(wanted.Workspace); err == nil {
+			err = workspace.Remove(ctx, run, located, storeAndCloneLockOf(daemons, located.Clone))
+		}
 	case paneuser.ActRemoveIssue:
 		var located workspace.Workspace
 		if located, err = workspaceOf(wanted.Workspace); err == nil {
@@ -326,7 +330,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 			err = prepareReview(ctx, run, wanted, located, origin, daemons)
 		}
 	default:
-		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove-issue, state and prepare-review", wanted.Act)
+		return fmt.Errorf("the workspace request asks for the act %q, and this helper makes provision, remove, remove-issue, state and prepare-review", wanted.Act)
 	}
 	return s.finish(done, daemons.broke(), err)
 }
@@ -467,14 +471,6 @@ func (s *hostSession) findSession(_ context.Context, asked paneuser.Request) err
 		return fmt.Errorf("the find-session request names both the session file %s and a session id, and a resume continues one session", wanted.Recorded)
 	}
 	return s.say(tmux.FindSession(wanted))
-}
-
-func (s *hostSession) verifyCodexThread(_ context.Context, asked paneuser.Request) error {
-	var wanted paneuser.VerifyCodexThreadRequest
-	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
-		return fmt.Errorf("read the verify-codex-thread request: %w", err)
-	}
-	return s.finish(paneuser.ActLine{Kind: paneuser.LineDone}, nil, tmux.VerifyCodexThread(wanted))
 }
 
 func (s *hostSession) carrySession(ctx context.Context, asked paneuser.Request) error {

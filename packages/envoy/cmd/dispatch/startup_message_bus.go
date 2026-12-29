@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -25,12 +24,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 	}()
 
-	boot, env, envoyConfig, runner := state.boot, state.env, state.envoyConfig, &state.runner
+	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
 	var natsClient *bus.Client
 	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
-	} else if runner.allows(jobNATSStreamPresence) {
+	} else {
 		var err error
 		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
 		if boot.StreamKeepPeriod > 0 {
@@ -49,35 +48,30 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
-		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
+		go presence.follow(state.ctx, natsClient, clk, logger)
 	}
 
-	if runner.allows(jobPprof) && boot.PprofAddr != "" {
-		if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
-			slog.Error("dispatch: pprof", "error", err)
-			state.exitBoot()
-		}
-		runner.recordJob(jobPprof)
+	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
+		slog.Error("dispatch: pprof", "error", err)
+		state.exitBoot()
 	}
 
 	var agentStream agentstream.Source
-	if boot.Roles.Has(dispatchroles.API) {
-		if natsClient == nil {
-			if boot.TestHooksEnabled {
-				agentStream = agentstream.NewMemory()
-				slog.Info("dispatch: agent conversation relay served from the test hook")
-			} else {
-				slog.Info("dispatch: agent conversation relay off: it needs NATS")
-			}
+	if natsClient == nil {
+		if boot.TestHooksEnabled {
+			agentStream = agentstream.NewMemory()
+			slog.Info("dispatch: agent conversation relay served from the test hook")
 		} else {
-			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
-			if err != nil {
-				slog.Error("dispatch: connect the agent conversation relay", "error", err)
-				state.exitBoot()
-			}
-			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
-			agentStream = agentstream.NewNATS(streamConn)
+			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
+	} else {
+		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+		if err != nil {
+			slog.Error("dispatch: connect the agent conversation relay", "error", err)
+			state.exitBoot()
+		}
+		closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
+		agentStream = agentstream.NewNATS(streamConn)
 	}
 
 	var agentPublisher api.AgentPublisher

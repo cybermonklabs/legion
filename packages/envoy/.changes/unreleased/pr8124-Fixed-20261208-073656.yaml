@@ -1,0 +1,5 @@
+kind: Fixed
+body: The session registry's late-write and connection-loss tests now wait until the test's deadline for each answer, for each delete made again after the reconnect, and for the read that shows the delete landed. The late-write test's bucket keeps a write that landed over the delete until the test reads it. The connection-loss tests keep their reconnect and completion bounds.
+time: 2026-12-08T07:36:56Z
+custom:
+    Issue: pr8124

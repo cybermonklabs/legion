@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following an ask the session already follows answers the same and writes nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+    "description": "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower; following an ask the session already follows answers the same and writes nothing. 404 ASK_NOT_FOUND.",
     "operationId": "putApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -74,23 +74,6 @@
             }
           }
         }
-      },
-      "409": {
-        "description": "Conflict",
-        "content": {
-          "application/json": {
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
-                },
-                {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              ]
-            }
-          }
-        }
       }
     },
     "x-auth": "any",
@@ -107,7 +90,6 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
-      "DEPLOYS_ONLY_TOKEN": 403,
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "GOING_REQUEST_NOT_FOUND": 404,
@@ -143,7 +125,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND.",
     "operationId": "deleteApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -220,23 +202,6 @@
             }
           }
         }
-      },
-      "409": {
-        "description": "Conflict",
-        "content": {
-          "application/json": {
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
-                },
-                {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              ]
-            }
-          }
-        }
       }
     },
     "x-auth": "any",
@@ -253,7 +218,6 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
-      "DEPLOYS_ONLY_TOKEN": 403,
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "FOLLOWER_NOT_FOUND": 404,

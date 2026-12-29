@@ -53,13 +53,11 @@ Each capability's executor provides the following environment to tests that decl
 | `docker=1` | `requires-docker` | The test Docker's contract in `bazel/sh/defs.bzl`: the test can start its declared images and reach the daemon only through its declared route. The other routes stay closed. |
 | `userns=1` | `requires-userns` | Unprivileged user namespaces |
 | `network=1` | `requires-network` without `requires-docker` | Egress to the internet. Such a test stays `external`, so its result is never cached |
+| `cpus=<N>` | `cpu:<N>` | N CPUs for the test |
 
 A test that must run alone carries `exclusive-if-local` and `cpu:16`.
 On a developer's machine or in a CI leg, Bazel runs it alone, as it ran an `exclusive` test.
 Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends an `exclusive-if-local` one to the executor with the platform's properties alone: `cpu:16` is a tag, not an execution property, so no pool reads it.
-So `cpu:<N>` reserves N CPUs of the machine that runs Bazel, in a CI leg or on a developer's machine, and on an executor the test's own parallelism, such as its `-test.parallel`, is its only bound.
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
 The full-suite runner must allow this for the tests tagged `requires-docker` or `requires-userns`: `bazel/sh/defs.bzl` adds `no-remote-exec` to both, so they use the runner's test Docker or unprivileged user namespaces rather than a remote worker.
-`property-sets.json` lists no pool with egress, so a build action that reads the network runs there too: `GoModuleProxy` and `BaselineHistory` carry `no-remote-exec` beside `requires-network`.
-When the remote cache holds no result for one, that machine needs egress to `proxy.golang.org` and the hosts its downloads redirect to (such as `storage.googleapis.com`), to `sum.golang.org` and to `github.com`.

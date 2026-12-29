@@ -211,9 +211,8 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			start := time.Now()
 			clock := clocktest.New(start)
 			dialClock := clocktest.New(start)
-			options := bus.Answered(t, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(dialClock))
 			client, err := bus.CallOnDialClock(t, dialClock, "the constructor", func() (*bus.Client, error) {
-				return bus.ConnectOwningStream([]string{uri}, options...)
+				return bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(dialClock))...)
 			})
 			if err != nil {
 				t.Fatalf("connect: %v", err)

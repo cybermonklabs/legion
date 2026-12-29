@@ -2,26 +2,13 @@ import { existsSync } from "node:fs";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
 
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
-import { devSignInPath, listAgents, sessionCookieFrom } from "./api";
+import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
 import { buildChromiumNetlinkLibrary } from "./chromium-network";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
 import { busRunOf, stubProjectNames } from "./configurations";
-import {
-  previousPgDigestVariable,
-  previousPgKeyVariable,
-  previousPgTemplateVariable,
-  receivePrivateStack,
-  supervisedStackVariable,
-} from "./cross-build-channel";
 import { githubEventsRun } from "./harness-github-events";
-import type { Stack } from "./harness-pool";
-import {
-  baseUrlOf,
-  harnessPorts,
-  harnessVariables,
-  refuseStackConflicts,
-  stacksVariable,
-} from "./harness-ports";
+import { type Stack, startStacks } from "./harness-pool";
+import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
 import {
   type DispatchProcess,
   dispatchProcesses,
@@ -29,7 +16,6 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
-import { controlPortVariable } from "./process-control";
 import { stubSelection } from "./stub/selection";
 
 const named = "e2e/global-setup.ts";
@@ -56,10 +42,7 @@ function neededEngines(projects: readonly FullProject[]): readonly PlaywrightEng
   return engines.size === 0 ? mode : [...engines];
 }
 
-async function refuseMissingBrowsers(
-  projects: readonly FullProject[],
-  startingPrivateStack: boolean
-): Promise<void> {
+async function refuseMissingBrowsers(projects: readonly FullProject[]): Promise<void> {
   const launchers: Readonly<Record<PlaywrightEngine, { executablePath(): string }>> = {
     chromium,
     firefox,
@@ -72,8 +55,7 @@ async function refuseMissingBrowsers(
   const listed = missing.map(({ engine, path }) => `${engine} (no ${path})`).join(", ");
   throw new Error(
     `Playwright has not downloaded ${listed}. Run \`bun run e2e:install\` in packages/dispatch, ` +
-      "a download of about 550 MB, then run this again." +
-      (startingPrivateStack ? "" : " No harness and no Postgres were started.")
+      "a download of about 550 MB, then run this again. No harness and no Postgres were started."
   );
 }
 
@@ -153,55 +135,18 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   const count = config.workers;
   const bus = busRunOf(config.filteredProjects.map((project) => project.name));
   if (count > 1) refuseStackConflicts(count);
-  const supervised = Boolean(process.env[supervisedStackVariable]);
-  const previousDatabase = process.env[previousPgTemplateVariable];
-  const previousKey = process.env[previousPgKeyVariable];
-  const previousDigest = process.env[previousPgDigestVariable];
-  const hasPreviousFixture = previousDatabase || previousKey || previousDigest;
-  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") {
-    if (supervised || hasPreviousFixture) {
-      throw new Error("A cross-build browser run cannot reuse another stack");
-    }
-    return;
-  }
-  await refuseMissingBrowsers(config.filteredProjects, supervised);
-  const databaseTemplate = process.env.DISPATCH_E2E_PG_TEMPLATE;
+  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return;
+  await refuseMissingBrowsers(config.filteredProjects);
+  const databaseTemplate = prepareLayoutAfterSharding
+    ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
+    : undefined;
   if (prepareLayoutAfterSharding && !databaseTemplate) {
     throw new Error("the layout shard needs the prebuilt PostgreSQL template");
   }
-  if (
-    hasPreviousFixture &&
-    (!supervised || !previousDatabase || !previousKey || !previousDigest || databaseTemplate)
-  ) {
-    throw new Error(
-      "the previous Dispatch PostgreSQL archive needs its own template, key and digest"
-    );
-  }
-  console.error(`startup phase ${Date.now() / 1000} Playwright global setup begin`);
-  if (
-    supervised &&
-    (prepareLayoutAfterSharding ||
-      count !== 1 ||
-      bus ||
-      githubEventsRun ||
-      harnessProcessCount !== 2)
-  ) {
-    throw new Error("The cross-build private stack requires one worker and two Dispatch servers");
-  }
-  const stacks = supervised
-    ? [
-        await receivePrivateStack([
-          harnessVariables.dispatch,
-          harnessVariables.dispatchA,
-          harnessVariables.dispatchB,
-          harnessVariables.fakeEnvoy,
-          controlPortVariable,
-        ]),
-      ]
-    : await (await import("./harness-pool")).startStacks(count, {
-        bus: bus || githubEventsRun,
-        databaseTemplate,
-      });
+  const stacks = await startStacks(count, {
+    bus: bus || githubEventsRun,
+    databaseTemplate,
+  });
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));
 
   for (const stack of stacks) await checkStack(stack, count);
@@ -210,13 +155,10 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
-  console.error(`startup phase ${Date.now() / 1000} Playwright global setup end`);
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
-  console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
   buildChromiumNetlinkLibrary();
-  console.error(`startup phase ${Date.now() / 1000} Chromium network shim ready`);
   const stub = stubSelection({
     argv: process.argv,
     env: process.env,

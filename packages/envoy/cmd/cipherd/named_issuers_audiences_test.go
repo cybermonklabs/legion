@@ -13,8 +13,7 @@ func TestTheSecondNamedIssuersTokenOfAListedAudienceEnrolsAPod(t *testing.T) {
 	a, b := oidctest.New(t), oidctest.New(t)
 	a.PublishKey(t, "cluster-key")
 	bKey := b.PublishKey(t, "cluster-key")
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b), giveUp,
+	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b),
 		"BROKER_K8S_OIDC_AUDIENCE="+enrolmentAudience+" "+podAudienceOld,
 		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonB+"=b",
 	)})

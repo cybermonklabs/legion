@@ -72,6 +72,12 @@ var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\
 
 var mapReadStatement = regexp.MustCompile(`(?is)^\s*update\s+ci_check_map_heads\b`)
 
+// The import timer stays, because it repairs a push that never arrived, and most of its passes
+// find heads that have not moved, so such a pass must stay cheap: it fetches no tree and no blob,
+// appends no event, and writes each source's freshness stamp once (touch) and its repository's CI
+// checks map read once, in one transaction, and nothing else - here over three sources of two
+// projects, each of its own repository, read through a pool of its own whose every statement is
+// recorded.
 func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -346,7 +352,7 @@ func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pas
 	importer.GitHubReads = reads.record
 	due := time.Now()
 	return func() {
-		syncAllLeased(context.Background(), importer, leases, due, SyncInterval)
+		syncAllLeased(context.Background(), importer, leases, due)
 		due = due.Add(SyncInterval)
 	}, reads
 }

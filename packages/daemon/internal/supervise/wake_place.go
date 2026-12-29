@@ -162,6 +162,9 @@ func messageMarked(m *Machine, ctx context.Context, ev Event) error {
 
 func (m *Machine) markMessage(ctx context.Context, marked MessageMarked) error {
 	c := &m.claim
+	if c.State == StateRetired {
+		return nil
+	}
 	reading, cancel := m.bounded(ctx)
 	stored, found, err := m.deps.Store.ReadClaim(reading, c.Token)
 	cancel()

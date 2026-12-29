@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -54,42 +53,11 @@ type Config struct {
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
-	selfPID                                           int
-
-	containerInit                           func() bool
-	newMemoryGuard                          func(memoryguard.Config) *memoryguard.Guard
-	newGuest                                func(memoryguard.GuestConfig) *memoryguard.Guest
-	newCensus                               func(memoryguard.CensusConfig) *memoryguard.Census
-	podTrimmer                              func(context.Context, *trimmer)
-	roleHome, roleHomeMounts, roleFixedRoot string
-	roleInitLaunch                          roleInitLauncher
-	trimDeleteLaunch                        trimDeleteLauncher
-	workspaceReadLaunch                     workspaceReadLauncher
-	gitLock                                 gitLockConfig
-	peerProc, ptraceScopeFile               string
-	launcherExecutable                      func() (string, error)
-	resumeLookup                            resumeLookup
-	keeperSaved                             func()
-	leakCheckTag                            string
-	credentialPoll                          time.Duration
-	redialClock                             redialClock
-	watchmanLaunch                          func(WatchmanConfig) ([]string, []string, error)
-	watchmanRestartDelay                    time.Duration
-	testPG                                  testPGConfig
 }
 
 func (c Config) cover() RoleCover {
-	cover := RoleCover{RolesDir: c.RolesDir, Home: Home, HomeMounts: HomeMountsDir, FixedRoot: c.fixedRoot()}
-	if c.roleHome != "" {
-		cover.Home = c.roleHome
-	}
-	if c.roleHomeMounts != "" {
-		cover.HomeMounts = c.roleHomeMounts
-	}
-	if _, virtual := inVirtualRoot(c.Workspace); virtual {
-		cover.AdminDir = vwsAdminDir
-	}
-	return cover
+	_, virtual := inVirtualRoot(c.Workspace)
+	return roleCoverFor(c.RolesDir, virtual)
 }
 
 const (
@@ -127,9 +95,6 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	pids := &pidGuard{}
-	if err := prepareRoleFiles(cfg, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
-		return err
-	}
 	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
 	// it serves the pool connection first, and builds its managers from the tokens the adoption
 	// wrote, once the adoption's workspace provision has succeeded (servePool). The pool connection
@@ -227,13 +192,13 @@ func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf
 
 func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
-	if !m.cfg.firstProcess() {
+	if !containerInit() {
 		m.log.linef("launcher: volume trim: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may be using the volume",
 			os.Getpid())
 		close(done)
 		return done
 	}
-	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, m.cfg.cover(), startRemover(guard, m.cfg.MicroVM, m.cfg.trimDeleteLaunch))
+	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, m.cfg.cover(), startRemover(guard, m.cfg.MicroVM))
 	go func() {
 		defer close(done)
 		select {
@@ -241,31 +206,24 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 			return
 		case <-m.acknowledged:
 		}
-		if m.cfg.podTrimmer != nil {
-			m.cfg.podTrimmer(ctx, trim)
-			return
-		}
-		trim.run(ctx)
+		podTrimmer(ctx, trim)
 	}()
 	return done
 }
 
+var podTrimmer = func(ctx context.Context, trim *trimmer) { trim.run(ctx) }
+
 func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
-	tag := cfg.leakCheckTag
-	if tag == "" {
-		tag = os.Getenv(leakguard.TagVariable)
-	}
 	buildDir := cfg.PrivateDir
 	if cfg.RolesDir != "" {
 		buildDir = filepath.Join(cfg.RolesDir, RoleHomesDir)
 	}
-	check := newCheckInstall(tag, cfg.LeakCheckDir, buildDir, guard.starter())
+	check := newCheckInstall(os.Getenv(leakguard.TagVariable), cfg.LeakCheckDir, buildDir, guard.starter())
 	if cfg.RolesDir == "" {
 		return []*manager{{
 			cfg: cfg, role: cfg.Role, token: cfg.Token, private: cfg.PrivateDir, launcherID: randomID(),
 			stderr: redact.Writer(cfg.Stderr), requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
-			clock:        cfg.redialClock,
 		}}, nil
 	}
 	log := &roleLog{stdout: redact.Writer(cfg.Stdout), stderr: redact.Writer(cfg.Stderr)}
@@ -285,7 +243,6 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
 			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
-			clock:        cfg.redialClock,
 		})
 	}
 	return managers, nil
@@ -400,8 +357,6 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 			commands.answered(command.Generation, next.mark)
 		case shimwire.LauncherStop:
 			answer = m.stop(command)
-		case shimwire.LauncherRefreshGitHub:
-			answer = m.refreshGitHub(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:
@@ -674,32 +629,16 @@ type child struct {
 	stopBy     time.Time
 	user       *os.File
 	userMu     sync.Mutex
-	unheld     bool
-	unproven   chan struct{}
 	done       chan struct{}
 }
 
 func (c *child) sweep() error {
 	c.userMu.Lock()
 	defer c.userMu.Unlock()
-	if c.unheld {
-		user, err := holdRoleNamespace(c.pid)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errRoleMayRun, err)
-		}
-		c.user, c.unheld = user, false
-		_ = c.process.Kill()
-	}
 	if c.user == nil {
 		return nil
 	}
 	return sweepUserNamespace(c.user)
-}
-
-func (c *child) awaitsHold() bool {
-	c.userMu.Lock()
-	defer c.userMu.Unlock()
-	return c.unheld
 }
 
 func (c *child) release() {
@@ -724,7 +663,6 @@ type manager struct {
 	mu                 sync.Mutex
 	child              *child
 	lastExit           *shimwire.LauncherExit
-	lastStop           uint64
 	requests           map[string]request
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
@@ -846,22 +784,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
 	}
-	if command.Generation <= m.lastStop {
-		m.mu.Unlock()
-		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
-	}
 	m.mu.Unlock()
 	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
 	if err != nil {
 		return refuse(err)
-	}
-	if shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
-		if command.ResumeFile != "" || command.ResumeSession != "" || command.AgentExecutable != "" {
-			return refuse(errors.New("a Codex start cannot use Oh My Pi resume or session-writer fields"))
-		}
-		if err := runtime.CodexInstallFromEnv(command.Env).Validate(); err != nil {
-			return refuse(err)
-		}
 	}
 	dir, err := m.writeFiles(command)
 	if err != nil {
@@ -878,7 +804,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(err)
 	}
 	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
+		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL)
 		if err != nil {
 			return abandon(err)
 		}
@@ -888,11 +814,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if keeper, err = newClaudeKeeper(env, command.ResumeFile, clientURL, m.stderr); err != nil {
 		return abandon(err)
 	}
-	keeper.takeSeams(m.cfg)
 	recreated := false
 	var sessions *ompsessions.Conn
 	if command.ResumeFile != "" {
-		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.cfg.resumeLookup, m.stderr); err != nil {
+		if recreated, sessions, err = resumable(ctx, env, command.ResumeFile, clientURL, m.stderr); err != nil {
 			return abandon(err)
 		}
 	}
@@ -901,7 +826,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
-	env = testPGEnv(env, m.cfg.TestPostgres, m.cfg.fixedRoot())
+	env = testPGEnv(env, m.cfg.TestPostgres)
 	if command.GitHubCredential != nil {
 		if err := m.awaitGitHubCredential(ctx, env, command.Generation, *command.GitHubCredential, mark); err != nil {
 			return abandon(err)
@@ -923,8 +848,6 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	var refusal error
 	if ctx.Err() != nil {
 		refusal = errors.New("the launcher's container is stopping; no generation starts")
-	} else if command.Generation <= m.lastStop {
-		refusal = fmt.Errorf("generation %d was stopped", command.Generation)
 	} else if command.GitHubCredential != nil {
 		refusal = m.credentialEnded(command.Generation, *command.GitHubCredential, mark)
 	}
@@ -940,23 +863,14 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
-	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
-		unproven: make(chan struct{}), done: make(chan struct{})}
+	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
 	if m.namespaced && m.cfg.MicroVM {
 		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
 			refusal := fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err)
-			active.unheld = true
-			_ = active.process.Signal(syscall.SIGSTOP)
-			if ended := active.sweep(); ended != nil {
-				m.child = active
-				m.mu.Unlock()
-				go keeper.run()
-				go m.wait(process.cmd, active)
-				_ = m.state()
-				return refuse(fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended))
+			if ended := endUnheldRoleInit(active.pid); ended != nil {
+				refusal = fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended)
 			}
-			active.release()
 			_ = process.cmd.Wait()
 			_ = process.status.Close()
 			flushRoleOutput(process.output)
@@ -997,7 +911,7 @@ func (m *manager) ghRoot(env []string) string {
 	return shimwire.EnvValue(env, "LEGION_GH_OWNERS_DIR")
 }
 
-const defaultCredentialPoll = time.Second
+var credentialPoll = time.Second
 
 var errConnectionEnded = errors.New("the daemon connection that sent this start ended before its child started")
 
@@ -1044,11 +958,7 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 	}
 	expired := time.NewTimer(time.Until(mark.received.Add(time.Duration(want.WaitMs) * time.Millisecond)))
 	defer expired.Stop()
-	poll := m.cfg.credentialPoll
-	if poll == 0 {
-		poll = defaultCredentialPoll
-	}
-	tick := time.NewTicker(poll)
+	tick := time.NewTicker(credentialPoll)
 	defer tick.Stop()
 	for {
 		if err := ended(); err != nil {
@@ -1088,7 +998,6 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
-			launch:  m.cfg.roleInitLaunch,
 			MicroVM: m.cfg.MicroVM,
 		}, env, stdout, stderr)
 		if err != nil {
@@ -1115,10 +1024,6 @@ func reapingShim(argv []string) []string {
 }
 
 func (m *manager) wait(cmd *exec.Cmd, active *child) {
-	for active.awaitsHold() {
-		time.Sleep(roleEndRetry)
-		_ = active.sweep()
-	}
 	var reported *syscall.WaitStatus
 	if active.status != nil {
 		raw, _ := io.ReadAll(active.status)
@@ -1132,10 +1037,10 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
-	left := active.sweep()
-	if left != nil {
-		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, left)
+	if err := active.sweep(); err != nil {
+		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, err)
 	}
+	active.release()
 	exit := exitOf(cmd.ProcessState, active.generation)
 	switch {
 	case reported != nil:
@@ -1155,16 +1060,6 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}
-	if left != nil && !roleInitEndedItsRole(cmd.ProcessState) {
-		_ = rolefile.RemoveTree(active.dir)
-		m.mu.Lock()
-		m.lastExit = &exit
-		m.mu.Unlock()
-		_ = m.state()
-		close(active.unproven)
-		m.sweepUntilEnded(active)
-	}
-	active.release()
 	m.mu.Lock()
 	if m.child == active {
 		m.child = nil
@@ -1191,11 +1086,12 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		return result
 	}
 	active := m.child
-	if active == nil {
-		defer m.mu.Unlock()
-		return m.stopObeyedLocked(command, body)
-	}
 	m.mu.Unlock()
+	if active == nil {
+		result := shimwire.LauncherStopResult{ID: command.ID, OK: true}
+		m.remember(command.ID, body, result)
+		return result
+	}
 	if active.generation != command.Generation {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", active.generation, command.Generation)}
 		m.remember(command.ID, body, result)
@@ -1203,20 +1099,11 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 	}
 	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond); err != nil {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: err.Error()}
-		if !errors.Is(err, errRoleMayRun) {
-			m.remember(command.ID, body, result)
-		}
+		m.remember(command.ID, body, result)
 		return result
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.stopObeyedLocked(command, body)
-}
-
-func (m *manager) stopObeyedLocked(command shimwire.LauncherStop, body []byte) shimwire.LauncherStopResult {
 	result := shimwire.LauncherStopResult{ID: command.ID, OK: true}
-	m.lastStop = max(m.lastStop, command.Generation)
-	m.requests[command.ID] = request{body: body, result: result}
+	m.remember(command.ID, body, result)
 	return result
 }
 
@@ -1232,20 +1119,6 @@ func (m *manager) stopActive() {
 			panic(err)
 		}
 		m.logf("launcher: stop role %s: %v", m.role, err)
-	}
-}
-
-const roleEndRetry = time.Second
-
-func roleInitEndedItsRole(state *os.ProcessState) bool { return state != nil && state.ExitCode() == 0 }
-
-func (m *manager) sweepUntilEnded(active *child) {
-	for {
-		time.Sleep(roleEndRetry)
-		if active.sweep() == nil {
-			m.logf("launcher: generation %d of role %s: nothing is left of the role", active.generation, m.role)
-			return
-		}
 	}
 }
 
@@ -1374,7 +1247,7 @@ func writeCredential(path, content string) error {
 
 func (m *manager) startSession(ctx context.Context, command shimwire.LauncherStart, env []string, dir string) (*sessionproxy.Proxy, string, error) {
 	database := m.cfg.SessionDatabase
-	if database == (ompsessions.Database{}) || shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
+	if database == (ompsessions.Database{}) {
 		return nil, "", nil
 	}
 	generation := command.Generation
@@ -1384,7 +1257,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	}
 	if database.WriterAudience != "" {
 		if !m.cfg.MicroVM {
-			if err := requireTraceScope(m.cfg.traceScopeFile()); err != nil {
+			if err := requireTraceScope(); err != nil {
 				return nil, "", fmt.Errorf("generation %d: %v", generation, err)
 			}
 		}
@@ -1399,7 +1272,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	local := ompsessions.Endpoint{SocketDir: dir, Database: database.Name, User: database.User}
 	agent := local
 	if m.namespaced {
-		agent.SocketDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
+		agent.SocketDir = generationDir(filepath.Join(roleFixedRoot, RolePrivateDir), generation)
 	}
 	if err := writeCredential(filepath.Join(dir, ompsessions.DSNFileName), agent.AgentURL()); err != nil {
 		return nil, "", fmt.Errorf("write the session database URL for generation %d: %v", generation, err)
@@ -1423,8 +1296,8 @@ func endSession(proxy *sessionproxy.Proxy, dir string) {
 	_ = rolefile.RemoveTree(dir)
 }
 
-func resumable(ctx context.Context, env []string, file, clientURL string, lookup resumeLookup, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {
-	sessions, err := newSessionDial(env, clientURL, lookup)
+func resumable(ctx context.Context, env []string, file, clientURL string, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {
+	sessions, err := newSessionDial(env, clientURL)
 	if err != nil {
 		return false, nil, fmt.Errorf("resume session %s: %w: %v", file, shimwire.SessionStoreUnreachable, err)
 	}
@@ -1463,8 +1336,8 @@ func sessionWritten(parent context.Context, sessions sessionDial, file string) (
 	return written, conn, nil
 }
 
-func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup) (string, error) {
-	sessions, err := newSessionDial(env, clientURL, lookup)
+func sessionByID(ctx context.Context, env []string, id, clientURL string) (string, error) {
+	sessions, err := newSessionDial(env, clientURL)
 	if err != nil {
 		return "", fmt.Errorf("resume session %s: %w: %v", id, shimwire.SessionStoreUnreachable, err)
 	}

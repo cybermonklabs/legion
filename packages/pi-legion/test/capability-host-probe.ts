@@ -31,10 +31,7 @@ export interface CapabilityProbeReport {
   readonly capabilities:
     | {
         readonly extensionPaths: readonly unknown[];
-        readonly rows: {
-          readonly "repository-extensions": unknown;
-          readonly mcp: unknown;
-        };
+        readonly row: unknown;
       }
     | ProbeFailure;
   readonly cyberPolicyRefusal:
@@ -48,8 +45,10 @@ function probeHost(): CapabilityHost {
     discoverAgents: async () => ({ agents: [] }),
     disabledAgents: async () => [],
     runSearchQuery: async () => ({}),
-    loadMCPConfigs: real.loadMCPConfigs,
-    discoverMCPServers: real.discoverMCPServers,
+    loadMCPConfigs: async () => ({ configs: {}, sources: {} }),
+    discoverMCPServers: async () => {
+      throw new Error("the probe configures no MCP server");
+    },
     discoverExtensionPaths: real.discoverExtensionPaths,
     loadSkills: real.loadSkills,
     namesIn: real.namesIn,
@@ -81,12 +80,7 @@ async function probe(context: SessionContext, out: string): Promise<void> {
       });
       return {
         extensionPaths,
-        rows: {
-          "repository-extensions": capabilities.rows.find(
-            (row) => row.name === "repository-extensions"
-          ),
-          mcp: capabilities.rows.find((row) => row.name === "mcp"),
-        },
+        row: capabilities.rows.find((row) => row.name === "repository-extensions"),
       };
     }),
     cyberPolicyRefusal: await measured(async () => {

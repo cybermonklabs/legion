@@ -18,20 +18,9 @@ var releasedByItsProcess = RoleReleaseAuthority{ClientInstanceID: roleClaimInsta
 
 func claimRoleAs(t *testing.T, reg *Registry, sessionID, machineID, role, instance string) {
 	t.Helper()
-	registerBeforeClaim(t, reg, sessionID, machineID)
 	claim := RoleClaimRequest{SessionID: sessionID, MachineID: machineID, ClientInstanceID: instance, Role: role}
 	if _, _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
 		t.Fatalf("claim %s for %s as %q: %v", role, sessionID, instance, err)
-	}
-}
-
-func registerBeforeClaim(t *testing.T, reg *Registry, sessionID, machineID string) {
-	t.Helper()
-	if _, _, err := reg.RefreshAt(context.Background(), sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		return
-	}
-	if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: machineID}, nil); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
 	}
 }
 
@@ -103,7 +92,7 @@ func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 					wantHolder = ""
 				}
 				assertRoleHolder(t, reg, role, wantHolder)
-				assertInterestTopicsForSession(t, reg, holder)
+				assertInterestMissing(t, reg, holder)
 			})
 		})
 	}
@@ -128,7 +117,7 @@ func TestAReleaseFreesNoClaimOfAnotherSession(t *testing.T) {
 	}
 
 	assertRoleHolder(t, reg, role, holder)
-	assertInterestTopicsForSession(t, reg, leaving)
+	assertInterestMissing(t, reg, leaving)
 	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, contracts.RoleTopicPrefix+role)
 }
 
@@ -163,7 +152,7 @@ func TestAClaimThatNamesNoProcessIsFreedByNoReleaseButTheForce(t *testing.T) {
 			} else if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, seeded) {
 				t.Fatalf("the claim after the release is %+v, want it exactly as it stood, %+v: an absent process matches nothing in a release", stood, seeded)
 			}
-			assertInterestTopicsForSession(t, reg, holder)
+			assertInterestMissing(t, reg, holder)
 		})
 	}
 }

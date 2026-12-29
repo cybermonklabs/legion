@@ -13,7 +13,6 @@ import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
-import { StatusWord } from "../../components/list/status";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
@@ -50,7 +49,6 @@ import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
-import { PAGE_WORDS } from "./NoTooltips";
 import { NodeReferences } from "./node-references/NodeReferences";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
@@ -68,14 +66,12 @@ import { useThreadsOpen } from "./threads-open";
 export function FocusedNodeFacts({
   isClosed,
   issueKey,
-  issueStatus,
   issueTitle,
   node,
   state,
 }: {
   isClosed: boolean;
   issueKey: string;
-  issueStatus?: string;
   issueTitle: string;
   node: FocusedNode;
   state: UserState | undefined;
@@ -107,13 +103,7 @@ export function FocusedNodeFacts({
             value={sentenceCase(NODE_TYPE_NAMES[node.type])}
           />
         )}
-        {issueStatus !== undefined ? (
-          <FactRow label={PROPERTY_LABELS.status}>
-            <dd className="min-w-0 break-words" {...pageChrome}>
-              <StatusWord status={issueStatus} wording="page" words={PAGE_WORDS} />
-            </dd>
-          </FactRow>
-        ) : node.state === undefined ? null : (
+        {node.state === undefined ? null : (
           <Fact chrome label={PROPERTY_LABELS.status} value={node.state} />
         )}
         {node.author === undefined ? null : asker === undefined ? (

@@ -239,7 +239,6 @@ func notRunningImplementing(key string) string {
 // HANDOFF_NOT_CURRENT_PHASE with nothing recorded and no handoff record written to Dispatch; with no
 // such run it is taken on t's own run, its one handoff record written.
 func TestANumberedAgentsLateReportOfARemovedStep(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		mTesterRuns bool
@@ -270,7 +269,6 @@ func TestANumberedAgentsLateReportOfARemovedStep(t *testing.T) {
 //   - tester-2's late pass of t after t is done, the tester running m's step at a higher entry, is
 //     refused in the finished task's words, not as a completion of a phase the tester left.
 func TestTheLateRunFenceAnswersAfterTheKeyAndTheFinishedTask(t *testing.T) {
-	t.Parallel()
 	t.Run("a retry of the accepted late pass after the role's newer run started", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		const key = "LEGION-233"
@@ -328,7 +326,6 @@ func TestTheLateRunFenceAnswersAfterTheKeyAndTheFinishedTask(t *testing.T) {
 // The controls: no start during the write, and the report is taken on t's own row at either served
 // entry. The route writes its one handoff record in every case.
 func TestALateReportWhileTheRoleStartsOnAnotherTask(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		starts bool
@@ -384,7 +381,6 @@ func TestALateReportWhileTheRoleStartsOnAnotherTask(t *testing.T) {
 // writes no handoff record. The control: m runs no reviewer, and the report is taken on t's own row,
 // its one handoff record written, at either served entry.
 func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		mReviews bool
@@ -460,7 +456,6 @@ func TestANumberedAgentsLateReportBesideAJoinedStep(t *testing.T) {
 // architect 409 ACCEPTANCE_IS_SIGN_OFF and spends its key, before it reads a place or an entry; the
 // route gives that answer, not the late-run fence's HANDOFF_NOT_CURRENT_PHASE.
 func TestAnArchitectsLateReportOfARemovedAcceptanceStep(t *testing.T) {
-	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	const key = "LEGION-237"
 	own := roleClaim(t, key, claim.RoleArchitect)

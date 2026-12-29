@@ -63,7 +63,6 @@ type Settings struct {
 	ProductionCheckHours                    float64                    `json:"production_check_hours"`
 	PodUpdateGraceMinutes                   float64                    `json:"pod_update_grace_minutes"`
 	StalledTreeNoticeHours                  float64                    `json:"stalled_tree_notice_hours"`
-	GoalCheckIntervalMinutes                float64                    `json:"goal_check_interval_minutes,omitempty"`
 	WorkerSilenceMinutes                    float64                    `json:"worker_silence_minutes"`
 	WorkerBackgroundHours                   float64                    `json:"worker_background_hours"`
 	PodUpdateMaxOpenRounds                  *int                       `json:"pod_update_max_open_rounds"`
@@ -130,6 +129,7 @@ type KubernetesSettings struct {
 	TestPostgres           bool                    `json:"test_postgres"`
 	TestPostgresDisk       string                  `json:"test_postgres_disk,omitempty"`
 	RepositoryCache        RepositoryCacheSettings `json:"repository_cache"`
+	IdleRelease            IdleReleaseSettings     `json:"idle_release"`
 	MemoryGuard            MemoryGuardSettings     `json:"memory_guard"`
 	VolumeTrim             VolumeTrimSettings      `json:"volume_trim"`
 	Sandbox                SandboxSettings         `json:"sandbox"`
@@ -153,6 +153,11 @@ type MicroVMSettings struct {
 type MetadataSettings struct {
 	WorkloadPool     string `json:"workload_pool"`
 	IdentityProvider string `json:"identity_provider"`
+}
+
+type IdleReleaseSettings struct {
+	IdleMinutes     int `json:"idle_minutes"`
+	BackstopMinutes int `json:"backstop_minutes"`
 }
 
 type MemoryGuardSettings struct {
@@ -223,6 +228,7 @@ type PluginsSettings struct {
 }
 
 type ProjectSettings struct {
+	SlackChannels   []string             `json:"slack_channels"`
 	Memory          MemorySettings       `json:"memory"`
 	Experiments     []ExperimentSettings `json:"experiments"`
 	ProductionCheck string               `json:"production_check"`
@@ -356,7 +362,6 @@ func SettingsOf(cfg config.Config) Settings {
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
 		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
 		StalledTreeNoticeHours:                  cfg.StalledTreeNotice.Hours(),
-		GoalCheckIntervalMinutes:                cfg.GoalCheckInterval.Minutes(),
 		WorkerSilenceMinutes:                    cfg.WorkerSilence.Minutes(),
 		WorkerBackgroundHours:                   cfg.WorkerBackground.Hours(),
 		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
@@ -383,6 +388,7 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for key, project := range cfg.Projects {
 		entry := ProjectSettings{
+			SlackChannels: stringsOf(project.SlackChannels),
 			Memory: MemorySettings{
 				Mode:         project.Memory.Mode,
 				ConfigFiles:  stringsOf(project.Memory.ConfigFiles),
@@ -486,6 +492,10 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,
 			RetainHours:    block.RepositoryCache.RetainHours,
 			Resources:      reservationSettingsOf(block.RepositoryCache.Resources),
+		},
+		IdleRelease: IdleReleaseSettings{
+			IdleMinutes:     block.IdleRelease.IdleMinutes,
+			BackstopMinutes: block.IdleRelease.BackstopMinutes,
 		},
 		Sandbox: SandboxSettings{
 			Type:         string(block.Sandbox.Type),

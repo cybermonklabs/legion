@@ -108,9 +108,7 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 	fakeStore := newRequesterStore(t)
 	cli := buildAgentSecrets(t)
 
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append([]string{
-		giveUp,
+	broker := startBroker(t, brokerOptions{Env: append([]string{
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

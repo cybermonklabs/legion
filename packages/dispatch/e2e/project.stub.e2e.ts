@@ -103,20 +103,20 @@ referencesTest(
     await expect(references).not.toContainText("depth");
     await expect(page.getByText("more references beyond 8 hops")).toHaveCount(0);
     const tabs = page.getByRole("main").getByRole("tab");
-    const tabNames = [
+    await expect(tabs).toHaveCount(11);
+    for (const [index, name] of [
       "Dashboard",
       "Spec",
       "Verification",
       "Plan",
+      "Steps",
       "Conversation",
       "Children",
       "Artifacts 2",
       "Activity",
       "Decisions",
       "Collaborators",
-    ];
-    await expect(tabs).toHaveText(tabNames);
-    for (const [index, name] of tabNames.entries()) {
+    ].entries()) {
       await expect(tabs.nth(index)).toHaveAccessibleName(name);
     }
     await expect(page.getByRole("button", { name: /make primary/i })).toHaveCount(0);

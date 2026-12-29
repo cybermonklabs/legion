@@ -19,9 +19,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -175,13 +173,11 @@ type Client struct {
 	log                  *slog.Logger
 	now                  func() time.Time
 	after                func(time.Duration) <-chan time.Time
-	timeouts             clock.Timeouts
 	wake                 chan struct{}
 
-	mu      sync.Mutex
-	armedMu ctxlock.Mutex
-	held    atomic.Pointer[Token]
-	gate    atomic.Pointer[outageGate]
+	mu   sync.Mutex
+	held atomic.Pointer[Token]
+	gate atomic.Pointer[outageGate]
 }
 
 func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "/") }
@@ -229,16 +225,6 @@ func New(cfg Config) (*Client, error) {
 	return client, nil
 }
 
-// NewWithTimeouts keeps IO give-up separate from token and proof time.
-func NewWithTimeouts(cfg Config, timeouts clock.Timeouts) (*Client, error) {
-	client, err := New(cfg)
-	if err != nil {
-		return nil, err
-	}
-	client.timeouts = timeouts
-	return client, nil
-}
-
 func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
 
 func (c *Client) Now() time.Time { return c.now() }
@@ -251,10 +237,8 @@ func (c *Client) Token(ctx context.Context) (*Token, error) {
 		return c.file.token(c.session, c.now)
 	}
 	return waitOut(ctx, c, func() (*Token, error) {
-		if err := c.lock(ctx); err != nil {
-			return nil, fmt.Errorf("wait for the secrets broker's token, which another call is trading: %w", err)
-		}
-		defer c.unlock()
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		return c.token(ctx)
 	})
 }
@@ -343,40 +327,15 @@ func (c *Client) live() *Token {
 	return nil
 }
 
-func (c *Client) Drop(token *Token) { c.drop(context.Background(), token) }
-
-func (c *Client) drop(ctx context.Context, token *Token) {
+func (c *Client) Drop(token *Token) {
 	if token == nil {
 		return
 	}
-	if c.lock(ctx) != nil {
-		for {
-			held := c.held.Load()
-			if held == nil || held.AccessToken != token.AccessToken || c.held.CompareAndSwap(held, nil) {
-				return
-			}
-		}
-	}
-	defer c.unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if held := c.held.Load(); held != nil && held.AccessToken == token.AccessToken {
 		c.held.Store(nil)
 	}
-}
-
-func (c *Client) lock(ctx context.Context) error {
-	if c.timeouts == nil {
-		c.mu.Lock()
-		return nil
-	}
-	return c.armedMu.LockContext(ctx)
-}
-
-func (c *Client) unlock() {
-	if c.timeouts == nil {
-		c.mu.Unlock()
-		return
-	}
-	c.armedMu.Unlock()
 }
 
 func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
@@ -389,12 +348,10 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		if !c.waitOutage(ctx) {
 			return nil
 		}
-		if c.lock(ctx) != nil {
-			return nil
-		}
+		c.mu.Lock()
 		token, err := c.tradeHeld(ctx)
 		held := c.held.Load()
-		c.unlock()
+		c.mu.Unlock()
 		switch {
 		case err == nil:
 			if !since.IsZero() {
@@ -641,12 +598,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	if _, outage := c.outageLeft(c.now()); outage != nil {
 		return nil, shown, outage
 	}
-	var cancel context.CancelFunc
-	if c.timeouts == nil {
-		ctx, cancel = context.WithTimeout(ctx, tradeTimeout)
-	} else {
-		ctx, cancel = c.timeouts.WithTimeout(ctx, tradeTimeout)
-	}
+	ctx, cancel := context.WithTimeout(ctx, tradeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {

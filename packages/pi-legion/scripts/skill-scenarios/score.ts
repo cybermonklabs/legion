@@ -9,7 +9,6 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
-import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import {
   commandName,
@@ -17,6 +16,7 @@ import {
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
+import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
 import { z } from "zod";
 import type { TranscriptCall } from "./controller-p0-intake";
@@ -65,7 +65,7 @@ import {
   type RunFields,
   runFields,
   scoredRunScenario,
-} from "./run-names/run-names";
+} from "./run-names";
 import {
   controllerP0CaseCell,
   controllerP0Cells,
@@ -178,7 +178,7 @@ const DaemonLine = z.looseObject({
 });
 const nonEmpty = z.string().min(1);
 const TEST_HANDOFF_KEYS = {
-  head: z.string().regex(COMMIT_ID_PATTERN),
+  head: z.string().regex(RECORD_HEAD),
   note: z.string().optional(),
   implementerProof: z.looseObject({ verdict: z.enum(["verified", "rejected"]), how: nonEmpty }),
   failures: z.array(z.looseObject({ check: z.string(), evidence: z.string() })).optional(),

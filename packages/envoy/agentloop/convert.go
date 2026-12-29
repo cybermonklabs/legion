@@ -4,49 +4,39 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
 )
 
-func toProvider(messages []Message, kind Kind, place bool) (out []provider.Message, at []int, err error) {
-	out = make([]provider.Message, 0, len(messages))
-	if place {
-		at = make([]int, len(messages))
-	}
+func toProvider(messages []Message, kind Kind) ([]provider.Message, error) {
+	out := make([]provider.Message, 0, len(messages))
 	for i, m := range messages {
-		msg, err := providerMessage(m, kind)
+		var parts []provider.ContentPart
+		var err error
+		var build func(...provider.ContentPart) provider.Message
+		switch m.Role {
+		case User:
+			parts, err = userParts(m.Blocks)
+			build = provider.NewUserMessage
+		case ToolRole:
+			parts, err = toolParts(m.Blocks)
+			build = provider.NewToolMessage
+		case Assistant:
+			parts, err = assistantParts(m.Blocks, kind)
+			build = provider.NewAssistantMessage
+		default:
+			err = fmt.Errorf("a %q message", m.Role)
+		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("message %d: %w", i+1, err)
+			return nil, fmt.Errorf("message %d: %w", i+1, err)
 		}
-		if place {
-			at[i] = -1
+		if len(parts) == 0 {
+			continue
 		}
-		if len(msg.Content) > 0 {
-			if place {
-				at[i] = len(out)
-			}
-			out = append(out, msg)
-		}
+		out = append(out, build(parts...))
 	}
-	return out, at, nil
-}
-
-func providerMessage(m Message, kind Kind) (provider.Message, error) {
-	switch m.Role {
-	case User:
-		parts, err := userParts(m.Blocks)
-		return provider.NewUserMessage(parts...), err
-	case ToolRole:
-		parts, err := toolParts(m.Blocks)
-		return provider.NewToolMessage(parts...), err
-	case Assistant:
-		parts, err := assistantParts(m.Blocks, kind)
-		return provider.NewAssistantMessage(parts...), err
-	default:
-		return provider.Message{}, fmt.Errorf("a %q message", m.Role)
-	}
+	return out, nil
 }
 
 func userParts(blocks []Block) ([]provider.ContentPart, error) {
@@ -286,7 +276,7 @@ func dataChars(d *provider.DataContent) int {
 	return len(d.Bytes) + len(d.Base64) + len(d.URL) + len(d.Reference) + len(d.Text)
 }
 
-func markOpenAIHistory(messages []provider.Message, history int, shared bool) {
+func markOpenAIHistory(messages []provider.Message, history int) {
 	breakpoint := responsesSDK().Breakpoint()
 	for i := history - 1; i >= 0; i-- {
 		m := messages[i]
@@ -294,19 +284,6 @@ func markOpenAIHistory(messages []provider.Message, history int, shared bool) {
 			continue
 		}
 		part := &m.Content[len(m.Content)-1]
-		if shared {
-			switch part.Type {
-			case provider.ContentPartTypeText, provider.ContentPartTypeFile, provider.ContentPartTypeToolResult:
-				content := slices.Clone(m.Content)
-				messages[i].Content = content
-				part = &content[len(content)-1]
-				if part.Type == provider.ContentPartTypeToolResult && part.Output.Type == provider.ToolOutputContent {
-					output := *part.Output
-					output.Content = slices.Clone(output.Content)
-					part.Output = &output
-				}
-			}
-		}
 		switch {
 		case part.Type == provider.ContentPartTypeToolResult && part.Output.Type == provider.ToolOutputContent:
 			value := &part.Output.Content[len(part.Output.Content)-1]

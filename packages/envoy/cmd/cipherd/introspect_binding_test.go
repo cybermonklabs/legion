@@ -24,8 +24,7 @@ func TestTheBinaryAnswersABoundTokenLiveToItsIntrospectorsAlone(t *testing.T) {
 
 	env := append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 		"BROKER_EXCHANGE_INTROSPECTORS="+podAccount+"="+listenerAccount)
-	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
+	broker := startBroker(t, brokerOptions{Env: env})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, proofKey(t))
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, registrarToken)

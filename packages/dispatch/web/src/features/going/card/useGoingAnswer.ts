@@ -1,6 +1,5 @@
-import { sleep } from "@legion/contracts/dispatch-api-constants";
 import {
-  type GOING_EVENT_BLOCK,
+  GOING_EVENT_BLOCK,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
   GOING_EVENT_END,
@@ -10,13 +9,12 @@ import {
   GOING_EVENT_REPLACE,
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
-} from "@legion/contracts/going";
+} from "@legion/contracts";
+import { sleep } from "@legion/contracts/dispatch-api-constants";
 
 import { readEventStream } from "../../../api/event-stream";
-import type { GoingEndEvent, GoingEvent, GoingItemEvent } from "../../../api/types";
-import { waitUntil } from "../answer-status";
-
-export type ShortGoingEvent = Exclude<GoingEvent, { event: typeof GOING_EVENT_BLOCK }>;
+import type { GoingBlockData, GoingEndEvent, GoingEvent, GoingItemEvent } from "../../../api/types";
+import { waitUntil } from "../run-states";
 
 export type GoingAnswerState = "asking" | "streaming" | "ended" | "failed" | "stopped";
 
@@ -27,34 +25,42 @@ export function answerSettled(answer: GoingAnswer): boolean {
 export interface GoingAnswer {
   readonly runId: string | undefined;
   readonly words: string;
-  readonly replayed?: boolean;
+  readonly replayed: boolean;
   readonly state: GoingAnswerState;
   readonly text: string;
   readonly items: readonly GoingItemEvent["data"][];
-  readonly cut?: number | undefined;
-  readonly changed?: number | undefined;
+  readonly cut: number | undefined;
+  readonly changed: number | undefined;
   readonly none: boolean;
   readonly replaced: boolean;
-  readonly end?: GoingEndEvent["data"] | undefined;
-  readonly error?: string | undefined;
-  readonly unreachable?: string | undefined;
-  readonly stopFailed?: boolean;
-  readonly waitingUntil?: string | undefined;
+  readonly end: GoingEndEvent["data"] | undefined;
+  readonly error: string | undefined;
+  readonly unreachable: string | undefined;
+  readonly block: GoingBlockData | undefined;
+  readonly waitingUntil: string | undefined;
 }
 
-export function freshAnswer(words: string, runId?: string): GoingAnswer {
+export function freshAnswer(words: string, replayed: boolean, runId?: string): GoingAnswer {
   return {
+    block: undefined,
+    changed: undefined,
+    cut: undefined,
+    end: undefined,
+    error: undefined,
     items: [],
     none: false,
     replaced: false,
+    replayed,
     runId,
     state: "asking",
     text: "",
+    unreachable: undefined,
+    waitingUntil: undefined,
     words,
   };
 }
 
-export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAnswer {
+export function withFrame(answer: GoingAnswer, frame: GoingEvent): GoingAnswer {
   switch (frame.event) {
     case GOING_EVENT_TEXT:
       return {
@@ -86,6 +92,8 @@ export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAns
       };
     case GOING_EVENT_WAIT:
       return { ...answer, waitingUntil: waitUntil(frame.data.until) };
+    case GOING_EVENT_BLOCK:
+      return { ...answer, block: frame.data, waitingUntil: undefined };
     case GOING_EVENT_END:
       return { ...answer, end: frame.data, state: "ended", waitingUntil: undefined };
     case GOING_EVENT_ERROR:
@@ -93,7 +101,7 @@ export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAns
   }
 }
 
-const GOING_FRAMES: ReadonlySet<string> = new Set<ShortGoingEvent["event"]>([
+const GOING_FRAMES: ReadonlySet<string> = new Set<GoingEvent["event"]>([
   GOING_EVENT_TEXT,
   GOING_EVENT_ITEM,
   GOING_EVENT_CUT,
@@ -101,6 +109,7 @@ const GOING_FRAMES: ReadonlySet<string> = new Set<ShortGoingEvent["event"]>([
   GOING_EVENT_NONE,
   GOING_EVENT_REPLACE,
   GOING_EVENT_WAIT,
+  GOING_EVENT_BLOCK,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
 ]);
@@ -111,7 +120,7 @@ export const GOING_STREAM_REOPEN_MS = 500;
 
 export async function streamGoingAnswer(
   id: string,
-  onFrame: (frame: ShortGoingEvent) => void,
+  onFrame: (frame: GoingEvent) => void,
   signal: AbortSignal
 ): Promise<void> {
   const path = `/api/v2/going-requests/${encodeURIComponent(id)}/stream`;
@@ -124,7 +133,7 @@ export async function streamGoingAnswer(
       path,
       (event) => {
         if (GOING_FRAMES.has(event.name)) {
-          const frame = { data: JSON.parse(event.data), event: event.name } as ShortGoingEvent;
+          const frame = { data: JSON.parse(event.data), event: event.name } as GoingEvent;
           onFrame(frame);
           ended = frame.event === GOING_EVENT_END || frame.event === GOING_EVENT_ERROR;
         }

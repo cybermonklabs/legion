@@ -109,11 +109,7 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			}
 			d := decision{number: v.Number, head: p.Head, verdict: journalFree, mergeable: p.Mergeable,
 				holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil}
-			kind := v.Kind
-			if v.judgedNotJudged {
-				kind = NotJudged
-			}
-			switch kind {
+			switch v.Kind {
 			case Held:
 				d.verdict = journalHeld
 				for _, holder := range v.Holders {

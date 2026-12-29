@@ -40,9 +40,8 @@ func (page pageCaller) person() model.Actor {
 	return personActor(page.caller, page.caller.Credential.Session)
 }
 
+// refuses on a read of the present (refuseLimitedToken): an approve-only token 403
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
-	r = s.resolvePersonalToken(r)
-	w = nameTokenExpiry(w, r)
 	page, err := s.pageCallerOf(r)
 	switch {
 	case err != nil && presentsAuthorization(r):
@@ -64,12 +63,19 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
 func (s *server) documentSocketStillResolves(r *http.Request) error {
-	reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
+	var held *admittedCredential
+	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
+		select {
+		case <-record.recorded:
+			held = &record.admitted
+		default:
+		}
+	}
 	if _, presented := ciphertoken.Presented(r); presented {
 		if err := s.brokerTokenCheck(r); err != nil {
 			return err
 		}
-		if !decided {
+		if held == nil {
 			return errSocketNotAdmitted
 		}
 		return nil
@@ -82,10 +88,10 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if !decided {
+		if held == nil {
 			return errSocketNotAdmitted
 		}
-		if admissionOf(resolved) != reader.admitted {
+		if admissionOf(resolved) != *held {
 			return errSocketCredentialChanged
 		}
 	}
@@ -94,7 +100,7 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 
 var errSocketCredentialChanged = errors.New("the token this document socket was admitted with has changed its scopes since")
 
-var errSocketNotAdmitted = errors.New("the document socket's upgrade decided no caller")
+var errSocketNotAdmitted = errors.New("the document socket has no recorded admission")
 
 type admittedCredential struct {
 	scopes   string
@@ -105,6 +111,27 @@ func admissionOf(page pageCaller) admittedCredential {
 	scopes := slices.Clone(page.caller.Credential.Scopes)
 	slices.Sort(scopes)
 	return admittedCredential{scopes: strings.Join(scopes, " "), readOnly: page.caller.Credential.ReadOnly}
+}
+
+type socketAdmissionKey struct{}
+
+type socketAdmissionRecord struct {
+	admitted admittedCredential
+	recorded chan struct{}
+}
+
+func recordSocketAdmission(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		record := &socketAdmissionRecord{recorded: make(chan struct{})}
+		next(w, r.WithContext(context.WithValue(r.Context(), socketAdmissionKey{}, record)))
+	}
+}
+
+func socketAdmissionRecorded(r *http.Request) <-chan struct{} {
+	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
+		return record.recorded
+	}
+	return nil
 }
 
 func presentsAuthorization(r *http.Request) bool {

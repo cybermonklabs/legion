@@ -139,7 +139,7 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 		t.Fatalf("open %s: %v", name, err)
 	}
 	t.Cleanup(store.Pool.Close)
-	return withTestDeadline(t, store), name
+	return store, name
 }
 
 func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {

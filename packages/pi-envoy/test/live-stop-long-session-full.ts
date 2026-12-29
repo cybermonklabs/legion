@@ -14,28 +14,10 @@ const longSession = longSessionCase((suffix = "") => {
   return directory;
 });
 
-let finishing: Promise<never> | undefined;
-
-function finish(code: number): Promise<never> {
-  finishing ??= Promise.resolve().then(async (): Promise<never> => {
-    const failures: unknown[] = [];
-    try {
-      await longSession.close();
-    } catch (error) {
-      failures.push(error);
-    } finally {
-      for (const directory of directories) {
-        try {
-          rmSync(directory, { force: true, recursive: true });
-        } catch (error) {
-          failures.push(error);
-        }
-      }
-    }
-    for (const failure of failures) console.error(failure);
-    process.exit(code === 0 && failures.length > 0 ? 1 : code);
-  });
-  return finishing;
+async function finish(code: number): Promise<never> {
+  await longSession.close();
+  for (const directory of directories) rmSync(directory, { force: true, recursive: true });
+  process.exit(code);
 }
 
 if (longSession.skip) {
@@ -56,7 +38,6 @@ const outcome = await longSession.failures(FULL_WINDOWS).then(
   (error: unknown) => ({ error })
 );
 clearTimeout(overrun);
-if (finishing) await finishing;
 const seconds = ((performance.now() - started) / 1_000).toFixed(1);
 if ("error" in outcome) {
   console.error(outcome.error);

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"mime"
 	"net/http"
@@ -35,21 +34,11 @@ type tourStep struct {
 	Pattern           string
 	Name              string
 	Setup             func(t *testing.T, tour *routeTour) tourRequest
-	SetupIsolated     func(t *testing.T) (*routeTour, tourRequest)
 	Status            int
 	Missing           []tourMissing
 	NoCredential      apicode.Code
 	ReplayMoves       []string
 	RefusesUndeclared bool
-	UndeclaredCode    apicode.Code
-}
-
-func (step tourStep) setup(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
-	t.Helper()
-	if step.SetupIsolated != nil {
-		return step.SetupIsolated(t)
-	}
-	return tour, step.Setup(t, tour)
 }
 
 type tourRequest struct {
@@ -74,30 +63,10 @@ type tourMissing struct {
 	Code  apicode.Code
 }
 
-func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
-	request.Path = maps.Clone(request.Path)
-	request.Path[missing.Param] = missing.Value
-	if body, ok := request.Body.(map[string]any); ok && judgesItsWriterByBody(route.Caller.Kind) && missing.Param == "key" {
-		body = maps.Clone(body)
-		body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(missing.Value)}
-		request.Body = body
-	}
-	return request
-}
-
-func judgesItsWriterByBody(kind callerKind) bool {
-	switch kind {
-	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
-		return true
-	}
-	return false
-}
-
 type tourCaller struct {
 	Login  string
 	Token  string
 	Broker *brokerCaller
-	Cookie *http.Cookie
 }
 
 func tourPerson(login string) tourCaller { return tourCaller{Login: login} }
@@ -145,9 +114,6 @@ func tourSteps() []tourStep {
 //     route does not declare is answered the status the step names, as it is without it (R4).
 //   - missing-objects: each step whose path names a stored object, sent naming one that does not
 //     exist, is answered 404 with that object's code (decision 11, R7).
-//   - refused-writer-on-a-key-of-no-issue: each step of a Legion daemon's write, sent by its own
-//     writer naming an issue key no issue has, is answered the rule's 403, and every /api/v2 such
-//     write is sent.
 //   - unauthenticated: each step of a route that is not public, sent with no credential, is
 //     answered 401 with the identity layer's code.
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
@@ -175,7 +141,7 @@ func TestV2RouteTour(t *testing.T) {
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				tour, request := step.setup(t, tour)
+				request := step.Setup(t, tour)
 				response := tour.send(t, route, request, "")
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
@@ -192,7 +158,7 @@ func TestV2RouteTour(t *testing.T) {
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				tour, request := step.setup(t, tour)
+				request := step.Setup(t, tour)
 				write := route.Method != http.MethodGet
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.request(t, route, request, "")
@@ -203,9 +169,6 @@ func TestV2RouteTour(t *testing.T) {
 				if write {
 					awaitBackgroundWrites(t, tour.served)
 					awaitRelayAndOutboxIdle(t, tour.database)
-					if _, err := tour.database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
-						t.Fatalf("stamp the personal tokens' last use: %v", err)
-					}
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 				}
 				response := tour.serve(sending)
@@ -240,21 +203,20 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				tour, request := step.setup(t, tour)
+				request := step.Setup(t, tour)
 				body := request.Body
 				if body == nil {
 					body = map[string]any{}
 				}
 				request.Body = withUndeclaredMember(t, body)
 				if step.RefusesUndeclared {
-					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
 					awaitBackgroundWrites(t, tour.served)
 					before := databaseFingerprint(t, tour.database)
 					response := tour.send(t, route, request, "")
-					if code, text := refusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
+					if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
 						!strings.Contains(text, "zz_undeclared") {
-						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
-							response.Code, response.Body.String(), want.Status(), want.Name())
+						t.Fatalf("with a member the route does not declare: answered %d %s, want 400 INVALID_JSON naming zz_undeclared",
+							response.Code, response.Body.String())
 					}
 					awaitBackgroundWrites(t, tour.served)
 					assertUnchanged(t, step.name()+" with an undeclared member", before, databaseFingerprint(t, tour.database))
@@ -279,12 +241,13 @@ func TestV2RouteTour(t *testing.T) {
 					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
-					tour, request := step.setup(t, tour)
+					request := step.Setup(t, tour)
 					if keepsItsAnswer(route, request, missing.Param) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
-					request = missing.naming(route, request)
+					request.Path = maps.Clone(request.Path)
+					request.Path[missing.Param] = missing.Value
 					response := tour.send(t, route, request, "")
 					if route.ProjectScopedCallers {
 						existing := maps.Clone(request.Path)
@@ -308,54 +271,17 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
-		t.Parallel()
-		tour := newRouteTour(t)
-		sent := map[string]bool{}
-		for _, step := range tourSteps() {
-			for _, missing := range step.Missing {
-				route := tour.stepRoute(t, step)
-				if !judgesItsWriterByBody(route.Caller.Kind) || missing.Param != "key" {
-					continue
-				}
-				request := step.Setup(t, tour)
-				if request.As != tourBearer("agent-token") {
-					continue
-				}
-				request.Path = maps.Clone(request.Path)
-				request.Path[missing.Param] = missing.Value
-				answer := tour.send(t, route, request, "")
-				sent[route.Method+" "+route.Pattern] = true
-				if code, _ := refusalOf(t, answer); answer.Code != http.StatusForbidden || code != route.Caller.refusalCode().Name() {
-					t.Errorf("%s: a writer the rule refuses, on a key of no issue %q: answered %d %s, want 403 %s", step.name(), missing.Value,
-						answer.Code, answer.Body.String(), route.Caller.refusalCode().Name())
-				}
-			}
-		}
-		var daemonWrites []string
-		for _, route := range readOnlyTable() {
-			if strings.HasPrefix(route.Pattern, "/api/v2/") && judgesItsWriterByBody(route.Caller.Kind) && patternNames(route.Pattern, "key") {
-				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
-			}
-		}
-		slices.Sort(daemonWrites)
-		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
-			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every /api/v2 write of a Legion daemon's rule, %d:\n\t%s",
-				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
-		}
-	})
-
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
 		steps := tourSteps()
 		for _, step := range steps {
-			if tour.stepRoute(t, step).Caller.Kind == callerNone {
+			if tour.stepRoute(t, step).Auth == authPublic {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				tour, request := step.setup(t, tour)
+				request := step.Setup(t, tour)
 				request.As = tourCaller{}
 				response := tour.send(t, route, request, "")
 				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
@@ -376,7 +302,7 @@ func TestV2RouteTour(t *testing.T) {
 				continue
 			}
 			t.Run(step.name(), func(t *testing.T) {
-				tour, request := step.setup(t, tour)
+				request := step.Setup(t, tour)
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
 				if first.Code != step.Status {
@@ -405,10 +331,6 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	t.Run("command-sign-in-replays", func(t *testing.T) {
-		t.Parallel()
-		testCommandSignInReplays(t)
-	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
@@ -420,7 +342,7 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
-				tour, request := step.setup(t, tour)
+				request := step.Setup(t, tour)
 				awaitBackgroundWrites(t, tour.served)
 				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 					sending := tour.request(t, route, request, "")
@@ -480,10 +402,11 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	if len(request.Query) > 0 {
 		target += "?" + request.Query.Encode()
 	}
-	var body io.Reader
+	var body *bytes.Buffer
 	contentType := "application/json"
 	switch sent := request.Body.(type) {
 	case nil:
+		body = &bytes.Buffer{}
 	case tourUpload:
 		upload, uploadType, err := apitest.MultipartUpload(sent.Fields, sent.Filename, sent.ContentType, sent.Content)
 		if err != nil {
@@ -506,9 +429,6 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	}
 	if request.As.Login != "" {
 		sending.Header.Set("X-Dispatch-User", request.As.Login)
-	}
-	if request.As.Cookie != nil {
-		sending.AddCookie(request.As.Cookie)
 	}
 	switch {
 	case request.As.Token != "" && request.As.Broker != nil:

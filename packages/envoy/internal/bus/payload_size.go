@@ -47,7 +47,7 @@ func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 }
 
 func (c *Client) TooLargeToPublishByKey(item contracts.Envelope) error {
-	return c.tooLargeUnder(item, KeyedMsgID(item, item.Topic))
+	return c.tooLargeUnder(item, ForwardMsgID(item.DedupeKey, item.Topic))
 }
 
 func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
@@ -75,10 +75,7 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	if !measured {
 		return nil
 	}
-	if _, _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload); err != nil {
-		return err
-	}
-	return relayFrameTooLarge(size, subject, maxPayload)
+	return ownTopicTooLarge(size, forwardHeader(msgID, keep), subject, maxPayload)
 }
 
 func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok bool) {

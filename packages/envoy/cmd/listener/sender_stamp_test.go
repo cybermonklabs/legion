@@ -177,7 +177,8 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 	}
 	record := func(t *testing.T, sessionID string) {
 		t.Helper()
-		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "interest-machine", Dir: "/work/interest"}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "interest-machine", Dir: "/work/interest"},
+			[]string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
 			t.Fatalf("write %s's interest record: %v", sessionID, err)
 		}
 		testwait.Eventually(t, "the interest cache to hold "+sessionID+"'s record", func() bool {

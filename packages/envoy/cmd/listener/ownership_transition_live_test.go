@@ -255,7 +255,7 @@ func ownershipLossBeforeDrain(t *testing.T) {
 			break
 		}
 	}
-	if err := standIn.Flush(testnats.Context(t)); err != nil {
+	if err := standIn.Flush(testwait.Context(t)); err != nil {
 		t.Error(err)
 	}
 	waitProcessSeries(t, listener, openReceiptsMetric, 0)

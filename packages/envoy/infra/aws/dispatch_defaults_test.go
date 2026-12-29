@@ -186,59 +186,6 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 	})
 }
 
-func TestAnExistingClusterUpgradesInPlaceAtTheNextUpdate(t *testing.T) {
-	children, err := runDefaultDispatch(t, minimalDispatchArgs())
-	require.NoError(t, err)
-
-	t.Run("the cluster", func(t *testing.T) {
-		require.Equal(t, "aws:rds/cluster:Cluster", children["dispatch-db"].Type)
-		require.Equal(t, map[string]any{
-			"engineVersion":            "17.12",
-			"allowMajorVersionUpgrade": true,
-			"applyImmediately":         true,
-
-			"clusterIdentifier":                "dispatch-db",
-			"engine":                           "aurora-postgresql",
-			"engineMode":                       "provisioned",
-			"masterUsername":                   "dispatch_admin",
-			"manageMasterUserPassword":         true,
-			"masterUserSecretKmsKeyId":         "arn:aws:test::dispatch-database-master-key",
-			"dbSubnetGroupName":                "dispatch-db",
-			"vpcSecurityGroupIds":              []any{"dispatch-db-sg_id"},
-			"serverlessv2ScalingConfiguration": map[string]any{"minCapacity": 0.5, "maxCapacity": 4.0},
-			"storageEncrypted":                 true,
-			"deletionProtection":               true,
-			"backupRetentionPeriod":            7.0,
-			"copyTagsToSnapshot":               true,
-			"finalSnapshotIdentifier":          "dispatch-db-final",
-			"tags":                             map[string]any{"service": "dispatch-db"},
-		}, children["dispatch-db"].Inputs.Mappable())
-	})
-	t.Run("its writer", func(t *testing.T) {
-		require.Equal(t, "aws:rds/clusterInstance:ClusterInstance", children["dispatch-db-writer"].Type)
-		require.Equal(t, map[string]any{
-			"engineVersion": "17.12",
-
-			"clusterIdentifier":  "dispatch-db_id",
-			"identifier":         "dispatch-db-writer",
-			"instanceClass":      "db.serverless",
-			"engine":             "aurora-postgresql",
-			"publiclyAccessible": false,
-			"tags":               map[string]any{"service": "dispatch-db"},
-		}, children["dispatch-db-writer"].Inputs.Mappable())
-	})
-	for change, trigger := range map[string]string{"an engine upgrade": "17.12", "a new Dispatch image": exampleDispatchImage} {
-		t.Run(change+" runs the bootstrap", func(t *testing.T) {
-			require.Contains(t, children["dispatch-database-bootstrap"].Inputs["triggers"].Mappable(), trigger)
-		})
-	}
-	for _, dependent := range []string{"dispatch-service", "dispatch-backup-task", "dispatch-restore-task"} {
-		t.Run(dependent+" changes after the bootstrap", func(t *testing.T) {
-			requireWaitsFor(t, children, dependent, "dispatch-database-bootstrap")
-		})
-	}
-}
-
 func TestDispatchBootstrapVerifiesOnlyWhatTheRDSBundleCovers(t *testing.T) {
 	for host, region := range map[string]string{
 		"exampledb.cluster-abc123.us-west-2.rds.amazonaws.com":    "us-west-2",
@@ -304,8 +251,8 @@ func TestDispatchBootstrapNamesEachConnectRoleByItsIndex(t *testing.T) {
 	require.Contains(t, script, `--set=connect_role_0=dispatch_password`)
 	require.Contains(t, script, `--set=connect_role_1=reader`)
 	require.Contains(t, script, `:'connect_role_0', :'connect_role_1'`)
-	require.Equal(t, 1, strings.Count(script, "getenv dispatch_password DISPATCH_DB_PASSWORD"), "the login's password keeps its own variable")
-	require.NotContains(t, script, "--set=dispatch_password")
+	require.Equal(t, 1, strings.Count(script, "--set=dispatch_password="), "the login's password keeps its own variable")
+	require.NotContains(t, script, `--set=dispatch_password=dispatch_password`)
 }
 
 // If this test fails because it is brittle, delete it.

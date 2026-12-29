@@ -135,10 +135,10 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 	if err != nil {
 		return fmt.Errorf("connect to the scratch Dispatch template %s: %w", name, err)
 	}
-	_, err = booted.Exec(ctx, "delete from duty_passes; delete from duty_holds")
+	_, err = booted.Exec(ctx, "delete from duty_passes")
 	_ = booted.Close(ctx)
 	if err != nil {
-		return fmt.Errorf("delete the boot's duty_passes and duty_holds rows from the scratch Dispatch template %s: %w", name, err)
+		return fmt.Errorf("delete the boot's duty_passes rows from the scratch Dispatch template %s: %w", name, err)
 	}
 	if _, err := conn.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the scratch Dispatch template %s to connections: %w", name, err)

@@ -1,7 +1,6 @@
 package architecture
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -18,22 +17,21 @@ const syncCover = time.Hour
 
 const architectureImportLease = "architecture-import"
 
-func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bool, interval time.Duration) {
-	interval = cmp.Or(interval, SyncInterval)
+func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bool) {
 	if atStart && importer.HasApp() {
-		syncAllLeased(ctx, importer, leases, time.Now(), interval)
+		syncAllLeased(ctx, importer, leases, time.Now())
 	}
-	duty.RunJittered(ctx, interval, func() bool {
+	duty.RunJittered(ctx, SyncInterval, func() bool {
 		if importer.HasApp() {
 			return false
 		}
 		slog.Info("dispatch architecture: no GitHub App key — the architecture importer is idle")
 		return true
-	}, func(ctx context.Context, due time.Time) { syncAllLeased(ctx, importer, leases, due, interval) })
+	}, func(ctx context.Context, due time.Time) { syncAllLeased(ctx, importer, leases, due) })
 }
 
-func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, due time.Time, interval time.Duration) {
-	duty.Exclusive(ctx, nil, leases, architectureImportLease, due, duty.LeasePeriod(interval), func(caller context.Context) {
+func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, due time.Time) {
+	duty.Exclusive(ctx, nil, leases, architectureImportLease, due, duty.LeasePeriod(SyncInterval), func(caller context.Context) {
 		ctx, attempt := githubreads.Begin(caller, githubreads.ArchitectureImport)
 		defer githubreads.Finish(caller, attempt, importer.GitHubReads, nil)
 		syncAll(ctx, importer)

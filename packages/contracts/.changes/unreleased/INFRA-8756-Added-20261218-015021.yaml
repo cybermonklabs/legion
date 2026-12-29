@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `POST /api/v1/asks/{id}/instructed-rewrites` and its `/api/v2` twin are a Rewrite with the
+  person's own instructions, optional body `{"instructions": …}`, which the rewrite follows within
+  the rules of what a rewrite keeps; no body, `{}` or white space alone is a Rewrite with none. They
+  answer as `POST /asks/{id}/rewrites` does, which declares no request body. Both refuse a body they
+  would not read with `400 INVALID_JSON` before the ask is read: the instructed routes a member
+  other than `instructions`, naming it, and `"instructions": null`; `POST /asks/{id}/rewrites` a
+  body that holds anything, naming what it holds and, for `instructions`, the instructed route.
+  More than 2,000 characters, counted as code points once trimmed, is
+  `400 REWRITE_INSTRUCTIONS_TOO_LONG`. An ask read's `rewrite` gains optional `instructions`, and
+  the `reason` of a rewrite's `ask.edited` holds them. `DispatchReadingSurface` and
+  `DISPATCH_READING_SURFACES` include `ask-rewrite-reason`, the line under an ask card's rewrite
+  badge below 1280 px, which draws the badge's reason as characters.
+time: 2026-12-18T01:50:21Z
+custom:
+  Issue: INFRA-8756

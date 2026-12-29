@@ -77,7 +77,7 @@ func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *
 	r := newClaimCompactionLive(t)
 	r.step("step1-the-panes-run-the-deployments-overlays-and-a-short-session-can-be-compacted", r.overlaysAreTheDeployments)
 	r.step("step2-the-operator-compacts-a-phase-worker-the-ladder-holds", r.operatorCompactsAPhaseWorker)
-	r.step("step3-the-controller-compacts-and-the-run-of-errors-is-told-a-second-time", r.controllerCompactsAndTheArchitectIsToldTwice)
+	r.step("step3-the-controller-compacts-and-the-run-of-errors-is-told-a-second-time", r.controllerCompactsAndIsToldTwice)
 	r.step("step4-a-root-architect-that-owes-no-task-is-sent-nothing-and-says-already-compacted", r.architectIsSentNothing)
 	r.step("step5-a-held-summary-outlasts-the-rpc-timeout-and-refuses-a-fresh-session", r.heldSummaryOutlastsTheTimeout)
 	r.step("step6-every-refusal-gets-its-own-message-through-both-doors", r.everyRefusalGetsItsMessage)
@@ -233,7 +233,7 @@ func (r *claimCompactionLive) seed() {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, seeded.issue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", seeded.issue, err)
 		}
-		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching)
+		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching, "")
 		if seeded.role == claim.RoleArchitect {
 			continue
 		}
@@ -245,7 +245,7 @@ func (r *claimCompactionLive) seed() {
 			t.Fatalf("record the task %s's start left pending: %v", token, err)
 		}
 	}
-	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateQueued)
+	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateRetired, "")
 	r.note("seeded %s (%s, %s), %s (%s, %s), %s (%s, %s) and %s (%s, %s), each with its worker mid-launch — every phase "+
 		"worker holding the task its start left pending, which is what admission's repair of a slotted worker passes "+
 		"over — and %s's %s stopped",
@@ -258,13 +258,13 @@ func startTask(role claim.Role) string {
 	return "Say the word START-" + strings.ToUpper(string(role)) + " and nothing else."
 }
 
-func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState) {
+func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
 	t := r.t
 	t.Helper()
 	token := r.token(issue, role)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
-		Generation: 1, State: state,
+		Generation: 1, State: state, SuspendedBy: by,
 		BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(t)), ServingGeneration: 1,
 	}); err != nil {
 		t.Fatalf("record the claim %s: %v", token, err)
@@ -378,7 +378,7 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		r.pane(token).stand.turnsHolding(marker))
 }
 
-func (r *claimCompactionLive) controllerCompactsAndTheArchitectIsToldTwice() {
+func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	t := r.t
 	token := r.token(r.notice, claim.RoleImplementer)
 	r.awaitReady(token)
@@ -387,10 +387,10 @@ func (r *claimCompactionLive) controllerCompactsAndTheArchitectIsToldTwice() {
 	for run := 1; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	r.awaitProviderErrorsNotices(r.notice, 1)
-	told := r.providerErrorsNotices(r.notice)
-	r.note("%s's architect was told once: %q", r.notice, told[0])
-	if held := r.claim(token); claimHeldIn(held, supervise.StateFailed, nil) {
+	r.awaitControllerNotices(r.notice, 1)
+	told := r.controllerNotices(r.notice)
+	r.note("the project's controller was told once on %s: %q", notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), told[0])
+	if held := r.claim(token); held.State == string(supervise.StateFailed) {
 		t.Fatalf("%s failed after six refused turns whose 529 can clear: %+v", token, held)
 	}
 
@@ -415,12 +415,12 @@ func (r *claimCompactionLive) controllerCompactsAndTheArchitectIsToldTwice() {
 	for run := 2; run <= 6; run++ {
 		r.erroredTurn(token, run)
 	}
-	r.awaitProviderErrorsNotices(r.notice, 2)
-	told = r.providerErrorsNotices(r.notice)
+	r.awaitControllerNotices(r.notice, 2)
+	told = r.controllerNotices(r.notice)
 	if told[1] != told[0] {
 		r.note("the second notice reads %q", told[1])
 	}
-	r.note("after six more refused turns the architect was told a second time, which only the compaction's count reset allows, and the controller was told nothing")
+	r.note("after six more refused turns the controller was told a second time, which only the compaction's count reset allows")
 }
 
 func (r *claimCompactionLive) architectIsSentNothing() {
@@ -460,15 +460,11 @@ func (r *claimCompactionLive) architectIsSentNothing() {
 	})
 	r.note("the controller's compaction of the same session answered 200 with compacted=false, reason %q", second.Reason)
 
-	var held api.OperatorClaim
-	var turns int
-	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
-		held, turns = r.claim(token), stand.turns()
-		return held.Pending != nil || turns != turnsBefore
-	}) {
-		if held.Pending != nil {
-			t.Fatalf("%s was sent %+v after its compactions, and it owed nothing", token, held.Pending)
-		}
+	time.Sleep(liveSettle)
+	if held := r.claim(token); held.Pending != nil {
+		t.Fatalf("%s was sent %+v after its compactions, and it owed nothing", token, held.Pending)
+	}
+	if turns := stand.turns(); turns != turnsBefore {
 		t.Fatalf("the root architect's stand-in answered %d turns across its two compactions, want the %d it had: an architect that owes nothing is sent nothing",
 			turns, turnsBefore)
 	}
@@ -503,13 +499,11 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 		return record.Message == "supervise: the claim's session is being compacted; it is busy until the compaction ends" &&
 			record.Attrs["claim"] == string(token)
 	})
-	early := testwait.Holds(2*r.cfg.WorkerRPCTimeout, 100*time.Millisecond, func() bool { return len(answered) > 0 })
-	if !early {
-		r.refusedThroughBothDoors("a fresh session asked for while the compaction runs", freshSessionDoors, token, r.refusing, claim.RoleTester,
-			http.StatusConflict, "CLAIM_IN_A_TURN", "is stored working: if a turn of it is running, a fresh session would cut that turn off")
-		r.refusedThroughBothDoors("a second compaction while the first runs", compactDoors, token, r.refusing, claim.RoleTester,
-			http.StatusConflict, "CLAIM_IN_A_TURN", "is being compacted already")
-	}
+	time.Sleep(2 * r.cfg.WorkerRPCTimeout)
+	r.refusedThroughBothDoors("a fresh session asked for while the compaction runs", freshSessionDoors, token, r.refusing, claim.RoleTester,
+		http.StatusConflict, "CLAIM_IN_A_TURN", "is stored working: if a turn of it is running, a fresh session would cut that turn off")
+	r.refusedThroughBothDoors("a second compaction while the first runs", compactDoors, token, r.refusing, claim.RoleTester,
+		http.StatusConflict, "CLAIM_IN_A_TURN", "is being compacted already")
 
 	run := testwait.Receive(t, "the held compaction's answer", answered)
 	waited := time.Since(started)
@@ -523,7 +517,7 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 		return record.Message == "api: the operator compacted a claim's session" &&
 			record.Attrs["claim"] == string(token) && record.Attrs["compacted"] == true
 	})
-	if early || waited <= r.cfg.WorkerRPCTimeout || waited <= 30*time.Second {
+	if waited <= r.cfg.WorkerRPCTimeout || waited <= 30*time.Second {
 		t.Fatalf("the held compaction answered after %s, which is not past worker_rpc_timeout_seconds (%s) and 30 s",
 			waited.Round(time.Millisecond), r.cfg.WorkerRPCTimeout)
 	}
@@ -575,13 +569,13 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	stand.holdTurn()
 	r.deliver(tester, "Say the word HELD-"+randomSuffix(t)+" and nothing else.")
 	r.await(string(tester)+" to be in a turn", 2*time.Minute, func() bool {
-		return claimHeldIn(r.claim(tester), supervise.StateWorking, nil)
+		return r.claim(tester).State == string(supervise.StateWorking)
 	})
 	r.refusedThroughBothDoors("a worker in a turn of its own", compactDoors, tester, r.refusing, claim.RoleTester,
 		http.StatusConflict, "CLAIM_IN_A_TURN", "is stored working: if a turn of it is running, Oh My Pi refuses a compaction's handoff in that turn")
 	stand.releaseTurn()
 	r.await(string(tester)+"'s turn to end", 2*time.Minute, func() bool {
-		return !r.claim(tester).InTurn
+		return r.claim(tester).State != string(supervise.StateWorking)
 	})
 
 	r.refusedThroughBothDoors("a role worker_backends runs on Claude Code", compactDoors,
@@ -603,19 +597,30 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	r.note("the operator's door answers the controller's own token %d %s: this deployment launches no controller claim, and the "+
 		"controller's own door cannot name the role at all", status, strings.TrimSpace(string(body)))
 
+	implementer := r.token(r.notice, claim.RoleImplementer)
+	r.note("%s", r.legionClaims("suspend", "--claim", string(implementer)))
+	r.await(string(implementer)+" to be suspended", 2*time.Minute, func() bool {
+		return r.claim(implementer).State == string(supervise.StateSuspended)
+	})
+	r.refusedThroughEachDoor("a worker the operator suspended", compactDoors, implementer, r.notice, claim.RoleImplementer,
+		http.StatusConflict, "CLAIM_NOT_RUNNING",
+		[]string{string(supervise.StateSuspended), compactNamesFreshSession},
+		[]string{string(supervise.StateSuspended), "`legion claims resume --claim " + string(implementer) + "`"},
+		"fresh_session")
+
 	planner := r.token(r.ladder, claim.RolePlanner)
 	r.answeredTurn(planner, "CLEAR")
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
 	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
-		return claimHeldIn(r.claim(planner), supervise.StateQueued, nil)
+		return r.claim(planner).State == string(supervise.StateRetired)
 	})
 	r.refusedThroughBothDoors("a worker an operator stopped", compactDoors, planner, r.ladder, claim.RolePlanner,
-		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateQueued), compactNamesFreshSession)
+		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateRetired), compactNamesFreshSession)
 
 	stand.failTurn()
 	r.deliver(tester, "Say the word FAILING-"+randomSuffix(t)+" and nothing else.")
 	r.await(string(tester)+" to fail", 4*time.Minute, func() bool {
-		return claimHeldIn(r.claim(tester), supervise.StateFailed, nil)
+		return r.claim(tester).State == string(supervise.StateFailed)
 	})
 	stand.answerTurn()
 	r.refusedThroughBothDoors("a failed worker", compactDoors, tester, r.refusing, claim.RoleTester,
@@ -693,7 +698,7 @@ func (r *claimCompactionLive) plannerComesBackThroughTheOperatorsDoor() {
 		t.Fatalf("%s was staged with a task of phase %q, want its issue's current phase %q: %q", token, phaseTask.Phase, at, phaseTask.Task)
 	}
 	r.await(string(token)+" to be in a turn of its phase's task", 2*time.Minute, func() bool {
-		return claimHeldIn(r.claim(token), supervise.StateWorking, nil)
+		return r.claim(token).State == string(supervise.StateWorking)
 	})
 	r.note("%s runs a turn its stand-in holds open, on %s's own %s task %q", token, r.ladder, at, firstLine(phaseTask.Task))
 
@@ -736,7 +741,7 @@ func (r *claimCompactionLive) architectComesBackThroughTheControllersDoor() {
 	held := "Say the word DEAD-ARCHITECT-" + randomSuffix(t) + " and nothing else."
 	r.deliver(token, held)
 	r.await(string(token)+" to be in a turn", 2*time.Minute, func() bool {
-		return claimHeldIn(r.claim(token), supervise.StateWorking, nil)
+		return r.claim(token).State == string(supervise.StateWorking)
 	})
 	r.note("%s runs a turn its stand-in holds open, on the task %q", token, held)
 	r.refusedThroughBothDoors("an architect whose process is alive and in a turn", freshSessionDoors, token, r.root, claim.RoleArchitect,
@@ -773,8 +778,8 @@ func (r *claimCompactionLive) killUnderTheRuntimesHold(token claim.Token) (*loca
 	t := r.t
 	t.Helper()
 	dead := r.claim(token)
-	if !claimHeldIn(dead, supervise.StateWorking, nil) || dead.Locator == nil {
-		t.Fatalf("%s is %s (inTurn %t) running %+v, and this step kills the process of a claim stored working", token, dead.State, dead.InTurn, dead.Locator)
+	if dead.State != string(supervise.StateWorking) || dead.Locator == nil {
+		t.Fatalf("%s is %s running %+v, and this step kills the process of a claim stored working", token, dead.State, dead.Locator)
 	}
 	hold := r.rt.hold(token)
 	from := r.daemon.count()
@@ -794,11 +799,11 @@ func (r *claimCompactionLive) killUnderTheRuntimesHold(token claim.Token) (*loca
 		t.Fatalf("the daemon judged %d deaths of %s since its process group was killed, and the window this step recovers from is the one where it judged none: %+v",
 			len(died), token, died[0])
 	}
-	if now := r.claim(token); !claimHeldIn(now, supervise.StateWorking, nil) {
-		t.Fatalf("%s is %s (inTurn %t) after its process died unreported, want it stored working over the process it records", token, now.State, now.InTurn)
+	if now := r.claim(token); now.State != string(supervise.StateWorking) {
+		t.Fatalf("%s is %s after its process died unreported, want it stored working over the process it records", token, now.State)
 	}
 	r.note("%s's whole process group (pid %d) was killed and nothing told the daemon: the read it made of that process answered "+
-		"uncertain (%q), it judged no death of the claim, and the claim stands %s in a turn over the process it records, in session %s",
+		"uncertain (%q), it judged no death of the claim, and the claim stands %s over the process it records, in session %s",
 		token, pid, uncertain.Attrs["detail"], dead.State, dead.Session)
 	return hold, dead
 }
@@ -816,7 +821,7 @@ func (r *claimCompactionLive) awaitNothingOwed(token claim.Token) {
 	r.t.Helper()
 	r.await(string(token)+" to hold no task and run no turn", 4*time.Minute, func() bool {
 		held := r.claim(token)
-		return held.Pending == nil && !held.InTurn
+		return held.Pending == nil && held.State != string(supervise.StateWorking)
 	})
 }
 
@@ -841,7 +846,7 @@ func (r *claimCompactionLive) answeredTurn(token claim.Token, what string) {
 	r.deliver(token, "Say the word "+marker+" and nothing else.")
 	r.await(string(token)+" to answer the task "+marker, 4*time.Minute, func() bool {
 		held := r.claim(token)
-		return held.Pending == nil && !held.InTurn
+		return held.Pending == nil && held.State != string(supervise.StateWorking)
 	})
 }
 
@@ -851,7 +856,7 @@ func (r *claimCompactionLive) awaitStartTaskAnswered(token claim.Token) {
 	task := startTask(pane.role)
 	r.await(string(token)+" to answer the task its start left pending", 4*time.Minute, func() bool {
 		held := r.claim(token)
-		return held.Pending == nil && !held.InTurn
+		return held.Pending == nil && held.State != string(supervise.StateWorking)
 	})
 	if got := pane.stand.turnsHolding(task); got == 0 {
 		r.t.Fatalf("%s's stand-in answered no turn carrying the task its start left pending, %q", token, task)
@@ -891,18 +896,19 @@ func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from 
 
 func (r *claimCompactionLive) retryFreshSession(token claim.Token) (api.OperatorClaim, string) {
 	r.t.Helper()
-	var before api.OperatorClaim
-	var out string
-	var err error
-	if !testwait.Holds(paneReady, time.Second, func() bool {
-		before = r.claim(token)
-		out, err = r.legionClaimsTry("retry", "--claim", string(token), "--fresh-session")
-		return err == nil
-	}) {
-		r.t.Fatalf("`legion claims retry --fresh-session` on %s was refused for %s; it is %s and the last answer was %v:\n%s",
-			token, paneReady, before.State, err, out)
+	deadline := time.Now().Add(paneReady)
+	for {
+		before := r.claim(token)
+		out, err := r.legionClaimsTry("retry", "--claim", string(token), "--fresh-session")
+		if err == nil {
+			return before, out
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatalf("`legion claims retry --fresh-session` on %s was refused for %s; it is %s and the last answer was %v:\n%s",
+				token, paneReady, before.State, err, out)
+		}
+		time.Sleep(time.Second)
 	}
-	return before, out
 }
 
 type doorPair struct {
@@ -991,6 +997,20 @@ func (r *claimCompactionLive) refusedThroughBothDoors(what string, doors doorPai
 	r.note("%s at %s is refused %d %s through both doors, word for word: %q", doors.operation, what, status, code, operator)
 }
 
+func (r *claimCompactionLive) refusedThroughEachDoor(what string, doors doorPair, token claim.Token,
+	issue string, role claim.Role, status int, code string, operatorPhrases, controllerPhrases []string, notToController string) {
+	r.t.Helper()
+	operatorStatus, operatorBody := doors.operator(r, token)
+	operator := r.heldRefusal(doors.operation+" at "+what+", through the operator's door", operatorStatus, operatorBody, status, code, operatorPhrases...)
+	controllerStatus, controllerBody := doors.controller(r, issue, role)
+	controller := r.heldRefusal(doors.operation+" at "+what+", through the controller's door", controllerStatus, controllerBody, status, code, controllerPhrases...)
+	if strings.Contains(controller, notToController) {
+		r.t.Fatalf("%s at %s: the controller's door names %q, a door the operator's suspension refuses it: %q",
+			doors.operation, what, notToController, controller)
+	}
+	r.note("%s at %s is refused %d %s through each door: the operator's %q, the controller's %q", doors.operation, what, status, code, operator, controller)
+}
+
 func (r *claimCompactionLive) refusedByController(what, path string, body api.ClaimRequest, status int, code string, phrases ...string) {
 	r.t.Helper()
 	got, answered := r.controllerRequest(path, body)
@@ -1038,8 +1058,8 @@ func (r *claimCompactionLive) awaitFreshPane(token claim.Token, old string) api.
 	r.await(string(token)+" to run in a session of its own", paneReady, func() bool {
 		now = r.claim(token)
 		return now.Session != "" && now.Session != old &&
-			(claimHeldIn(now, supervise.StateReady, nil) || claimHeldIn(now, supervise.StateIdle, nil) ||
-				claimHeldIn(now, supervise.StateWorking, nil))
+			(now.State == string(supervise.StateReady) || now.State == string(supervise.StateIdle) ||
+				now.State == string(supervise.StateWorking))
 	})
 	launches := r.rt.LaunchesOf(token)
 	if last := launches[len(launches)-1]; last.ResumeSessionFile != "" {
@@ -1048,29 +1068,33 @@ func (r *claimCompactionLive) awaitFreshPane(token claim.Token, old string) api.
 	return now
 }
 
-func (r *claimCompactionLive) providerErrorsNotices(issue string) []string {
+func (r *claimCompactionLive) controllerNotices(issue string) []string {
 	r.t.Helper()
+	want := noticeSummary(record.ProviderErrorsNotice, issue)
 	var reasons []string
-	for _, published := range r.architectNotices(issue, string(record.ProviderErrorsNotice)) {
-		reasons = append(reasons, published.Payload)
+	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))) {
+		if published.Message != want {
+			continue
+		}
+		var payload struct {
+			Kind   string `json:"kind"`
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
+			r.t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
+		}
+		reasons = append(reasons, payload.Reason)
 	}
 	return reasons
 }
 
-func (r *claimCompactionLive) awaitProviderErrorsNotices(issue string, count int) {
+func (r *claimCompactionLive) awaitControllerNotices(issue string, count int) {
 	r.t.Helper()
 	r.await(fmt.Sprintf("%s's provider-errors notices to number %d", issue, count), 3*time.Minute, func() bool {
-		return len(r.providerErrorsNotices(issue)) >= count
+		return len(r.controllerNotices(issue)) >= count
 	})
-	if got := r.providerErrorsNotices(issue); len(got) != count {
-		r.t.Fatalf("%s's architect was told %d times of its run of provider errors, want %d: %v", issue, len(got), count, got)
-	}
-	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
-	for _, published := range r.notices.acceptedOn(topic) {
-		if kind, _ := decodeNotice(r.t, published.Payload); kind == string(record.ProviderErrorsNotice) {
-			r.t.Fatalf("the controller was told of a run of provider errors on %s: %q; a provider outage sends the controller no notice",
-				topic, published.Payload)
-		}
+	if got := r.controllerNotices(issue); len(got) != count {
+		r.t.Fatalf("the controller was told %d times about %s, want %d: %v", len(got), issue, count, got)
 	}
 }
 

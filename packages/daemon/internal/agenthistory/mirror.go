@@ -39,10 +39,8 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 	if !agentTokenOfRole(row.Token, row.Project, row.Issue, row.Role) {
 		return Entry{}, fmt.Sprintf("its token %s names no agent of role %s on project %s and issue %s", row.Token, row.Role, row.Project, row.Issue)
 	}
-	switch row.Harness {
-	case runtime.BackendOmp, runtime.BackendClaude, runtime.BackendCodex:
-	default:
-		return Entry{}, fmt.Sprintf("its harness %q is unsupported", row.Harness)
+	if row.Harness != runtime.BackendOmp && row.Harness != runtime.BackendClaude {
+		return Entry{}, fmt.Sprintf("its harness %q is neither omp nor claude", row.Harness)
 	}
 	return Entry{
 		SessionID: row.Session, LegionProject: row.Project, Issue: row.Issue, Role: string(row.Role), RoleToken: string(row.Token),

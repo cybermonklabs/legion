@@ -405,7 +405,7 @@ func cutReadsMapReadControl(t *testing.T, database *store.Store, statement expla
 	t.Logf("the control planted the status filter in the ask arm's item map, and its bound found it: %s", read)
 }
 
-func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string, compact bool) {
+func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string) {
 	t.Helper()
 	ctx := t.Context()
 	kinds := corpus.windowKinds()
@@ -445,10 +445,8 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if before != 0 {
 		t.Fatalf("embeddings holds %d rows before the load of the windows, want none, so that truncating it drops nothing", before)
 	}
-	if !compact {
-		if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
-			t.Fatalf("truncate embeddings before the load of the windows: %v", err)
-		}
+	if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
+		t.Fatalf("truncate embeddings before the load of the windows: %v", err)
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
@@ -456,10 +454,8 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the load of the windows: %v", err)
 	}
-	if !compact {
-		if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
-			t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
-		}
+	if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
+		t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 	}
 }
 
@@ -472,14 +468,14 @@ type cutReadsCorpus struct {
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
-	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, cutReadsCorpusOptions{ties: ties})))
+	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, ties)))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
+func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
 	return storetest.Filled{
-		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
+		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, ties %t (buildCutReadsCorpus)", counts, ties),
 		Fill: func(_ context.Context, database *store.Store) error {
-			buildCutReadsCorpus(t, database, counts, options)
+			buildCutReadsCorpus(t, database, counts, ties)
 			return nil
 		},
 	}
@@ -488,7 +484,7 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutR
 func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
 	t.Helper()
 	database := storetest.Open(t)
-	buildCutReadsCorpus(t, database, counts, cutReadsCorpusOptions{})
+	buildCutReadsCorpus(t, database, counts, false)
 	return readCutReadsCorpus(t, database)
 }
 
@@ -505,11 +501,7 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 	return cutReadsCorpus{database: database, cut: asof.CutAt(newest.Add(time.Hour)), project: project, issues: issues}
 }
 
-type cutReadsCorpusOptions struct {
-	ties, compact, unindexed bool
-}
-
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
+func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -522,12 +514,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
 	}
-	if !options.compact {
-		dropAsOfSyntheticVectorIndexes(t, database)
-	}
+	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
+	dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
-	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity(), options.compact)
-	if options.ties {
+	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
+	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
 				where kind = $1 and id in (select id from public.embeddings where kind = $1 and project_key = $3
@@ -538,22 +529,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
-	if !options.compact {
-		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
-		// Nothing serves the template while it fills, so the production rest would protect no readers.
-		fillOfflineTextVersionsPast(t, database, cut)
-		if !options.unindexed {
-			asOfSyntheticFinish(t, database, "128MB", 0)
-		}
-	}
-	var retiredGraphPresent bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
-		where indexrelid = to_regclass('public.embeddings_cosine') and indrelid = 'public.embeddings'::regclass)`).Scan(&retiredGraphPresent); err != nil {
-		t.Fatalf("read whether the retired embeddings_cosine index exists: %v", err)
-	}
-	if retiredGraphPresent {
-		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
-	}
+	fillTextVersionsPast(t, database, cut)
+	asOfSyntheticFinish(t, database, "128MB", 0)
+	recordEmbeddingProjectKeyFill(t, database, true)
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
 			r record;
@@ -567,14 +545,8 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
-	if !options.compact {
-		maintenance := "vacuum analyze"
-		if options.unindexed {
-			maintenance += " public.embeddings, public.search_text_versions"
-		}
-		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
-			t.Fatalf("vacuum the corpus database: %v", err)
-		}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
+		t.Fatalf("vacuum the corpus database: %v", err)
 	}
 }
 
@@ -730,11 +702,6 @@ const explainOneBlockReads = "set local io_combine_limit = 1"
 
 func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
-	return explainSearchSamplesWithPlannerFence(t, database, statement, scan, options, what, warmups, countedRuns, false)
-}
-
-func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, inputsHeld bool) (json.RawMessage, []int64) {
-	t.Helper()
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -763,7 +730,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	if countedRuns > 1 && !inputsHeld {
+	if countedRuns > 1 {
 		explainHoldPlannerInputs(t, tx, what)
 	}
 	var fence explainFence
@@ -817,7 +784,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			for at, row := range unlocked {
 				names[at] = string(row[0])
 			}
-			t.Fatalf("the transaction the %s is explained in holds no AccessShareLock on %s after it read every TOAST table and every catalog it may read, so a reset of the backend's caches could land in a counted run",
+			t.Fatalf("the transaction the %s is explained in holds no AccessShareLock on %s after it read every TOAST table, so a reset of the backend's caches could land in a counted run",
 				what, strings.Join(names, ", "))
 		}
 		for run := range countedRuns {
@@ -875,31 +842,20 @@ func newExplainFence(t *testing.T, tx pgx.Tx, what string) explainFence {
 	t.Helper()
 	var role, catalogs, held string
 	var usage bool
-	var toast, readable []string
+	var toast []string
 	if err := tx.QueryRow(t.Context(), `
 		with toast as (
 			select t.oid, t.oid::regclass::text as qualified
 			  from pg_class c join pg_class t on t.oid = c.reltoastrelid
-			 where `+explainOwnTables+`),
-		readable as (
-			select c.oid, c.oid::regclass::text as qualified
-			  from pg_class c
-			 where c.relkind in ('r', 't') and c.oid < 16384 and c.relnamespace <> 'information_schema'::regnamespace
-			   and has_table_privilege(c.oid, 'SELECT'))
+			 where `+explainOwnTables+`)
 		select quote_ident(current_user), has_schema_privilege('pg_toast', 'USAGE'),
 		       (select array_agg(oid order by oid)::text from pg_class where oid < 16384),
 		       coalesce((select array_agg(qualified order by oid) from toast), '{}'),
-		       coalesce((select array_agg(qualified order by oid) from readable), '{}'),
 		       coalesce((select array_agg(relation order by relation)::text
 		                   from (select oid from toast
-		                         union
-		                         select oid from readable
-		                         union
-		                         select unnest('{pg_statistic, pg_authid}'::regclass[])
-		                         union
-		                         select i.indexrelid from pg_index i
-		                          where i.indrelid in (select oid from toast union all select oid from readable)) held(relation)), '{}')`,
-	).Scan(&role, &usage, &catalogs, &toast, &readable, &held); err != nil {
+		                         union all
+		                         select i.indexrelid from pg_index i join toast on toast.oid = i.indrelid) held(relation)), '{}')`,
+	).Scan(&role, &usage, &catalogs, &toast, &held); err != nil {
 		t.Fatalf("read the TOAST tables and the catalogs that fence the counted runs of the %s: %v", what, err)
 	}
 	if !usage {
@@ -911,12 +867,9 @@ func newExplainFence(t *testing.T, tx pgx.Tx, what string) explainFence {
 	if len(toast) == 0 {
 		t.Fatalf("the database the %s is explained in holds no TOAST table of its own tables, so nothing fences its counted runs", what)
 	}
-	reads := make([]string, 0, len(toast)+len(readable)+2)
-	for _, table := range toast {
-		reads = append(reads, "select 1 from "+table+" where chunk_id = 0")
-	}
-	for _, catalog := range append(readable, "pg_catalog.pg_stats", "pg_catalog.pg_roles") {
-		reads = append(reads, "(select 1 from "+catalog+" limit 0)")
+	reads := make([]string, len(toast))
+	for at, table := range toast {
+		reads[at] = "select 1 from " + table + " where chunk_id = 0"
 	}
 	return explainFence{
 		lock: strings.Join(reads, " union all "),
@@ -990,19 +943,8 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 
 func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
-	return (cutReadsSampler{database: database}).armBlocks(t, statement)
-}
-
-type cutReadsSampler struct {
-	database   *store.Store
-	inputsHeld bool
-}
-
-func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Statement) map[string]cutReadsArm {
-	t.Helper()
 	const warmups, countedRuns = 1, 2
-	database := sampler.database
-	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, searchMeaningScan, "analyze, buffers, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
+	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers, timing off", "meaning statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)

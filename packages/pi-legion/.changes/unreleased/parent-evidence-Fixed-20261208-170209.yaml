@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    The sign_off tool description now points to the architect's parent-evidence procedure. Missing evidence returns to a preceding tester or reviewer. Without either role, implementation only integrates the required base and the architect independently decides the checks. The procedure also preserves each check's required commit when a parent already merged.
+time: 2026-12-08T17:02:09Z
+custom:
+    Issue: parent-evidence

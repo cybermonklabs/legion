@@ -109,7 +109,7 @@ const issue = {
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
   project: "CORE",
-  referenced_by_count: null,
+  referenced_by_count: 0,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -223,34 +223,24 @@ function IssueScope(): null {
   return null;
 }
 
-function headerTree(path: string, queryClient: QueryClient, inMain?: ReactNode): ReactNode {
-  const routes = (
-    <Routes>
-      <Route path="/issues/:key/*" element={<HeaderAlone />} />
-    </Routes>
-  );
+function headerTree(path: string, queryClient: QueryClient): ReactNode {
   return (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <IssueScope />
-          {inMain === undefined ? (
-            routes
-          ) : (
-            <main>
-              {routes}
-              {inMain}
-            </main>
-          )}
+          <Routes>
+            <Route path="/issues/:key/*" element={<HeaderAlone />} />
+          </Routes>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
 }
 
-function renderHeader(path = "/issues/CORE-1", queryClient = headerClient(), inMain?: ReactNode) {
+function renderHeader(path = "/issues/CORE-1", queryClient = headerClient()) {
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  return render(headerTree(path, queryClient, inMain));
+  return render(headerTree(path, queryClient));
 }
 
 function renderHeaderAtBrowserEntry(path: string, queryClient: QueryClient) {
@@ -822,7 +812,22 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
 });
 
 function renderHeaderInMain(path: string, queryClient: QueryClient) {
-  return renderHeader(path, queryClient, <button type="button">Conversation</button>);
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssueScope />
+          <main>
+            <Routes>
+              <Route path="/issues/:key/*" element={<HeaderAlone />} />
+            </Routes>
+            <button type="button">Conversation</button>
+          </main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
 }
 
 function whereFocusIs(): string {

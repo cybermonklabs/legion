@@ -52,8 +52,7 @@ const (
 	MergeabilityUnknown   = "UNKNOWN"
 	MergeabilityMergeable = "MERGEABLE"
 
-	HeadChecksRunning   = "running"
-	HeadChecksConcluded = "concluded"
+	HeadChecksRunning = "running"
 )
 
 const (
@@ -235,7 +234,7 @@ func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
 	switch {
 	case pr.MergeState == MergeStateClean || pr.MergeState == MergeStateUnstable || pr.MergeState == MergeStateHasHooks || pr.MergeState == MergeStateBehind:
 		return mergeEndsRound
-	case pr.MergeState == "", pr.ConflictRead != "" && pr.ConflictRead == pr.Head, !checkEvidenceOnHead(pr):
+	case pr.MergeState == "", pr.ConflictRead != "" && pr.ConflictRead == pr.Head, pr.Checks == "":
 		return mergeWaitsQuietly
 	case pr.MergeState != MergeStateBlocked && pr.MergeState != MergeStateUnknown:
 		return mergeWaitsTold
@@ -255,10 +254,6 @@ func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
 		return mergeWaitsToldReviewRequested
 	}
 	return mergeEndsRound
-}
-
-func checkEvidenceOnHead(pr PullRequest) bool {
-	return pr.Checks != "" || pr.EvidenceReadAt == pr.StateReadAt && pr.HeadChecks == HeadChecksConcluded
 }
 
 func nullOutlived(nulls int64, since, last, at core.Time) bool {
@@ -422,11 +417,8 @@ func (st *stepping) tellRejection(t Task, row Row, other int) {
 		return
 	}
 	st.tellReviewerOnce(t, row, other, kind, func(pull, head string) string {
-		switch {
-		case kind == ToldLinkedUndecided:
+		if kind == ToldLinkedUndecided {
 			return linkedUndecidedWords(pull, head, t.ID)
-		case onMain(t):
-			return ownWorkOnMainWords(pull, head, t.ID)
 		}
 		return failureOnMainWords(pull, head, t.ID, failed)
 	})
