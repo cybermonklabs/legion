@@ -160,8 +160,13 @@ FAULTS = {
         ],
     ),
     "late": (
-        "nobody notices that anything a compile looked at changed while it ran, nor the rights to it",
+        "nobody notices that anything a compile looked at changed while it ran, nor the rights to it, and what it did not find is asked for once it has ended",
         [
+            (
+                "compile.rs",
+                "                    Asked::Got(Question::File(name), nothing)\n",
+                '                    if crate::fault("late") { Asked::Alone(Question::File(name)) } else { Asked::Got(Question::File(name), nothing) }\n',
+            ),
             ("compile.rs", "if is_absent && !began.is_missing_as_before(&name) {", 'if is_absent && !began.is_missing_as_before(&name) && !crate::fault("late") {'),
             ("compile.rs", "if !is_absent && !began.opens_as_before(&name) {", 'if !is_absent && !began.opens_as_before(&name) && !crate::fault("late") {'),
             ("engine/engine.rs", '        if !World::answers(question) || crate::fault("during") {\n', '        if !World::answers(question) || crate::fault("during") || crate::fault("late") {\n'),
