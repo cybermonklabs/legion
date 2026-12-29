@@ -121,11 +121,14 @@ func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
 	if crossed {
 		added := second.records - first.records
 		t.Errorf("each added record now takes %d B of live heap and %d B of resident memory; in the readings behind the lines it took at most %d B and %d B. "+
-			"The usual cause is a larger cachedRecord, which the store keeps for each record. If that growth is wanted, run this test 10 times, each in a process "+
-			"of its own (go test -tags memory -count=1 -v -run '^%s$' ./internal/cistore/ from packages/envoy), and renew largestHeapGrowth, smallestHeapGrowth, "+
-			"largestResidentGrowth, smallestResidentGrowth, largestHeapAtTwice and largestResidentAtTwice from the bytes in its lines for %d and %d records",
+			"The usual cause is a larger cachedRecord, which the store keeps for each record. If that growth is wanted, renew the six constants from new readings. "+
+			"Run this test 20 times, each in a process of its own (go test -tags memory -count=1 -v -run '^%s$' ./internal/cistore/ from packages/envoy), "+
+			"10 of them with GOMAXPROCS=4, and 3 more times with heapRecords set to %d, which fail but log their readings. "+
+			"Set largestHeapAtTwice and largestResidentAtTwice to the largest readings at %d records in the 20 runs. "+
+			"Set largestHeapGrowth, smallestHeapGrowth, largestResidentGrowth and smallestResidentGrowth to the largest and smallest growth "+
+			"from %d to %d records in the 20 runs and from %d to %d records, divided by %d, in the 3 runs",
 			(second.heap-first.heap)/added, (second.resident-first.resident)/added, largestHeapGrowth/heapRecords, largestResidentGrowth/heapRecords,
-			t.Name(), first.records, second.records)
+			t.Name(), fullRecords/2, 2*heapRecords, heapRecords, 2*heapRecords, fullRecords/2, fullRecords, fullRecords/2/heapRecords)
 	}
 }
 
