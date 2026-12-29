@@ -68,8 +68,6 @@ LEAN_TEST_PARTS = {
     "mergeproofs_cli_changes_test": [
         "TestBodyReproveDeletionAddsNoProof",
         "TestBodyUnifHintDeletionAddsNoProof",
-        "TestLeanReadNotAModule",
-        "TestLeanReadStaleImportIsUncertain",
         "TestRenameAndReplacementGiveSameTuple",
         "TestRocqSideNotRead",
     ],
@@ -80,13 +78,8 @@ LEAN_TEST_PARTS = {
     ],
     "mergeproofs_cli_environment_test": [
         "TestChildEnvironmentHasNoSecrets",
-        "TestEnvKeyIncludesPackagePins",
-        "TestLakePackagesMaterializedBeforeBuild",
         "TestLayerRefusedWhenStaleListIsWider",
-        "TestLeanCheckoutPreservesPinnedPackage",
         "TestLeanReadMatchesRegistryByGitHubOrigin",
-        "TestMissingLakePackageIsEnvironmentUnavailable",
-        "TestUncertainSideIsNullNotZero",
     ],
     "mergeproofs_cli_errors_test": [
         "TestLayerRestoreSkipsSetupJSON",
@@ -96,6 +89,21 @@ LEAN_TEST_PARTS = {
         "TestLeanReadKilledReaderIsUncertain",
         "TestLeanReadTimeout",
         "TestLeanReadToolchainNotSupported",
+    ],
+    "mergeproofs_cli_imports_test": [
+        "TestLeanReadNotAModule",
+        "TestLeanReadStaleImportIsUncertain",
+        "TestUncertainSideIsNullNotZero",
+    ],
+    "mergeproofs_cli_notation_test": [
+        "TestLeanHiddenPlaceholdersNotation",
+        "TestLeanReadLemmaOptionOff",
+    ],
+    "mergeproofs_cli_packages_test": [
+        "TestEnvKeyIncludesPackagePins",
+        "TestLakePackagesMaterializedBeforeBuild",
+        "TestLeanCheckoutPreservesPinnedPackage",
+        "TestMissingLakePackageIsEnvironmentUnavailable",
     ],
     "mergeproofs_cli_placeholders_test": [
         "TestLeanHiddenPlaceholdersReachTheRow",
@@ -109,9 +117,7 @@ LEAN_TEST_PARTS = {
         "TestWriterRetainsRestoredLakeTreeAcrossRuns",
     ],
     "mergeproofs_cli_syntax_test": [
-        "TestLeanHiddenPlaceholdersNotation",
         "TestLeanReadCustomCommandTheorem",
-        "TestLeanReadLemmaOptionOff",
         "TestLeanReadRefusedShapes",
     ],
 }
@@ -175,10 +181,7 @@ go_test(
     go_test_part(
         name = name,
         size = "small",
-        timeout = "moderate" if name in [
-            "mergeproofs_cli_cold_test",
-            "mergeproofs_cli_retained_tree_test",
-        ] else "short",
+        timeout = "short",
         of = "event-jobs_test",
         args = [
             "-test.run",
