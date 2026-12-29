@@ -1,0 +1,5 @@
+kind: Fixed
+body: "In a command-bar plan, a change of an issue that the plan reopens needs the reopen, and a comment or a message needs the changes that it reports. When one of them fails, the words are held back."
+time: 2026-12-29T03:11:23Z
+custom:
+  Issue: INFRA-1588

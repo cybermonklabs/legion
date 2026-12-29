@@ -122,3 +122,49 @@ func mergedChoices(into, more map[string]string) map[string]string {
 	}
 	return merged
 }
+
+// A change of a closed issue needs its reopen, so unticking the reopen unticks it. A comment or
+// message needs the changes on its own issue and those its words report, so a failed close holds
+// back a "Closed."; it does not wait for a change it does not speak of.
+func TestRowsNeedTheReopenAndTheChangesTheirWordsReport(t *testing.T) {
+	t.Parallel()
+	closedOne := board(demo("DEMO-20", func(i *Issue) { i.Status = "done" }))
+	reopen := scripted{issues: closedOne, yes: yesTo("op:status", "op:priority", "only:status", "only:priority"),
+		choices: map[string]string{"status:DEMO-20": "todo", "priority:DEMO-20": "1"}}
+	want := []string{`dispatch_issue_update {"issue":"DEMO-20","status":"todo"}`, `dispatch_issue_update {"issue":"DEMO-20","priority":1} needs [0]`}
+	if got := changes(t, reopen, Request{Words: "reopen DEMO-20 and make it P1"}); !slices.Equal(got, want) {
+		t.Errorf("reopen and P1: plan = %q, want %q", got, want)
+	}
+	triage := Agent{ID: "session-triage-01", Title: "Triage agent", Role: "triage", State: "live"}
+	closeAndTell := func(score float64, set bool) scripted {
+		source := scripted{issues: board(demo("DEMO-7", nil), demo("DEMO-8", nil)), agents: map[string][]Agent{"": {triage}},
+			yes:     yesTo("op:status", "only:status", "op:send", "pick:send:session-triage-01"),
+			choices: map[string]string{"status:DEMO-7": "done", "val:send:session-triage-01:delivery": "aside"},
+			bodies:  `{"items":[{"id":"send:session-triage-01","body":"DEMO-7 is closed."},{"id":"comment:DEMO-8","body":"Closed."}]}`}
+		if set {
+			source.scores = map[string]float64{"needs:send:session-triage-01:DEMO-7": score}
+		}
+		return source
+	}
+	closed := `dispatch_issue_update {"issue":"DEMO-7","status":"done"}`
+	for name, tc := range map[string]struct {
+		source scripted
+		words  string
+		want   []string
+	}{
+		"a message that reports the close": {closeAndTell(1, true), "close DEMO-7 and tell the triage agent that it is closed",
+			[]string{closed, `dispatch_send_to_agent {"body":"DEMO-7 is closed.","delivery":"aside","session":"session-triage-01"} needs [0]`}},
+		"a message the judgment is unsure of": {closeAndTell(0.4, true), "close DEMO-7 and tell the triage agent that it is closed",
+			[]string{closed, `dispatch_send_to_agent {"body":"DEMO-7 is closed.","delivery":"aside","session":"session-triage-01"} needs [0]`}},
+		"a message that does not speak of it": {closeAndTell(0.1, true), "close DEMO-7 and ask the triage agent for its queue",
+			[]string{closed, `dispatch_send_to_agent {"body":"DEMO-7 is closed.","delivery":"aside","session":"session-triage-01"}`}},
+		"a comment on the issue it closes": {scripted{issues: board(demo("DEMO-8", nil)), yes: yesTo("op:status", "only:status", "op:comment", "only:comment", "pick:comment:DEMO-8"),
+			choices: map[string]string{"status:DEMO-8": "done"}, bodies: `{"items":[{"id":"comment:DEMO-8","body":"Closed."}]}`},
+			"close DEMO-8 and comment that it is closed",
+			[]string{`dispatch_issue_update {"issue":"DEMO-8","status":"done"}`, `dispatch_comment {"body":"Closed.","issue":"DEMO-8"} needs [0]`}},
+	} {
+		if got := changes(t, tc.source, Request{Words: tc.words, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: plan = %q, want %q", name, got, tc.want)
+		}
+	}
+}

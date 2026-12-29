@@ -361,6 +361,11 @@ func misanswered(questions map[string]agentloop.Question, found answers) string 
 }
 
 func (p *planner) change(tool string, arguments map[string]any, needs ...int) error {
+	if key, on := arguments["issue"].(string); on {
+		if at, reopens := p.reopenRow[key]; reopens && at < len(p.changes) && !slices.Contains(needs, at) {
+			needs = append(needs, at)
+		}
+	}
 	raw, err := json.Marshal(arguments)
 	if err != nil {
 		return err
