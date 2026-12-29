@@ -22,7 +22,7 @@ func (s *server) judgeDocumentEdit(ctx context.Context, q queryer, caller ruleCa
 	if err := replaceFieldsRefusal(input.Ops, step.decoded.raw); err != nil {
 		return nil, err
 	}
-	writer, err := issueWriterOf(caller, input.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func (s *server) judgeApprovalRequest(ctx context.Context, q queryer, caller rul
 	if err != nil {
 		return nil, err
 	}
-	if _, err := issueWriterOf(caller, input.Actor); err != nil {
+	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
 	artifact, err := s.loadDocumentOfStep(ctx, q, step)
@@ -112,7 +112,7 @@ func (s *server) judgeApprovalRequest(ctx context.Context, q queryer, caller rul
 
 func (s *server) judgePlanReview(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(createPlanReviewInput)
-	if _, err := issueWriterOf(caller, input.Actor); err != nil {
+	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
 	artifact, err := s.loadDocumentOfStep(ctx, q, step)
@@ -129,7 +129,7 @@ func (s *server) judgePlanReview(ctx context.Context, q queryer, caller ruleCall
 }
 
 func (s *server) judgeDocumentRestore(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	if _, err := correctionActorOf(caller.actor, caller.human, step.decoded.body.(actorInput).Actor, ""); err != nil {
+	if _, err := correctionActorOf(ctx, q, caller.actor, caller.human, step.decoded.body.(actorInput).Actor, ""); err != nil {
 		return nil, err
 	}
 	artifact, err := loadArtifactRowByID(ctx, q, step.path.PathValue("id"))
@@ -140,7 +140,7 @@ func (s *server) judgeDocumentRestore(ctx context.Context, q queryer, caller rul
 }
 
 func (s *server) judgeDocumentRemoval(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	if _, err := actingPersonOf(caller.actor, ""); err != nil {
+	if _, err := actingPersonOf(ctx, q, caller.actor, ""); err != nil {
 		return nil, err
 	}
 	artifact, err := loadArtifactRowByID(ctx, q, step.path.PathValue("id"))

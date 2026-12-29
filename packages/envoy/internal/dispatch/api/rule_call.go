@@ -165,9 +165,9 @@ func (step ruleStep) leftOutRefusal(err error) *apiError {
 	return refusal
 }
 
-func stepActingPerson(caller ruleCaller, step ruleStep) (model.Actor, error) {
+func stepActingPerson(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (model.Actor, error) {
 	if err := routeScopeRefusal(caller.credential, routeScopeSet{model.ScopePerson}); err != nil {
 		return model.Actor{}, err
 	}
-	return actingPersonOf(caller.actor, step.decoded.sessionSent())
+	return actingPersonOf(ctx, q, caller.actor, step.decoded.sessionSent())
 }

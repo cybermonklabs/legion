@@ -131,10 +131,10 @@ func followerSessionOf(sent string, follow bool) (string, error) {
 func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
-	asTheSession, sessionErr := bearerSessionActor(r, actor, named)
+	asTheSession, sessionErr := s.bearerSessionActor(r, actor, named)
 	if askFollowerActsAsPerson(asTheSession, sessionErr, person, sessionID) {
 		acting, ok := s.actingPerson(w, r)
-		if !ok {
+		if !ok || !s.pathSessionOfThePerson(w, r, acting, sessionID) {
 			return model.Actor{}, false
 		}
 		return s.actSessionFromBody(w, r, acting, named)

@@ -24,7 +24,7 @@ var (
 
 func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	body := step.decoded.body.(retractResultStateInput)
-	writer, err := issueWriterOf(caller, body.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ru
 
 func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(checkResultInput)
-	if _, err := issueWriterOf(caller, input.Actor); err != nil {
+	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
 	if err := input.refusal(); err != nil {
@@ -146,7 +146,7 @@ func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCal
 	if err != nil {
 		return nil, err
 	}
-	if _, err := issueWriterOf(caller, input.Actor); err != nil {
+	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
 	if err := input.refusal(); err != nil {
@@ -250,7 +250,7 @@ func (s *server) judgeDeploy(_ context.Context, _ queryer, caller ruleCaller, st
 
 func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(createProjectInput)
-	writer, err := issueWriterOf(caller, input.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +288,7 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCa
 	if err := handoffPhaseRefusal(input.Phase); err != nil {
 		return nil, err
 	}
-	author, err := sessionActorOf(caller.actor, input.Actor)
+	author, err := sessionActorOf(ctx, q, caller.actor, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +306,7 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCa
 
 func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(lensInvocationInput)
-	if _, err := issueWriterOf(caller, input.Actor); err != nil {
+	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
 	if err := lensInvocationRefusal(input.Kind, input.On, input.Findings, apiV2); err != nil {

@@ -25,7 +25,7 @@ func (s *server) judgeIssueMessage(ctx context.Context, q queryer, caller ruleCa
 	actor := caller.actor
 	if !caller.human {
 		var err error
-		if actor, err = sessionActorOf(caller.actor, input.Actor); err != nil {
+		if actor, err = sessionActorOf(ctx, q, caller.actor, input.Actor); err != nil {
 			return nil, err
 		}
 	}
@@ -34,7 +34,7 @@ func (s *server) judgeIssueMessage(ctx context.Context, q queryer, caller ruleCa
 }
 
 func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	actor, err := stepActingPerson(caller, step)
+	actor, err := stepActingPerson(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func laterPostAtCall() *ruleAtCall {
 func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(messageReplyInput)
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
-		if _, unnamed := sessionActorOf(caller.actor, input.Actor); caller.human || unnamed != nil || !errors.Is(err, errStepTargetUnreadable) {
+		if _, unnamed := sessionActorOf(ctx, q, caller.actor, input.Actor); caller.human || unnamed != nil || !errors.Is(err, errStepTargetUnreadable) {
 			return nil, err
 		}
 		refusal, err := missingMessageRefusal(ctx, q, step.path.PathValue("id"), err)
@@ -113,7 +113,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 		}
 		return nil, err
 	}
-	writer, err := issueWriterOf(caller, input.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 
 func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(editMessageInput)
-	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
+	actor, err := correctionActorOf(ctx, q, caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCal
 
 func (s *server) judgeMessageDelete(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input, _ := step.decoded.body.(actorInput)
-	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
+	actor, err := correctionActorOf(ctx, q, caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
 	if err != nil {
 		return nil, err
 	}

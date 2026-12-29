@@ -34,7 +34,7 @@ func (s *server) judgeAskCreate(ctx context.Context, q queryer, caller ruleCalle
 		}
 		own = document
 	}
-	if _, err := issueWriterOf(caller, input.Actor); err != nil {
+	if _, err := issueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
 	if _, err := normalizeAskKind(input.Kind); err != nil {
@@ -92,7 +92,7 @@ func (s *server) judgeAskEdit(ctx context.Context, q queryer, caller ruleCaller,
 }
 
 func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, id, named string) error {
-	if _, err := stepActingPerson(caller, step); err != nil {
+	if _, err := stepActingPerson(ctx, q, caller, step); err != nil {
 		return err
 	}
 	if err := personPodRefusal(caller.credential, "handing the ask to another person"); err != nil {
@@ -126,7 +126,7 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 		return nil, err
 	}
 	input = input.lineFed()
-	writer, err := issueWriterOf(caller, input.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -148,11 +148,11 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 	}
 	var asThePerson *model.Actor
 	if caller.credential.IsPerson() {
-		person, err := stepActingPerson(caller, step)
+		person, err := stepActingPerson(ctx, q, caller, step)
 		if err != nil {
 			return nil, err
 		}
-		if person, err = actSessionOf(person, input.Actor); err != nil {
+		if person, err = actSessionOf(ctx, q, person, input.Actor); err != nil {
 			return nil, err
 		}
 		asThePerson = &person
@@ -221,16 +221,16 @@ func (s *server) judgeAskTransition(ctx context.Context, q queryer, ask model.As
 }
 
 func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body resolveAskStateInput) (*ruleAtCall, error) {
-	writer, err := issueWriterOf(caller, body.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
 	if askCloserActsAsPerson(writer.actor, caller.credential.IsPerson()) && !ask.Author.SameAs(writer.actor) {
-		person, err := stepActingPerson(caller, step)
+		person, err := stepActingPerson(ctx, q, caller, step)
 		if err != nil {
 			return nil, err
 		}
-		if person, err = actSessionOf(person, body.Actor); err != nil {
+		if person, err = actSessionOf(ctx, q, person, body.Actor); err != nil {
 			return nil, err
 		}
 		writer.actor = person
@@ -296,7 +296,7 @@ func askOwnerAtCall(err error, detail string) (*ruleAtCall, error) {
 }
 
 func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body declineAskStateInput) (*ruleAtCall, error) {
-	person, err := stepActingPerson(caller, step)
+	person, err := stepActingPerson(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +306,7 @@ func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCall
 	if declineChangesNothing(ask, body, person) {
 		return nil, nil
 	}
-	if _, err := actSessionOf(person, body.Actor); err != nil {
+	if _, err := actSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
 	}
 	if err := askEventBodyRefusal("note", declineNote(body.Reason)); err != nil {
@@ -323,7 +323,7 @@ func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCall
 }
 
 func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body answerAskStateInput) (*ruleAtCall, error) {
-	person, err := stepActingPerson(caller, step)
+	person, err := stepActingPerson(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +342,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 			return nil, nil
 		}
 	}
-	if person, err = actSessionOf(person, body.Actor); err != nil {
+	if person, err = actSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
 	}
 	text, err := answerTextOf(body.Text)
@@ -402,13 +402,16 @@ func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCal
 	if !caller.human {
 		input, _ := step.decoded.body.(actorInput)
 		named := input.Actor
-		asTheSession, sessionErr := sessionActorOf(caller.actor, named)
+		asTheSession, sessionErr := sessionActorOf(ctx, q, caller.actor, named)
 		if askFollowerActsAsPerson(asTheSession, sessionErr, caller.credential.Holds(model.ScopePerson), sessionID) {
-			acting, err := stepActingPerson(caller, step)
+			acting, err := stepActingPerson(ctx, q, caller, step)
 			if err != nil {
 				return nil, err
 			}
-			if _, err := actSessionOf(acting, named); err != nil {
+			if err := pathSessionPersonRefusal(ctx, q, acting, sessionID); err != nil {
+				return nil, err
+			}
+			if _, err := actSessionOf(ctx, q, acting, named); err != nil {
 				return nil, err
 			}
 		} else if sessionErr != nil {

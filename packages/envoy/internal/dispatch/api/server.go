@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -197,6 +198,7 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
+	AdviceBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -1114,8 +1116,14 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		deps.Notices.OnConnected(s.settleNotices.connected)
 		invalidate := func(string) { s.socketAccess.Invalidate() }
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
-		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
+		// A tie any process writes may make a session another person's, so the sessions this
+		// process remembers tying are tied again on their next proof (sessionRecords).
+		deps.Notices.Handle(events.SessionAccessChannel, func(string) {
+			s.socketAccess.Invalidate()
+			s.sessionRecords.forget()
+		})
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
+		deps.Notices.OnConnected(s.sessionRecords.forget)
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
@@ -2203,10 +2211,10 @@ func serviceCaller(issuer, subject string) string {
 	return issuer + "/" + subject
 }
 
-func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+func (s *server) recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	if !present {
 		var err error
-		if caller, err = bearerSessionActor(r, caller, supplied); err != nil {
+		if caller, err = s.bearerSessionActor(r, caller, supplied); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -2244,22 +2252,12 @@ func actScopes(credential *model.Credential) []string {
 	return credential.Scopes
 }
 
-// bearerSessionActor resolves the acting session for a bearer caller: the caller names its own
-// session in the request body, and what the token itself proved — a personal token's owner, a
-// service token's verified subject — stays attached for attribution. Neither is ever taken from
-// the body, which a caller controls. The session is the caller the access-log line names, since
-// it is the one a reader of the log is looking for; the token's own proof is already noted.
-//
-// A credential that proved a session of its own — a broker-issued token, which the broker binds
-// to one session — decides it instead, so such a caller need not name itself at all. A body
-// actor is then only an agreement: one that names the same session is taken, for its Origin,
-// which nothing else carries; one that names any other writer is 403 ACTOR_SESSION_MISMATCH,
-// rather than silently recording the write as a session the caller merely asked for. The refusal
-// names no session ID: it points the caller at whoami, which names the session the credential
-// proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
-// service-account token — keeps the rule above exactly.
-func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
-	actor, err := sessionActorOf(authenticated, supplied)
+func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	var q queryer
+	if s.deps.Store != nil {
+		q = s.deps.Store.Pool
+	}
+	actor, err := sessionActorOf(r.Context(), q, authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, err
 	}
@@ -2270,45 +2268,19 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	return actor, nil
 }
 
-func sessionActorOf(authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
-	// The origin of the body's actor is free text a reader is shown, so it is stored with line
-	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
-	// The id is left as sent: it names the writer.
+func sessionActorOf(ctx context.Context, q queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	supplied = actorWithOriginLineFeeds(supplied)
 	if credentialProvesSession(authenticated) {
-		// A body that names no writer at all leaves the session to the credential; one that names
-		// anything else than that same session is the mismatch.
 		named := actorNamesWriter(supplied)
 		if named && (supplied.Kind != "session" || strings.TrimSpace(supplied.ID) != authenticated.ID) {
 			return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 				"this request's credential acts for a session of its own, and its actor names another writer; GET /api/v1/whoami names the credential's session")
 		}
-		// Recorded: the actor a handler writes and compares carries no credential, as a stored
-		// actor decoded from JSON carries none (model.Actor.Recorded). It keeps the Proven mark
-		// brokerTokenActor set, with or without an owner, since the credential, not the body,
-		// named this session.
 		actor := authenticated.Recorded()
 		if supplied != nil {
 			actor.Origin = supplied.Origin
 		}
-		// The credential itself proved this session, and for a token the broker scoped to a
-		// person it proved whose session it is too (brokerTokenActor sets Owner from the token
-		// and never from a body). That pair is what R14 calls "a session the server itself
-		// proved theirs", and the store ties the two with an alias_of tuple on the next write
-		// (graphstore.aliases). The act names the session the credential proved, exactly as
-		// actingPerson names the agent that acted for a person, and is SessionProven for the same
-		// reason actingPerson's is: the credential, not the request, named that session. The
-		// actor's kind and id are left as they were, so every stored author, every event and
-		// every reader keeps the shape it has.
-		//
-		// A delegated token's actor already carries the daemon session that acted for the
-		// subject as its proven act (brokerTokenActor), which this self-act must not replace:
-		// graphstore.provedOwner gives that proven subject the same owner alias.
-		//
-		// A session named in a request body earns none of this: the branch below, which every
-		// credential that proves no session of its own takes, records the session the caller
-		// asked for, no act and no Proven mark, because an actor that merely claims a session
-		// proves nothing about whose it is (R14).
+		// A delegated actor already names the daemon that acted for its subject.
 		if actor.Act == nil && actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
 			authenticated.Credential.Session == authenticated.ID {
 			actor.Act = &model.ActorAct{
@@ -2322,6 +2294,9 @@ func sessionActorOf(authenticated model.Actor, supplied *model.Actor) (model.Act
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
 		return model.Actor{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
+	if err := refuseSessionOfAnotherPerson(ctx, q, authenticated.Owner, supplied.ID); err != nil {
+		return model.Actor{}, err
+	}
 	return model.Actor{
 		Kind:    "session",
 		ID:      supplied.ID,
@@ -2329,6 +2304,47 @@ func sessionActorOf(authenticated model.Actor, supplied *model.Actor) (model.Act
 		Owner:   authenticated.Owner,
 		Service: authenticated.Service,
 	}, nil
+}
+
+func refuseSessionOfAnotherPerson(ctx context.Context, q queryer, person *string, session string) error {
+	if authority, ok := q.(interface{ sessionAuthorityQueryer() queryer }); ok {
+		q = authority.sessionAuthorityQueryer()
+	}
+	if person == nil || q == nil {
+		return nil
+	}
+	login, named := model.CanonicalLogin(*person), strings.TrimSpace(session)
+	if login == "" || named == "" {
+		return nil
+	}
+	another, err := access.SessionOfAnotherPerson(ctx, q, named, login)
+	if err != nil {
+		return err
+	}
+	if another {
+		return errorf(apicode.ActorSessionMismatch,
+			"the session this request names acts for another person, whose credential proved it; GET /api/v1/whoami names the person this request's credential acts for")
+	}
+	return nil
+}
+
+func (s *server) pathSessionOfThePerson(w http.ResponseWriter, r *http.Request, acting model.Actor, session string) bool {
+	var q queryer
+	if s.deps.Store != nil {
+		q = s.deps.Store.Pool
+	}
+	if err := pathSessionPersonRefusal(r.Context(), q, acting, session); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func pathSessionPersonRefusal(ctx context.Context, q queryer, acting model.Actor, session string) error {
+	if acting.Act == nil {
+		return nil
+	}
+	return refuseSessionOfAnotherPerson(ctx, q, &acting.ID, session)
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -2371,7 +2387,7 @@ func (s *server) requireActor(w http.ResponseWriter, r *http.Request, supplied *
 	if !ok {
 		return model.Actor{}, false
 	}
-	actor, err := recordedActor(r, caller, human, supplied)
+	actor, err := s.recordedActor(r, caller, human, supplied)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -2825,7 +2841,11 @@ func (s *server) actingPersonFrom(w http.ResponseWriter, r *http.Request, actor 
 	if actor.Credential.TokenID != "" || actor.Credential.Session != "" {
 		warnOfALoneCR(r, "session", sent)
 	}
-	person, err := actingPersonOf(actor, sent)
+	var q queryer
+	if s.deps.Store != nil {
+		q = s.deps.Store.Pool
+	}
+	person, err := actingPersonOf(r.Context(), q, actor, sent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -2837,7 +2857,7 @@ func (s *server) actingPersonFrom(w http.ResponseWriter, r *http.Request, actor 
 	return person, true
 }
 
-func actingPersonOf(actor model.Actor, sent string) (model.Actor, error) {
+func actingPersonOf(ctx context.Context, q queryer, actor model.Actor, sent string) (model.Actor, error) {
 	session := actor.Credential.Session
 	if actor.Credential.TokenID != "" || session != "" {
 		named := strings.TrimSpace(sent)
@@ -2845,6 +2865,12 @@ func actingPersonOf(actor model.Actor, sent string) (model.Actor, error) {
 			if session != "" && named != session {
 				return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+			}
+			if session == "" {
+				person, _ := personLogin(actor)
+				if err := refuseSessionOfAnotherPerson(ctx, q, &person, named); err != nil {
+					return model.Actor{}, err
+				}
 			}
 			session = named
 		}
@@ -2910,7 +2936,11 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 
 func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
 	warnLoneCRActSession(r, actor, supplied)
-	acting, err := actSessionOf(actor, supplied)
+	var q queryer
+	if s.deps.Store != nil {
+		q = s.deps.Store.Pool
+	}
+	acting, err := actSessionOf(r.Context(), q, actor, supplied)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -2918,7 +2948,7 @@ func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 	return acting, true
 }
 
-func actSessionOf(actor model.Actor, supplied *model.Actor) (model.Actor, error) {
+func actSessionOf(ctx context.Context, q queryer, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
 	named := ""
 	if supplied != nil && supplied.Kind == "session" {
 		named = strings.TrimSpace(supplied.ID)
@@ -2930,7 +2960,11 @@ func actSessionOf(actor model.Actor, supplied *model.Actor) (model.Actor, error)
 		return model.Actor{}, errorf(apicode.ActorSessionMismatch,
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
 	}
-	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
+	if actor.Act.Session == "" {
+		if err := refuseSessionOfAnotherPerson(ctx, q, &actor.ID, named); err != nil {
+			return model.Actor{}, err
+		}
+	}
 	act := *actor.Act
 	act.SessionProven = act.SessionProven && act.Session == named
 	act.Session = named

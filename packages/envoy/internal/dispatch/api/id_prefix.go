@@ -84,7 +84,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
-		missing, err := s.resolveShortIDs(r.Context(), s.deps.Store.Pool, entry, r, r.SetPathValue, id, blockID, actor.Recorded(), viewer)
+		missing, err := s.resolveShortIDs(r.Context(), s.deps.Store.Pool, entry, r, r.SetPathValue, id, blockID, actor, viewer)
 		switch {
 		case err != nil:
 			s.writeHandlerError(w, r, err)
@@ -117,7 +117,7 @@ func (s *server) resolveShortIDs(
 	path pathValues,
 	set func(name, value string),
 	id, blockID string,
-	who model.Actor,
+	caller model.Actor,
 	viewer refs.Viewer,
 ) (*apiError, error) {
 	if id != "" {
@@ -125,7 +125,7 @@ func (s *server) resolveShortIDs(
 		if entry.WithinIssue {
 			scope.IssueKey = path.PathValue("key")
 		}
-		if missing, err := s.resolvePathValue(ctx, q, set, "id", entry.Kind, scope, id, who, viewer, itemNotFound(entry, id)); err != nil || missing != nil {
+		if missing, err := s.resolvePathValue(ctx, q, set, "id", entry.Kind, scope, id, caller, viewer, itemNotFound(entry, id)); err != nil || missing != nil {
 			return missing, err
 		}
 	}
@@ -136,7 +136,7 @@ func (s *server) resolveShortIDs(
 	if err != nil || document == "" {
 		return nil, err
 	}
-	return s.resolvePathValue(ctx, q, set, "block_id", "block", refs.Scope{Document: document}, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound})
+	return s.resolvePathValue(ctx, q, set, "block_id", "block", refs.Scope{Document: document}, blockID, caller, viewer, prefixNotFound{code: entry.BlockNotFound})
 }
 
 func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep) (readable bool, err error) {
@@ -162,13 +162,13 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller rule
 		viewer.Projects = *model.ServerViewer
 	}
 	if id != "" && step.linked != (refs.Scope{}) {
-		whole, err := s.wholeID(ctx, q, route.IDs.Kind, step.linked, id, caller.actor.Recorded(), viewer)
+		whole, err := s.wholeID(ctx, q, route.IDs.Kind, step.linked, id, caller.actor, viewer)
 		if err != nil || whole == "" {
 			return false, err
 		}
 		resolved["id"], id = whole, ""
 	}
-	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, func(name, value string) { resolved[name] = value }, id, blockID, caller.actor.Recorded(), viewer)
+	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, func(name, value string) { resolved[name] = value }, id, blockID, caller.actor, viewer)
 	return missing == nil && err == nil, err
 }
 
@@ -185,11 +185,11 @@ func (s *server) resolvePathValue(
 	name, kind string,
 	scope refs.Scope,
 	prefix string,
-	who model.Actor,
+	caller model.Actor,
 	viewer refs.Viewer,
 	notFound prefixNotFound,
 ) (*apiError, error) {
-	whole, err := s.wholeID(ctx, q, kind, scope, prefix, who, viewer)
+	whole, err := s.wholeID(ctx, q, kind, scope, prefix, caller, viewer)
 	if err != nil {
 		return nil, err
 	}
@@ -207,16 +207,31 @@ func (s *server) resolvePathValue(
 	return nil, nil
 }
 
+func namesDirectMessage(candidate refs.Candidate, err error) bool {
+	if err == nil {
+		return candidate.IssueKey == ""
+	}
+	var ambiguous *refs.ErrPrefixAmbiguous
+	return errors.As(err, &ambiguous) && slices.ContainsFunc(ambiguous.Candidates, func(candidate refs.Candidate) bool {
+		return candidate.IssueKey == ""
+	})
+}
+
 func (s *server) wholeID(
 	ctx context.Context,
 	q queryer,
 	kind string,
 	scope refs.Scope,
 	prefix string,
-	who model.Actor,
+	caller model.Actor,
 	viewer refs.Viewer,
 ) (string, error) {
-	candidate, err := refs.ResolvePrefix(ctx, q, who, kind, scope, prefix, viewer)
+	candidate, err := refs.ResolvePrefix(ctx, q, caller.Recorded(), kind, scope, prefix, viewer)
+	if kind == "message" && !viewer.Human && viewer.Session != "" && !caller.Credential.Holds(model.ScopePerson) && namesDirectMessage(candidate, err) {
+		if err := s.refuseNamedConversationSession(ctx, q, caller, viewer.Session); err != nil {
+			return "", err
+		}
+	}
 	switch {
 	case err == nil:
 		return candidate.ID, nil

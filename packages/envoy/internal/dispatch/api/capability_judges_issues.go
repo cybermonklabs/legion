@@ -47,7 +47,7 @@ func (s *server) judgeIssuePatch(ctx context.Context, q queryer, caller ruleCall
 		}
 		gates = valid
 	}
-	writer, err := issueWriterOf(caller, body.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -75,11 +75,11 @@ func (s *server) linksPastTheBound(ctx context.Context, q queryer, key string, s
 	return ruleAtCallOf(tooLarge.code, fmt.Sprintf("the command sends these links beside the ones the issue holds, and the call's body may pass its bound of %d bytes", limit)), nil
 }
 
-func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error) {
+func issueWriterOf(ctx context.Context, q queryer, caller ruleCaller, supplied *model.Actor) (issueWriter, error) {
 	actor := caller.actor
 	if !caller.human {
 		var err error
-		if actor, err = sessionActorOf(caller.actor, supplied); err != nil {
+		if actor, err = sessionActorOf(ctx, q, caller.actor, supplied); err != nil {
 			return issueWriter{}, err
 		}
 	}
@@ -483,7 +483,7 @@ func reopenAboveAskStatesAtCall(ctx context.Context, q queryer, rule ParentStatu
 }
 
 func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller ruleCaller, key string, input statusChangeInput) (*ruleAtCall, error) {
-	writer, err := issueWriterOf(caller, input.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +528,7 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 
 func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(createIssueInput)
-	writer, err := issueWriterOf(caller, input.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -617,7 +617,7 @@ func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer is
 
 func (s *server) judgeIssueClaim(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(claimIssueInput)
-	writer, err := issueWriterOf(caller, input.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -634,7 +634,7 @@ func (s *server) judgeIssueClaim(ctx context.Context, q queryer, caller ruleCall
 }
 
 func (s *server) judgeIssueRelease(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	writer, err := issueWriterOf(caller, step.decoded.body.(actorInput).Actor)
+	writer, err := issueWriterOf(ctx, q, caller, step.decoded.body.(actorInput).Actor)
 	if err != nil {
 		return nil, err
 	}

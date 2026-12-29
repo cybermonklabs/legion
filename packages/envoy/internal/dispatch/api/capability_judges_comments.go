@@ -37,7 +37,7 @@ func (s *server) judgeDocumentComment(ctx context.Context, q queryer, caller rul
 func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, owner owner) (*ruleAtCall, error) {
 	input := step.decoded.body.(commentInput)
 	input.Body = pmdoc.LineFeeds(input.Body)
-	writer, err := issueWriterOf(caller, input.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +107,7 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 
 func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(editCommentInput)
-	writer, err := correctionActorOf(caller.actor, caller.human, input.Actor, "")
+	writer, err := correctionActorOf(ctx, q, caller.actor, caller.human, input.Actor, "")
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCal
 
 func (s *server) judgeCommentDelete(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input, _ := step.decoded.body.(actorInput)
-	writer, err := correctionActorOf(caller.actor, caller.human, input.Actor, "")
+	writer, err := correctionActorOf(ctx, q, caller.actor, caller.human, input.Actor, "")
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +181,7 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 	switch body := step.decoded.body.(type) {
 	case resolveCommentStateInput:
 		sent = commentStateInput(body)
-		writer, err := issueWriterOf(caller, body.Actor)
+		writer, err := issueWriterOf(ctx, q, caller, body.Actor)
 		if err != nil {
 			return nil, err
 		}
@@ -189,7 +189,7 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 	case commentStateInput:
 		sent = body
 		var err error
-		if actor, err = correctionActorOf(caller.actor, caller.human, body.Actor, ""); err != nil {
+		if actor, err = correctionActorOf(ctx, q, caller.actor, caller.human, body.Actor, ""); err != nil {
 			return nil, err
 		}
 	default:

@@ -124,7 +124,11 @@ func (s *server) stepTargetsReadable(ctx context.Context, q queryer, caller rule
 	return err
 }
 
-type unreadTargetQueryer struct{}
+type unreadTargetQueryer struct{ authority queryer }
+
+func (q unreadTargetQueryer) sessionAuthorityQueryer() queryer {
+	return q.authority
+}
 
 func (unreadTargetQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
 	return refusedRow{err: errStepTargetUnreadable}
@@ -280,7 +284,7 @@ func (s *server) judgeRules(ctx context.Context, q queryer, r *http.Request, cal
 		case judged.inputRefusal != nil:
 			return inputRefused(judged.inputRefusal)
 		case judged.unreadInHandler:
-			unread, q = true, unreadTargetQueryer{}
+			unread, q = true, unreadTargetQueryer{authority: q}
 		case judged.unreadable, unread && judged.atCall != nil:
 			return unreadableTargetStep(), nil
 		case judged.atCall != nil:

@@ -60,14 +60,14 @@ func correctionActsAsPerson(caller model.Actor, supplied *model.Actor) bool {
 	return !credentialProvesSession(caller) && !actorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson)
 }
 
-func correctionActorOf(caller model.Actor, human bool, supplied *model.Actor, sent string) (model.Actor, error) {
+func correctionActorOf(ctx context.Context, q queryer, caller model.Actor, human bool, supplied *model.Actor, sent string) (model.Actor, error) {
 	if correctionActsAsPerson(caller, supplied) {
-		return actingPersonOf(caller, sent)
+		return actingPersonOf(ctx, q, caller, sent)
 	}
 	if human {
 		return caller.Recorded(), nil
 	}
-	actor, err := sessionActorOf(caller, supplied)
+	actor, err := sessionActorOf(ctx, q, caller, supplied)
 	if err != nil {
 		return model.Actor{}, err
 	}

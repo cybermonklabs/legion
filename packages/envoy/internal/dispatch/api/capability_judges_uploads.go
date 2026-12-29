@@ -33,7 +33,7 @@ func (s *server) judgeUpload(ctx context.Context, q queryer, caller ruleCaller, 
 	if err != nil {
 		return nil, err
 	}
-	writer, err := issueWriterOf(caller, input.supplied)
+	writer, err := issueWriterOf(ctx, q, caller, input.supplied)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +109,7 @@ var oneFileOfEachKind = []uploadFile{
 // the file.
 func (s *server) judgeFileUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, target artifactTarget) (*ruleAtCall, error) {
 	body := step.decoded.body.(jsonArtifactUpload)
-	writer, err := issueWriterOf(caller, body.Actor)
+	writer, err := issueWriterOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}

@@ -83,13 +83,13 @@ func (s *server) judgeCallerRule(_ context.Context, _ queryer, caller ruleCaller
 	return layerJudgement{refusal: refusal}, nil
 }
 
-func (*server) judgeCallerRuleLate(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
+func (*server) judgeCallerRuleLate(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
 	rule := step.route.Caller
 	if rule.Kind != callerFollower || actsForAnySession(caller.actor, caller.human) {
 		return layerJudgement{}, nil
 	}
 	named, _ := step.decoded.body.(actorInput)
-	if rule.writesAnotherSession(caller.actor, step.path, func() (model.Actor, error) { return sessionActorOf(caller.actor, named.Actor) }) {
+	if rule.writesAnotherSession(caller.actor, step.path, func() (model.Actor, error) { return sessionActorOf(ctx, q, caller.actor, named.Actor) }) {
 		return layerJudgement{refusal: errorf(callerRuleRefusalCode(rule), "%s", callerKindFactsOf(rule.Kind).message)}, nil
 	}
 	return layerJudgement{}, nil
