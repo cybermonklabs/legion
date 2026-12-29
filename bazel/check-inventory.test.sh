@@ -151,6 +151,9 @@ cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$#" > "$RULE_LOG.count"
+if [[ ${EDIT_DURING_INVENTORY:-} == yes ]]; then
+  printf 'changed\n' >> bazel/query-input.py
+fi
 "$BAZEL" build //a:tool
 : > "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
@@ -182,6 +185,25 @@ check "the candidate's snapshot names the shared contents cache" "$(is "$(caches
 check "a finding that names Bazel is the same finding in both trees" "$(is "$status" 0)"
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: an ignored source changes the candidate graph"
+printf '*.LOCAL.*\n' >> "$root/.git/info/exclude"
+touch "$root/extra.LOCAL.foo_test.go"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "Git status ignores the extra source" "$(is "$(git -C "$root" status --porcelain)" '')"
+check "the ignored source prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the candidate can still run its own query" "$(is "$status" 0)"
+rm "$root/extra.LOCAL.foo_test.go"
+
+echo "case: an edit during the candidate inventory invalidates the saved graph"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  EDIT_DURING_INVENTORY=yes bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the candidate started with both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the checker refuses the stale result" "$(is "$status" 1)"
+check "the checker explains the change" "$(is "$(grep -c 'candidate changed during inventory' <<< "$output")" 1)"
 
 echo "case: the working tree no longer matches the captured candidate"
 printf '# dirty\n' > "$root/bazel/query-input.py"
