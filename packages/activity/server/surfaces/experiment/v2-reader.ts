@@ -1,0 +1,642 @@
+import type { Database } from "bun:sqlite";
+import { labelExperimentId } from "../../../shared/experiment-label";
+import { type TimeParts, workTimeParts } from "../../../shared/timeline";
+import { HttpError } from "../../http";
+import type { ReadModel } from "../../model";
+import { sessionSpans } from "../../model/session-spans";
+import { readWork, workSumsCurrentSql } from "../../model/work-sums";
+import { ProblemError } from "../../problem";
+import { type Bindings, experimentScopeSql, iso, windowedExperimentMembers } from "../../selection";
+import type { ExactWindow } from "../../v2-query";
+import { costRowsSql, toolRowsSql } from "./call-window";
+import type { Experiment, ExperimentList } from "./contract";
+import { readExperiment, readExperimentList, readMissingCallGaps, readWorkGaps } from "./read";
+import { hourMs } from "./storage";
+import type { CallFacts, ItemFacts, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
+import { type Known, partNames, windowText } from "./v2-item";
+import { type ExperimentRead, withExperimentSelection } from "./window";
+
+/*
+ * Every read of the read model that the v2 experiment routes make. The item's numbers come from
+ * the experiment reader (`readExperiment`, T2's shape), and what that reader does not give per
+ * session (its span, published hours, open time, tool starts and call counts) from this file's own
+ * queries over the same selection, in the same transaction.
+ */
+
+export const projectExists = (model: ReadModel, key: string) =>
+  model.db
+    .query<{ found: 1 }, [string]>("SELECT 1 AS found FROM issues WHERE project = ?1 LIMIT 1")
+    .get(key) !== null;
+
+/** Why the collection's list may hold fewer experiments than the window has. */
+export interface ListGaps {
+  /** Why the membership read was refused, or null when the data set holds it. */
+  membershipRefused: string | null;
+  /** The labels of linked experiment candidates that are not verified. */
+  unverifiedCandidates: readonly string[];
+}
+
+/**
+ * The project's labels from the experiment reader (`readExperimentList`), as collection items. The
+ * reader lists experiments by ID; each becomes the label `experiment:<id>`. Each is confirmed: this
+ * server lists an experiment only from its membership rows and reads no linked candidate, so it
+ * gives no unverified candidate. The reader refuses a data set without a membership read; that
+ * lists nothing, with the reader's own words as the reason, which T5b's parity driver compares.
+ */
+export function readCollectionFromExperimentReader(
+  model: ReadModel,
+  project: string,
+  window: ExactWindow,
+  page: { limit: number; offset: number }
+) {
+  return withExperimentSelection(
+    model,
+    { scope: { kind: "project", project }, window: windowText(window) },
+    (read) => {
+      let list: ExperimentList;
+      try {
+        list = readExperimentList(model.db, read, page);
+      } catch (error) {
+        if (!(error instanceof HttpError && error.code === "source_unavailable")) throw error;
+        return {
+          items: [],
+          confirmed: 0,
+          gaps: { membershipRefused: error.message, unverifiedCandidates: [] } satisfies ListGaps,
+          ...page,
+        };
+      }
+      return {
+        items: list.items.map(({ id, sessions, sessionsReason }) => {
+          const label = `experiment:${id}`;
+          return {
+            label,
+            experiment: labelExperimentId(label),
+            sessions,
+            sessions_unknown: sessionsReason,
+          };
+        }),
+        confirmed: list.total,
+        gaps: { membershipRefused: null, unverifiedCandidates: [] } satisfies ListGaps,
+        limit: list.limit,
+        offset: list.offset,
+      };
+    }
+  );
+}
+
+// The design's reasons for the members whose pipeline facts do not exist yet (API design, "The
+// item's answer"), sent as the design words them so that the parity driver can match them.
+const netModelReason = "session hours give no model time net of failed requests";
+const toolWorkReason = "session hours give no tool work by class";
+const causeReason = "the time split's causes are not read by this server yet";
+const gradesReason =
+  "the experiment's grades are not served by this route yet: the scoped grade read has no granted, covered source for it";
+const recordReason = "this server reads no MLflow record of the experiment yet";
+const noSpanReason = "no hour of this session is published in this data set";
+
+const readerParts: Partial<Record<(typeof partNames)[number], keyof TimeParts>> = {
+  work: "work",
+  waiting: "waiting",
+  stalled: "stalled",
+  interrupted: "interrupted",
+  outside_classifier: "outsideClassifier",
+  residual_gap: "residualGap",
+  unknown: "unknown",
+};
+
+/** The reader's seven parts as the 20 of the answer; a part the reader does not give is null. */
+function splitOf(parts: TimeParts | null, reason: string | null): SplitFacts {
+  const split = { parts: {}, parts_unknown: [], parts_may_include: [] } as unknown as SplitFacts;
+  for (const part of partNames) {
+    const own = readerParts[part];
+    const ms = parts !== null && own !== undefined ? Math.round(parts[own]) : null;
+    (split.parts as Record<string, number | null>)[part] = ms;
+    if (ms === null)
+      split.parts_unknown.push({
+        part,
+        reason:
+          parts === null
+            ? (reason ?? "no work of these sessions is recorded")
+            : part === "model_work" || part === "failed_request_in_model"
+              ? netModelReason
+              : causeReason,
+      });
+  }
+  return split;
+}
+
+const known = (value: number | null, reason: string | null | undefined): Known =>
+  value === null ? { value: null, reason: reason ?? "not known" } : { value, reason: null };
+
+type ToolRow = { class: string; ms: number; starts: number };
+
+function toolList(rows: readonly ToolRow[] | null, reason: string | null): ToolFacts {
+  if (rows === null) return { tools: [], tools_unknown: reason, tools_work_unknown: null };
+  const byClass = new Map<string, { ms: number; starts: number }>();
+  for (const row of rows) {
+    const sum = byClass.get(row.class) ?? { ms: 0, starts: 0 };
+    sum.ms += row.ms;
+    sum.starts += row.starts;
+    byClass.set(row.class, sum);
+  }
+  const tools = [...byClass]
+    .map(([name, { ms, starts }]) => ({ class: name, ms: Math.round(ms), work_ms: null, starts }))
+    .sort((a, b) => b.ms - a.ms || (a.class < b.class ? -1 : 1));
+  return {
+    tools,
+    tools_unknown: null,
+    tools_work_unknown: tools.length > 0 ? toolWorkReason : null,
+  };
+}
+
+// The reader's own words for a session's gaps (`workSessionGapText` and `costGap` in `read.ts`,
+// which it does not export), for a session beyond the 8 a role's top gives with the reader's text.
+const readerList = new Intl.ListFormat("en", { type: "conjunction" });
+const sessionGapText = {
+  short:
+    "work certification does not cover all the time this session may have been active in the window",
+  recovery: "the work recovery read failed for this session",
+  transcript: "this session's host has no confirmed transcript cutoff",
+} as const;
+const callGapText = {
+  uncosted: "tool calls and no model call in the window or the hour before",
+  unrecorded:
+    "no model or tool call in the window and no complete transcript read proving it was idle",
+  messagesWithoutCalls: "messages and no model or tool call in the window",
+} as const;
+const unpricedText = (calls: number) =>
+  `unpriced calls (${calls === 1 ? "1 model call" : `${calls.toLocaleString("en-US")} model calls`} with no price)`;
+
+type MemberRow = {
+  host: string;
+  sessionId: string;
+  role: string;
+  issueKey: string | null;
+  fromAt: number;
+  toAt: number | null;
+  spanFrom: number | null;
+  spanTo: number | null;
+};
+
+const sessionKey = (host: string, sessionId: string) => `${host}\u0000${sessionId}`;
+
+/** The nanoseconds of [a, b) inside [lo, hi). */
+const overlapNs = (a: bigint, b: bigint, lo: bigint, hi: bigint) => {
+  const from = a > lo ? a : lo;
+  const to = b < hi ? b : hi;
+  return to > from ? to - from : 0n;
+};
+
+/**
+ * Each session of the selection with what the reader does not give per session: its role and
+ * issue as the reader takes them, its span, the UTC hours its span touches inside its belonging
+ * periods (the data set's published hour rows), its open time in the window, its work by R6
+ * state, its tool time and starts by class, its model calls and its cost.
+ */
+function readSessions(
+  db: Database,
+  read: ExperimentRead,
+  experiment: string,
+  item: Experiment,
+  window: ExactWindow
+): SessionFacts[] {
+  const generation = read.receipt.generation;
+  const scope = { kind: "experiments" as const, ids: [experiment] };
+  const { members, bindings } = experimentScopeSql(db, generation, scope, read.from, read.to);
+  const trims = read.trims ?? { fromTrimNs: 0, toTrimNs: 0 };
+  const callBindings: Bindings = { ...bindings, ...trims };
+  const spans = sessionSpans(db, generation);
+  const legion = `legion AS (
+      SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
+      WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
+      GROUP BY host, session_id
+    )`;
+  const ids = `WITH ${members}, ${legion}, ids AS (
+      SELECT e.host, e.session_id, coalesce(min(l.role), min(e.role), 'unknown') AS role
+      FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)
+      GROUP BY e.host, e.session_id
+    )`;
+  const rows = db
+    .query<MemberRow, Bindings>(
+      `WITH ${members}, ${legion}
+       SELECT e.host, e.session_id AS sessionId, coalesce(l.role, e.role, 'unknown') AS role,
+         l.issue_key AS issueKey, e.from_at AS fromAt, e.to_at AS toAt,
+         s.from_at AS spanFrom, s.to_at AS spanTo
+       FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)
+       LEFT JOIN ${spans} s USING (host, session_id)
+       ORDER BY e.host, e.session_id, e.from_at`
+    )
+    .all(bindings);
+
+  const workCurrent =
+    db.query<{ current: number }, []>(`SELECT ${workSumsCurrentSql} AS current`).get()?.current ===
+    1;
+  const work = new Map<string, { state: string; classifier: string | null; ms: number }[]>();
+  for (const entry of readWork(
+    db,
+    `WITH ${members}, population AS (
+      SELECT json_array(host, session_id) AS rowKey, host, session_id, from_at, to_at
+      FROM scoped_experiment_members
+    )`,
+    bindings,
+    read.trims
+  )) {
+    const [host = "", sessionId = ""] = JSON.parse(entry.rowKey) as string[];
+    const list = work.get(sessionKey(host, sessionId)) ?? [];
+    list.push(entry);
+    work.set(sessionKey(host, sessionId), list);
+  }
+  const workGaps = new Map<string, Set<keyof typeof sessionGapText>>();
+  for (const { host, sessionId, gap } of readWorkGaps(
+    db,
+    windowedExperimentMembers(
+      db,
+      generation,
+      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
+    ),
+    bindings
+  )) {
+    const gaps = workGaps.get(sessionKey(host, sessionId)) ?? new Set();
+    gaps.add(gap);
+    workGaps.set(sessionKey(host, sessionId), gaps);
+  }
+
+  const callsReason = item.tools.state === "costed" ? null : item.tools.reason;
+  const tools = new Map<string, ToolRow[]>();
+  const costs = new Map<
+    string,
+    { usd: number; unpriced: number; negative: number; calls: number }
+  >();
+  const callGaps = new Map<string, keyof typeof callGapText>();
+  if (callsReason === null) {
+    for (const row of db
+      .query<{ host: string; sessionId: string } & ToolRow, Bindings>(
+        `${ids} SELECT host, session_id AS sessionId, class, sum(ms) AS ms, sum(calls) AS starts
+         FROM (${toolRowsSql("ids")}) GROUP BY host, session_id, class`
+      )
+      .all(callBindings)) {
+      const list = tools.get(sessionKey(row.host, row.sessionId)) ?? [];
+      list.push(row);
+      tools.set(sessionKey(row.host, row.sessionId), list);
+    }
+    for (const row of db
+      .query<
+        { host: string; sessionId: string; usd: number; unpriced: number; negative: number },
+        Bindings
+      >(
+        `${ids} SELECT host, session_id AS sessionId, sum(max(usd, 0)) AS usd,
+           sum(unpriced) AS unpriced, sum(usd < 0) AS negative
+         FROM (${costRowsSql("$from", "ids")}) GROUP BY host, session_id`
+      )
+      .all(callBindings))
+      costs.set(sessionKey(row.host, row.sessionId), { ...row, calls: 0 });
+    // One model call is one usage row: each hour keeps every row as a point, so a whole hour
+    // counts its points and an edge hour the points inside the exact window.
+    const first = "$from + ($fromTrimNs > 0)";
+    const lastWhole = "($to - ($toTrimNs > 0))";
+    for (const row of db
+      .query<{ host: string; sessionId: string; calls: number }, Bindings>(
+        `${ids} SELECT host, session_id AS sessionId, sum(n) AS calls FROM (
+           SELECT host, session_id, json_array_length(points) AS n FROM experiment_cost_points
+           WHERE hour >= ${first} AND hour + ${hourMs} <= ${lastWhole}
+             AND (host, session_id) IN (SELECT host, session_id FROM ids)
+           UNION ALL
+           SELECT host, session_id, 1 FROM experiment_cost_points, json_each(points) AS point
+           WHERE hour < $to AND hour + ${hourMs} > $from
+             AND (hour < ${first} OR hour + ${hourMs} > ${lastWhole})
+             AND hour + json_extract(point.value, '$[0]') >= ${first}
+             AND hour + json_extract(point.value, '$[0]') < $to
+             AND (host, session_id) IN (SELECT host, session_id FROM ids)
+         ) GROUP BY host, session_id`
+      )
+      .all(callBindings)) {
+      const cost = costs.get(sessionKey(row.host, row.sessionId));
+      if (cost) cost.calls = row.calls;
+      else
+        costs.set(sessionKey(row.host, row.sessionId), {
+          usd: 0,
+          unpriced: 0,
+          negative: 0,
+          calls: row.calls,
+        });
+    }
+    for (const { host, sessionId, gap } of readMissingCallGaps(db, ids, {
+      ...callBindings,
+      costFrom: read.from - hourMs,
+    }))
+      callGaps.set(sessionKey(host, sessionId), gap);
+  }
+
+  const bySession = new Map<string, MemberRow[]>();
+  for (const row of rows) {
+    const list = bySession.get(sessionKey(row.host, row.sessionId)) ?? [];
+    list.push(row);
+    bySession.set(sessionKey(row.host, row.sessionId), list);
+  }
+  const nsPerMs = 1_000_000n;
+  const fromHour = Math.floor(window.from / hourMs) * hourMs;
+  // The reader gives its per-session reasons only for its role tops; those are sent as it words them.
+  const readerTops = new Map(
+    item.roles
+      .flatMap(({ top }) => top)
+      .map((session) => [sessionKey(session.host, session.sessionId), session])
+  );
+  return [...bySession].map(([key, periods]) => {
+    const [first] = periods as [MemberRow, ...MemberRow[]];
+    const spanned = first.spanFrom !== null && first.spanTo !== null;
+    const hourRows = new Set<number>();
+    let openNs = 0n;
+    if (first.spanFrom !== null && first.spanTo !== null)
+      for (const period of periods) {
+        const lo = Math.max(first.spanFrom, period.fromAt);
+        const hi = Math.min(first.spanTo, period.toAt ?? first.spanTo);
+        for (
+          let hour = Math.max(Math.floor(lo / hourMs) * hourMs, fromHour);
+          hour < hi;
+          hour += hourMs
+        ) {
+          if (hour > window.to) break;
+          hourRows.add(hour);
+        }
+        openNs += overlapNs(BigInt(lo) * nsPerMs, BigInt(hi) * nsPerMs, window.fromNs, window.toNs);
+      }
+    const gaps = workGaps.get(key);
+    const workRows = work.get(key) ?? [];
+    const parts = workCurrent && gaps === undefined ? workTimeParts(workRows) : null;
+    const listed = readerTops.get(key);
+    const partsReason = !workCurrent
+      ? "work sums are unavailable for this read model generation"
+      : gaps !== undefined
+        ? (listed?.workMsReason ?? readerList.format([...gaps].map((gap) => sessionGapText[gap])))
+        : "no work of this session is recorded";
+    const states: Record<string, number> = {};
+    if (parts !== null)
+      for (const { state, ms } of workRows) states[state] = (states[state] ?? 0) + ms;
+    for (const [state, ms] of Object.entries(states)) states[state] = Math.round(ms);
+    const cost = costs.get(key);
+    const gap = callGaps.get(key);
+    const causes = [
+      ...(cost !== undefined && cost.negative > 0 ? ["a negative model cost in the source"] : []),
+      ...(cost !== undefined && cost.unpriced > 0 ? [unpricedText(cost.unpriced)] : []),
+      ...(gap === undefined ? [] : [callGapText[gap]]),
+    ];
+    const costReason =
+      callsReason ??
+      (listed !== undefined
+        ? (listed.usdReason ?? null)
+        : causes.length === 0
+          ? null
+          : `this session has ${readerList.format(causes)}`);
+    const calls: CallFacts =
+      callsReason === null
+        ? { model_calls: cost?.calls ?? 0, unpriced: cost?.unpriced ?? 0, reason: null }
+        : { reason: callsReason };
+    return {
+      host: first.host,
+      session_id: first.sessionId,
+      role: first.role,
+      issue_key: first.issueKey,
+      started_at: iso(first.spanFrom ?? first.fromAt),
+      ended_at: first.spanTo === null ? null : iso(first.spanTo),
+      hours: spanned ? { rows: [...hourRows], reason: null } : { rows: null, reason: noSpanReason },
+      open_ms: spanned
+        ? { value: Number(openNs / nsPerMs), reason: null }
+        : { value: null, reason: noSpanReason },
+      ...splitOf(parts, partsReason),
+      states,
+      ...toolList(callsReason === null ? (tools.get(key) ?? []) : null, callsReason),
+      calls,
+      usd:
+        costReason === null
+          ? { value: cost?.usd ?? 0, reason: null }
+          : { value: null, reason: costReason },
+    };
+  });
+}
+
+const kindOf = (kind: "proof" | "proofChange" | "other" | "unknown") =>
+  kind === "proofChange" ? "proof_change" : kind;
+
+/** The reader's delivered changes in the answer's members. */
+function deliveredOf(delivered: Experiment["delivered"]): ItemFacts["delivered"] {
+  return {
+    repositories: [...new Set(delivered.repositories.map(({ repo }) => repo))],
+    merges: delivered.merges,
+    proofs: delivered.proofs,
+    proof_changes: delivered.proofChanges,
+    unknown: delivered.unknown,
+    reason: delivered.reason,
+    days: delivered.days.map(({ day, merges, proofs, proofChanges }) => ({
+      day,
+      merges,
+      proofs,
+      proof_changes: proofChanges,
+    })),
+    pulls: delivered.pulls.map((pull) => ({
+      repo: pull.repo,
+      number: pull.number === null || pull.number === 0 ? null : pull.number,
+      sha: pull.sha,
+      merged_at: pull.mergedAt,
+      kind: kindOf(pull.kind),
+      changed_paths: pull.changedPaths ?? [],
+    })),
+    commits: delivered.commits.flatMap((commit) =>
+      commit.committedAt === null
+        ? []
+        : [
+            {
+              repo: commit.repo,
+              sha: commit.sha,
+              committed_at: commit.committedAt,
+              kind: kindOf(commit.kind),
+              changed_paths: commit.changedPaths ?? [],
+            },
+          ]
+    ),
+  };
+}
+
+/** A source named by its publication time: `version` and `published_at` are that one instant. */
+function timedSource(observedAt: string | null, publishedAt: string | null, reason: string | null) {
+  return {
+    observed_at: observedAt,
+    version: publishedAt,
+    published_at: publishedAt,
+    reason: publishedAt === null ? (reason ?? "the source names no publication") : reason,
+  };
+}
+
+/**
+ * The experiment reader's numbers for one experiment, as the item mapper takes them: the label's
+ * project and experiment ID, or the ID alone for the top-level item, over the exact window. The
+ * one place where the item routes read the read model.
+ */
+export function readItemFromExperimentReader(
+  model: ReadModel,
+  selection: {
+    project: string | null;
+    experiment: string;
+    label: string | null;
+    window: ExactWindow;
+  }
+): ItemFacts {
+  const { experiment, window } = selection;
+  const project = selection.project ?? (process.env.ACTIVITY_EXPERIMENT_PROJECT || undefined);
+  return withExperimentSelection(
+    model,
+    { scope: { kind: "experiments", ids: [experiment] }, window: windowText(window) },
+    (read) => {
+      const item = readExperiment(model.db, read, { project });
+      const sessions = readSessions(model.db, read, experiment, item, window);
+      if (
+        sessions.length === 0 &&
+        item.total.sessions === 0 &&
+        !experimentKnown(model.db, experiment)
+      )
+        throw new ProblemError(
+          "NOT_FOUND",
+          `No session of the data set has the experiment ${experiment}.`
+        );
+      const callsReason = item.tools.state === "costed" ? null : item.tools.reason;
+      const unmeasuredReason = "the records of unmeasured work are not of this data set";
+      const roles =
+        item.total.unmeasured === null || item.roles.some(({ unmeasured }) => unmeasured === null)
+          ? null
+          : item.roles.map((role) => {
+              const own = sessions.filter((session) => session.role === role.role);
+              const callsOf = own.map(({ calls }) => calls);
+              return {
+                role: role.role,
+                sessions: role.sessions,
+                ...splitOf(role.parts, role.workMsReason ?? null),
+                states:
+                  role.states === null
+                    ? {}
+                    : Object.fromEntries(
+                        Object.entries(role.states).map(([state, ms]) => [state, Math.round(ms)])
+                      ),
+                ...toolList(
+                  callsReason === null ? own.flatMap(({ tools }) => tools) : null,
+                  callsReason
+                ),
+                calls: summedCalls(callsOf),
+                usd: known(role.usd, role.usdReason),
+                unmeasured: role.unmeasured ?? 0,
+              };
+            });
+      const opens = sessions.map(({ open_ms }) => open_ms);
+      const openUnknown = opens.find((open) => open.value === null);
+      const { cost, others, sources } = item;
+      return {
+        experiment,
+        label: selection.label,
+        read:
+          roles === null
+            ? { reason: unmeasuredReason }
+            : {
+                sessions,
+                roles,
+                total: {
+                  ...splitOf(item.total.parts, item.total.workMsReason ?? null),
+                  ...toolList(
+                    item.tools.state === "costed"
+                      ? item.tools.classes.map((row) => ({ ...row, starts: row.calls }))
+                      : null,
+                    callsReason
+                  ),
+                  open_ms:
+                    openUnknown ??
+                    known(
+                      opens.reduce((sum, open) => sum + (open.value ?? 0), 0),
+                      null
+                    ),
+                  unmeasured: item.total.unmeasured ?? 0,
+                },
+              },
+        cost: {
+          usd: cost === null ? known(null, callsReason) : known(cost.usd, cost.usdReason),
+          calls:
+            cost === null || callsReason !== null
+              ? { reason: callsReason ?? "the calls were not read" }
+              : {
+                  model_calls: sessions.reduce(
+                    (sum, { calls }) => sum + (calls.reason === null ? calls.model_calls : 0),
+                    0
+                  ),
+                  unpriced: cost.unpriced,
+                  uncosted: cost.uncosted,
+                  reason: null,
+                },
+        },
+        others:
+          others === null
+            ? {
+                hosts: [],
+                sessions: known(null, callsReason),
+                usd: known(null, callsReason),
+                tools: [],
+                tools_unknown: callsReason,
+                tools_work_unknown: null,
+              }
+            : {
+                hosts: others.hosts,
+                sessions: known(others.sessions, null),
+                usd: known(others.usd, others.usdReason),
+                tools: [],
+                tools_unknown: "the experiment reader gives no tool starts of the other sessions",
+                tools_work_unknown: null,
+              },
+        delivered: deliveredOf(item.delivered),
+        grades: { measures: [], reason: gradesReason },
+        record: null,
+        sources: {
+          sessions: timedSource(
+            sources.sessions.observedAt,
+            item.receipt.publishedAt,
+            sources.sessions.reason
+          ),
+          calls: timedSource(
+            sources.calls.observedAt,
+            sources.calls.observedAt,
+            sources.calls.reason
+          ),
+          merges: {
+            observed_at: sources.merges.observedAt,
+            version: sources.merges.version ?? null,
+            published_at: sources.merges.publishedAt ?? null,
+            reason:
+              sources.merges.publishedAt == null
+                ? (sources.merges.reason ?? "the merge facts name no publication")
+                : sources.merges.reason,
+          },
+          grades: timedSource(sources.grades.observedAt, null, gradesReason),
+          record: timedSource(null, null, recordReason),
+        },
+        notes: item.notes,
+      };
+    }
+  );
+}
+
+function summedCalls(calls: readonly CallFacts[]): CallFacts {
+  const unknown = calls.find((call) => call.reason !== null);
+  if (unknown !== undefined) return unknown;
+  return calls.reduce<CallFacts>(
+    (sum, call) =>
+      sum.reason === null && call.reason === null
+        ? {
+            model_calls: sum.model_calls + call.model_calls,
+            unpriced: sum.unpriced + call.unpriced,
+            reason: null,
+          }
+        : sum,
+    { model_calls: 0, unpriced: 0, reason: null }
+  );
+}
+
+const experimentKnown = (db: Database, experiment: string) =>
+  db
+    .query<{ found: 1 }, [string]>(
+      "SELECT 1 AS found FROM experiment_memberships WHERE experiment_id = ?1 LIMIT 1"
+    )
+    .get(experiment) !== null;

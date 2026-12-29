@@ -5,8 +5,21 @@ import type { Model } from "../../model";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { exactWindow } from "../../v2-query";
 import { routes } from "./index";
-import { experimentModel } from "./read.fixture";
-import { type Known, perProof, publishedHours, sentUsd } from "./v2";
+import {
+  costHour,
+  day,
+  experimentModel,
+  hour,
+  measured,
+  prepared,
+  read as readExperimentItem,
+  sessionOf,
+  toolHour,
+  workHour,
+} from "./read.fixture";
+import { experimentSurface } from "./storage";
+import { listTotal } from "./v2";
+import { type Known, perProof, publishedHours, sentUsd } from "./v2-item";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" };
@@ -166,6 +179,7 @@ test("the collection lists each experiment of the window under its label, as the
         },
       ],
       total: 2,
+      total_unknown: null,
       limit: 1,
       offset: 1,
       window: { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" },
@@ -179,6 +193,49 @@ test("the collection lists each experiment of the window under its label, as the
   );
   expect(schema.safeParse(served.body).success).toBe(true);
   expect(schema.safeParse({ ...served.body, total: "2" }).success).toBe(false);
+});
+
+test("total is null with unverified_candidate beside zero confirmed experiments, never 0", () => {
+  const candidate = { membershipRefused: null, unverifiedCandidates: ["experiment:exp-b"] };
+  expect(listTotal(0, candidate)).toEqual({
+    total: null,
+    total_unknown: {
+      reason: "unverified_candidate",
+      detail: "experiment:exp-b is linked to the project and not verified.",
+    },
+  });
+  expect(listTotal(2, { ...candidate, membershipRefused: "the replica refused the read" })).toEqual(
+    {
+      total: null,
+      total_unknown: { reason: "membership_refused", detail: "the replica refused the read" },
+    }
+  );
+  expect(listTotal(0, { membershipRefused: null, unverifiedCandidates: [] })).toEqual({
+    total: 0,
+    total_unknown: null,
+  });
+});
+
+test("a data set without a membership read lists nothing at status 200, with total null and membership_refused", async () => {
+  using model = experimentModel();
+  withProject(model);
+  model.db.run("DELETE FROM coverage WHERE source = 'experiment membership'");
+  const served = await get(model, collectionPath, window);
+  expect(served).toEqual({
+    status: 200,
+    body: {
+      items: [],
+      total: null,
+      total_unknown: {
+        reason: "membership_refused",
+        detail:
+          "This data set holds no read of experiment membership, so its experiments are not known.",
+      },
+      limit: 50,
+      offset: 0,
+      window: { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" },
+    },
+  });
 });
 
 test("the v2 document lists each experiment route", async () => {
@@ -243,6 +300,23 @@ test("include takes sessions and no other value", async () => {
   expect(accepted.body.code).not.toBe("INVALID_QUERY");
 });
 
+test("an experiment with no membership in the data set is NOT_FOUND; one with no session in the window answers 200 with null counts", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const missing = await get(model, itemPath, window);
+  expect([missing.status, missing.body.code]).toEqual([404, "NOT_FOUND"]);
+  model.db.run(
+    "INSERT INTO experiment_memberships VALUES ('exp-a', 'box-9', 'earlier', NULL, 'prover', ?, ?, 'experiment_path')",
+    [day.from - 2 * hour, day.from - hour]
+  );
+  const quiet = await get(model, itemPath, window);
+  expect(quiet.status).toBe(200);
+  expect([quiet.body.total.sessions, quiet.body.total.sessions_unknown]).toEqual([
+    null,
+    "no session of the experiment is in the window",
+  ]);
+});
+
 const comparison = {
   experiment: "ACME/experiment:exp-a",
   from: "2026-12-26T00:00:00Z",
@@ -287,4 +361,164 @@ test("the comparison answers UNAVAILABLE while its module is not merged, and ref
     experiment: "NOPE/experiment:exp-a",
   });
   expect([missing.status, missing.body.code]).toEqual([404, "PROJECT_NOT_FOUND"]);
+});
+
+const liveItem = "/api/v2/projects/ACME/activity/experiments/experiment%3Alinux-exp-a";
+
+async function itemSchema(model: Model) {
+  const document = await get(model, "/api/v2/openapi");
+  return z.fromJSONSchema(
+    document.body.paths["/api/v2/projects/{key}/activity/experiments/{label}"].get.responses["200"]
+      .content["application/json"].schema
+  );
+}
+
+test("the label item answers from the experiment reader, valid against the v2 document's schema", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  const schema = await itemSchema(model);
+  expect(schema.safeParse(served.body).success).toBe(true);
+  expect(schema.safeParse({ ...served.body, experiment: 7 }).success).toBe(false);
+  expect(served.body).toMatchObject({
+    experiment: "linux-exp-a",
+    label: "experiment:linux-exp-a",
+    window: { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" },
+    record: null,
+  });
+  // Four sessions, each open through the whole day: 24 published hours each.
+  expect([served.body.total.sessions, served.body.total.hours]).toEqual([4, 96]);
+  expect(served.body.total.open_ms).toBe(4 * 86_400_000);
+  // No call was read, so each call count is null with its reason, never 0.
+  expect(served.body.cost).toMatchObject({ model_calls: null, unpriced: null, uncosted: null });
+  expect(served.body.cost.calls_unknown).toEqual(expect.any(String));
+  // The total's work is unknown, as two sessions' work reads failed; the reader's reason stays.
+  expect(served.body.total.parts.work).toBeNull();
+  expect(served.body.grades).toEqual({ measures: [], reason: expect.any(String) });
+});
+
+test("a session of known work sends model_work and failed_request_in_model as null with the design's reason", async () => {
+  using model = experimentModel();
+  withProject(model);
+  workHour(model, measured, day.from);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const row = served.body.sessions.find(
+    ({ session_id }: { session_id: string }) => session_id === "measured"
+  );
+  expect(row.parts.work).toBe(3_600_000);
+  const reason = "session hours give no model time net of failed requests";
+  expect(row.parts_unknown).toContainEqual({ part: "model_work", reason });
+  expect(row.parts_unknown).toContainEqual({ part: "failed_request_in_model", reason });
+  expect(row.parts_unknown).not.toContainEqual(expect.objectContaining({ part: "work" }));
+});
+
+test("the label item takes include=sessions for the session rows, and nothing else changes", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const withRows = await get(model, liveItem, { ...window, include: "sessions" });
+  const without = await get(model, liveItem, window);
+  expect([withRows.status, without.status]).toEqual([200, 200]);
+  expect(without.body).not.toHaveProperty("sessions");
+  expect(
+    withRows.body.sessions.map(({ session_id, hours }: { session_id: string; hours: number }) => [
+      session_id,
+      hours,
+    ])
+  ).toEqual([
+    ["measured", 24],
+    ["no-coverage", 24],
+    ["uncounted", 24],
+    ["unmeasured", 24],
+  ]);
+  const { sessions: _, ...rest } = withRows.body;
+  expect(rest).toEqual(without.body);
+});
+
+test("the label item refuses the session query key, and answers the same request without it", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const refused = await get(model, liveItem, { ...window, session: "abc" });
+  expect([refused.status, refused.body.code]).toEqual([400, "QUERY_KEY_UNKNOWN"]);
+  expect((await get(model, liveItem, window)).status).toBe(200);
+});
+
+test("the label item counts the hour rows that the exact window intersects, to the nanosecond", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const served = await get(model, liveItem, {
+    from: "2026-12-26T19:09:00Z",
+    to: "2026-12-26T23:00:00.000000001Z",
+    include: "sessions",
+  });
+  expect(served.status).toBe(200);
+  // 19:00 to 23:00: five hours, the last one by one nanosecond.
+  expect(served.body.sessions.map(({ hours }: { hours: number }) => hours)).toEqual([5, 5, 5, 5]);
+  expect(served.body.total.hours).toBe(20);
+  expect(served.body.sessions[0].open_ms).toBe(13_860_000);
+});
+
+test("the label item counts model calls and tool starts from the saved calls of the window", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const { db } = model;
+  db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  prepared(model, experimentSurface, "g", day.to);
+  db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+  db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[999,3],[1000,7],[1001,11]]')", [
+    ...measured,
+    day.from,
+  ]);
+  costHour(model, measured, day.from, 21);
+  toolHour(model, measured, day.from);
+  const whole = await get(model, liveItem, {
+    from: "2026-12-26T00:00:00Z",
+    to: "2026-12-26T01:00:00Z",
+    include: "sessions",
+  });
+  expect(whole.status).toBe(200);
+  expect(whole.body.cost).toMatchObject({ usd: 21, model_calls: 3, calls_unknown: null });
+  expect(whole.body.sessions[0]).toMatchObject({ model_calls: 3, usd: 21 });
+  expect(whole.body.sessions[0].tools).toEqual([
+    { class: "bash", ms: 1000, work_ms: null, starts: 1 },
+  ]);
+  expect(whole.body.sessions[0].tools_work_unknown).toBe(
+    "session hours give no tool work by class"
+  );
+  // An edge part hour counts only the calls inside the exact window.
+  const edge = await get(model, liveItem, {
+    from: "2026-12-26T00:00:00.999750001Z",
+    to: "2026-12-26T00:00:01.000250001Z",
+  });
+  expect(edge.status).toBe(200);
+  expect(edge.body.cost).toMatchObject({ usd: 7, model_calls: 1 });
+});
+
+test("a session's cost and work reasons are the reader's own words", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const { db } = model;
+  prepared(model, experimentSurface, "g", day.to);
+  db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+  costHour(model, measured, day.from, 21, 2);
+  // The reader words a session's reasons only for the sessions of its role tops: those with work.
+  workHour(model, measured, day.from);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const experiment = readExperimentItem(model);
+  const own = sessionOf(experiment, "measured");
+  const row = served.body.sessions.find(
+    ({ session_id }: { session_id: string }) => session_id === "measured"
+  );
+  expect(own?.usdReason).toBe("this session has unpriced calls (2 model calls with no price)");
+  expect(row.usd_unknown).toBe(own?.usdReason);
+  const unlisted = served.body.sessions.find(
+    ({ session_id }: { session_id: string }) => session_id === "uncounted"
+  );
+  // A session the reader's tops leave out keeps the reader's wording of the same cause.
+  expect(unlisted.parts_unknown).toContainEqual({
+    part: "work",
+    reason: "the work recovery read failed for this session",
+  });
 });

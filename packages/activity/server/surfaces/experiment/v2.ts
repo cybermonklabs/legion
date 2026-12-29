@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import { projectKeySchema } from "../../../shared/contract";
 import {
   experimentCollectionSchema,
@@ -5,20 +6,17 @@ import {
   experimentItemSchema,
 } from "../../../shared/experiment-api";
 import { experimentId, labelExperimentId } from "../../../shared/experiment-label";
-import { formatExperimentTime } from "../../../shared/experiment-window";
 import { defineV2Route } from "../../http";
 import type { ReadModel } from "../../model";
 import { ProblemError } from "../../problem";
+import { enumList, exactWindow, listPage, text } from "../../v2-query";
+import { itemAnswer, windowText } from "./v2-item";
 import {
-  type ExactWindow,
-  enumList,
-  exactWindow,
-  hourInWindow,
-  listPage,
-  text,
-} from "../../v2-query";
-import { readExperimentList } from "./read";
-import { withExperimentSelection } from "./window";
+  type ListGaps,
+  projectExists,
+  readCollectionFromExperimentReader,
+  readItemFromExperimentReader,
+} from "./v2-reader";
 
 /*
  * The prototype's experiment routes under `/api/v2`, as the API design's section "The experiment
@@ -60,75 +58,35 @@ function experimentOfId(id: string): string {
 }
 
 function existingProject(model: ReadModel, key: string) {
-  const known = model.db
-    .query<{ found: 1 }, [string]>("SELECT 1 AS found FROM issues WHERE project = ?1 LIMIT 1")
-    .get(key);
-  if (known === null) throw new ProblemError("PROJECT_NOT_FOUND", `No project has the key ${key}.`);
+  if (!projectExists(model, key))
+    throw new ProblemError("PROJECT_NOT_FOUND", `No project has the key ${key}.`);
 }
 
-const windowText = (window: ExactWindow) => ({
-  from: formatExperimentTime(window.fromNs),
-  to: formatExperimentTime(window.toNs),
-});
+type TotalUnknown = NonNullable<z.input<typeof experimentCollectionSchema>["total_unknown"]>;
 
 /**
- * A dollar amount as the routes send it: rounded to 6 decimal places, half away from zero (API
- * design, "The item's answer"). The amount is read in decimal, so a binary fraction just under a
- * half, such as 0.0000005 stored as 4.99…e-7, still rounds up as its decimal text says.
+ * The collection's `total`: the count of confirmed experiments, or null with why the list may be
+ * incomplete. A gap never reads as 0, which R8 forbids (API design v74, "The collection's answer").
+ * A refused membership read comes first, since it hides candidates as well as confirmed experiments.
  */
-export function sentUsd(usd: number): number {
-  const sign = usd < 0 ? -1 : 1;
-  const [digits = "0", exponent = "0"] = Math.abs(usd).toExponential(15).split("e");
-  const [whole = "0", fraction = ""] = digits.split(".");
-  const shift = Number(exponent) + 6;
-  const mantissa = BigInt(whole + fraction);
-  const places = fraction.length - shift;
-  const micros =
-    places <= 0
-      ? mantissa * 10n ** BigInt(-places)
-      : (mantissa + 5n * 10n ** BigInt(places - 1)) / 10n ** BigInt(places);
-  return (sign * Number(micros)) / 1e6;
-}
-
-/**
- * How many of a session's published hour rows intersect the exact window (API design: "`hours`
- * counts published session-hour rows that intersect the exact admitted window"), or null when the
- * session has no publication. Each row starts at a UTC hour, in epoch milliseconds.
- */
-export function publishedHours(rows: readonly number[] | null, window: ExactWindow): number | null {
-  return rows === null ? null : new Set(rows.filter((hour) => hourInWindow(hour, window))).size;
-}
-
-/** A number the route sends, or null and why. */
-export type Known = { value: number; reason: null } | { value: null; reason: string };
-
-/**
- * Work and cost per delivered proof, from the numbers the answer sends: `total.parts.work` and the
- * sent `cost.usd` (API design, `per_proof`). An unknown or zero proof count names its reason
- * before an unknown total does. The cost is divided in whole micro-dollars, since a binary
- * quotient such as 0.123457 / 2 can fall just under the half that rounds up.
- */
-export function perProof(work: Known, usd: Known, proofs: Known) {
-  const per = (total: Known, quotient: (value: number, by: number) => number): Known => {
-    if (proofs.value === null) return { value: null, reason: proofs.reason };
-    if (proofs.value === 0) return { value: null, reason: "no delivered proof in the window" };
-    return total.value === null
-      ? total
-      : { value: quotient(total.value, proofs.value), reason: null };
-  };
-  const workMs = per(work, (ms, by) => Math.floor(ms / by));
-  const cost = per(usd, (dollars, by) => {
-    const divisor = BigInt(by);
-    const micros = BigInt(Math.round(dollars * 1e6));
-    return Number((2n * micros + divisor) / (2n * divisor)) / 1e6;
-  });
-  return {
-    work_ms: workMs.value,
-    work_ms_reason: workMs.reason,
-    usd: cost.value,
-    usd_reason: cost.reason,
-    proofs: proofs.value,
-  };
+export function listTotal(
+  confirmed: number,
+  { membershipRefused, unverifiedCandidates }: ListGaps
+): { total: number; total_unknown: null } | { total: null; total_unknown: TotalUnknown } {
+  if (membershipRefused !== null)
+    return {
+      total: null,
+      total_unknown: { reason: "membership_refused", detail: membershipRefused },
+    };
+  if (unverifiedCandidates.length > 0)
+    return {
+      total: null,
+      total_unknown: {
+        reason: "unverified_candidate",
+        detail: `${unverifiedCandidates.join(", ")} ${unverifiedCandidates.length === 1 ? "is" : "are"} linked to the project and not verified.`,
+      },
+    };
+  return { total: confirmed, total_unknown: null };
 }
 
 const comparisonUnavailable =
@@ -162,15 +120,20 @@ export function routes({ model }: { model: ReadModel }) {
     defineV2Route({
       path: "/api/v2/projects/{key}/activity/experiments",
       summary:
-        "List the project's experiment labels with sessions in the window [from, to), most sessions first, with each label's session count.",
+        "List the project's confirmed experiment labels with sessions in the window [from, to), most sessions first, with each label's session count. total is null, with total_unknown, while the list may be incomplete.",
       query: { window: exactWindow(), page: listPage() },
       problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND"],
       schema: experimentCollectionSchema,
       handle({ params, query }) {
         const key = projectKey(params.key);
         existingProject(model, key);
-        const list = readCollectionFromExperimentReader(model, key, query.window, query.page);
-        return { ...list, window: windowText(query.window) };
+        const { confirmed, gaps, ...list } = readCollectionFromExperimentReader(
+          model,
+          key,
+          query.window,
+          query.page
+        );
+        return { ...list, ...listTotal(confirmed, gaps), window: windowText(query.window) };
       },
     }),
     defineV2Route({
@@ -180,11 +143,17 @@ export function routes({ model }: { model: ReadModel }) {
       query: { window: exactWindow(), include: enumList(["sessions"]) },
       problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", "NOT_FOUND"],
       schema: experimentItemSchema,
-      handle({ params }) {
-        const key = projectKey(params.key);
-        experimentOfLabel(params.label);
-        existingProject(model, key);
-        throw new ProblemError("UNAVAILABLE", itemUnavailable);
+      handle({ params, query }) {
+        const project = projectKey(params.key);
+        const experiment = experimentOfLabel(params.label);
+        existingProject(model, project);
+        const facts = readItemFromExperimentReader(model, {
+          project,
+          experiment,
+          label: params.label,
+          window: query.window,
+        });
+        return itemAnswer(facts, query.window, query.include);
       },
     }),
     defineV2Route({
@@ -194,9 +163,14 @@ export function routes({ model }: { model: ReadModel }) {
       query: { window: exactWindow(), include: enumList(["sessions"]) },
       problems: ["NOT_FOUND"],
       schema: experimentItemSchema,
-      handle({ params }) {
-        experimentOfId(params.id);
-        throw new ProblemError("UNAVAILABLE", itemUnavailable);
+      handle({ params, query }) {
+        const facts = readItemFromExperimentReader(model, {
+          project: null,
+          experiment: experimentOfId(params.id),
+          label: null,
+          window: query.window,
+        });
+        return itemAnswer(facts, query.window, query.include);
       },
     }),
     defineV2Route({
@@ -249,38 +223,4 @@ export function routes({ model }: { model: ReadModel }) {
       },
     }),
   ];
-}
-
-const itemUnavailable =
-  "the experiment item's answer waits for the experiment reader's session hours, which this server does not read yet";
-
-/**
- * The project's labels from the experiment reader (`readExperimentList`), as collection items. The
- * reader lists experiments by ID; each becomes the label `experiment:<id>`.
- */
-function readCollectionFromExperimentReader(
-  model: ReadModel,
-  project: string,
-  window: ExactWindow,
-  page: { limit: number; offset: number }
-) {
-  const list = withExperimentSelection(
-    model,
-    { scope: { kind: "project", project }, window: windowText(window) },
-    (read) => readExperimentList(model.db, read, page)
-  );
-  return {
-    items: list.items.map(({ id, sessions, sessionsReason }) => {
-      const label = `experiment:${id}`;
-      return {
-        label,
-        experiment: labelExperimentId(label),
-        sessions,
-        sessions_unknown: sessionsReason,
-      };
-    }),
-    total: list.total,
-    limit: list.limit,
-    offset: list.offset,
-  };
 }

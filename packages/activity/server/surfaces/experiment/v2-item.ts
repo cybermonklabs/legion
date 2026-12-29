@@ -1,0 +1,317 @@
+import type { z } from "zod";
+import { experimentItemSchema } from "../../../shared/experiment-api";
+import { formatExperimentTime } from "../../../shared/experiment-window";
+import { type ExactWindow, hourInWindow } from "../../v2-query";
+
+/*
+ * The item answer of the experiment routes from the numbers a reader gives (API design, "The
+ * item's answer"). The rules that hold whatever the reader are here: USD as sent, hours from the
+ * published hour rows, the roles' top sessions, `per_proof` from the sent numbers, a failed read as
+ * null with its reason, and `include=sessions`.
+ */
+
+/** The exact window as the answer writes it, to the nanosecond. */
+export const windowText = (window: ExactWindow) => ({
+  from: formatExperimentTime(window.fromNs),
+  to: formatExperimentTime(window.toNs),
+});
+
+/**
+ * A dollar amount as the routes send it: rounded to 6 decimal places, half away from zero (API
+ * design, "The item's answer"). The amount is read in decimal, so a binary fraction just under a
+ * half, such as 1.0000025 stored as 1.00000249999…, still rounds up as its decimal text says.
+ */
+export function sentUsd(usd: number): number {
+  const sign = usd < 0 ? -1 : 1;
+  const [digits = "0", exponent = "0"] = Math.abs(usd).toExponential(15).split("e");
+  const [whole = "0", fraction = ""] = digits.split(".");
+  const shift = Number(exponent) + 6;
+  const mantissa = BigInt(whole + fraction);
+  const places = fraction.length - shift;
+  const micros =
+    places <= 0
+      ? mantissa * 10n ** BigInt(-places)
+      : (mantissa + 5n * 10n ** BigInt(places - 1)) / 10n ** BigInt(places);
+  return (sign * Number(micros)) / 1e6;
+}
+
+/**
+ * How many of a session's published hour rows intersect the exact window (API design: "`hours`
+ * counts published session-hour rows that intersect the exact admitted window"), or null when the
+ * session has no publication. Each row starts at a UTC hour, in epoch milliseconds.
+ */
+export function publishedHours(rows: readonly number[] | null, window: ExactWindow): number | null {
+  return rows === null ? null : new Set(rows.filter((hour) => hourInWindow(hour, window))).size;
+}
+
+/** A number the route sends, or null and why. */
+export type Known = { value: number; reason: null } | { value: null; reason: string };
+
+/**
+ * Work and cost per delivered proof, from the numbers the answer sends: `total.parts.work` and the
+ * sent `cost.usd` (API design, `per_proof`). An unknown or zero proof count names its reason
+ * before an unknown total does. The cost is divided in whole micro-dollars, since a binary
+ * quotient such as 0.123457 / 2 can fall just under the half that rounds up.
+ */
+export function perProof(work: Known, usd: Known, proofs: Known) {
+  const per = (total: Known, quotient: (value: number, by: number) => number): Known => {
+    if (proofs.value === null) return { value: null, reason: proofs.reason };
+    if (proofs.value === 0) return { value: null, reason: "no delivered proof in the window" };
+    return total.value === null
+      ? total
+      : { value: quotient(total.value, proofs.value), reason: null };
+  };
+  const workMs = per(work, (ms, by) => Math.floor(ms / by));
+  const cost = per(usd, (dollars, by) => {
+    const divisor = BigInt(by);
+    const micros = BigInt(Math.round(dollars * 1e6));
+    return Number((2n * micros + divisor) / (2n * divisor)) / 1e6;
+  });
+  return {
+    work_ms: workMs.value,
+    work_ms_reason: workMs.reason,
+    usd: cost.value,
+    usd_reason: cost.reason,
+    proofs: proofs.value,
+  };
+}
+
+type Item = z.input<typeof experimentItemSchema>;
+type SessionRow = NonNullable<Item["sessions"]>[number];
+type RoleRow = Item["roles"][number];
+type Parts = Item["total"]["parts"];
+type Part = keyof Parts;
+type PartReason = { part: Part; reason: string };
+
+/** The parts of the time split, in the order the answer schema lists them. */
+export const partNames = Object.keys(experimentItemSchema.shape.total.shape.parts.shape) as Part[];
+
+/** A time split as a reader gives it: each part in milliseconds, or null with its reason. */
+export interface SplitFacts {
+  parts: Parts;
+  parts_unknown: PartReason[];
+  parts_may_include: PartReason[];
+}
+
+export interface ToolFacts {
+  tools: { class: string; ms: number; work_ms: number | null; starts: number }[];
+  tools_unknown: string | null;
+  tools_work_unknown: string | null;
+}
+
+/** Model call counts, or why they are not known. */
+export type CallFacts =
+  | { model_calls: number; unpriced: number; reason: null }
+  | { reason: string };
+
+export interface SessionFacts extends SplitFacts, ToolFacts {
+  host: string;
+  session_id: string;
+  role: string;
+  issue_key: string | null;
+  started_at: string;
+  ended_at: string | null;
+  /** The start of each published session-hour row, in epoch milliseconds, or why none is known. */
+  hours: { rows: readonly number[]; reason: null } | { rows: null; reason: string };
+  open_ms: Known;
+  states: Record<string, number>;
+  calls: CallFacts;
+  /** Dollars as read, before the route rounds them. */
+  usd: Known;
+}
+
+export interface RoleFacts extends SplitFacts, ToolFacts {
+  role: string;
+  sessions: number;
+  states: Record<string, number>;
+  calls: CallFacts;
+  usd: Known;
+  unmeasured: number;
+}
+
+/** What one read of the experiment's sessions gives, or why the read failed. */
+export type SessionsRead =
+  | {
+      sessions: SessionFacts[];
+      roles: RoleFacts[];
+      total: SplitFacts & ToolFacts & { open_ms: Known; unmeasured: number };
+    }
+  | { reason: string };
+
+export interface ItemFacts {
+  experiment: string;
+  label: string | null;
+  read: SessionsRead;
+  cost: {
+    /** Dollars as read, before the route rounds them. */
+    usd: Known;
+    calls:
+      | { model_calls: number; unpriced: number; uncosted: number; reason: null }
+      | { reason: string };
+  };
+  others: ToolFacts & { hosts: string[]; sessions: Known; usd: Known };
+  delivered: Item["delivered"];
+  grades: Item["grades"];
+  record: Item["record"];
+  sources: Item["sources"];
+  notes: string[];
+}
+
+const topSessions = 8;
+const noTie = "no session of the experiment is in the window";
+
+const sent = (usd: Known) => (usd.value === null ? null : sentUsd(usd.value));
+
+const callMembers = (facts: CallFacts) =>
+  facts.reason === null
+    ? { model_calls: facts.model_calls, unpriced: facts.unpriced, calls_unknown: null }
+    : { model_calls: null, unpriced: null, calls_unknown: facts.reason };
+
+/**
+ * The hours of several sessions: the sum of each one's published rows in the window, or null when
+ * one of them has none published, with each distinct reason.
+ */
+function summedHours(rows: readonly SessionRow[]) {
+  const reasons = new Set(rows.flatMap(({ hours_unknown }) => hours_unknown ?? []));
+  return reasons.size > 0
+    ? { hours: null, hours_unknown: [...reasons].join("; ") }
+    : { hours: rows.reduce((sum, row) => sum + (row.hours ?? 0), 0), hours_unknown: null };
+}
+
+/** The most `parts.work` first, then the lower `session_id`; a session of unknown work last. */
+function byWork(a: SessionRow, b: SessionRow) {
+  const order = (b.parts.work ?? -1) - (a.parts.work ?? -1);
+  return order !== 0
+    ? order
+    : a.session_id < b.session_id
+      ? -1
+      : a.session_id > b.session_id
+        ? 1
+        : 0;
+}
+
+function sessionRow(facts: SessionFacts, window: ExactWindow): SessionRow {
+  const { hours, open_ms, calls, usd, ...row } = facts;
+  return {
+    ...row,
+    hours: publishedHours(hours.rows, window),
+    hours_unknown: hours.reason,
+    open_ms: open_ms.value,
+    open_ms_unknown: open_ms.reason,
+    ...callMembers(calls),
+    usd: sent(usd),
+    usd_unknown: usd.reason,
+  };
+}
+
+/** The `total` of a sessions read; a failed read, or one with no session, gives null counts. */
+function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"] {
+  if ("reason" in read)
+    return {
+      sessions: null,
+      sessions_unknown: read.reason,
+      hours: null,
+      hours_unknown: read.reason,
+      open_ms: null,
+      open_ms_unknown: read.reason,
+      parts: Object.fromEntries(partNames.map((part) => [part, null])) as unknown as Parts,
+      parts_unknown: partNames.map((part) => ({ part, reason: read.reason })),
+      parts_may_include: [],
+      unmeasured: null,
+      tools: [],
+      tools_unknown: read.reason,
+      tools_work_unknown: null,
+    };
+  const { open_ms, unmeasured, ...split } = read.total;
+  const sessions = new Set(rows.map((row) => `${row.host}\u0000${row.session_id}`)).size;
+  return {
+    ...(sessions === 0
+      ? {
+          sessions: null,
+          sessions_unknown: noTie,
+          hours: null,
+          hours_unknown: noTie,
+          unmeasured: null,
+        }
+      : { sessions, sessions_unknown: null, ...summedHours(rows), unmeasured }),
+    open_ms: open_ms.value,
+    open_ms_unknown: open_ms.reason,
+    ...split,
+  };
+}
+
+/** The item answer of `facts` over `window`; `sessions` is present with `include=sessions` alone. */
+export function itemAnswer(
+  facts: ItemFacts,
+  window: ExactWindow,
+  include: readonly "sessions"[]
+): Item {
+  const { read, cost, others, delivered } = facts;
+  const rows = "reason" in read ? [] : read.sessions.map((session) => sessionRow(session, window));
+  const total = totalOf(read, rows);
+  const roles: RoleRow[] =
+    "reason" in read || total.sessions === null
+      ? []
+      : read.roles.map(({ calls, usd, ...role }) => {
+          const own = rows.filter((row) => row.role === role.role);
+          return {
+            ...role,
+            ...summedHours(own),
+            ...callMembers(calls),
+            usd: sent(usd),
+            usd_unknown: usd.reason,
+            top: own.toSorted(byWork).slice(0, topSessions),
+          };
+        });
+  const usd: Known =
+    cost.usd.value === null ? cost.usd : { value: sentUsd(cost.usd.value), reason: null };
+  const work: Known =
+    total.parts.work === null
+      ? {
+          value: null,
+          reason:
+            total.parts_unknown.find(({ part }) => part === "work")?.reason ??
+            "agent work is not known",
+        }
+      : { value: total.parts.work, reason: null };
+  const proofs: Known =
+    delivered.proofs === null
+      ? { value: null, reason: delivered.reason ?? "the merges are not known" }
+      : { value: delivered.proofs, reason: null };
+  return {
+    experiment: facts.experiment,
+    label: facts.label,
+    window: windowText(window),
+    total,
+    roles,
+    ...(include.includes("sessions") && { sessions: rows }),
+    cost: {
+      usd: usd.value,
+      usd_unknown: usd.reason,
+      ...(cost.calls.reason === null
+        ? {
+            model_calls: cost.calls.model_calls,
+            unpriced: cost.calls.unpriced,
+            uncosted: cost.calls.uncosted,
+            calls_unknown: null,
+          }
+        : { model_calls: null, unpriced: null, uncosted: null, calls_unknown: cost.calls.reason }),
+    },
+    others: {
+      hosts: others.hosts,
+      sessions: others.sessions.value,
+      sessions_unknown: others.sessions.reason,
+      usd: sent(others.usd),
+      usd_unknown: others.usd.reason,
+      tools: others.tools,
+      tools_unknown: others.tools_unknown,
+      tools_work_unknown: others.tools_work_unknown,
+    },
+    delivered,
+    per_proof: perProof(work, usd, proofs),
+    grades: facts.grades,
+    record: facts.record,
+    sources: facts.sources,
+    notes: facts.notes,
+  };
+}
