@@ -80,6 +80,7 @@ fn path_of(question: &Question) -> Option<&str> {
         | Question::Dir(path)
         | Question::DirWithout(path, _)
         | Question::OthersIn(path, _)
+        | Question::May(path, _)
         | Question::Tree(path) => Some(path),
         _ => None,
     }

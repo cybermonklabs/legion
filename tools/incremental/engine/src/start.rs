@@ -248,6 +248,10 @@ mod watched {
         Err(Error::new("a run can only be watched on Linux with an x86-64 processor"))
     }
 
+    pub fn may(_: &std::path::Path, _: &str) -> Answer {
+        Answer::Unknown
+    }
+
     pub fn host(_: &str) -> Answer {
         Answer::Unknown
     }
@@ -287,6 +291,10 @@ mod watched {
             environment.push((observer::MARK.to_owned(), mark.clone()));
         }
         Ok(Handover { command: command.to_vec(), root, environment, variables, accepted: accepted.clone(), mark })
+    }
+
+    pub fn may(path: &Path, what: &str) -> Answer {
+        answer(observer::answer::may(path.as_os_str().as_encoded_bytes(), what))
     }
 
     pub fn host(name: &str) -> Answer {
@@ -403,6 +411,7 @@ mod watched {
             Ask::Dir(path, without) => Question::DirWithout(path, without),
             Ask::Variable(name) => Question::Variable(name),
             Ask::Others(path, own) => Question::OthersIn(path, own),
+            Ask::May(path, what) => Question::May(path, what),
             Ask::Host(name) => Question::Host(name),
         }
     }
@@ -425,6 +434,11 @@ pub const ACCEPTED: &str = "accepted";
 /// Starts programs under the general recorder. It fails on a machine that has none.
 pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
     watched::recorder(watch)
+}
+
+/// Today's answer to [`Question::May`].
+pub fn may(path: &Path, what: &str) -> Answer {
+    watched::may(path, what)
 }
 
 /// Today's answer to [`Question::Host`].

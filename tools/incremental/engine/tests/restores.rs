@@ -220,6 +220,40 @@ fn a_file_is_put_back_into_a_directory_that_can_not_be_written_where_it_is_there
     assert_eq!(scratch.read("out/a.txt"), "a");
 }
 
+/// The run makes the directory of an output, or makes it writable, before the unit behind it is decided.
+#[test]
+fn a_unit_that_may_write_beside_what_the_run_puts_back_holds_in_the_status_as_in_the_run() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let scratch = Scratch::new();
+    let may = |path: &str, what: &str| Asked::Alone(Question::May(path.to_owned(), what.to_owned()));
+    let run = |name: &str| match name {
+        "make" => {
+            scratch.write("out/made.txt", "made");
+            with_path(done(name, Vec::new()), "text", "out/made.txt")
+        }
+        _ => done(name, vec![may("out", "write"), may("out", "run"), may("out/made.txt", "run")]),
+    };
+    let mut plugin = Closures::new(vec![unit("make"), needs("use", &["make"])], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let out = scratch.path("out");
+    let shut = || {
+        scratch.write("out/made.txt", "Made");
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o555)).unwrap();
+    };
+    let gone = || fs::remove_dir_all(&out).unwrap();
+    for (what, edit) in [("shut", &shut as &dyn Fn()), ("gone", &gone)] {
+        edit();
+        let said = now(&scratch, &mut plugin);
+        let ends = scratch.drive(&mut plugin);
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(said["make"], Now::Restores(..)), "{what}: {said:?}");
+        assert!(matches!(said["use"], Now::Holds(_)), "{what}: {said:?}");
+        assert_eq!((&ends["make"], &ends["use"]), (&RESTORED, &KEPT), "{what}");
+    }
+}
+
 #[test]
 fn a_run_names_the_outputs_that_it_put_back_as_the_status_named_them() {
     let scratch = Scratch::new();

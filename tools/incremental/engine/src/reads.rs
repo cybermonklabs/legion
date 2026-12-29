@@ -43,7 +43,7 @@ impl Compared {
 /// The path that a question asks about, where it does, and whether it asks about what is below that too.
 fn asks_at(question: &Question) -> Option<(&str, bool)> {
     match question {
-        Question::File(path) | Question::Link(path) => Some((path, false)),
+        Question::File(path) | Question::Link(path) | Question::May(path, _) => Some((path, false)),
         Question::Dir(path) | Question::DirWithout(path, _) | Question::OthersIn(path, _) | Question::Tree(path) => {
             Some((path, true))
         }

@@ -39,7 +39,9 @@ pub const NEVER_SEEN: &[&str] = &[
     "random numbers",
     "the processor's own answers (cpuid, rdtsc)",
     "the order in which threads and processes ran",
-    "permission bits other than execute, which is one for all, and the owner, of a path",
+    "a right of a path that the work did not need: its other permission bits are never compared",
+    "the owner of a path, also where only an owner may do a thing, as to change its mode or its times, or to take it out of \
+     a directory such as /tmp",
     "the number, the names, the holes and the flags of a file, and whether two names are one file",
     "the time of a file whose content is the same, the time of a directory, and the size of a file that may not be read",
     "the order in which a directory gives its names",
@@ -84,6 +86,8 @@ pub enum Ask {
     Dir(String, Vec<String>),
     /// The names in a directory without these, and none where nothing is there: what others have put beside the work's own.
     Others(String, Vec<String>),
+    /// Whether this may be done with what is at a path: one of the names in [`answer::RIGHTS`].
+    May(String, String),
     /// An environment variable.
     Variable(String),
     /// A fact of the machine: one of [`answer::HOST`].

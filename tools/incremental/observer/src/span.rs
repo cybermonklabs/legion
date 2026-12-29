@@ -78,7 +78,7 @@ impl Mark {
 /// One thing that was used.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
-    /// The place of a path's answers, and which of its questions: [`FILE`], [`LINK`] or [`NAMES`].
+    /// The place of a path's answers, and which of its questions: [`FILE`], [`LINK`], [`NAMES`] or a right.
     Path(usize, u8),
     /// A fact of the machine.
     Host(&'static str),
@@ -92,6 +92,22 @@ pub const FILE: u8 = 1;
 pub const LINK: u8 = 2;
 /// The names in a directory.
 pub const NAMES: u8 = 4;
+/// Whether it may be read, or its names listed.
+pub const READ: u8 = 8;
+/// Whether it may be written to, or its names changed.
+pub const WRITE: u8 = 16;
+/// Whether it may be run, or gone through.
+pub const RUN: u8 = 32;
+
+/// The name of the right that a question is about ([`crate::answer::RIGHTS`]), where it is about one.
+pub fn right(kind: u8) -> Option<&'static str> {
+    match kind {
+        READ => Some("read"),
+        WRITE => Some("write"),
+        RUN => Some("run"),
+        _ => None,
+    }
+}
 
 /// Something that was not seen.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

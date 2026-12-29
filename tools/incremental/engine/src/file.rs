@@ -111,6 +111,7 @@ impl Writer {
             Question::Load(name) => (20, [name, ""]),
             Question::View(name) => (21, [name, ""]),
             Question::OnPath(name) => (22, [name, ""]),
+            Question::May(path, what) => (23, [path, what]),
         };
         self.0.push(kind);
         texts.into_iter().for_each(|text| self.text(text));
@@ -312,7 +313,7 @@ impl<'a> Reader<'a> {
             });
         }
         let second = self.string()?;
-        let two = matches!(kind, 5 | 10);
+        let two = matches!(kind, 5 | 10 | 23);
         if !two && !second.is_empty() {
             return None;
         }
@@ -338,6 +339,7 @@ impl<'a> Reader<'a> {
             20 => Question::Load(first),
             21 => Question::View(first),
             22 => Question::OnPath(first),
+            23 => Question::May(first, second),
             _ => return None,
         })
     }

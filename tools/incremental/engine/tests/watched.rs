@@ -255,7 +255,7 @@ fn each_record_says_what_is_never_compared() {
     project.run();
     for unit in ["one", "runs_nothing"] {
         let never = project.records(unit)[0]["never_compared"].to_string();
-        assert!(never.contains("permission bits other than execute"), "{unit}: {never}");
+        assert!(never.contains("permission bits"), "{unit}: {never}");
         assert!(never.contains("an edit of an output while its own unit runs"), "{unit}: {never}");
         assert_eq!(never.contains("random numbers"), unit == "one", "only the recorder speaks of those: {never}");
     }
@@ -319,6 +319,71 @@ fn whatever_a_unit_asked_the_engine_finds_the_same_when_nothing_changed() {
         assert!(ran.iter().all(|one| one == unit || one == "root"), "{unit}: {ran:?}");
         project.run();
     }
+}
+
+fn set_mode(project: &Project, path: &str, mode: u32) {
+    fs::set_permissions(project.scratch.path(path), fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The content of a file and the names in a directory are the same without the right to write there, so a unit that used the
+/// right is asked for it.
+#[test]
+fn a_right_that_a_unit_used_and_that_is_gone_or_given_runs_that_unit() {
+    assert!(unsafe { libc::geteuid() } != 0, "UNKNOWN: root may do all of this whatever the mode is");
+    let units = [
+        "writes=shell:true >> data.txt && echo may",
+        "refused=shell:true >> locked.txt || echo may not",
+        "makes=shell:mkdir dir/new && rmdir dir/new && echo may",
+        "asks=shell:test -w asked.txt && echo may",
+        "runs=shell:./tool",
+        "reads=read:data.txt",
+        "lists=list:dir",
+    ];
+    let project = Project::new(&units, &["--watch"]);
+    for name in ["data.txt", "locked.txt", "asked.txt", "dir/a"] {
+        project.scratch.write(name, "one");
+    }
+    project.scratch.write("tool", "#!/bin/sh\necho x\n");
+    set_mode(&project, "tool", 0o755);
+    set_mode(&project, "locked.txt", 0o444);
+    assert_eq!(project.ran().len(), units.len());
+    assert_eq!(project.ran(), NONE);
+    for (unit, path, mode, back) in [
+        ("writes", "data.txt", 0o444, 0o644),
+        ("refused", "locked.txt", 0o644, 0o444),
+        ("makes", "dir", 0o555, 0o755),
+        ("asks", "asked.txt", 0o444, 0o644),
+        ("runs", "tool", 0o655, 0o755),
+    ] {
+        set_mode(&project, path, mode);
+        let run = project.run();
+        let ran: Vec<&String> = run.iter().filter(|(_, how)| how.starts_with("ran")).map(|(unit, _)| unit).collect();
+        assert_eq!(ran, [unit], "{path} has the mode {mode:o}: {run:?}");
+        let why = format!(r#"ran: {{"may":["{path}","{}"]}} was "#, if unit == "runs" { "run" } else { "write" });
+        assert!(run[unit].starts_with(&why) || unit == "runs", "{run:?}");
+        set_mode(&project, path, back);
+        assert_eq!(project.ran(), NONE, "{path} is as it was, and the record of that time holds");
+    }
+}
+
+/// A host can lock an output once it is made, and a cache can put it back so. The unit made it, and does not run for that.
+#[test]
+fn an_output_that_may_no_longer_be_written_is_no_reason_to_make_it_again() {
+    let units = ["copy=copy:a.txt", "deep=copy:out/b.txt", "reads=read:a.txt.made"];
+    let project = Project::new(&units, &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    project.scratch.write("out/b.txt", "one");
+    // What a run leaves is no reason for the next one, also where the outputs were there before it.
+    project.run();
+    project.run();
+    project.scratch.write("a.txt", "two");
+    project.scratch.write("out/b.txt", "two");
+    assert_eq!(project.ran(), ["copy", "deep", "reads"]);
+    assert_eq!(project.ran(), NONE);
+    for name in ["a.txt.made", "out/b.txt.made"] {
+        set_mode(&project, name, 0o444);
+    }
+    assert_eq!(project.ran(), NONE);
 }
 
 #[test]

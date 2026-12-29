@@ -270,6 +270,8 @@ fn what_was_worked_out_of_whose_output_is_read_is_as_if_each_path_were_compared_
         Question::Tree("x/y".to_owned()),
         Question::DirWithout("out".to_owned(), vec!["a".to_owned()]),
         Question::OthersIn("out/dir".to_owned(), vec!["b".to_owned()]),
+        Question::May("out/a".to_owned(), "write".to_owned()),
+        Question::May("out".to_owned(), "write".to_owned()),
         file(&scratch.path("out/a").display().to_string()),
         own("kind", "of"),
     ];
@@ -303,7 +305,7 @@ fn what_was_worked_out_of_whose_output_is_read_is_as_if_each_path_were_compared_
         let mut want = std::collections::BTreeMap::new();
         for (number, question) in asked.iter().enumerate() {
             let (path, below) = match question {
-                Question::File(path) | Question::Link(path) => (path, false),
+                Question::File(path) | Question::Link(path) | Question::May(path, _) => (path, false),
                 Question::Dir(path)
                 | Question::DirWithout(path, _)
                 | Question::OthersIn(path, _)

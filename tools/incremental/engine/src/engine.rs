@@ -541,6 +541,7 @@ impl<'a> Engine<'a> {
             | Question::Dir(path)
             | Question::DirWithout(path, _)
             | Question::OthersIn(path, _)
+            | Question::May(path, _)
             | Question::Tree(path)) = question
             else {
                 return None;
@@ -935,6 +936,7 @@ impl<'a> Engine<'a> {
             | Question::Dir(path)
             | Question::DirWithout(path, _)
             | Question::OthersIn(path, _)
+            | Question::May(path, _)
             | Question::Tree(path)) => is_theirs(path) && self.world.answer(question).as_ref() != Some(&note.answer),
             _ => false,
         })
@@ -2872,7 +2874,7 @@ fn is_in_part(question: &Question, parts: &[String]) -> bool {
         | Question::DirWithout(path, _)
         | Question::OthersIn(path, _)
         | Question::Tree(path) => is_part(path) || is_below(path),
-        Question::Link(path) => is_below(path),
+        Question::Link(path) | Question::May(path, _) => is_below(path),
         _ => false,
     }
 }

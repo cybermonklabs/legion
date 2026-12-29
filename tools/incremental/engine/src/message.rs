@@ -128,6 +128,10 @@ pub enum Question {
     /// `{"others_in": ["path", ["name", …]]}`: the same, for a unit that makes these names there and the directory too. Where
     /// nothing is at the path, it has no other names, and the answer is that of an empty directory. The engine answers it.
     OthersIn(String, Vec<String>),
+    /// `{"may": ["path", "write"]}`: whether the plug-in may do this with what is at a path: `read` a file or list a
+    /// directory, `write` to a file or change the names in a directory, `run` a file or go through a directory. The answer
+    /// is the kernel's for this user, and never comes from the mode. The engine answers it.
+    May(String, String),
     /// `{"tree": "path"}`: a directory with all that is below it. The engine answers it.
     Tree(String),
     /// `{"variable": "NAME"}`: an environment variable, as the plug-in has it. The engine answers it, with a digest: it can
