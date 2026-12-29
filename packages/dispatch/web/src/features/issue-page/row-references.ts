@@ -124,9 +124,11 @@ export function citedReferences(text: string, extent: TextExtent = {}): string[]
 }
 
 export function addAskedReference(asked: Set<string>, reference: string): void {
-  asked.add(reference);
   const route = parseNodeReference(reference);
-  if (route?.kind === "spec" && route.block === undefined) {
+  // The server refuses a whole lookup for one address it holds no node for, such as a default task.
+  if (route === undefined) return;
+  asked.add(reference);
+  if (route.kind === "spec" && route.block === undefined) {
     asked.add(buildDispatchReference({ key: route.key, kind: "issue" }));
   }
 }
