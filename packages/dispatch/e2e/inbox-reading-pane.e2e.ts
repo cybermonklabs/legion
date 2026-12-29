@@ -517,7 +517,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     const reads = logReads(page, inboxRead);
     await page.goto(INBOX);
     await selectRow(page, ask.id);
-    const picker = listTrigger(page, `Priority of ${issue.key}`);
+    const picker = listTrigger(await headControls(page), `Priority of ${issue.key}`);
     await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
 
     await pickFromList(picker, "P1");
@@ -526,7 +526,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     await expect.poll(() => held.sent.length).toBe(1);
     const renamedAt = Date.now();
     await patchIssue(issue.key, { title: renamed });
-    await expect(inboxPane(page).getByText(renamed).first()).toBeVisible();
+    await expect(page.locator("[data-inbox-reading-title]").getByText(renamed)).toBeVisible();
     held.release();
     await savesEnded(page, held);
 
