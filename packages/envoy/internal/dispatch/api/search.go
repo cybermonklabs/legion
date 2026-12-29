@@ -455,6 +455,7 @@ const (
 	searchSeenParamUntil        = searchSeenParam + 1
 	searchMeaningSeenParam      = 16
 	searchMeaningSeenParamUntil = searchMeaningSeenParam + 1
+	searchWordsParam            = searchMeaningSeenParam + 4
 )
 
 func searchQOpener(base int, inline bool) string {
@@ -820,6 +821,13 @@ func searchFailed(ctx context.Context, err error) error {
 	default:
 		return err
 	}
+}
+
+func searchReadFailed(ctx context.Context, err error) error {
+	if errors.Is(err, errSearchTimedOut) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return err
+	}
+	return searchFailed(ctx, searchEndedAt(err, store.RoleStatementTimeout))
 }
 
 func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
@@ -1493,7 +1501,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 			writeSearchNotFilled(w, r, cut, notReached)
 			return
 		case err != nil:
-			s.writeHandlerError(w, r, err)
+			s.writeHandlerError(w, r, s.searchRefusal(r.Context(), err))
 			return
 		}
 		parameters.versions = &versions
@@ -1526,6 +1534,19 @@ func searchQueryTooComplex(err error) bool {
 		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
+func (s *server) searchRefusal(ctx context.Context, err error) error {
+	err = searchReadFailed(ctx, err)
+	if !errors.Is(err, errSearchTimedOut) {
+		return err
+	}
+	bound := s.statementBound()
+	var ended *endedSearchStatement
+	if errors.As(err, &ended) {
+		bound = ended.bound
+	}
+	return errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
+}
+
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
 	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
@@ -1534,20 +1555,12 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
 	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 	}
 	parameters.engine = &engine
 	response, err := s.runSearch(ctx, origin, parameters)
-	if errors.Is(err, errSearchTimedOut) {
-		bound := s.statementBound()
-		var ended *endedSearchStatement
-		if errors.As(err, &ended) {
-			bound = ended.bound
-		}
-		return displaymodel.SearchResponse{}, errorf(apicode.SearchTimeout, searchTimeoutMessage, store.StatementTimeout(bound))
-	}
 	if err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 	}
 	trace := searchTraceOf(ctx)
 	response.Query.Operators = engine.operators()
@@ -1561,7 +1574,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		step.endWith(ctx, err)
 		if err != nil {
 			trace.fail(ctx, err)
-			return displaymodel.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 		}
 	}
 	started := time.Now()
@@ -1570,7 +1583,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	step.endWith(ctx, err)
 	if err != nil {
 		trace.fail(ctx, err)
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, err)
 	}
 	response.TookMS += time.Since(started).Milliseconds()
 	return response, nil
@@ -1614,7 +1627,10 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}()
 	}
 	trace.take(origin, parameters)
-	defer func() { trace.settle(ctx, response, err) }()
+	defer func() {
+		err = searchReadFailed(ctx, err)
+		trace.settle(ctx, response, err)
+	}()
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.prepareSearchOfThePresent(ctx)
@@ -1663,7 +1679,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	switch {
 	case parameters.keywordsOnly:
 		run = s.runKeywordsOnly
-	case parameters.wordsAloneAtACut():
+	case parameters.wordsAloneAtACut(), parameters.project != "" && !viewerReads(parameters.viewer, parameters.project):
 		run = s.runKeywordsOnly
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()
@@ -1697,20 +1713,10 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 		if held {
 			defer slots.release()
-			var embedding *queryEmbedding
-			if parameters.versions == nil {
-				embedding = s.startQueryEmbedding(ctx, parameters.text)
-				defer embedding.finish()
-			} else if vector, err := s.embedQuery(ctx, parameters.text); err != nil {
-				slog.Warn(searchEmbeddingUnavailableLine, "error", err)
-			} else {
-				trace.noteVectorSet(s.deps.Embedder.Identity())
-				embedding = readyEmbedding(vector)
-			}
-			if embedding != nil {
-				run = func(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
-					return s.runMeaningSearchWithFallback(ctx, parameters, embedding)
-				}
+			embedding := s.startQueryEmbedding(ctx, parameters.text)
+			defer embedding.finish()
+			run = func(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+				return s.runMeaningSearchWithFallback(ctx, parameters, embedding)
 			}
 		}
 	}
@@ -2020,7 +2026,15 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	var statement, shape string
+	var read searchBM25Read
+	var words json.RawMessage
 	if parameters.versions != nil {
+		read.deadline = parameters.boundClock().Now().Add(bound)
+		if parameters.ranksFirstAtACut() {
+			if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.versions, parameters.kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			}
+		}
 		statement, shape = meaningStatementAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
@@ -2038,7 +2052,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		}
 	}
 	parameters.noteShape(ctx, shape)
-	var read searchBM25Read
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err = readBM25(ctx, tx, parameters, bound)
@@ -2061,9 +2074,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	} else {
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
+		if words != nil {
+			arguments = append(arguments, words)
+		}
 	}
-	if waited {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
+	if waited || parameters.versions != nil {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
@@ -2383,10 +2399,6 @@ func (s *server) startQueryEmbedding(ctx context.Context, q string) *queryEmbedd
 		embedding.us = time.Since(started).Microseconds()
 	}()
 	return embedding
-}
-
-func readyEmbedding(vector []float32) *queryEmbedding {
-	return &queryEmbedding{vector: vector, recorded: true}
 }
 
 func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {

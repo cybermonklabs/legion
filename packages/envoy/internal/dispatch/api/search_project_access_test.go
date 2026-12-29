@@ -391,7 +391,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"meaning", func() error {
-			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
+			_, err := empty.runMeaningSearch(ctx, parameters, &queryEmbedding{vector: queryVector(), recorded: true})
 			return err
 		}},
 		{"related", func() error {
@@ -588,6 +588,25 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 			}
 		}
 	})
+}
+
+func TestASearchOfAProjectItsCallerMayNotReadComparesNoTextOfIt(t *testing.T) {
+	t.Parallel()
+	held := seedProjectAccess(t, true)
+	embedder := held.served.deps.Embedder.(*fakeEmbedder)
+	target := "/api/v1/search/results?q=" + projectAccessWord + "&project=VAULT"
+	for _, at := range []struct{ name, target string }{{"now", target}, {"at the cut", withAsOf(t, target, held.cut)}} {
+		for login, want := range map[string]int{"bob": 0, "alice": 1} {
+			before := embedderCalls(embedder)
+			found := held.search(t, at.target, login)
+			if made := embedderCalls(embedder) - before; made != want {
+				t.Errorf("%s, as %s: the search embedded its query %d times, want %d", at.name, login, made, want)
+			}
+			if (len(found.hits) > 0) != (want > 0) || found.degraded != "" {
+				t.Errorf("%s, as %s: the search found %v, degraded %q", at.name, login, found.hits, found.degraded)
+			}
+		}
+	}
 }
 
 // TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the

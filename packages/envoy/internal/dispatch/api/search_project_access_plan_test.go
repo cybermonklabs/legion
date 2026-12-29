@@ -223,6 +223,16 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 				}
 			}, true, false),
 		)
+		if ranked {
+			parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
+			for index, project := range []string{"", "OPEN"} {
+				parameters.project = project
+				past := &list[len(list)-2+index]
+				past.arguments = searchMeaningArgumentsAtACut(t, f.database, asof.CutAt(versions.Cut), parameters, true, identity)
+			}
+			parameters.project = ""
+			list = append(list, planCorpusStatement{name: "pastWords", sql: cut(searchAsOfWordsQuery(versions, 0)), arguments: searchAsOfWordsArguments(parameters)})
+		}
 	}
 	return list
 }

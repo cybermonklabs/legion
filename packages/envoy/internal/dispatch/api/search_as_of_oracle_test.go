@@ -196,8 +196,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	database, cut := built.database, built.cut
-	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
+	args := searchMeaningArgumentsAtACut(t, database, cut, searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, true, (&fakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +206,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
+	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:searchWordsParam-1]}
 	raw := cutWalkRawCounts(t, database, cut, live)
 	sampler := cutReadsSampler{database: database}
 	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
@@ -255,11 +255,11 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
 // In original each case holds three searches more by rules 1 to 6, each a case of its own: the
 // search that names no project (searchAsOfMeaningQuery against main's meaningEveryProject), whose
-// ask and message arms keep every post in their item maps; and two searches of the project
+// ask and message arms keep the posts of every project; and two searches of the project
 // narrowed by a filter (cutReadsFilters), one by the status most of its issues hold, whose arms
 // read each issue's status at the cut (searchAsOfIssueStatus), and one by an updated_since that
 // some posts pass and some fail, whose post arms read each post's written time at the cut
-// (searchAsOfWrittenSince). In the status search, every case for both readers also holds the
+// (searchAsOfPostFilters). In the status search, every case for both readers also holds the
 // head's issue arm to reading at least one version and fewer versions than the windows it
 // checks (cutReadsVersionHolds): row filters must run before the version read, even under a plan
 // of main that reads a version for every window and so lets the old order pass rule 6.
@@ -675,6 +675,20 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 	return scanned[0].response
 }
 
+func searchMeaningArgumentsAtACut(t testing.TB, database *store.Store, cut asof.Cut, parameters searchParameters, ranksFirst bool, identity string) []any {
+	t.Helper()
+	ctx := asof.WithCut(t.Context(), cut)
+	arguments := searchMeaningQueryArguments(ctx, parameters, queryVector(), identity)
+	if !ranksFirst {
+		return arguments
+	}
+	var words json.RawMessage
+	if err := database.Pool.QueryRow(ctx, searchAsOfWordsQuery(store.TextVersions{Cut: cut.Time()}, parameters.kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+		t.Fatalf("rank the texts that hold the words of %q: %v", parameters.text, err)
+	}
+	return append(arguments, words)
+}
+
 func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string,
 	rawByProject map[string]map[string]map[string]int, parameters searchParameters) cutSearch {
 	t.Helper()
@@ -700,9 +714,9 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	if err != nil {
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
-	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
+	args := searchMeaningArgumentsAtACut(t, database, cut, parameters, parameters.ranksFirstAtACut(), identity)
 	search := cutSearch{name: name, query: query, pageSize: parameters.limit,
-		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
+		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args[:searchWordsParam-1]}}
 	if _, found := rawByProject[parameters.project]; !found {
 		rawByProject[parameters.project] = cutWalkRawCounts(t, database, cut, search.live)
 	}
@@ -1315,10 +1329,32 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 	expected := slices.Clone(live.Args)
 	expected[cutArgOffset] = offset
 	for at := range expected {
+		if at == searchWordsParam-1 {
+			if sent, taken := cutWordsRead(t, routed.Args[at]), cutWordsRead(t, expected[at]); !slices.Equal(sent, taken) {
+				t.Errorf("%s: the route ranked the words' texts as %v, the head's statement takes %v", label, sent, taken)
+			}
+			continue
+		}
 		if !reflect.DeepEqual(routed.Args[at], expected[at]) {
 			t.Errorf("%s: the route sent $%d as %#v, the head's statement takes %#v", label, at+1, routed.Args[at], expected[at])
 		}
 	}
+}
+
+func cutWordsRead(t *testing.T, words any) []string {
+	t.Helper()
+	var held map[string][]json.RawMessage
+	if err := json.Unmarshal(words.(json.RawMessage), &held); err != nil {
+		t.Fatalf("decode the texts that hold the words: %v", err)
+	}
+	var rows []string
+	for name, group := range held {
+		for _, row := range group {
+			rows = append(rows, name+" "+string(row))
+		}
+	}
+	slices.Sort(rows)
+	return rows
 }
 
 func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaymodel.SearchResponse) string {
@@ -1700,16 +1736,16 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	t.Helper()
 	at := cut.Literal()
 	planted := search.live
-	for _, of := range []struct{ kind, table string }{{"ask", "asks"}, {"message", "messages"}} {
-		filters := searchAsOfPostFilters(of.table, at)
+	for _, of := range []struct{ kind, table, post string }{{"ask", "asks", "k"}, {"message", "messages", "m"}} {
+		filters := searchAsOfPostFilters(of.table, of.post, at)
 		if count := strings.Count(planted.SQL, filters); count != 1 {
-			t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the %s arm's held, want 1: the control has nothing to plant on",
-				label, count, of.kind)
+			t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
+				label, count, of.kind, filters)
 		}
 		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 	}
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
-		return "took the status and updated_since filters out of the " + kind + " arm's held"
+		return "took the status and updated_since filters out of the " + kind + " arm"
 	})
 }
 
