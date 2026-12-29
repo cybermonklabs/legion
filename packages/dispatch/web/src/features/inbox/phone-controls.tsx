@@ -31,10 +31,16 @@ export function PhoneShape({ shape }: { shape: keyof typeof PHONE_SHAPES }): Rea
   );
 }
 
-export function PhoneBackButton({ onBack }: { onBack: () => void }): ReactNode {
+export function PhoneBackButton({
+  label = "Back to the Inbox list",
+  onBack,
+}: {
+  label?: string;
+  onBack: () => void;
+}): ReactNode {
   return (
     <button
-      aria-label="Back to the Inbox list"
+      aria-label={label}
       className={phoneControl}
       data-inbox-back=""
       onClick={onBack}
