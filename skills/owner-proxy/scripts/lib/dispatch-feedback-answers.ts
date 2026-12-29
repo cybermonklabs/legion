@@ -2,7 +2,7 @@ import {
   actorStamp,
   type DispatchFeedbackSources,
   type DispatchFeedbackStamp,
-  delegatedActor,
+  feedbackActor,
   readAct,
 } from "./dispatch-feedback-act.ts";
 import {
@@ -56,15 +56,19 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
   const answer = object(row.answer, "answer");
   const owner = object(row.owner, "answer owner");
   const act = readAct(answer.act);
+  const legacyToken = act === null ? readAct(row.through_token) : null;
+  const user = text(answer.user, "answer user");
+  const eventId = integer(row.event_id, "answer event_id");
+  const sourceId = answer.id == null ? undefined : text(answer.id, "answer id");
   return {
-    eventId: integer(row.event_id, "answer event_id"),
+    eventId,
     askId: text(row.ask_id, "answer ask_id"),
     askKind: text(row.ask_kind, "answer ask_kind"),
     ref: text(row.ref, "answer ref"),
     issueKey:
       owner.issue == null ? null : text(object(owner.issue, "answer issue").key, "issue key"),
     answerInstant: instant(answer.at, "answer time"),
-    user: text(answer.user, "answer user"),
+    user,
     answer: {
       selected: list(answer.selected, "answer selected").map((label) =>
         text(label, "option label")
@@ -73,10 +77,23 @@ function readAnswer(row: JsonObject, sources: DispatchFeedbackSources): AnswerRo
     },
     stamp: {
       at: text(row.at, "answer event time"),
-      actor: delegatedActor(act, sources),
-      act: act ?? readAct(row.through_token),
+      actor:
+        legacyToken === null ? feedbackActor(user, act, sources, { eventId, sourceId }) : "other",
+      act: act ?? legacyToken,
     },
   };
+}
+
+function sameAnswer(left: AnswerValue, right: AnswerValue): boolean {
+  const leftText = left.text?.trim() ? left.text : null;
+  const rightText = right.text?.trim() ? right.text : null;
+  const leftOptions = new Set(left.selected);
+  const rightOptions = new Set(right.selected);
+  return (
+    leftText === rightText &&
+    leftOptions.size === rightOptions.size &&
+    left.selected.every((label) => rightOptions.has(label))
+  );
 }
 
 function feedbackBase(original: AnswerRow) {
@@ -142,6 +159,7 @@ export async function readAnswerFeedback(
   }
 
   const replacements: { changed: AnswerRow; original: AnswerRow }[] = [];
+  const unchangedFrom = new Map<number, AnswerRow>();
   const events = await readAnswerEvents(read, needEvents);
   for (const changed of needEvents) {
     const event = object(events.get(changed.eventId), "answer event");
@@ -161,13 +179,18 @@ export async function readAnswerFeedback(
     if (changed.stamp.actor !== "owner" || payload.previous_answer == null) continue;
     const previous = object(payload.previous_answer, "previous answer");
     const previousInstant = instant(previous.at, "previous answer time");
-    const original = byAskAndTime.get(answerKey(changed.askId, previousInstant));
+    const prior = byAskAndTime.get(answerKey(changed.askId, previousInstant));
     if (
-      original === undefined ||
-      previous.user !== original.user ||
+      prior === undefined ||
+      previous.user !== prior.user ||
       previousInstant >= changed.answerInstant
     ) {
       throw new Error(`Dispatch could not match the previous answer for event ${changed.eventId}`);
+    }
+    const original = unchangedFrom.get(prior.eventId) ?? prior;
+    if (sameAnswer(changed.answer, prior.answer)) {
+      unchangedFrom.set(changed.eventId, original);
+      continue;
     }
     replacements.push({ changed, original });
   }

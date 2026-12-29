@@ -5,8 +5,9 @@ import { dailyFeedbackCounts } from "./daily-inbox-feedback.ts";
 import { reconcileModeHolds } from "./daily-mode-holds.ts";
 import { costByKind, renderDailyReport } from "./daily-report.ts";
 import { dailyReviewDispatch } from "./daily-review-dispatch.ts";
-import { dailyReviewRepairDelivery, repairDailyReviewAct } from "./daily-review-repair.ts";
+import { dailyReviewRepairDelivery } from "./daily-review-repair.ts";
 import { renderDailyReview, selectDailyReview } from "./daily-review-selection.ts";
+import { processReviewComment } from "./daily-review-worker.ts";
 import { dailyWindow } from "./daily-schedule.ts";
 import { newEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
@@ -43,50 +44,6 @@ export async function reconcileDailyFeedback(input: Omit<FeedbackInput, "deliver
     );
   }
   await reconcileModeHolds({ ...input, delivery });
-  const records = await input.ledger.readDays();
-  const repairDelivery = dailyReviewRepairDelivery(input.config, delivery);
-  for (const correction of records) {
-    if (
-      correction.type !== "owner_answer" ||
-      correction.source !== "daily_review" ||
-      correction.feedback !== "disagree" ||
-      records.some(
-        (entry) => entry.type === "review_repaired" && entry.correction_id === correction.id
-      )
-    )
-      continue;
-    const original = records.find(
-      (entry) => entry.id === correction.corrects && entry.type === "confirmed"
-    );
-    if (!original) continue;
-    const result = await repairDailyReviewAct(
-      input.config,
-      original,
-      correction,
-      input.ledger,
-      repairDelivery
-    );
-    if (result.state === "unknown") {
-      await reportFailure(
-        `daily-review-repair:${correction.id}`,
-        "write_unknown",
-        `The repair of ${original.item} could not be confirmed: ${result.reason}`
-      );
-    } else if (result.state === "confirmed") {
-      await input.ledger.append(
-        newEntry({
-          type: "review_repaired",
-          kind: original.kind,
-          correction_id: correction.id,
-          entry_id: original.id,
-          repair: result.repair,
-          notice: result.notice,
-          session: input.session,
-          actor: `agent:${input.session}`,
-        })
-      );
-    }
-  }
 }
 
 function dailyCommand(command: "review" | "report", args: string[], configPath?: string) {
@@ -103,6 +60,20 @@ function dailyCommand(command: "review" | "report", args: string[], configPath?:
 }
 
 export async function dailyReviewCommand(args: string[], configPath?: string) {
+  if (args[0] === "--entry" && args.length === 2 && args[1]) {
+    const { config, now, ledger, session } = dailyCommand("review", [], configPath);
+    if (!session) throw new Error("Review comment processing needs a worker session");
+    const records = await ledger.readDays();
+    const review = dailyReviewDispatch(config, session, records);
+    return processReviewComment({
+      id: args[1],
+      config,
+      now,
+      ledger,
+      session,
+      delivery: dailyReviewRepairDelivery(config, review, ledger),
+    });
+  }
   const { config, window, ledger, session } = dailyCommand("review", args, configPath);
   if (!window) return { due: false };
   const records = await ledger.readDays();

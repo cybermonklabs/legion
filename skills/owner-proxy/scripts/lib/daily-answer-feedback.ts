@@ -40,15 +40,15 @@ export function matchesPersonalDecision(
 
 export function matchesConfirmedAnswer(entry: ProxyEntry, previous: Record<string, unknown>) {
   const receipt = asObject(entry.receipt);
-  const answer = asObject(receipt?.answer) ?? asObject(entry.answer);
-  const sourceId = entry.source_id ?? answer?.id;
-  if (typeof previous.id === "string" && typeof sourceId === "string")
-    return previous.id === sourceId;
+  const answer = asObject(asObject(entry.read_back)?.answer ?? receipt?.answer ?? entry.answer);
+  const sourceId = answer?.id ?? (entry.source_id_kind === "native" ? entry.source_id : undefined);
+  const sameReceipt = typeof previous.id === "string" && previous.id === sourceId;
+  if (typeof entry.token_id !== "string" || !entry.token_id) return sameReceipt;
+  if (typeof previous.id === "string" && typeof sourceId === "string" && !sameReceipt) return false;
   const act = asObject(previous.act);
   return (
     typeof entry.judge_session === "string" &&
-    typeof entry.token_id === "string" &&
-    entry.token_id !== "" &&
+    (typeof entry.acted_at !== "string" || previous.at === entry.acted_at) &&
     act?.session === entry.judge_session &&
     act.token_id === entry.token_id
   );

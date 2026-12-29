@@ -29,7 +29,14 @@ credentials: {dispatch: TEST_READ}
 );
 const config = loadConfig(configPath);
 
-function act(id: string, project: string, kind: string, judge: string, eventId: number, tokenId = `token-${judge}`) {
+function act(
+  id: string,
+  project: string,
+  kind: string,
+  judge: string,
+  eventId: number,
+  tokenId = `token-${judge}`
+) {
   return newEntry({
     type: "confirmed",
     kind,

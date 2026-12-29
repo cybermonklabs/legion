@@ -55,7 +55,7 @@ export interface NoticeTarget {
 export interface RepairOperation<T> {
   read(): Promise<T>;
   write?(key: string): ReviewRepairRequest;
-  match(value: T, session: string, key: string): ReviewRepairReceipt | undefined;
+  match(value: T, session: string, key: string, tokenId?: string): ReviewRepairReceipt | undefined;
   current(value: T): boolean;
   notice: NoticeTarget;
 }
@@ -64,9 +64,10 @@ export function prepareRepair<T>(operation: RepairOperation<T>, snapshot: T) {
   return {
     operation,
     current: operation.current(snapshot),
-    receipt: (session: string, key: string) => operation.match(snapshot, session, key),
-    async readBack(session: string, key: string) {
-      return operation.match(await operation.read(), session, key);
+    receipt: (session: string, key: string, tokenId?: string) =>
+      operation.match(snapshot, session, key, tokenId),
+    async readBack(session: string, key: string, tokenId?: string) {
+      return operation.match(await operation.read(), session, key, tokenId);
     },
   };
 }

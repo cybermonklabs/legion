@@ -3,7 +3,7 @@ import type { ProxyConfig } from "./config.ts";
 import { answerChanged, matchesConfirmedAnswer, selectionLabels } from "./daily-answer-feedback.ts";
 import type { ModeHoldAnswer } from "./daily-mode-holds.ts";
 import { actTime } from "./daily-report.ts";
-import { interpretReviewCorrection, type ReviewedCorrection } from "./daily-review-correction.ts";
+import type { ReviewedCorrection } from "./daily-review-correction.ts";
 import type { ReviewComment } from "./daily-review-dispatch.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
@@ -14,7 +14,6 @@ export interface FeedbackInput {
   ledger: Ledger;
   now: Date;
   session: string;
-  interpret?: typeof interpretReviewCorrection;
   delivery: {
     readComments(document: string): Promise<ReviewComment[]>;
     readAsk(id: string): Promise<ModeHoldAnswer | undefined>;
@@ -27,7 +26,6 @@ export async function recordDailyFeedback({
   now,
   session,
   delivery,
-  interpret = interpretReviewCorrection,
 }: FeedbackInput) {
   const records = await ledger.readDays();
   const owner = config.owner.email.toLowerCase();
@@ -130,6 +128,14 @@ export async function recordDailyFeedback({
     const anchors = asObject(review.sections);
     if (!anchors) continue;
     const entryIds = review.entry_ids;
+    const expires =
+      typeof review.expires_at === "string" && Date.parse(review.expires_at) <= now.getTime();
+    const settled = records.filter(
+      (row) =>
+        row.review_id === review.id &&
+        (row.type === "review_comment" || row.type === "review_unreviewed")
+    );
+    if (expires && entryIds.every((id) => settled.some((row) => row.entry_id === id))) continue;
     const reviewed = new Set<unknown>();
     for (const comment of await delivery.readComments(review.document)) {
       if (
@@ -145,35 +151,30 @@ export async function recordDailyFeedback({
       );
       if (!target) continue;
       reviewed.add(target.id);
-      const known = records.find(
-        (row) => row.type === "owner_answer" && row.answer_event_id === comment.id
-      );
-      const decision = known
-        ? { overturn: known.feedback === "disagree", cost: 0 }
-        : await interpret(config, target, comment.body);
-      if (!processed.has(comment.id))
-        await label(
-          target,
-          "daily_review",
-          comment.id,
-          comment.at,
-          comment.link,
-          comment.body,
-          decision
-        );
       if (
-        decision.overturn &&
-        target.mode === "shadow" &&
-        !records.some((row) => row.type === "review_withdrawn" && row.entry_id === target.id)
-      ) {
-        await append({
-          type: "review_withdrawn",
-          kind: target.kind,
-          entry_id: target.id,
-          answer_event_id: comment.id,
-          link: comment.link,
-        });
-      }
+        records.some(
+          (row) =>
+            row.answer_event_id === comment.id &&
+            (row.type === "review_comment" || row.type === "owner_answer")
+        )
+      )
+        continue;
+      await append({
+        type: "review_comment",
+        kind: target.kind,
+        item: target.item,
+        project: target.project,
+        revision: target.revision,
+        mode: target.mode,
+        state: "final",
+        entry_id: target.id,
+        review_id: review.id,
+        answer_event_id: comment.id,
+        answered_at: comment.at,
+        link: comment.link,
+        block: comment.block,
+        answer: comment.body,
+      });
     }
     const unreviewed = review.entry_ids.filter(
       (id) =>
@@ -181,8 +182,6 @@ export async function recordDailyFeedback({
         !records.some((row) => row.review_id === review.id && row.entry_id === id)
     );
     if (!unreviewed.length) continue;
-    const expires =
-      typeof review.expires_at === "string" && Date.parse(review.expires_at) <= now.getTime();
     const answer = expires ? undefined : await delivery.readAsk(review.ask_id);
     if (!expires && (!answer || answer.token !== undefined || answer.by.toLowerCase() !== owner))
       continue;

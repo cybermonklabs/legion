@@ -98,7 +98,11 @@ export async function renderDailyReport({
     `From ${from.toISOString()} through ${to.toISOString()} (excluded).`,
     "",
   ];
-  if (!reviewWritten) lines.push("No daily review was written.", "");
+  if (!reviewWritten)
+    lines.push(
+      "No daily review was written. No recorded act or shadow verdict qualified for review.",
+      ""
+    );
   lines.push(
     feedbackCounts
       ? `Inbox feedback: ${feedbackCounts.agreements} agreements, ${feedbackCounts.disagreements} disagreements.`

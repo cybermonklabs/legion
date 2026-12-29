@@ -89,9 +89,12 @@ test.each([
       }
     );
     ctx.correction.answer = comment;
-    const prepare = () => dispatchRepair(ctx, {
-      kind: "question", selected, ...("proposedText" in input && { text: input.proposedText })
-    });
+    const prepare = () =>
+      dispatchRepair(ctx, {
+        kind: "question",
+        selected: [...selected],
+        ...("proposedText" in input && { text: input.proposedText }),
+      });
     if (expected === null) {
       await expect(prepare()).rejects.toThrow("ambiguous");
     } else {

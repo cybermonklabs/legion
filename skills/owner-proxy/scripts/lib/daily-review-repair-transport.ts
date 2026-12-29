@@ -1,19 +1,23 @@
+import { isDeepStrictEqual } from "node:util";
+import { authenticatedAct, credentialEnv } from "./act-request.ts";
 import { captureCommand, dispatchApiAnswer } from "./commands.ts";
-import { credentialFor, type ProxyConfig } from "./config.ts";
+import { credentialFor, loadConfig, type ProxyConfig } from "./config.ts";
 import {
+  RepairRefused,
   type ReviewRepairDelivery,
   type ReviewRepairRequest,
-  sameLogin,
-  text,
 } from "./daily-review-repair-contract.ts";
-import { field } from "./json.ts";
+import { newEntry } from "./entry.ts";
+import { stringField } from "./json.ts";
+import { stopIsCurrent } from "./judge-work.ts";
+import { type Ledger, openLedger } from "./ledger.ts";
 
-const credentialEnv = "OWNER_PROXY_REPAIR_BEARER";
 const timeoutMs = 30_000;
 
 export function dailyReviewRepairDelivery(
   config: ProxyConfig,
-  review: Pick<ReviewRepairDelivery, "readComments">
+  review: Pick<ReviewRepairDelivery, "readComments">,
+  ledger: Ledger
 ): ReviewRepairDelivery {
   const session =
     process.env.OMP_SESSION_ID ??
@@ -29,30 +33,33 @@ export function dailyReviewRepairDelivery(
       if (input.authority === "owner") {
         const repo = /^\/repos\/([\w.-]+\/[\w.-]+)\//.exec(input.path)?.[1];
         const secret = credentialFor(config, input.source, "write", repo?.split("/")[0]);
-        if (!secret || !session || !body || (input.source === "github" && !repo)) {
-          throw new Error("No configured broker credential or session for this repair write");
+        const history = await ledger.readDays();
+        const start = history.findLast((row) => row.type === "start");
+        const status = history.findLast(
+          (row) =>
+            row.type === "grant_status" &&
+            row.start_id === start?.id &&
+            row.config_at === config.changed_at
+        );
+        const grant = secret && stringField(status?.write_grants, secret);
+        if (!secret || !grant || !session || !body || (input.source === "github" && !repo)) {
+          throw new RepairRefused("No released owner write grant for this repair");
         }
-        const live = {
-          ...input,
-          session,
-          expected: input.source === "dispatch" ? config.owner.email : config.owner.github,
-        };
+        const env = { ...process.env };
+        delete env[credentialEnv];
         const result = await captureCommand(
           [
             "agent-secrets",
+            "--grant",
+            grant,
             `${secret}=${credentialEnv}`,
-            "--wait",
-            "0s",
-            "--ttl",
-            `${config.credentials.grant_ttl / 1_000}s`,
-            ...(repo ? ["--target", repo] : []),
             "--reason",
-            "Apply an authenticated owner correction at its confirmed source.",
+            "Apply one recorded owner correction.",
             "--",
             process.execPath,
             import.meta.path,
           ],
-          { timeoutMs, stdin: JSON.stringify(live) }
+          { timeoutMs, env, stdin: JSON.stringify({ ...input, session, configPath: config.path }) }
         );
         if (result.code !== 0)
           throw new Error(`Broker repair write has no response (exit ${result.code ?? "timeout"})`);
@@ -97,61 +104,65 @@ export function dailyReviewRepairDelivery(
 }
 
 async function withOwnerCredential(
-  input: ReviewRepairRequest & { session: string; expected: string }
+  input: ReviewRepairRequest & { session: string; configPath: string }
 ) {
   const bearer = process.env[credentialEnv]?.trim();
-  const server = input.source === "github" ? "https://api.github.com" : process.env.DISPATCH_URL;
-  if (!bearer || !server || !input.session || !input.body || !input.key || !text(input.expected))
-    throw new Error("Missing owner write input");
-  const origin = new URL(server);
-  const target = new URL(input.path, origin);
-  if (
-    target.origin !== origin.origin ||
-    origin.protocol !== "https:" ||
-    origin.username ||
-    origin.password
-  ) {
-    throw new Error("Invalid owner write origin");
-  }
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${bearer}`,
-    Accept: input.source === "github" ? "application/vnd.github+json" : "application/json",
-    "User-Agent": "owner-proxy",
-  };
-  const whoami = await fetch(
-    new URL(input.source === "dispatch" ? "/api/v1/whoami" : "/user", origin),
-    {
-      headers,
-      redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs / 2),
-    }
+  if (!bearer || !input.session || !input.body || !input.key)
+    throw new Error("Missing released owner repair input");
+  const config = loadConfig(input.configPath);
+  const ledger = openLedger(config.ledger);
+  const records = await ledger.readDays();
+  const attempt = records.find(
+    (row) =>
+      row.id === input.key &&
+      row.type === "review_repair_attempt" &&
+      row.stage === "repair" &&
+      row.session === input.session
   );
-  if (!whoami.ok) throw new Error("Cannot confirm the broker credential owner");
-  const identity = await whoami.json();
-  const owner = field(identity, input.source === "dispatch" ? "owner" : "login");
-  if (!sameLogin(owner, input.expected)) throw new Error("Broker credential owner mismatch");
-  if (input.source === "dispatch") {
-    const scopes = field(identity, "scopes");
-    const bound = field(identity, "session");
-    if (
-      field(identity, "kind") !== "agent" ||
-      !Array.isArray(scopes) ||
-      !scopes.includes("person") ||
-      (target.pathname.endsWith("/reviews") && !scopes.includes("approve")) ||
-      (text(bound) && bound !== input.session)
-    ) {
-      throw new Error("Broker credential cannot act for this owner and session");
-    }
-    target.searchParams.set("session", input.session);
-    headers["X-Owner-Proxy-Judge-Session"] = input.session;
-    headers["Idempotency-Key"] = input.key;
+  const { session: _session, configPath: _configPath, ...write } = input;
+  if (
+    !attempt ||
+    !isDeepStrictEqual(attempt.write_request, write) ||
+    stopIsCurrent(records) ||
+    records.some(
+      (row) =>
+        row.type === "review_repair_attempt" &&
+        row.stage === "sending" &&
+        row.attempt_id === attempt.id
+    )
+  ) {
+    throw new Error("No fresh bound repair attempt for the worker");
   }
-  const response = await fetch(target, {
+  const send: typeof fetch = Object.assign(
+    async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (init?.method && input.source === "dispatch") headers.set("Idempotency-Key", attempt.id);
+      return fetch(url, { ...init, headers });
+    },
+    { preconnect: fetch.preconnect }
+  );
+  const auth = await authenticatedAct(config, input.source, bearer, input.session, send);
+  const { id: _id, at: _at, ...fields } = attempt;
+  await ledger.append(
+    newEntry({
+      ...fields,
+      stage: "sending",
+      attempt_id: attempt.id,
+      judge_session: input.session,
+      token_id: auth.tokenId,
+    }),
+    { ifLatest: attempt.id, ifRunning: true }
+  );
+  if (stopIsCurrent(await ledger.readDays()))
+    throw new Error("The proxy stopped before the repair write");
+  const path =
+    input.source === "dispatch"
+      ? `${input.path}${input.path.includes("?") ? "&" : "?"}session=${encodeURIComponent(input.session)}`
+      : input.path;
+  const response = await auth.request(path, {
+    path,
     method: input.method ?? "POST",
-    redirect: "error",
-    signal: AbortSignal.timeout(timeoutMs / 2),
-    headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify(input.body),
+    body: input.body,
   });
   if (!response.ok) throw new Error(`Owner repair write answered ${response.status}`);
   return response.json();
@@ -160,7 +171,8 @@ async function withOwnerCredential(
 if (import.meta.main) {
   try {
     console.log(JSON.stringify(await withOwnerCredential(JSON.parse(await Bun.stdin.text()))));
-  } catch {
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Owner repair command failed");
     process.exitCode = 1;
   }
 }

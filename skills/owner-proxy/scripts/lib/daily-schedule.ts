@@ -36,6 +36,24 @@ export function scheduledDailyWork({
   records: readonly ProxyEntry[];
   now: Date;
 }): WorkItem[] {
+  const settled = new Set(
+    records.filter((row) => row.type === "review_comment_done").map((row) => row.comment_entry_id)
+  );
+  const work: WorkItem[] = [];
+  for (const row of records) {
+    if (row.type !== "review_comment" || settled.has(row.id)) continue;
+    work.push({
+      kind: "proxy",
+      reason: "review",
+      item: row.item ?? "dispatch://owner-proxy/review-comment",
+      entry_id: row.id,
+      revision: null,
+      project: row.project ?? "",
+      mode: row.mode ?? "shadow",
+      arrived: row.at,
+      free_at: row.at,
+    });
+  }
   const window = dailyWindow(now, config.review_at);
   if (
     !window ||
@@ -43,10 +61,11 @@ export function scheduledDailyWork({
       (entry) => entry.type === "daily_report" && entry.day === window.day && entry.state === "sent"
     )
   ) {
-    return [];
+    return work;
   }
   const at = window.to.toISOString();
   return [
+    ...work,
     {
       kind: "proxy",
       reason: "review",

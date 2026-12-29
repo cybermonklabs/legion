@@ -2,6 +2,8 @@ import {
   actorStamp,
   type DispatchFeedbackSources,
   type DispatchFeedbackStamp,
+  feedbackActor,
+  readAct,
 } from "./dispatch-feedback-act.ts";
 import {
   type DispatchAgreement,
@@ -12,6 +14,7 @@ import {
   type DispatchRead,
   instant,
   integer,
+  object,
   readDismissedRows,
   readOffsetRows,
   text,
@@ -40,6 +43,7 @@ export interface DispatchDismissal extends DispatchFeedbackStamp {
   threadId: string;
   threadKind: string;
   ref: string;
+  dismissalEventId?: number;
 }
 
 export type DispatchFeedback =
@@ -86,7 +90,9 @@ export async function readDispatchFeedback(
     if (row.kind !== "person" || row.ask_id !== null) continue;
     const reviewId = text(row.id, "review id");
     reviewFeedback.set(reviewId, {
-      ...actorStamp(text(row.created_at, "review time"), row.actor, sources),
+      ...actorStamp(text(row.created_at, "review time"), row.actor, sources, {
+        sourceId: reviewId,
+      }),
       kind: "direct_review",
       reviewId,
       artifactId: text(row.artifact_id, "review artifact_id"),
@@ -100,14 +106,20 @@ export async function readDispatchFeedback(
   for (const row of dismissed) {
     const threadId = text(row.thread_id, "dismissed thread id");
     const threadKind = text(row.kind, "dismissed thread kind");
+    const dismissal = row.dismissal == null ? null : object(row.dismissal, "dismissal");
+    const act = readAct(dismissal?.act);
+    const eventId =
+      dismissal === null ? undefined : integer(dismissal.event_id, "dismissal event ID");
     dismissals.set(`${threadKind}/${threadId}`, {
       kind: "dismissal",
       threadId,
       threadKind,
       ref: text(row.ref, "dismissed thread ref"),
       at: text(row.dismissed_at, "dismissal time"),
-      actor: "other",
-      act: null,
+      actor:
+        eventId === undefined ? "other" : feedbackActor(sources.owner, act, sources, { eventId }),
+      act,
+      ...(eventId === undefined ? {} : { dismissalEventId: eventId }),
     });
   }
   return newestFirst([...answerFeedback, ...reviewFeedback.values(), ...dismissals.values()]);

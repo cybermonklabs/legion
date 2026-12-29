@@ -30,7 +30,9 @@ export function reviewContainsAnswer(comment: string, answer: string) {
   const expected = clean(answer);
   if (clean(comment) === expected) return true;
   return comment.split(/(?<=[.!?])\s+|\r?\n/).some((part) => {
-    const stated = part.trim().replace(/^(?:replace (?:the )?answer with|answer with|the answer is)\s*:?\s+/i, "");
+    const stated = part
+      .trim()
+      .replace(/^(?:replace (?:the )?answer with|answer with|the answer is)\s*:?\s+/i, "");
     return clean(stated) === expected;
   });
 }

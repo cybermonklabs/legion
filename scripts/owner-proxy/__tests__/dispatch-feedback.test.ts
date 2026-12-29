@@ -97,6 +97,10 @@ function reader({
     switch (url.pathname) {
       case "/api/v1/me/answers":
         return offsetPage(url, answers);
+      case `/api/v2/asks/${askId}/my-answers`: {
+        const { rows, ...page } = offsetPage(url, answers);
+        return { ...page, items: rows };
+      }
       case "/api/v1/me/agreements":
         return offsetPage(url, agreements);
       case "/api/v1/me/reviews":
@@ -143,24 +147,28 @@ function reader({
 }
 
 const sources = {
-  proxy: { tokenIds: ["proxy-token", "shared-token"], sessionIds: ["proxy-session"] },
-  cover: { tokenIds: ["cover-token", "shared-token"], sessionIds: ["cover-session"] },
+  owner: "alice",
+  proxySenders: [
+    ...[11, 21, 24, 32, 81].map((eventId) => ({
+      eventId,
+      tokenId: "proxy-token",
+      session: "proxy-session",
+    })),
+    { eventId: 13, tokenId: "other-proxy-token", session: "other-proxy-session" },
+    { eventId: 14, tokenId: "other-proxy-token", session: "other-proxy-session" },
+  ],
+  coverSession: "cover-session",
 };
+const proxyAct = { token_id: "proxy-token", session: "proxy-session" };
 
-test("agreement attribution uses exact token IDs and proven sessions", async () => {
+test("feedback attributes the owner, the cover and each paired proxy sender", async () => {
   const name = "shared name";
   const rows = [
-    answerRow(11, answer(1, { token_id: "proxy-token", token_name: name })),
-    answerRow(12, answer(2, { token_id: "cover-token", token_name: name })),
-    answerRow(
-      13,
-      answer(3, { token_id: "shared-token", session: "cover-session", session_proven: true })
-    ),
-    answerRow(
-      14,
-      answer(4, { token_id: "shared-token", session: "proxy-session", session_proven: true })
-    ),
-    answerRow(15, answer(5, { token_id: "shared-token", session: "proxy-session" })),
+    answerRow(11, answer(1, { ...proxyAct, token_name: name })),
+    answerRow(12, answer(2, { token_id: "proxy-token", token_name: name })),
+    answerRow(13, answer(3, { token_id: "other-proxy-token", session: "proxy-session" })),
+    answerRow(14, answer(4, { token_id: "other-proxy-token", session: "other-proxy-session" })),
+    answerRow(15, answer(5, { ...proxyAct, session: "cover-session" })),
     answerRow(16, answer(6, { token_id: "different-token", token_name: name })),
     {
       ...answerRow(17, answer(7)),
@@ -169,13 +177,14 @@ test("agreement attribution uses exact token IDs and proven sessions", async () 
     answerRow(18, answer(8, { session: "cover-session", session_proven: true })),
     answerRow(19, answer(9, { session: "proxy-session" })),
     answerRow(20, answer(10)),
+    answerRow(32, { ...answer(11, proxyAct), user: "another-person" }),
   ];
   const agreements = rows.map((row) => ({
     ask_id: askId,
     answer_event_id: row.event_id,
     answer_at: row.answer.at,
-    agreed_at: `2026-12-20T12:00:${String(row.event_id - 10).padStart(2, "0")}.500Z`,
-    current: row.event_id === 20,
+    agreed_at: row.answer.at,
+    current: row.event_id === 32,
   }));
   const delegatedMark = {
     ...agreements[0],
@@ -185,7 +194,7 @@ test("agreement attribution uses exact token IDs and proven sessions", async () 
     reader({
       answers: [...rows].reverse(),
       agreements: [delegatedMark, ...agreements.slice(1)],
-      events: [{ ...changeEvent(20, 10), actor: { id: "alice", kind: "user" } }],
+      events: [changeEvent(20, 10)],
     }),
     sources
   );
@@ -193,22 +202,54 @@ test("agreement attribution uses exact token IDs and proven sessions", async () 
     .filter((row) => row.kind === "agreement")
     .map((row) => [row.originalAnswerEventId, row.original.actor, row.actor]);
   expect(labels).toContainEqual([11, "proxy", "other"]);
-  expect(labels).toContainEqual([12, "cover", "owner"]);
-  expect(labels).toContainEqual([13, "cover", "owner"]);
+  expect(labels).toContainEqual([12, "other", "owner"]);
+  expect(labels).toContainEqual([13, "other", "owner"]);
   expect(labels).toContainEqual([14, "proxy", "owner"]);
   expect(labels).toContainEqual([15, "other", "owner"]);
   expect(labels).toContainEqual([16, "other", "owner"]);
   expect(labels).toContainEqual([17, "other", "owner"]);
   expect(labels).toContainEqual([18, "cover", "owner"]);
   expect(labels).toContainEqual([19, "other", "owner"]);
-  expect(labels).toContainEqual([20, "other", "owner"]);
+  expect(labels).toContainEqual([20, "owner", "owner"]);
+  expect(labels).toContainEqual([32, "other", "owner"]);
+});
+
+test("both feedback reads require the confirmed source receipt as well as the sender pair", async () => {
+  const confirmed = { ...answer(1, proxyAct), id: "confirmed-answer" };
+  const different = { ...answer(2, proxyAct), id: "different-answer" };
+  const legacy = answer(3, proxyAct);
+  const read = reader({
+    answers: [answerRow(41, confirmed), answerRow(42, different), answerRow(43, legacy)],
+    agreements: [41, 42, 43].map((id) => ({
+      ask_id: askId,
+      answer_event_id: id,
+      agreed_at: at(4),
+    })),
+  });
+  const receipt = {
+    owner: "alice",
+    proxySenders: [
+      { session: "proxy-session", tokenId: "proxy-token", sourceId: "confirmed-answer" },
+      { session: "proxy-session", tokenId: "proxy-token", eventId: 43 },
+    ],
+  };
+  const results = [
+    await readDispatchFeedback(read, receipt),
+    await readDispatchAskFeedback(read, receipt, [askId]),
+  ];
+  for (const rows of results) {
+    expect(rows).toMatchObject([
+      { kind: "agreement", originalAnswerEventId: 41, original: { actor: "proxy" } },
+      { kind: "agreement", originalAnswerEventId: 42, original: { actor: "other" } },
+      { kind: "agreement", originalAnswerEventId: 43, original: { actor: "proxy" } },
+    ]);
+  }
 });
 
 test("an owner correction supersedes only the agreement on the answer it replaced", async () => {
-  const proxy = { token_id: "proxy-token" };
-  const earlier = answer(1, proxy);
-  const adjacent = { ...answer(3, proxy), at: "2026-12-20T12:00:03.123456Z" };
-  const original = { ...answer(3, proxy), at: "2026-12-20T12:00:03.123457Z" };
+  const earlier = answer(1, proxyAct);
+  const adjacent = { ...answer(3, proxyAct), at: "2026-12-20T12:00:03.123456Z" };
+  const original = { ...answer(3, proxyAct), at: "2026-12-20T12:00:03.123457Z" };
   const reopened = changeEvent(22, 2);
   const corrected = changeEvent(25, 6, original);
   const answers = [
@@ -255,7 +296,7 @@ test("an owner correction supersedes only the agreement on the answer it replace
 });
 
 test("a document ask correction is found without an agreement", async () => {
-  const original = answer(2, { token_id: "proxy-token" });
+  const original = answer(2, proxyAct);
   const correction = changeEvent(25, 7, original);
   const feedback = await readDispatchFeedback(
     reader({
@@ -269,13 +310,54 @@ test("a document ask correction is found without an agreement", async () => {
   ]);
 });
 
-test("later pages preserve direct review identity and unknown dismissal attribution", async () => {
+test("an unchanged saved answer preserves the proxy agreement and the original event for a later change", async () => {
+  const original = answer(1, proxyAct);
+  const unchanged = changeEvent(24, 3, original);
+  unchanged.payload.answer = answer(3);
+  const changed = changeEvent(25, 4, unchanged.payload.answer);
+  const savedMark = {
+    ask_id: askId,
+    answer_event_id: 11,
+    answer_at: at(1),
+    agreed_at: at(2),
+    current: false,
+  };
+  const history = [answerRow(11, original), answerRow(24, unchanged.payload.answer)];
+  const before = await readDispatchFeedback(
+    reader({ answers: history, agreements: [savedMark], events: [unchanged] }),
+    sources
+  );
+  expect(before).toMatchObject([
+    { kind: "agreement", originalAnswerEventId: 11, original: { actor: "proxy" } },
+  ]);
+  const after = await readDispatchFeedback(
+    reader({
+      answers: [...history, answerRow(25, changed.payload.answer)],
+      agreements: [savedMark],
+      events: [unchanged, changed],
+    }),
+    sources
+  );
+  expect(after).toMatchObject([
+    {
+      kind: "disagreement",
+      originalAnswerEventId: 11,
+      changedAnswerEventId: 25,
+      original: { actor: "proxy", answer: { selected: ["Ship"], text: null } },
+      answer: { selected: ["Hold"], text: null },
+      supersededAgreement: { at: at(2), actor: "owner" },
+    },
+  ]);
+});
+
+test("later pages keep each dismissal event's actor separate from the reply author", async () => {
   const comment = {
     kind: "comment",
     thread_id: threadId,
     ref: `/issues/TEST-1/comments/${threadId}`,
     subject: "A reply from the proxy",
     dismissed_at: at(10),
+    dismissal: { event_id: 81, act: proxyAct },
     reply: {
       id: "01930000-0000-7000-8000-000000000005",
       kind: "reply",
@@ -304,7 +386,7 @@ test("later pages preserve direct review identity and unknown dismissal attribut
     content_sha256: null,
     content_sha256_source: null,
   };
-  const original = answerRow(11, answer(1, { token_id: "proxy-token" }));
+  const original = answerRow(11, answer(1, proxyAct));
   const answers = Array.from({ length: 200 }, (_, index) => ({
     ...answerRow(101 + index, answer(2)),
     kind: "reply",
@@ -336,7 +418,17 @@ test("later pages preserve direct review identity and unknown dismissal attribut
       dismissed: [comment],
       nextDismissed: {
         cursor: `${at(10)},${threadId}`,
-        rows: [{ ...comment, kind: "ask", thread_id: askId, ref, dismissed_at: at(9) }],
+        rows: [
+          {
+            ...comment,
+            kind: "ask",
+            thread_id: askId,
+            ref,
+            dismissed_at: at(9),
+            dismissal: { event_id: 80 },
+          },
+          { ...comment, thread_id: reviewId, dismissed_at: at(8), dismissal: undefined },
+        ],
       },
     }),
     sources
@@ -356,15 +448,16 @@ test("later pages preserve direct review identity and unknown dismissal attribut
     },
   ]);
   const dismissals = feedback.filter((row) => row.kind === "dismissal");
-  expect(dismissals).toHaveLength(2);
+  expect(dismissals).toHaveLength(3);
   expect(dismissals).toContainEqual({
     kind: "dismissal",
     threadId,
     threadKind: "comment",
     ref: comment.ref,
     at: at(10),
-    actor: "other",
-    act: null,
+    actor: "proxy",
+    act: proxyAct,
+    dismissalEventId: 81,
   });
   expect(dismissals).toContainEqual({
     kind: "dismissal",
@@ -372,6 +465,11 @@ test("later pages preserve direct review identity and unknown dismissal attribut
     threadKind: "ask",
     ref,
     at: at(9),
+    actor: "owner",
+    act: null,
+    dismissalEventId: 80,
+  });
+  expect(dismissals.find((row) => row.threadId === reviewId)).toMatchObject({
     actor: "other",
     act: null,
   });
@@ -400,7 +498,7 @@ test("a failed read stays unknown instead of returning a zero feedback count", a
 });
 
 test("scoped feedback reads one recorded ask and rejects a server without the scoped route", async () => {
-  const original = answerRow(11, answer(1, { token_id: "proxy-token" }));
+  const original = answerRow(11, answer(1, proxyAct));
   const correction = changeEvent(25, 3, original.answer);
   const read = async (path: string) => {
     const url = new URL(path, "https://dispatch.example");
@@ -422,7 +520,12 @@ test("scoped feedback reads one recorded ask and rejects a server without the sc
     throw new Error(`Unexpected read: ${path}`);
   };
   expect(await readDispatchAskFeedback(read, sources, [askId, askId])).toMatchObject([
-    { kind: "disagreement", originalAnswerEventId: 11, changedAnswerEventId: 25 },
+    {
+      kind: "disagreement",
+      originalAnswerEventId: 11,
+      changedAnswerEventId: 25,
+      original: { actor: "proxy" },
+    },
   ]);
   const refused = async (path: string) => {
     if (path.startsWith(`/api/v2/asks/${askId}/my-answers?`)) {

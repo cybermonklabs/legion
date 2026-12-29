@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
-import { explicitReviewChoices, reviewChoices, reviewContainsAnswer } from "./daily-review-choices.ts";
+import {
+  explicitReviewChoices,
+  reviewChoices,
+  reviewContainsAnswer,
+} from "./daily-review-choices.ts";
 import { approvalRepair } from "./daily-review-repair-approval.ts";
 import {
   type NoticeTarget,
@@ -21,15 +25,21 @@ type Row = Record<string, unknown>;
 
 type DispatchContext = RepairContext & { ask: Row; path: string; notice: NoticeTarget };
 
-function ownerAnswer(ctx: RepairContext, answer: Row | undefined, session: string) {
+function ownerAnswer(
+  ctx: RepairContext,
+  answer: Row | undefined,
+  session: string,
+  tokenId?: unknown
+) {
   return (
     !!answer &&
     sameLogin(answer.user, ctx.config.owner.email) &&
-    field(answer.act, "session") === session
+    field(answer.act, "session") === session &&
+    (tokenId === undefined || field(answer.act, "token_id") === tokenId)
   );
 }
 
-function answerContent(answer: Row, selected: string[], words: string | null) {
+function answerContent(answer: Row, selected: readonly string[], words: string | null) {
   return isDeepStrictEqual(answer.selected, selected) && (answer.text ?? null) === words;
 }
 
@@ -56,13 +66,15 @@ export async function dispatchRepair(
   replacement: Extract<Replacement, { kind: "question" | "approval" }>
 ) {
   const { original, delivery } = ctx;
-  let target: { issue: string; id: string };
+  let target: ReturnType<typeof dispatchAskTarget>;
   try {
     target = dispatchAskTarget(original.item);
   } catch {
     throw new RepairRefused("Confirmed act has no Dispatch ask reference");
   }
-  if (!original.project || original.project !== target.issue.split("-")[0]) {
+  const { issue } = target;
+  if (!issue) throw new RepairRefused("Confirmed act has no issue-owned Dispatch ask reference");
+  if (!original.project || original.project !== target.project) {
     throw new RepairRefused("Confirmed Dispatch ask and ledger project differ");
   }
   const path = `/api/v1/asks/${target.id}`;
@@ -72,7 +84,7 @@ export async function dispatchRepair(
     if (
       !ask ||
       ask.id !== target.id ||
-      ask.issue_key !== target.issue ||
+      ask.issue_key !== issue ||
       ask.kind !== replacement.kind ||
       ask.state !== "answered"
     ) {
@@ -81,7 +93,7 @@ export async function dispatchRepair(
     return ask;
   }
   const ask = await readAsk();
-  const source = { ...ctx, ask, path, notice: issueNotice(ask, target.issue) };
+  const source = { ...ctx, ask, path, notice: issueNotice(ask, issue) };
   if (replacement.kind === "question")
     return prepareRepair(questionRepair(source, replacement), ask);
   return approvalRepair(source, replacement);
@@ -92,13 +104,20 @@ function questionRepair(
   replacement: Extract<Replacement, { kind: "question" }>
 ): RepairOperation<Row> {
   const { original, correction, ask } = ctx;
-  const previous = asObject(field(original.receipt, "answer"));
+  const previous = asObject(
+    field(original.read_back, "answer") ?? field(original.receipt, "answer")
+  );
   const revision = original.revision;
   if (
     !previous ||
     !time(previous.at) ||
     !selectedLabels(previous.selected) ||
-    !ownerAnswer(ctx, previous, String(original.judge_session ?? original.session)) ||
+    !ownerAnswer(
+      ctx,
+      previous,
+      String(original.judge_session ?? original.session),
+      original.token_id
+    ) ||
     (revision !== null && !time(revision)) ||
     ask.edited_at !== revision
   ) {
@@ -145,7 +164,7 @@ function questionRepair(
     current(value) {
       return value.edited_at === revision && isDeepStrictEqual(value.answer, previous);
     },
-    match(value, session, key) {
+    match(value, session, key, tokenId) {
       const answer = asObject(value.answer);
       if (
         value.id !== ask.id ||
@@ -157,7 +176,7 @@ function questionRepair(
         !time(answer.at) ||
         answer.at === previous.at ||
         Date.parse(answer.at) < Date.parse(correction.answered_at) ||
-        !ownerAnswer(ctx, answer, session) ||
+        !ownerAnswer(ctx, answer, session, tokenId) ||
         !answerContent(answer, selected, repairWords(answerText, key, true))
       )
         return;

@@ -32,7 +32,11 @@ export async function dailyFeedbackCounts(
     )
       return;
     const senders = asks.get(id) ?? [];
-    senders.push({ session: row.judge_session, tokenId: row.token_id, eventId: row.source_event_id });
+    senders.push({
+      session: row.judge_session,
+      tokenId: row.token_id,
+      eventId: row.source_event_id,
+    });
     asks.set(id, senders);
   }
   const readOwner = (path: string) => read(config, path);

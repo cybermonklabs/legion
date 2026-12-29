@@ -6,17 +6,15 @@ import {
   type NoticeTarget,
   RepairRefused,
   type ReviewRepairDelivery,
-  type ReviewRepairReceipt,
   type ReviewRepairResult,
   replacementOf,
   text,
-  time,
 } from "./daily-review-repair-contract.ts";
 import { dispatchRepair } from "./daily-review-repair-dispatch.ts";
 import { githubRepair } from "./daily-review-repair-github.ts";
+import { reviewRepairJournal, savedRepairReceipt } from "./daily-review-repair-journal.ts";
 import { sendRepairNotice } from "./daily-review-repair-notice.ts";
-import { newEntry, type ProxyEntry, registerEntryType } from "./entry.ts";
-import { asObject } from "./json.ts";
+import type { ProxyEntry } from "./entry.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { type Ledger, LedgerConflictError } from "./ledger.ts";
 
@@ -27,20 +25,6 @@ export type {
   ReviewRepairResult,
 } from "./daily-review-repair-contract.ts";
 export { dailyReviewRepairDelivery } from "./daily-review-repair-transport.ts";
-
-const journalType = "review_repair_attempt";
-registerEntryType(journalType, () => undefined);
-
-function savedReceipt(value: unknown): ReviewRepairReceipt | undefined {
-  const data = asObject(value);
-  if (text(data?.id) && text(data.link) && time(data.at))
-    return {
-      id: data.id,
-      link: data.link,
-      at: data.at,
-      ...(text(data.decision) && { decision: data.decision }),
-    };
-}
 
 function latestItem(records: ProxyEntry[], original: ProxyEntry) {
   return records.findLast(
@@ -67,32 +51,17 @@ export async function repairDailyReviewAct(
   }
   const replacement = replacementOf(correction);
   if (!replacement)
-    return { state: "pending", reason: "The owner comment has no explicit replacement" };
+    return { state: "refused", reason: "The owner comment has no unambiguous replacement" };
   const { ctx, kind } = context;
   const blocked = (records: ProxyEntry[]) =>
     stopIsCurrent(records) || effectiveMode(config, records, kind, original.project) === "off";
-  const append = (stage: string, fields: Record<string, unknown> = {}, latest?: string) =>
-    ledger.append(
-      newEntry({
-        type: journalType,
-        kind,
-        state: "final",
-        stage,
-        repair_of: original.id,
-        correction_id: correction.id,
-        item: original.item,
-        project: original.project,
-        revision: original.revision,
-        mode: original.mode,
-        arrived: original.arrived,
-        session: delivery.session,
-        actor: `agent:${delivery.session}`,
-        ...fields,
-      }),
-      latest === undefined ? undefined : { ifLatest: latest }
-    );
-  const history = (records: ProxyEntry[]) =>
-    records.filter((row) => row.type === journalType && row.repair_of === original.id);
+  const { journalEntry, append, history, sender } = reviewRepairJournal(
+    ledger,
+    original,
+    correction,
+    kind,
+    delivery.session
+  );
   try {
     let records = await ledger.readDays();
     if (blocked(records)) throw new RepairRefused("The proxy is stopped or the item is off");
@@ -106,13 +75,13 @@ export async function repairDailyReviewAct(
     if (journal.some((row) => row.correction_id !== correction.id))
       throw new RepairRefused("This act already has a different correction");
     const done = journal.find((row) => row.stage === "done");
-    const confirmed = savedReceipt(done?.repair);
-    const notified = savedReceipt(done?.notice);
+    const confirmed = savedRepairReceipt(done?.repair);
+    const notified = savedRepairReceipt(done?.notice);
     if (confirmed && notified) return { state: "confirmed", repair: confirmed, notice: notified };
     if (!(await authenticated(ctx, records)))
       throw new RepairRefused("The current review comment is not the owner's comment on this act");
     const checkpoint = journal.find((row) => row.stage === "repaired");
-    let repair = savedReceipt(checkpoint?.receipt);
+    let repair = savedRepairReceipt(checkpoint?.receipt);
     let notice = checkpoint?.notice_target as NoticeTarget | undefined;
     if (!repair || !notice) {
       const matchKind =
@@ -133,17 +102,37 @@ export async function repairDailyReviewAct(
       notice = operation.notice;
       let attempt = journal.find((row) => row.stage === "repair");
       if (attempt) {
-        repair = prepared.receipt(attempt.session, attempt.id);
+        const sent = sender(records, attempt.id);
+        repair = prepared.receipt(
+          attempt.session,
+          attempt.id,
+          text(sent?.token_id) ? sent.token_id : undefined
+        );
       } else if (prepared.current) {
         if (operation.write) {
           const fresh = await ledger.readDays();
           if (blocked(fresh)) throw new RepairRefused("The proxy stopped or the item is off");
           if (history(fresh).length) throw new LedgerConflictError("A repair already started");
-          attempt = await append("repair", {}, latestItem(records, original)?.id);
+          const pending = journalEntry("repair");
+          const write = operation.write(pending.id);
+          attempt = await ledger.append(
+            { ...pending, write_request: write },
+            {
+              ifLatest: latestItem(records, original)?.id,
+              ifRunning: true,
+            }
+          );
           if (blocked(await ledger.readDays()))
             throw new RepairRefused("The proxy stopped or the item is off");
-          await delivery.request(operation.write(attempt.id)).catch(() => undefined);
-          repair = await prepared.readBack(attempt.session, attempt.id);
+          await delivery.request(write).catch((error: unknown) => {
+            if (error instanceof RepairRefused) throw error;
+          });
+          const sent = sender(await ledger.readDays(), attempt.id);
+          repair = await prepared.readBack(
+            attempt.session,
+            attempt.id,
+            text(sent?.token_id) ? sent.token_id : undefined
+          );
         } else {
           repair = prepared.receipt(delivery.session, "");
         }
@@ -154,9 +143,15 @@ export async function repairDailyReviewAct(
         return { state: "unknown", reason: "The repair did not read back from its source" };
       records = await ledger.readDays();
       if (!history(records).some((row) => row.stage === "repaired")) {
+        const sent = attempt && sender(records, attempt.id);
         await append(
           "repaired",
-          { receipt: repair, notice_target: notice },
+          {
+            receipt: repair,
+            notice_target: notice,
+            judge_session: sent?.judge_session,
+            token_id: sent?.token_id,
+          },
           latestItem(records, original)?.id
         );
       }
