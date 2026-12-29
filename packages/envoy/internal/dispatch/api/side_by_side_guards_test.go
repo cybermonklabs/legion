@@ -663,6 +663,43 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 	}
 }
 
+func TestTheRecorderReadsTheRemainingWriteGuards(t *testing.T) {
+	t.Parallel()
+	const close = "POST /api/v2/issues/{key}/close"
+	const review = "PUT /api/v2/going-runs/{id}/plan-review"
+	const plans = "PUT /api/v2/issues/{key}/plans/{id}"
+	const launch = "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}"
+	w := newCallerWrites(t, callerServer{}, newServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	lines, unmade := recordMounts(t, w, []string{close, review, plans, launch},
+		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+			build := w.builds(request(t, w, mount))
+			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).send), build)
+		})
+	got := map[string]int{}
+	for _, line := range lines {
+		if line.Sent() && line.Setup == 0 {
+			got[line.Mount+": "+line.Detail] = line.Answer.Status
+			t.Logf("%s: %s %s body=%s: %d %s", line.Detail, line.Method, line.Target, line.Body, line.Answer.Status, line.Answer.Body)
+		}
+	}
+	for _, missing := range unmade {
+		t.Logf("%s %s: %s", missing.Mount, missing.Detail, missing.Reason)
+	}
+	for at, code := range map[string]string{
+		close + ": expected_revision":   "CLOSE_REVISION_STALE",
+		review + ": version":            "GOING_PLAN_CHANGED",
+		plans + ": previous_version":    "RUN_REPORT_STALE",
+		launch + ": readiness_revision": "RUN_REPORT_STALE",
+	} {
+		if held := got[at+sidebyside.GuardHeld]; held/100 != 2 {
+			t.Errorf("%s: held answered %d, want 2xx", at, held)
+		}
+		if stale := got[at+sidebyside.GuardStale]; stale != http.StatusConflict {
+			t.Errorf("%s: stale answered %d, want 409 %s", at, stale, code)
+		}
+	}
+}
+
 func TestTheListNamesTheOptionalPartsOfARequest(t *testing.T) {
 	t.Parallel()
 	const edits, comments, uploads = "POST /api/v1/artifacts/{id}/edits", "GET /api/v2/issues/{key}/comments", "POST /api/v1/projects/{key}/artifacts"
