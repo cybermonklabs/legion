@@ -4,10 +4,14 @@ import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { moveTheBox } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
-export function scrollElementToTop(element: Element, container: HTMLElement): void {
+export function coveredTop(container: HTMLElement): number {
+  return Number.parseFloat(getComputedStyle(container).scrollPaddingTop) || 0;
+}
+
+export function scrollElementToTop(element: Element, container: HTMLElement, below = 0): void {
   moveTheBox(
     container,
-    foldAnchor(element).getBoundingClientRect().top - container.getBoundingClientRect().top
+    foldAnchor(element).getBoundingClientRect().top - container.getBoundingClientRect().top - below
   );
 }
 

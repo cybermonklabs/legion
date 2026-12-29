@@ -167,14 +167,14 @@ export function PhoneReadingView({
   );
   return (
     <div
-      className={strip ? "relative -mx-5 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden" : "contents"}
+      className={strip ? "relative -mx-5 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden [--inbox-strip-height:--spacing(11)]" : "contents"}
       data-inbox-reading-row={strip ? id : undefined}
       data-testid={onBack === undefined ? undefined : "inbox-reading-view"}
       ref={viewRef}
     >
       {!strip || selectionShown ? null : (
         <div
-          className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 px-5 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-(--inbox-strip-height) min-w-0 items-center gap-2 px-5 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
@@ -193,7 +193,7 @@ export function PhoneReadingView({
             ? "contents"
             : selectionShown
               ? "min-h-0 min-w-0"
-              : "min-h-0 min-w-0 [--inbox-strip-height:--spacing(11)] [&_[data-testid=inbox-pane-scroller]]:pt-(--inbox-strip-height)"
+              : "min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:scroll-pt-(--inbox-strip-height) [&_[data-testid=inbox-pane-scroller]]:pt-(--inbox-strip-height)"
         }
         ref={body}
       >

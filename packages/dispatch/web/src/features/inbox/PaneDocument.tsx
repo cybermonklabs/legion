@@ -24,7 +24,12 @@ import {
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
-import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import {
+  cancelBlockScroll,
+  coveredTop,
+  scrollBlockToTop,
+  scrollElementToTop,
+} from "../doc/scroll-block";
 import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
@@ -84,7 +89,7 @@ function askEnd(block: HTMLElement): Element | null {
 function fitsUnder(column: HTMLElement, heading: HTMLElement | null, end: Element): boolean {
   const top = (heading === null ? column.firstElementChild : foldAnchor(heading)) ?? column;
   const height = end.getBoundingClientRect().bottom - top.getBoundingClientRect().top;
-  return height <= column.clientHeight;
+  return height <= column.clientHeight - coveredTop(column);
 }
 
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
@@ -250,11 +255,11 @@ function useDocumentAtBlock({
         const before = column.scrollTop;
         const end = askEnd(block);
         if (end !== null && !fitsUnder(column, heading, end)) {
-          scrollElementToTop(block, column);
+          scrollElementToTop(block, column, coveredTop(column));
         } else if (heading === null) {
           putTheBoxAt(column, 0);
         } else {
-          scrollElementToTop(heading, column);
+          scrollElementToTop(heading, column, coveredTop(column));
         }
         if (markId !== null) {
           bringMarkIntoView(drawn, markId, column);

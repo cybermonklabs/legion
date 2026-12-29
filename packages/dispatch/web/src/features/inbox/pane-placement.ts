@@ -6,6 +6,7 @@ export const PANE_READER_MOVE = "inbox:reader-scroll";
 const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown", PANE_READER_MOVE] as const;
 
 const sectionPlaces = new WeakMap<HTMLElement, number>();
+const heldColumns = new WeakMap<HTMLElement, number>();
 
 export function recordSectionPlacement(column: HTMLElement, before: number): void {
   if (column.scrollTop !== before) sectionPlaces.set(column, column.scrollTop);
@@ -14,7 +15,7 @@ export function recordSectionPlacement(column: HTMLElement, before: number): voi
 export function takeSectionPlacement(column: HTMLElement): boolean {
   const placed = sectionPlaces.get(column);
   sectionPlaces.delete(column);
-  return placed === column.scrollTop;
+  return placed === column.scrollTop || (heldColumns.get(column) ?? 0) > 0;
 }
 
 export interface SectionHold {
@@ -37,6 +38,7 @@ export function holdSection(
       return;
     }
     writes = false;
+    heldColumns.set(column, (heldColumns.get(column) ?? 1) - 1);
     window.clearTimeout(quiet);
     window.clearTimeout(limit);
     for (const type of READER_ACTIONS) {
@@ -61,6 +63,7 @@ export function holdSection(
     quiet = window.setTimeout(settled, quietMs);
     limit ??= window.setTimeout(release, limitMs);
   };
+  heldColumns.set(column, (heldColumns.get(column) ?? 0) + 1);
   for (const type of READER_ACTIONS) {
     column.addEventListener(type, release, { capture: true, passive: true });
   }

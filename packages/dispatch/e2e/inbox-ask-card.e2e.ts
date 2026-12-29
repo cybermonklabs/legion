@@ -965,6 +965,22 @@ for (const width of [1440, 390]) {
       card.getByRole("heading", { name: WINDOW_HEADING }),
       "the section's heading"
     ).toBeInViewport({ ratio: 1 });
+    const strip = page.locator("[data-inbox-reading-bar]");
+    if (width < 640) await expect(strip, "the reading strip").toBeVisible();
+    await expect
+      .poll(
+        () =>
+          card
+            .getByRole("heading", { name: WINDOW_HEADING })
+            .evaluate(
+              (heading) =>
+                heading.getBoundingClientRect().top -
+                (document.querySelector("[data-inbox-reading-bar]")?.getBoundingClientRect()
+                  .bottom ?? 0)
+            ),
+        { message: "the heading's top less the reading strip's bottom" }
+      )
+      .toBeGreaterThanOrEqual(0);
     await expect(block.getByText(LEASE_QUESTION, { exact: true }), "the question").toBeInViewport({
       ratio: 1,
     });
