@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -188,16 +189,50 @@ func closeUnreadLinkedMergeRig(mode string, results closeLinkedResults) func(t *
 				fmt.Fprint(w, pull)
 			}},
 			closeCommitList)
-		writeBranchAnswer(t, rig.database, closeTools, "main", closeLinkedShared, false)
+		writeBranchAnswer(t, rig.database, closeTools, "main", closeLinkedShared, results == closeLinkedPassAlone)
 		closeHolds(t, rig.database, closeTools, closeLinkedShared, closeLinkedToolsMerge, true)
 		rig.expectEvery(t, model.PassStandsYes)
-		seedExec(t, rig.database, "the linked merge's commit is unread in storage, under a newer event where GitHub's answer is older", `
-			update pull_request_heads set merge_commit_sha = default,
-				event_at = case when $2 then now() + interval '1 day' else event_at end
+		seedExec(t, rig.database, "the linked merge's commit is unread in storage", `
+			update pull_request_heads set merge_commit_sha = default, event_at = null
 			where repo = $1 and number = 70
-		`, closeTools, mode == "rejected")
+		`, closeTools)
 		if mode == "store_fails" {
 			refuseHeadWrites(t, rig.database, 70)
+		} else if mode == "rejected" {
+			seedExec(t, rig.database, "reject the linked merge write without a database error", `
+				create function reject_close_linked_merge() returns trigger language plpgsql as $$
+				begin
+					return null;
+				end $$`)
+			seedExec(t, rig.database, "install the non-applying linked merge write", `
+				create trigger reject_close_linked_merge before insert or update on pull_request_heads
+				for each row when (new.number = 70) execute function reject_close_linked_merge()`)
+		}
+		if results == closeLinkedPassAlone {
+			ctx := store.WithoutBeforeCommit(withCloseRequest(t.Context(), rig.issue))
+			live, reader, err := rig.served.discoverIssueChecksView(ctx, rig.issue, noCommitNamed, true, nil, nil, resultsView{closeChecks: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := checkOf(t, issueResults{Checks: live.Checks}, "k1").PassStands.Answer; got != model.PassStandsYes {
+				t.Fatalf("the live linked merge premise answers %s, want yes", got)
+			}
+			read := &closeCheckRead{copies: closeCopiesOf(reader)}
+			read.run, err = rig.served.closeRunOf(ctx, reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := rig.served.captureCloseView(ctx, rig.database.Pool, rig.issue, read, read.run.queries(nil, read.copies))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := rig.served.decideFromStorage(ctx, rig.issue, read, view, false, read.remote(ctx), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.passes() && !stored.misses.any() {
+				t.Fatalf("storage already passes the linked-only check before its merge fill: %+v", stored)
+			}
 		}
 		before := reads.Load()
 		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
@@ -211,6 +246,14 @@ func closeUnreadLinkedMergeRig(mode string, results closeLinkedResults) func(t *
 			}
 			if path == closeByDryRun {
 				return
+			}
+			if mode == "stored" {
+				if got := countRows(t, rig.database, `
+					select count(*) from pull_request_heads
+					where repo = $1 and number = 70 and merge_commit_sha = $2
+				`, closeTools, closeLinkedToolsMerge); got != 1 {
+					t.Errorf("the close on the %s left %d stored merges for %s#70 at %s, want one", path, got, closeTools, closeLinkedToolsMerge)
+				}
 			}
 			if got := reads.Load() - before; got != 1 {
 				t.Errorf("the close on the %s read %s#70 from GitHub %d times, want once", path, closeTools, got)
@@ -231,8 +274,8 @@ func TestACloseWhoseMergeRefreshFailsToStoreKeepsTheMergeMissing(t *testing.T) {
 			build: closeUnreadLinkedMergeRig("store_fails", closeLinkedPassAlone)},
 		{name: "rejected_needed", want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken),
 			build: closeUnreadLinkedMergeRig("rejected", closeLinkedPassAlone)},
-		{name: "stored_unused", want: onEveryPath(closeTaken.atOnce()), build: closeUnreadLinkedMergeRig("stored", closeOwnPassNewest)},
-		{name: "stored_needed", want: onEveryPath(closeTaken.atOnce()), build: closeUnreadLinkedMergeRig("stored", closeLinkedPassAlone)},
+		{name: "stored_unused", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(3), closeTaken), build: closeUnreadLinkedMergeRig("stored", closeOwnPassNewest)},
+		{name: "stored_needed", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(3), closeTaken), build: closeUnreadLinkedMergeRig("stored", closeLinkedPassAlone)},
 	})
 }
 

@@ -1010,15 +1010,18 @@ func TestAVerifiedCloseLeavesAnUnneededLinkedMergeUnstored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
+		mode    string
 		results closeLinkedResults
 		needed  bool
 	}{
-		{name: "stored_alternative", results: closeOwnPassNewest},
-		{name: "only_linked_pass", results: closeLinkedPassAlone, needed: true},
+		{name: "stored_alternative", mode: "store_fails", results: closeOwnPassNewest},
+		{name: "only_linked_pass", mode: "store_fails", results: closeLinkedPassAlone, needed: true},
+		{name: "needed_stored", mode: "stored", results: closeLinkedPassAlone, needed: true},
+		{name: "needed_rejected", mode: "rejected", results: closeLinkedPassAlone, needed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := closeUnreadLinkedMergeRig("store_fails", row.results)(t, closeByPatch)
+			rig := closeUnreadLinkedMergeRig(row.mode, row.results)(t, closeByPatch)
 			publishGatedSteps(t, rig.handler, "CLOSE", []string{model.GatedStepCriteria})
 			_, artifact, err := rig.served.readCloseCheckInputs(t.Context(), rig.database.Pool, rig.issue, true)
 			if err != nil {
@@ -1055,7 +1058,7 @@ func TestAVerifiedCloseLeavesAnUnneededLinkedMergeUnstored(t *testing.T) {
 				"request_id": uuid.NewString(), "expected_revision": expected,
 			}, "alice")
 			wantConfirmations := int64(1)
-			if row.needed {
+			if row.needed && row.mode != "stored" {
 				closeCheckRefusal(t, answer, closeChanged.status, closeChanged.code, closeChanged.names...)
 				closeCheckStatus(t, rig.database, rig.issue, status, false)
 				wantConfirmations = closeCheckAttempts
@@ -1077,8 +1080,14 @@ func TestAVerifiedCloseLeavesAnUnneededLinkedMergeUnstored(t *testing.T) {
 				from close_merge_writes`).Scan(&writes); err != nil {
 				t.Fatal(err)
 			}
-			if row.needed && writes == 0 || !row.needed && writes != 0 {
-				t.Errorf("the verified close attempted %d linked merge writes with needed=%t, want writes only when needed", writes, row.needed)
+			if row.needed && row.mode != "rejected" && writes == 0 || !row.needed && writes != 0 {
+				t.Errorf("the verified close attempted %d linked merge writes with needed=%t mode=%s, want writes only when needed and accepted", writes, row.needed, row.mode)
+			}
+			if row.mode == "stored" {
+				if got := countRows(t, rig.database, `select count(*) from pull_request_heads
+					where repo = $1 and number = 70 and merge_commit_sha = $2`, closeTools, closeLinkedToolsMerge); got != 1 {
+					t.Errorf("the verified close stored the linked merge commit in %d rows, want one", got)
+				}
 			}
 			if got := countRows(t, rig.database, `select count(*) from events where issue_key = $1
 				and type in ($2, $3)`, rig.issue, delivery.AttributionEventType, delivery.FinalizedEventType); got != 0 {

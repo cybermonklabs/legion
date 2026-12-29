@@ -959,6 +959,18 @@ func TestAClosedPullApplicationRejectsANewerSameSHAWithAnotherBase(t *testing.T)
 	}
 }
 
+func (f foldRig) recordProvenResults(t *testing.T) {
+	t.Helper()
+	const worker = "ses-implementer"
+	f.rig.publishRoles(t, f.child, issueRoleHolder{Role: "implementer", Session: worker})
+	implementer := f.rig.provenSession(t, worker)
+	for _, result := range []struct{ verdict, commit string }{{"pass", headCommit}, {"fail", closeEvidenceHead}} {
+		requireTaken(t, "record a "+result.verdict+" of remaining-check at "+result.commit,
+			implementer.send(t, http.MethodPost, "/api/v1/issues/"+f.child+"/results",
+				resultBody("remaining-check", result.verdict, result.commit, nil)), http.StatusCreated)
+	}
+}
+
 func TestAReasonedCloseKeepsMainCancellationBeforeStoredProof(t *testing.T) {
 	t.Parallel()
 	for _, failMark := range []bool{false, true} {
@@ -972,8 +984,7 @@ func TestAReasonedCloseKeepsMainCancellationBeforeStoredProof(t *testing.T) {
 			seedExec(t, f.rig.database, "remove the child blocker from the reasoned-close fixture",
 				`update issues set status = 'done' where parent_key = $1`, f.child)
 			proof := verifiedCloseRig{routeTour: &routeTour{handler: f.rig.handler, database: f.rig.database, served: f.rig.served}, issue: f.child}
-			proof.record(t, "remaining-check", "pass", headCommit)
-			proof.record(t, "remaining-check", "fail", closeEvidenceHead)
+			f.recordProvenResults(t)
 			source, fake := closeDiscoveryRig(t, closeRepo)
 			fake.answers(func(repo, sha string) string {
 				pull := afterMergePull(f.child, 91, sha, "work", "main", "", "")
@@ -1029,8 +1040,7 @@ func TestAReasonedCloseCancelsALiveHeldCheckRefusal(t *testing.T) {
 			seedExec(t, f.rig.database, "remove children from the check-refusal case",
 				`update issues set status = 'done' where parent_key = $1`, f.child)
 			proof := verifiedCloseRig{routeTour: &routeTour{handler: f.rig.handler, database: f.rig.database, served: f.rig.served}, issue: f.child}
-			proof.record(t, "remaining-check", "pass", headCommit)
-			proof.record(t, "remaining-check", "fail", closeEvidenceHead)
+			f.recordProvenResults(t)
 			source, fake := closeDiscoveryRig(t, closeRepo)
 			fake.answers(openPullAt(91, f.child))
 			f.rig.served.deps.ResultsGitHub = source.served.deps.resultsGitHub()
@@ -1044,7 +1054,7 @@ func TestAReasonedCloseCancelsALiveHeldCheckRefusal(t *testing.T) {
 					t.Fatalf("the held live refusal recorded %+v, want cancelled", mark)
 				}
 			} else {
-				response := f.owner.send(t, http.MethodPost, "/api/v2/issues/"+f.child+"/close", map[string]any{
+				response := f.rig.credential(t, legionDaemonToken).send(t, http.MethodPost, "/api/v2/issues/"+f.child+"/close", map[string]any{
 					"request_id": uuid.NewString(), "expected_revision": proof.revision(t),
 				})
 				wantCloseRefused(t, response, apicode.CloseCheckFailed, "remaining-check")
