@@ -672,19 +672,20 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 // who writes, as a subscriber's removal answers its own, and is never recorded as that other session. A caller that acts as the path's session is recorded as it.
 func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Past the router", "A spec")
 	askID := openAskAs(t, handler, issue.Key, "s-0", "Ship it?")
 	served := directServer(deps)
 	for _, c := range []struct {
-		why    string
-		caller model.Actor
-		body   string
-		status int
+		why       string
+		caller    model.Actor
+		body      string
+		status    int
+		followers string
 	}{
-		{"the shared token naming another session", model.Actor{}, `{"actor":{"kind":"session","id":"s-1"}}`, http.StatusInternalServerError},
-		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, `{}`, http.StatusInternalServerError},
-		{"the shared token naming the path's session", model.Actor{}, `{"actor":{"kind":"session","id":"s-2"}}`, http.StatusNoContent},
+		{"the shared token naming another session", model.Actor{}, `{"actor":{"kind":"session","id":"s-1"}}`, http.StatusInternalServerError, "s-0"},
+		{"a broker token proving another session", model.Actor{Kind: "session", ID: "s-1", Proven: true}, `{}`, http.StatusInternalServerError, "s-0"},
+		{"the shared token naming the path's session", model.Actor{}, `{"actor":{"kind":"session","id":"s-2"}}`, http.StatusNoContent, "s-0,s-2"},
 	} {
 		request := httptest.NewRequest(http.MethodPut, "/api/v1/asks/"+askID+"/followers/s-2", strings.NewReader(c.body))
 		request.Header.Set("Content-Type", "application/json")
@@ -694,6 +695,15 @@ func TestAFollowerWritePastTheRouterAsAnotherSessionIsTheServersFault(t *testing
 		served.askRoutes().Follow(response, request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: c.caller})))
 		if response.Code != c.status {
 			t.Errorf("%s: answered %d %s, want %d", c.why, response.Code, response.Body.String(), c.status)
+		}
+		var followers string
+		if err := database.Pool.QueryRow(t.Context(),
+			`select coalesce(string_agg(session_id, ',' order by session_id), '') from ask_followers where ask_id = $1`,
+			askID).Scan(&followers); err != nil {
+			t.Fatal(err)
+		}
+		if followers != c.followers {
+			t.Errorf("%s: followers = %q, want %q", c.why, followers, c.followers)
 		}
 	}
 }

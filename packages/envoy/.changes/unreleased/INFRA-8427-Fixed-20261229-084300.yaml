@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Identify Dispatch's store in migration edit advice and clarify unchecked agreement reads.
+  Remove obsolete migration-test fallback code and stale source references without changing
+  migration or ask behavior.
+time: 2026-12-29T08:43:00Z
+custom:
+    Issue: INFRA-8427
