@@ -81,6 +81,7 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -2120,58 +2121,60 @@ test("a refused reply the Conversation draws again as it mounts takes no focus, 
   }
 });
 
-test("a comment's Reply names its session author's mention as the picker does", async () => {
-  const user = userEvent.setup();
-  const untitled = "01234567-89ab-7def-8000-000000000001";
-  const stub = stubLists({
-    agents: [agent("planner-session", "Planner")],
-    comments: [
-      comment("comment-a", {
-        author: { id: untitled, kind: "session" },
-        body: "Comment A",
-        created_at: "2026-09-20T00:00:00Z",
-      }),
-      comment("comment-b", {
-        author: {
-          id: "planner-session",
-          kind: "session",
-          origin: { session_title: "Old title" },
-        },
-        body: "Comment B",
-        created_at: "2026-09-20T00:01:00Z",
-      }),
-    ],
-  });
-  const known = stubKnownSessions();
-  const queryClient = newQueryClient();
-  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
-  const turn = (id: string) => {
-    const element = view.container.querySelector<HTMLElement>(`[data-turn="comment:${id}"]`);
-    if (element === null) throw new Error(`expected ${id}'s turn`);
-    return element;
-  };
-
-  try {
-    await screen.findByText("Comment B");
-    const composer = screen.getByRole("form", { name: "Comment composer" });
-    const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-    await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
-    await waitFor(() =>
-      expect(field.value).toBe(`[@session:01234567…](dispatch://agent/${untitled}) `)
-    );
-    await user.click(within(composer).getByRole("button", { name: "Cancel reply" }));
-    await user.click(within(turn("comment-b")).getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(
-        turn("comment-b").querySelector('[data-agent-name="planner-session"]')?.textContent
-      ).toBe("Planner")
-    );
-    await user.click(within(turn("comment-b")).getByRole("button", { name: "Reply" }));
-    await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) "));
-  } finally {
-    view.unmount();
-    stub.restore();
-    known.mockRestore();
+test.each([
+  { name: "stored title", stored: "Planner", title: undefined, mention: "Planner" },
+  { name: "listed agent", stored: undefined, title: "Planner", mention: "Planner" },
+  { name: "current title", stored: "Old title", title: "Planner", mention: "Planner" },
+  {
+    name: "Markdown title",
+    stored: "Plan [ship]\\_*`~<&",
+    title: undefined,
+    mention: "Plan \\[ship\\]\\\\\\_\\*\\`\\~\\<\\&",
+  },
+  { name: "unknown session", stored: undefined, title: undefined, mention: undefined },
+])("a comment's Reply names its session author from $name", async (row) => {
+  for (const page of [false, true]) {
+    const user = userEvent.setup();
+    const session = "01234567-89ab-7def-8000-000000000001";
+    const stub = stubLists({
+      agents: row.title === undefined ? [] : [agent(session, row.title)],
+      comments: [
+        comment("comment-a", {
+          author: {
+            id: session,
+            kind: "session",
+            ...(row.stored === undefined ? {} : { origin: { session_title: row.stored } }),
+          },
+          body: "Comment A",
+        }),
+      ],
+    });
+    const known = stubKnownSessions();
+    const queryClient = newQueryClient();
+    const content = tab({ "CORE-1": issueState() }, true, queryClient);
+    const view = render(page ? <NoTooltips>{content}</NoTooltips> : content);
+    try {
+      await screen.findByText("Comment A");
+      const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+      if (turn === null) throw new Error("expected the comment's turn");
+      await user.click(within(turn).getByRole("button", { name: "Expand thread" }));
+      await waitFor(() =>
+        expect(turn.querySelector(`[data-agent-name="${session}"]`)?.textContent).toBe(
+          row.title ?? row.stored ?? (page ? "An agent" : "session:01234567…")
+        )
+      );
+      await user.click(within(turn).getByRole("button", { name: "Reply" }));
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      await waitFor(() =>
+        expect(field.value).toBe(
+          `[@${row.mention ?? (page ? "An agent" : "session:01234567…")}](dispatch://agent/${session}) `
+        )
+      );
+    } finally {
+      view.unmount();
+      stub.restore();
+      known.mockRestore();
+    }
   }
 });
 
@@ -3553,6 +3556,7 @@ test("a change of the delivery targets' rows draws no text of a comment or its r
     await user.click(await screen.findByRole("button", { name: "Expand thread" }));
     const unsupported = wholeText("Planner no longer supports Send.");
     await waitFor(() => expect(screen.getAllByText(unsupported)).toHaveLength(2));
+    expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(0);
     await screen.findByText("Body of reply-1");
     bodies.mockClear();
 
