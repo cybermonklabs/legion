@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestADepartureKeepsThePullRequestsThatItsTestNames writes a departure in each way there is, with names that are not
@@ -75,20 +76,55 @@ func TestADepartureKeepsThePullRequestsThatItsTestNames(t *testing.T) {
 
 func TestTheNoticeOfAnUnknownUnitNamesItsOtherMembers(t *testing.T) {
 	t.Parallel()
-	s, _, g := pushStaging(t)
-	if ok, err := s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "the changes of member #1 are truncated", mergebot.ModeLand); err != nil || !ok {
-		t.Fatalf("EndUnknownStaging = %t, %v", ok, err)
-	}
-	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	named := map[int][]int{}
-	for _, left := range untold {
-		named[left.Number] = left.Named
-	}
-	if want := (map[int][]int{1: {2}, 2: {1}}); !reflect.DeepEqual(named, want) {
-		t.Errorf("the notices name %v, want %v", named, want)
+	for _, row := range []struct {
+		name            string
+		end             func(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) (bool, error)
+		pair, singleton map[int][]int
+	}{
+		{"for a reason in the bot's own words", func(t *testing.T, s *mergebotstore.Store, _ *store.Pool, g mergebot.Staging) (bool, error) {
+			return s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "the changes of member #1 are truncated", true, mergebot.ModeLand)
+		}, map[int][]int{1: {2}, 2: {1}}, map[int][]int{1: {}}},
+		{"for a reason that copies the name of a job", func(t *testing.T, s *mergebotstore.Store, _ *store.Pool, g mergebot.Staging) (bool, error) {
+			return s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, `job "Retest PR #42" exceeded its execution time limit`, false, mergebot.ModeLand)
+		}, map[int][]int{1: nil, 2: nil}, map[int][]int{1: nil}},
+		{"for a reason that an older build stored", func(t *testing.T, _ *mergebotstore.Store, p *store.Pool, g mergebot.Staging) (bool, error) {
+			tag, err := p.Exec(t.Context(), `update merge_bot_stagings set verdict='unknown',unknown_reason='job "Retest PR #42" exceeded its execution time limit',hold_count=1,ended_at=now()
+				where repo=$1 and id=$2`, g.Repo, g.ID)
+			return tag.RowsAffected() == 1, err
+		}, map[int][]int{1: nil, 2: nil}, map[int][]int{1: nil}},
+		{"for a stall", func(t *testing.T, s *mergebotstore.Store, _ *store.Pool, g mergebot.Staging) (bool, error) {
+			running, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
+			if err != nil {
+				return false, err
+			}
+			return s.EndStalledStaging(t.Context(), g.Repo, g.ID, running.Progress(), "the staging push did not finish within its 30-minute send budget", mergebot.ModeLand)
+		}, map[int][]int{1: {2}, 2: {1}}, map[int][]int{1: {}}},
+	} {
+		for size, want := range map[string]map[int][]int{"pair": row.pair, "singleton": row.singleton} {
+			t.Run(row.name+"/"+size, func(t *testing.T) {
+				t.Parallel()
+				s, p, g := pushStaging(t)
+				if size == "singleton" {
+					if _, err := p.Exec(t.Context(), `update merge_bot_stagings set members=members-1 where repo=$1 and id=$2`, g.Repo, g.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if ok, err := row.end(t, s, p, g); err != nil || !ok {
+					t.Fatalf("the unit's end = %t, %v", ok, err)
+				}
+				untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				named := map[int][]int{}
+				for _, left := range untold {
+					named[left.Number] = left.Named
+				}
+				if !reflect.DeepEqual(named, want) {
+					t.Errorf("the notices name %#v, want %#v", named, want)
+				}
+			})
+		}
 	}
 }
 

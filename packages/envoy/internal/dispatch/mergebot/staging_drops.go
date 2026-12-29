@@ -27,15 +27,11 @@ func (d StagingDrop) Left(repo string, split uuid.UUID) StagingLeft {
 func movedCause(old, now string) string { return fmt.Sprintf("its head moved from %s to %s", old, now) }
 
 func leftOutDrop(m Member, l LeftOut) StagingDrop {
-	switch {
-	case l.Check != "":
-		return ownDrop(m, string(l.Reason)+": "+l.Check)
-	case l.Fact != "":
-		return ownDrop(m, string(l.Reason)+": "+l.Fact)
-	case l.Behind != 0:
+	if l.Check == "" && l.Fact == "" && l.Behind != 0 {
 		return StagingDrop{Member: m, Cause: fmt.Sprintf("%s: #%d", l.Reason, l.Behind), Named: []int{l.Behind}}
 	}
-	return ownDrop(m, string(l.Reason))
+	cause, named := readinessFact(Readiness{Reason: l.Reason, Check: l.Check, Fact: l.Fact})
+	return StagingDrop{Member: m, Cause: cause, Named: named}
 }
 
 func omittedDrop(group Group, m Member) StagingDrop {
@@ -61,7 +57,7 @@ func evidenceDrop(group Group, m Member, v WindowVerdict) StagingDrop {
 	case WindowFactDraft:
 		return ownDrop(m, fmt.Sprintf("the merge window did not judge #%d: it is a draft", v.Number))
 	case WindowFactOtherTrunk:
-		return ownDrop(m, fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not %s", v.Number, v.Trunk, v.DefaultBranch))
+		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not %s", v.Number, v.Trunk, v.DefaultBranch)}
 	case WindowFactUnjudged:
 		return ownDrop(m, fmt.Sprintf("the merge window's read behind group %s held #%d but gave it no verdict", group.ID, v.Number))
 	}

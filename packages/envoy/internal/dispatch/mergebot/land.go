@@ -29,7 +29,8 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	case err != nil:
 		return false, nil, fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
 	case !r.Ready:
-		return false, []int{}, fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
+		fact, others := readinessFact(r)
+		return false, others, fmt.Errorf("member #%d is not ready: %s", member.Number, fact)
 	}
 	return restsOnCI, nil, nil
 }
