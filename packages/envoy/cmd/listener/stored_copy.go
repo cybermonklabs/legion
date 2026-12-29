@@ -224,7 +224,7 @@ func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Enve
 	return repeat, nil
 }
 
-func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string) (repeat *keyedRepeat, answered bool) {
+func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string, unseen bool) (repeat *keyedRepeat, answered bool) {
 	if keyed == "" {
 		return nil, false
 	}
@@ -244,7 +244,7 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 		record.refuseBusUnavailable(w, fmt.Errorf("%w: %w", errKeyedLookupFailed, err))
 		return nil, true
 	}
-	if !ack.Duplicate {
+	if !ack.Duplicate || unseen {
 		return nil, false
 	}
 	repeat, err = readKeyedCopy(ctx, d.client, *item, ack.Sequence)
