@@ -158,8 +158,8 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 		}
 		next(w, admitCaller(r, caller))
 	}
-	broker := s.refuseLimitedToken(documentSocketRoute(), admit)
-	present := documentSocketRoute()
+	broker := s.refuseLimitedToken(socketRoute(documentSocketPattern), admit)
+	present := socketRoute(documentSocketPattern)
 	present.Read = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
 	personal := s.refuseLimitedToken(present, admit)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +188,7 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 			page := pageCaller{caller: caller, human: human}
 			socket = docs.SocketCaller{Actor: page.person(), ReadOnly: caller.Credential.ReadOnly}
 		} else {
-			recorded, err := bearerSessionActor(r, caller, nil)
+			recorded, err := s.bearerSessionActor(r, caller, nil)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
