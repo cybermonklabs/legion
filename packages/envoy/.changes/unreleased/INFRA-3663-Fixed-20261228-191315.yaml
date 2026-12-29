@@ -12,7 +12,8 @@ body: |-
   down is found and read once. Discovery sets sessions and lease only on a record it creates, so it
   cannot hide a new session or a session that returns after its topic record was removed. A failed
   write of one record of a topic no longer holds back the topic record or its discovery, and the
-  topic record keeps that record's return read owed. A retained record the start missed, because the
+  topic record keeps that record's return read owed, as it does for a record whose lookup of
+  sessions found none; a topic record the bucket refuses to make repeats no return read. A retained record the start missed, because the
   listener did not yet see its subscriber, gets one read at the first scan that sees it, also when
   it holds a confirmed conflict. A read that found the pull request closed no longer makes the next
   scan read it again, and a NATS reconnect adds no debt of its own. Races that add one read or

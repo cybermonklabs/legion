@@ -250,11 +250,15 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   then the topic record that owes discovery, also when one of those writes failed, so discovery
   still finds a repository of the topic that has no record yet
   (`TestAFailedRecordWriteHoldsBackNoDiscoveryOfAnotherRepository`). The topic record keeps each
-  record whose write failed in a scan that found its sessions returned, so the next scans owe it
-  its return read and repeat no read of another record
-  (`TestASiblingWriteFailureRepeatsNoReadOfAWrittenRecord`). A scan removes no topic record while
-  the interest cache reports a session for it. Discovery sets sessions and lease only on a record
-  it creates, so it cannot hide a join or a return. A listener start aims at one read of each
+  record of a scan that found its sessions returned that the scan did not write, because its write
+  failed or its lookup of sessions found none, so the next scans owe it its return read and repeat
+  no read of another record (`TestASiblingWriteFailureRepeatsNoReadOfAWrittenRecord`,
+  `TestDiscoveryCannotHideASessionThatJoinedOrReturned`). While the bucket refuses to make a
+  missing topic record, the listener remembers the records it already wrote as returned, so a scan
+  delayed past their lease does not read them again
+  (`TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain`). A scan removes no topic record
+  while the interest cache reports a session for it. Discovery sets sessions and lease only on a
+  record it creates, so it cannot hide a join or a return. A listener start aims at one read of each
   record: no subscriber goes without a read, and a race adds at most one more read or lookup of a
   record for a start. The start owes each listed canonical record a read at a new sequence once,
   at its refresh or at the first scan that sees the record's subscriber, a standing conflict
