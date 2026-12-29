@@ -145,8 +145,9 @@ type SessionPlaces struct {
 	Places    map[string]SessionPlace
 }
 
-// SessionRefuseReason is why a host can never take a copy: the words of a dead letter's reason, or
-// RefuseKindNewerFormat with the number of the format, which is 0 where the copy has none.
+// SessionRefuseReason is why a host can never take a copy. Kind is one of the RefuseKind constants or a word of a
+// later release. Case stands beside AgentInputRefused alone, and may be one of a later release too. Format is the
+// number of the copy's format beside RefuseKindNewerFormat, and 0 where the copy has none.
 type SessionRefuseReason struct {
 	DeadLetterReason
 	Format uint64
@@ -526,8 +527,15 @@ func DecodeSessionMailAnswer(raw []byte) (SessionCallAnswer[SessionMailPage], er
 
 // EncodeSessionMailAnswer is the text of a. A copy that has a Fault, or whose Kind is none of the
 // SessionMailCopyKind constants, is written by its name and its Kind alone, so that a session refuses that one
-// and gets the others.
+// and gets the others. A copy with neither a Kind nor a Fault is an error: nobody has said what it is.
 func EncodeSessionMailAnswer(a SessionCallAnswer[SessionMailPage]) ([]byte, error) {
+	if p := a.Result; p != nil {
+		for _, c := range slices.Concat(p.GivenAgain, p.Copies) {
+			if c.Kind == "" && c.Fault == "" {
+				return nil, fmt.Errorf("native: the copy %d has neither a kind nor a fault", c.Seq)
+			}
+		}
+	}
 	return encodeSessionAnswer(a, SessionMailPage.object, func(raw []byte) (SessionCallAnswer[SessionMailPage], error) {
 		read, err := DecodeSessionMailAnswer(raw)
 		if err != nil || a.Result == nil {
@@ -558,57 +566,66 @@ func (p SessionMailPage) object() *markObject {
 }
 
 // DecodeSessionLiveCopy reads a live copy of the mail of session. Its headers and its body together are a copy
-// of a page, no field stands in both, and other headers are passed over. A wrong header is an error, since
-// nothing else says which copy it is. A wrong body gives a copy with a Fault.
+// of a page, no field stands in both, and other headers are passed over. A copy that its headers do not name is an
+// error, and any other fault gives a copy with a Fault: a session drops it, keeps its number as Reach and reads it
+// from a page.
 func DecodeSessionLiveCopy(session string, headers map[string][]string, body []byte) (SessionLiveCopy, error) {
 	r := &recordReader{what: "live copy", fields: map[string]json.RawMessage{"session": appendJSONString(nil, session)}, err: new(error)}
-	header := func(name string) string {
+	header := func(r *recordReader, name string) string {
 		if values := headers[name]; len(values) != 1 {
 			r.fail("%s stands %d times", name, len(values))
 			return ""
 		}
 		return headers[name][0]
 	}
-	text := func(key, name string) { r.fields[key] = appendJSONString(nil, header(name)) }
-	number := func(key, name string) {
-		seq, ok := ParseSequence(header(name))
+	text := func(r *recordReader, key, name string) { r.fields[key] = appendJSONString(nil, header(r, name)) }
+	number := func(r *recordReader, key, name string) {
+		seq, ok := ParseSequence(header(r, name))
 		if !ok {
 			r.fail("%s is not a decimal number", name)
 		}
 		r.fields[key] = []byte(FormatSequence(seq))
 	}
-	number("seq", HeaderNatsSequence)
-	text("mailbox_id", HeaderMailboxID)
-	text("kind", HeaderKind)
+	number(r, "seq", HeaderNatsSequence)
+	text(r, "mailbox_id", HeaderMailboxID)
 	live := SessionLiveCopy{MailboxID: r.storeID("mailbox_id")}
-	kind := r.sessionWord("kind")
+	named := r.apart()
+	text(named, "kind", HeaderKind)
+	kind := named.sessionWord("kind")
+	if named.failed() != nil {
+		kind = ""
+	}
 	if kind == SessionLiveGap {
 		live.Kind, live.Seq = kind, r.integerWithin("seq", 1, JSONSequenceMax)
-	} else {
-		number("before", HeaderMailboxBefore)
-		text("log_id", HeaderLogID)
-		number("log_seq", HeaderLogSeq)
-		number("list_seq", HeaderListSeq)
-		text("message_id", HeaderMessageID)
-		live.SessionMailCopy = r.sessionCopyID(1, "")
-		r.sessionCopyName(&live.SessionMailCopy)
-		if live.Before >= live.Seq {
-			r.fail("before is not below seq")
+		if err := r.failed(); err != nil {
+			return SessionLiveCopy{}, err
 		}
+		return live, nil
 	}
+	text(r, "log_id", HeaderLogID)
+	number(r, "log_seq", HeaderLogSeq)
+	text(r, "message_id", HeaderMessageID)
+	name := r.sessionCopyID(1, "")
 	if err := r.failed(); err != nil {
 		return SessionLiveCopy{}, err
 	}
-	if kind == SessionLiveGap {
-		return live, nil
+	name.Kind = kind
+	rest := r.apart()
+	number(rest, "before", HeaderMailboxBefore)
+	number(rest, "list_seq", HeaderListSeq)
+	rest.sessionCopyName(&name)
+	fault := rest.failed()
+	if fault == nil {
+		fault = named.failed()
 	}
-	if !slices.Contains(sessionMailCopyKinds, kind) {
-		live.Kind = kind
-		return live, nil
+	live.SessionMailCopy = name
+	switch {
+	case fault != nil:
+		live.Fault = fault.Error()
+	case slices.Contains(sessionMailCopyKinds, kind):
+		content := readRecord("live copy "+FormatSequence(name.Seq), body, 0)
+		live.SessionMailCopy = content.orFault(name, content.sessionContent)
 	}
-	live.Kind = kind
-	content := readRecord("live copy "+FormatSequence(live.Seq), body, 0)
-	live.SessionMailCopy = content.orFault(live.SessionMailCopy, content.sessionContent)
 	return live, nil
 }
 
@@ -691,16 +708,11 @@ func EncodeSessionReceiptAnswer(a SessionCallAnswer[SessionPlaces]) ([]byte, err
 }
 
 func (r *recordReader) sessionRefuseReason() SessionRefuseReason {
-	var kind string
-	if r.decode("kind", &kind, "a string") && kind != RefuseKindNewerFormat {
-		r.ignoreUnknown = true
-		return SessionRefuseReason{DeadLetterReason: r.deadLetterReason()}
-	}
-	reason := SessionRefuseReason{DeadLetterReason: DeadLetterReason{Kind: kind}}
-	if r.has("case") {
-		r.fail("newer_format beside a case")
-	}
-	if r.has("format") {
+	reason := SessionRefuseReason{DeadLetterReason: DeadLetterReason{Kind: r.sessionWord("kind")}}
+	switch {
+	case reason.Kind == AgentInputRefused:
+		reason.Case = r.sessionWord("case")
+	case reason.Kind == RefuseKindNewerFormat && r.has("format"):
 		reason.Format = r.integerWithin("format", 1, JSONSequenceMax)
 	}
 	return reason
@@ -719,8 +731,11 @@ func DecodeSessionRefuseRequest(raw []byte) (SessionRefuseRequest, error) {
 	return c, nil
 }
 
-// EncodeSessionRefuseRequest is the text of c.
+// EncodeSessionRefuseRequest is the text of c. It refuses a field of the reason that its kind does not have.
 func EncodeSessionRefuseRequest(c SessionRefuseRequest) ([]byte, error) {
+	if c.Reason.Case != "" && c.Reason.Kind != AgentInputRefused || c.Reason.Format != 0 && c.Reason.Kind != RefuseKindNewerFormat {
+		return nil, fmt.Errorf("native: the reason %q has a field of another one", c.Reason.Kind)
+	}
 	reason := newMarkObject().text("kind", c.Reason.Kind)
 	if c.Reason.Case != "" {
 		reason.text("case", c.Reason.Case)

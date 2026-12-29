@@ -4,6 +4,7 @@ package native_test
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -335,7 +336,17 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		_, err := native.EncodeSessionRefuseAnswer(native.SessionCallAnswer[native.SessionRefuseResult]{RequestID: sessionCallID, Refusal: &r})
 		return err
 	}
+	reason := func(kind, inputCase string, format uint64) error {
+		_, err := native.EncodeSessionRefuseRequest(native.SessionRefuseRequest{
+			RequestID: sessionCallID, MailboxID: "m", Session: "ses_a", Seq: 1,
+			Reason: native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: kind, Case: inputCase}, Format: format},
+		})
+		return err
+	}
 	if err := receipt(func(*native.SessionReceiptRequest) {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(reason(native.RefuseKindNewerFormat, "", 3), reason(native.AgentInputRefused, "a_later_one", 0)); err != nil {
 		t.Fatal(err)
 	}
 	if err := refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 1}); err != nil {
@@ -389,7 +400,10 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		"a status beside a refusal":       both,
 		"neither a page nor a refusal":    neither,
 		"a copy with a short digest":      page(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
-		"a copy with no kind":             page(func(c *native.SessionMailCopy) { c.Kind, c.MessageID = "", "4" }),
+		"a copy with no kind":             page(func(c *native.SessionMailCopy) { c.Kind = "" }),
+		"a case beside another reason":    reason(native.RefuseKindHostRefused, "a_later_one", 0),
+		"a format beside another reason":  reason(native.RefuseKindHostRefused, "", 3),
+		"a refused input with no case":    reason(native.AgentInputRefused, "", 0),
 		"a live copy of a later kind":     live(func(c *native.SessionMailCopy) { c.Kind = "digest-2" }),
 		"a live copy with a short digest": live(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
 		"a live copy with a short id":     live(func(c *native.SessionMailCopy) { c.MessageID = "4" }),

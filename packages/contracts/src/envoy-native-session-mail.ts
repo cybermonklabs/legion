@@ -1,4 +1,3 @@
-import { readDeadLetterReason } from "./envoy-native-dead-letter";
 import {
   isOriginProject,
   isOriginSubject,
@@ -91,8 +90,8 @@ export type SessionRefuseStatus = (typeof SESSION_REFUSE_STATUSES)[number];
 /** The kind of a refusal by a library that is older than the copy. */
 export const SESSION_REFUSE_NEWER_FORMAT = "newer_format";
 /**
- * Why a session, or the holder of a role, can never take a copy. A service stores another word as it
- * stands, and the sender hears no reason then.
+ * Why a session can never take a copy, and with all but the first word why the holder of a role cannot. A
+ * service stores another word as it stands, and the sender hears no reason then.
  */
 export const REFUSE_KINDS = [
   SESSION_REFUSE_NEWER_FORMAT,
@@ -179,8 +178,7 @@ export interface SessionNewerCopy extends SessionCopyName {
 
 /**
  * A copy that could be named and not read, and why. A session refuses it alone. `word` is its kind where
- * that could be read. `before` and `list_seq` are absent where they could not, which happens in a page
- * alone.
+ * that could be read. `before` and `list_seq` are absent where they could not.
  */
 export interface SessionUnreadableCopy extends SessionCopyId {
   readonly before?: bigint;
@@ -275,12 +273,13 @@ export interface SessionPlaces {
 }
 
 /**
- * The words of a dead letter's reason, or `SESSION_REFUSE_NEWER_FORMAT` with the number of the format
- * where the copy has one.
+ * `kind` is a word of `REFUSE_KINDS` or of a later release. `case` stands beside `AGENT_INPUT_REFUSED`
+ * alone, one of `AGENT_INPUT_REFUSAL_CASES` or a later one. `format` is the number of the copy's format,
+ * where it has one, and stands beside `SESSION_REFUSE_NEWER_FORMAT` alone.
  */
 export interface SessionRefuseReason {
   readonly kind: string;
-  readonly case?: AgentInputRefusalCase;
+  readonly case?: string;
   readonly format?: number;
 }
 
@@ -651,8 +650,9 @@ export function encodeSessionMailAnswer(answer: SessionCallAnswer<SessionMailPag
 
 /**
  * Reads a live copy of the mail of `session`. Its headers and its body together are a copy of a page, no
- * field stands in both, and other headers are passed over. A wrong header is a fault of the whole copy, since
- * nothing else says which copy it is. A wrong body gives a `SessionUnreadableCopy`.
+ * field stands in both, and other headers are passed over. A copy that its headers do not name is a fault of
+ * the whole, and any other fault gives a `SessionUnreadableCopy`: a session drops it, keeps its number as
+ * `reach` and reads it from a page.
  */
 export function decodeSessionLiveCopy(
   session: string,
@@ -676,27 +676,40 @@ export function decodeSessionLiveCopy(
   const numbered = RecordReader.of(what, {
     seq: sequence(NATS_SEQUENCE_HEADER),
     mailbox_id: header(names.mailbox_id),
-    kind: header(names.kind),
   });
   const mailbox_id = storeId(numbered, "mailbox_id");
-  const kind = word(numbered, "kind");
+  const kinds = headers.filter(([other]) => other === names.kind);
+  const kind = kinds.length === 1 ? kinds[0]?.[1] : undefined;
   if (kind === SESSION_LIVE_GAP) return { mailbox_id, copy: { kind, seq: count(numbered, "seq") } };
-  const reader = RecordReader.of(what, {
-    session,
-    seq: numbered.value("seq"),
-    before: sequence(names.before),
-    log_id: header(names.log_id),
-    log_seq: sequence(names.log_seq),
-    list_seq: sequence(names.list_seq),
-    message_id: header(names.message_id),
+  const id = readCopyId(
+    RecordReader.of(what, {
+      session,
+      seq: numbered.value("seq"),
+      log_id: header(names.log_id),
+      log_seq: sequence(names.log_seq),
+      message_id: header(names.message_id),
+    }),
+    1,
+    ""
+  );
+  const known = isWord(kind) ? { word: kind } : {};
+  const copy = orUnreadable({ ...id, ...known }, () => {
+    const rest = RecordReader.of(what, {
+      before: sequence(names.before),
+      list_seq: sequence(names.list_seq),
+    });
+    const name = readCopyName(rest, id);
+    const content = () => RecordReader.parse(`${what} ${name.seq}`, body);
+    return orUnreadable({ ...name, ...known }, () =>
+      readContent(
+        name,
+        word(RecordReader.of(what, { kind: header(names.kind) }), "kind"),
+        content,
+        "live"
+      )
+    );
   });
-  const name = readCopyName(reader, readCopyId(reader, 1, ""));
-  if (name.before >= name.seq) reader.fail("before is not below seq");
-  const content = () => RecordReader.parse(`${what} ${name.seq}`, body);
-  return {
-    mailbox_id,
-    copy: orUnreadable({ ...name, word: kind }, () => readContent(name, kind, content, "live")),
-  };
+  return { mailbox_id, copy };
 }
 
 /**
@@ -797,13 +810,17 @@ export function encodeSessionReceiptAnswer(answer: SessionCallAnswer<SessionPlac
 }
 
 function readReason(reader: RecordReader): SessionRefuseReason {
-  const kind = reader.string("kind");
-  if (kind !== SESSION_REFUSE_NEWER_FORMAT) return readDeadLetterReason(reader);
-  if (reader.has("case")) reader.fail("newer_format beside a case");
-  return {
-    kind,
-    ...(reader.has("format") ? { format: reader.integer("format", JSON_SEQUENCE_MAX, 1) } : {}),
-  };
+  const kind = word(reader, "kind");
+  switch (kind) {
+    case AGENT_INPUT_REFUSED:
+      return { kind, case: word(reader, "case") };
+    case SESSION_REFUSE_NEWER_FORMAT:
+      return reader.has("format")
+        ? { kind, format: reader.integer("format", JSON_SEQUENCE_MAX, 1) }
+        : { kind };
+    default:
+      return { kind };
+  }
 }
 
 export function decodeSessionRefuseRequest(body: string | Uint8Array): SessionRefuseRequest {
@@ -819,6 +836,12 @@ export function decodeSessionRefuseRequest(body: string | Uint8Array): SessionRe
 
 export function encodeSessionRefuseRequest(request: SessionRefuseRequest): string {
   const { kind, case: refusalCase, format } = request.reason;
+  if (
+    (refusalCase !== undefined && kind !== AGENT_INPUT_REFUSED) ||
+    (format !== undefined && kind !== SESSION_REFUSE_NEWER_FORMAT)
+  ) {
+    throw new Error(`the reason ${quoted(kind)} has a field of another one`);
+  }
   const text = objectText([
     ["request_id", quoted(request.request_id)],
     ["mailbox_id", quoted(request.mailbox_id)],

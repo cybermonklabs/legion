@@ -222,3 +222,22 @@ test("a refusal carries the fields of its own code alone", () => {
   const both = { request_id, refusal: { code: "no_list" }, result: { status: "refused" } } as const;
   expect(refusalOf(() => mail.encodeSessionRefuseAnswer(both))).toContain("beside a refusal");
 });
+
+test("the reason of a refusal carries the fields of its own kind alone", () => {
+  const refused = (reason: mail.SessionRefuseReason) =>
+    refusalOf(() =>
+      mail.encodeSessionRefuseRequest({
+        request_id,
+        mailbox_id: "m",
+        session: "ses_a",
+        seq: 1n,
+        reason,
+      })
+    );
+  expect(refused({ kind: "newer_format", format: 3 })).toBeUndefined();
+  expect(refused({ kind: "agent_input_refused", case: "a_later_one" })).toBeUndefined();
+  expect(refused({ kind: "host_refused", case: "a_later_one" })).toContain("of another one");
+  expect(refused({ kind: "newer_format", case: "a_later_one" })).toContain("of another one");
+  expect(refused({ kind: "host_refused", format: 3 })).toContain("of another one");
+  expect(refused({ kind: "agent_input_refused" })).toContain("case is not one lowercase word");
+});
