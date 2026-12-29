@@ -139,6 +139,57 @@ part_shape_long_prewarm() { shape_long_sessions stop; }
 
 part_shape_long_restarts() { shape_long_sessions restart restart-2; }
 
+part_shape_three_restarts() {
+
+local code got=$tmp/three-kept runner=$fake/runner/work/steps id step kind asked ready file last=1
+local -a files order=()
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-three-restarts
+code='eval "with_$(declare -f replay_mix_run)"
+replay_mix_run() { if [ "$1" = shape ]; then mkdir -p "$RUN_DIR/steps/shape"; else with_replay_mix_run "$@"; fi; }
+shape_idle_readings() { :; }'
+long_steps=(stop restart restart-2)
+shape_long_run "$EPOCHSECONDS" 3 2 "$code"
+((RC == 0)) || fail "shape with the steps ${long_steps[*]} and no measured replay exited $RC: $(cat "$tmp/out")"
+[ "$(paste -sd' ' "$fake/steps-current")" = "prewarm-stop prewarm-restart prewarm-restart-2" ] &&
+  [ "$(scratch_verbs | cut -d' ' -f1 | grep -vx set | paste -sd' ')" = "clone stop start restart restart delete" ] ||
+  fail "the run did not stop and start its instance, restart it, restart it again and delete it, a step for each: $(paste -sd' ' "$fake/steps-current"); $(scratch_verbs)"
+jq -e '[.prewarm_steps[] | [.step, .kind, .settings, .skipped]] == [
+    ["prewarm-stop", "stop", {DISPATCH_MEANING_PREWARM_SCOPE: "rerank", DISPATCH_MEANING_PREWARM_SESSIONS: "3"}, null],
+    ["prewarm-restart", "restart", {DISPATCH_MEANING_PREWARM_SESSIONS: "3"}, null],
+    ["prewarm-restart-2", "restart", {DISPATCH_MEANING_PREWARM_SCOPE: "graphs", DISPATCH_MEANING_PREWARM_SESSIONS: "3"}, null]]' "$runner/shape/shape.json" >/dev/null ||
+  fail "shape.json does not hold the stop and the two restarts in their order, each with its own settings: $(jq -c .prewarm_steps "$runner/shape/shape.json")"
+job_log_files "$tmp/out" "$got"
+for id in "${long_steps[@]}"; do
+  step=prewarm-$id kind=${id%-2}
+  order+=("$id-served=$(kline_after "$last" 'scale deployment dispatch --replicas 1')")
+  asked=$(awk -v v="$kind" -v n="$last" '$2 == v && $1 > n { print $1; exit }' "$fake/scratch-sql-calls")
+  order+=("$id-asked=$asked")
+  if [ "$id" = stop ]; then
+    asked=$(awk '$2 == "start" { print $1 }' "$fake/scratch-sql-calls")
+    order+=("stop-started=$asked")
+  fi
+  ready=$(kline_after "${asked:-0}" '# prewarm-ready') last=$(kline "job-files -tree /work/steps/$step ")
+  order+=("$id-accepts=$ready" "$id-walkable=$(kline "-out /work/steps/$step/graphs-warm-$id.json")" "$id-reports=$(kline "prewarm-report -step /work/steps/$step ")" "$id-kept=$last")
+  files=("judge-input-$id.json" "meta-$id.json" "summary-$id.json" "prewarm-log-$id.txt" "prewarm-rate-$id.json" "graphs-warm-$id.json" "prewarm-$id.json" "prewarm-arm-$id.json")
+  [ "$id" != stop ] || files+=("prewarm-end-$id.json")
+  for file in "${files[@]}"; do
+    cmp "$got/$file" "$runner/$step/$file" || fail "the Job's log lacks the step $step's $file, or holds other bytes than the runner's"
+  done
+  jq -e --arg d "steps/$step/" --arg id "$id" --arg ids "${long_steps[*]}" '[.files[] | select(has("left_out") | not) | .name] as $in | [.files[].name] as $all
+    | all($ARGS.positional[]; ($d + .) as $own | any($in[]; . == $own))
+    and all($ids | split(" ")[] | select(. != $id); "-\(.)." as $other | all($all[]; contains($other) | not))' "$got/steps/$step/files.json" --args "${files[@]}" >/dev/null ||
+    fail "the handover's list of the step $step does not name each of its own files as in the log, or names another step's: $(jq -c '[.files[] | {name, left_out}]' "$got/steps/$step/files.json")"
+  jq -e --arg id "$id" --arg kind "$kind" --slurpfile arm "$got/prewarm-arm-$id.json" --slurpfile v "$runner/shape/verbs.json" '
+    def s: capture("^(?<t>[^.Z]+)(?<f>\\.[0-9]+)?Z$") | (.t + "Z" | fromdateiso8601) + ("0" + (.f // ".0") | tonumber);
+    ([$v[0] | to_entries[] | select(.value.verb == $kind) | .key][if $id == "restart-2" then 1 else 0 end]) as $k
+    | (.restart_requested_at | s) as $at | .name == $id and $at == ($arm[0].requested_at | s)
+    and $at >= ($v[0][$k - 1].returned_at | s) and $at <= ($v[0][$k].requested_at | s)' "$got/prewarm-$id.json" >/dev/null ||
+    fail "the step $step's report does not count from its own restart's request: $(jq -c '[.name, .restart_requested_at]' "$got/prewarm-$id.json"), $(jq -c 'map([.verb, .requested_at, .returned_at])' "$runner/shape/verbs.json")"
+done
+in_order "${order[@]}" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)" "deleted=$(awk '$2 == "delete" { print $1 }' "$fake/scratch-sql-calls")"
+pass "in one shape run the stop step, a restart and a second restart follow one another with the real runs' settings, each once the step before it is reported and handed over; the stopped instance is started again and accepts a fresh connection before anything follows; each step's files are in the Job's log and in the handover's list under its own id, its report counts from its own restart's request, and the run's clean-up follows the last"
+}
+
 part_shape_long_upkeep() {
 
 local from=$EPOCHSECONDS record=$tmp/long-kept/shape.json

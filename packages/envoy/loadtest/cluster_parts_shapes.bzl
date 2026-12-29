@@ -97,6 +97,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "shape-past-60-cuts",
     "shape-long-prewarm",
     "shape-long-restarts",
+    "shape-three-restarts",
     "shape-long-upkeep",
     "shape-failed-files",
     "shape-failed-handover",
