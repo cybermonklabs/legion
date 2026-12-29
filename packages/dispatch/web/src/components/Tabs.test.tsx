@@ -109,7 +109,7 @@ test("each tab keeps the id and the aria-controls that tie it to a panel drawn o
   }
 });
 
-test("a press on another tab tells onBeforeTabChange the tab it leaves once, before onSelect, and a press on the selected tab asks neither", async () => {
+test("a press on any tab, the selected one too, tells onBeforeTabChange the tab it leaves once, before onSelect", async () => {
   const user = userEvent.setup();
   const calls: string[] = [];
   function Pressed() {
@@ -131,18 +131,27 @@ test("a press on another tab tells onBeforeTabChange the tab it leaves once, bef
   const view = render(<Pressed />);
 
   try {
-    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    const documents = screen.getByRole("tab", { name: "Documents" });
+    await user.click(documents);
     expect(calls).toEqual(["leave issues", "select documents"]);
-    await user.click(screen.getByRole("tab", { name: "Documents" }));
-    expect(calls).toEqual(["leave issues", "select documents"]);
+    calls.length = 0;
+    await user.click(documents);
+    expect(calls).toEqual(["leave documents", "select documents"]);
+    calls.length = 0;
+    await user.keyboard("{Enter}");
+    expect(calls).toEqual(["leave documents", "select documents"]);
+    calls.length = 0;
+    act(() => documents.click());
+    expect(calls).toEqual(["leave documents", "select documents"]);
+    calls.length = 0;
     await user.keyboard("{ArrowLeft}");
-    expect(calls).toEqual(["leave issues", "select documents", "leave documents", "select issues"]);
+    expect(calls).toEqual(["leave documents", "select issues"]);
   } finally {
     view.unmount();
   }
 });
 
-test("the tabs are the design package's, with its focus ring, and an arrow pressed with Alt is left to the browser", async () => {
+test("the tabs are the design package's, with its focus ring, and an arrow pressed with a modifier key is left to the browser", async () => {
   const user = userEvent.setup();
   const view = render(<SelectingTabs initial="issues" tabs={projectTabs} />);
 
@@ -152,10 +161,144 @@ test("the tabs are the design package's, with its focus ring, and an arrow press
       expect(tab).toHaveAttribute("data-design-focus", "");
     }
     act(() => issues.focus());
-    await user.keyboard("{Alt>}{ArrowRight}{/Alt}");
-    expect(issues).toHaveFocus();
-    expect(issues).toHaveAttribute("aria-selected", "true");
+    for (const modifier of ["Alt", "Control", "Meta", "Shift"]) {
+      await user.keyboard(`{${modifier}>}{ArrowRight}{/${modifier}}`);
+      expect(issues).toHaveFocus();
+      expect(issues).toHaveAttribute("aria-selected", "true");
+    }
   } finally {
+    view.unmount();
+  }
+});
+
+const issueTabs = [
+  { id: "spec", label: "Spec" },
+  { id: "conversation", label: "Conversation" },
+  { id: "plan", label: "Plan" },
+] as const;
+type IssueTab = (typeof issueTabs)[number]["id"];
+
+function drawIssueTabs(activeTab: IssueTab, calls: string[]) {
+  return (
+    <Tabs
+      activeTab={activeTab}
+      ariaLabel="Issue detail"
+      idPrefix="issue"
+      onBeforeTabChange={(current) => calls.push(`leave ${current}`)}
+      onSelect={(tab) => calls.push(`select ${tab}`)}
+      tabs={issueTabs}
+    />
+  );
+}
+
+test("after Back, the tab that keeps the focus selects nothing when it gets the focus again, and the Tab stop is on the selected tab", async () => {
+  const user = userEvent.setup();
+  const calls: string[] = [];
+  const view = render(drawIssueTabs("spec", calls));
+
+  try {
+    const spec = screen.getByRole("tab", { name: "Spec" });
+    const conversation = screen.getByRole("tab", { name: "Conversation" });
+    await user.click(conversation);
+    view.rerender(drawIssueTabs("conversation", calls));
+    view.rerender(drawIssueTabs("spec", calls));
+    calls.length = 0;
+
+    expect(conversation).toHaveFocus();
+    expect(spec).toHaveAttribute("tabindex", "0");
+    expect(conversation).toHaveAttribute("tabindex", "-1");
+    act(() => {
+      conversation.blur();
+      conversation.focus();
+    });
+    await user.tab();
+    await user.tab({ shift: true });
+    expect(spec).toHaveFocus();
+    expect(calls).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("after a shortcut presses another tab, the Tab stop moves to it, and Tab and Shift+Tab select nothing", async () => {
+  const user = userEvent.setup();
+  const calls: string[] = [];
+  const view = render(drawIssueTabs("spec", calls));
+
+  try {
+    const spec = screen.getByRole("tab", { name: "Spec" });
+    const conversation = screen.getByRole("tab", { name: "Conversation" });
+    act(() => spec.focus());
+    act(() => conversation.click());
+    expect(calls).toEqual(["leave spec", "select conversation"]);
+    view.rerender(drawIssueTabs("conversation", calls));
+    calls.length = 0;
+
+    expect(spec).toHaveFocus();
+    expect(conversation).toHaveAttribute("tabindex", "0");
+    await user.tab();
+    await user.tab({ shift: true });
+    expect(calls).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press released outside the tab selects nothing", async () => {
+  const user = userEvent.setup();
+  const calls: string[] = [];
+  const view = render(drawIssueTabs("spec", calls));
+
+  try {
+    const conversation = screen.getByRole("tab", { name: "Conversation" });
+    await user.pointer([
+      { keys: "[MouseLeft>]", target: conversation },
+      { target: document.body },
+      { keys: "[/MouseLeft]", target: document.body },
+    ]);
+    expect(calls.filter((call) => call.startsWith("select"))).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an arrow key tells onBeforeTabChange before the focus leaves the tab, and Home on the first tab is kept from the browser", async () => {
+  const user = userEvent.setup();
+  const focusedOnLeave: (Element | null)[] = [];
+  function Arrowed() {
+    const [activeTab, setActiveTab] = useState<IssueTab>("spec");
+    return (
+      <Tabs
+        activeTab={activeTab}
+        ariaLabel="Issue detail"
+        idPrefix="issue"
+        onBeforeTabChange={() => focusedOnLeave.push(document.activeElement)}
+        onSelect={setActiveTab}
+        tabs={issueTabs}
+      />
+    );
+  }
+  const view = render(<Arrowed />);
+
+  const homeKeptFromBrowser: boolean[] = [];
+  const readHome = (event: globalThis.KeyboardEvent) => {
+    if (event.key === "Home") homeKeptFromBrowser.push(event.defaultPrevented);
+  };
+  window.addEventListener("keydown", readHome);
+
+  try {
+    const spec = screen.getByRole("tab", { name: "Spec" });
+    const conversation = screen.getByRole("tab", { name: "Conversation" });
+    act(() => spec.focus());
+    await user.keyboard("{Home}");
+    expect(homeKeptFromBrowser).toEqual([true]);
+    focusedOnLeave.length = 0;
+    await user.keyboard("{ArrowRight}");
+    expect(focusedOnLeave).toEqual([spec]);
+    expect(conversation).toHaveFocus();
+    expect(conversation).toHaveAttribute("aria-selected", "true");
+  } finally {
+    window.removeEventListener("keydown", readHome);
     view.unmount();
   }
 });

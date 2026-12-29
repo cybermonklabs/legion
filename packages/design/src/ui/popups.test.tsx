@@ -52,6 +52,23 @@ test("a tab controls the panel id its caller supplies", () => {
   expect(panel.getAttribute("aria-labelledby")).toBe(tab.id);
 });
 
+test("a tab list draws the line below its tabs unless its caller draws one", () => {
+  render(
+    <Tabs defaultValue="notes">
+      <TabList aria-label="Lined">
+        <Tab value="notes">Notes</Tab>
+      </TabList>
+      <TabList aria-label="Unlined" lineBelow={false}>
+        <Tab value="notes">Notes</Tab>
+      </TabList>
+    </Tabs>
+  );
+  expect(screen.getByRole("tablist", { name: "Lined" }).classList.contains("border-b")).toBe(true);
+  expect(screen.getByRole("tablist", { name: "Unlined" }).classList.contains("border-b")).toBe(
+    false
+  );
+});
+
 const staged: HTMLElement[] = [];
 
 function stage(...children: HTMLElement[]) {

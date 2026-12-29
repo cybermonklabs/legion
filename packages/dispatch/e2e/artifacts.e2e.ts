@@ -27,6 +27,7 @@ import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
+import { focusThePage } from "./issue-page-g";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
@@ -849,6 +850,45 @@ test("the Artifacts badge counts the rows the tab lists, and a row's details are
       true
     );
   }
+});
+
+test("from an open document, the Artifacts tab goes back to the list when it is pressed, chosen with Enter or called by its keys", async ({
+  page,
+}) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({ project: "OPS", title: "Back to the list" });
+  await createIssueArtifact(issue.key, {
+    content: "# Audit\n\nThe audit's words.\n",
+    name: "audit.md",
+  });
+  const list = `/issues/${issue.key}/artifacts`;
+  const row = page.getByTestId("artifact-audit-md");
+  const artifacts = page.getByRole("tab", { name: /^Artifacts\b/ });
+  const openTheDocument = async () => {
+    await row.getByRole("link").first().click();
+    await expect(page).toHaveURL(`${list}/audit-md`);
+    await expect(documentEditor(page)).toContainText("The audit's words.");
+    await expect(artifacts).toHaveAttribute("aria-selected", "true");
+  };
+
+  await page.goto(list);
+  await openTheDocument();
+  await artifacts.click();
+  await expect(page).toHaveURL(list);
+  await expect(row).toBeVisible();
+
+  await openTheDocument();
+  await artifacts.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(list);
+  await expect(row).toBeVisible();
+
+  await openTheDocument();
+  await focusThePage(page);
+  await page.keyboard.press("t");
+  await page.keyboard.press("a");
+  await expect(page).toHaveURL(list);
+  await expect(row).toBeVisible();
 });
 
 test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({

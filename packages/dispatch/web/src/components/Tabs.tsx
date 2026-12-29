@@ -1,5 +1,5 @@
 import { Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
-import { type ReactNode, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useRef } from "react";
 
 import { Pill } from "./Pill";
 
@@ -34,38 +34,58 @@ export function Tabs<Id extends string>({
 }): ReactNode {
   const pointerCapturedScroll = useRef(false);
 
-  const selectTab = (value: unknown) => {
-    const tab = tabs.find((candidate) => candidate.id === value);
-    if (tab === undefined) {
-      return;
-    }
+  const selectTab = (tab: Id) => {
     if (!pointerCapturedScroll.current) {
       onBeforeTabChange?.(activeTab);
     }
     pointerCapturedScroll.current = false;
-    onSelect(tab.id);
+    onSelect(tab);
+  };
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: Id) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    const index = tabs.findIndex((tab) => tab.id === current);
+    let nextIndex: number | undefined;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % tabs.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + tabs.length) % tabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = tabs.length - 1;
+    }
+    if (nextIndex === undefined) {
+      return;
+    }
+    event.preventDefault();
+    const next = tabs[nextIndex];
+    if (next === undefined) {
+      return;
+    }
+    selectTab(next.id);
   };
 
   return (
     <TabRoot
-      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-stretch`}
-      onValueChange={selectTab}
+      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-center gap-1 border-b border-border md:any-pointer-coarse:gap-y-4`}
       value={activeTab}
     >
-      <TabList aria-label={ariaLabel} className="grow">
+      <TabList activateOnFocus={false} aria-label={ariaLabel} lineBelow={false}>
         {tabs.map((tab) => (
           <Tab
             aria-controls={`${idPrefix}-${tab.id}-panel`}
             aria-label={tab.count === undefined ? undefined : `${tab.label} ${tab.count}`}
             id={tabButtonId(idPrefix, tab.id)}
             key={tab.id}
+            onClick={() => selectTab(tab.id)}
+            onKeyDown={(event) => onTabKeyDown(event, tab.id)}
             onPointerDown={() => {
-              if (tab.id === activeTab) {
-                return;
-              }
               onBeforeTabChange?.(activeTab);
               pointerCapturedScroll.current = true;
             }}
+            tabIndex={activeTab === tab.id ? 0 : -1}
             value={tab.id}
           >
             {tab.label}
@@ -78,9 +98,7 @@ export function Tabs<Id extends string>({
           </Tab>
         ))}
       </TabList>
-      {trailing === undefined || trailing === null ? null : (
-        <div className="flex grow items-center border-b border-border">{trailing}</div>
-      )}
+      {trailing}
     </TabRoot>
   );
 }
