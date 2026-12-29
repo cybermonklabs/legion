@@ -4,16 +4,16 @@
 # must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_operator
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -298,7 +298,7 @@
- 	if err != nil {
- 		return Decision{}, err
+@@ -311,7 +311,7 @@
+ 	if !admitted {
+ 		return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(holdErr)
  	}
 -	if longest := received.Add(operatorLife); expiry.After(longest) {
 +	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
  		expiry = longest
  	}
- 	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Expires: expiry, Account: account}, nil
-@@ -481,7 +481,7 @@
+ 	decision.Expires = expiry
+@@ -504,7 +504,7 @@
  			expires = deadline
  		}
  	}
@@ -21,4 +21,4 @@
 +	if longest := now.Add(sessionLife); expires.After(longest) {
  		expires = longest
  	}
- 	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
+ 	decision.Expires = expires

@@ -3,7 +3,7 @@ import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
-import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
+import { COMMIT_ID_PATTERN, ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
 import { IssueClosedDispositionSchema } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
 import { legionStepRole } from "./legion-claim-recovery";
@@ -59,8 +59,6 @@ export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   parent: z.string().nullable(),
   blocked_by: z.array(z.string()),
   needs: z.array(z.string()).optional(),
-  eligible: z.boolean().optional(),
-  unmet_blockers: z.array(z.string()).optional(),
   advances: z
     .array(z.strictObject({ id: z.string(), inherited: z.boolean() }).readonly())
     .nullable()
@@ -155,7 +153,13 @@ export const WrittenIssueEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "WrittenIssueEventPayloadSchema",
   () =>
     z
-      .strictObject({ ...issueFields, ...referenceChangesFields, ...issueEventChangesFields })
+      .strictObject({
+        ...issueFields,
+        ...referenceChangesFields,
+        ...issueEventChangesFields,
+        eligible: z.boolean().optional(),
+        unmet_blockers: z.array(z.string()).optional(),
+      })
       .readonly()
 );
 
@@ -405,7 +409,7 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         issue: z.string(),
         check_artifact_id: z.string().nullable(),
         repo: z.string(),
-        head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+        head: z.string().regex(COMMIT_ID_PATTERN),
         pull_requests: z.array(z.number().int()),
         checks: z.array(z.string()),
         check: z.string().nullable(),
