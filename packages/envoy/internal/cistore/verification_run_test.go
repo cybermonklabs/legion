@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// INFRA-4843 t-v-record-mark: the listener's CI record marks Dispatch's own check runs, which never
-// hold, re-arm as the window's run does, and never redden a settlement (spec R23, R25b, R32, R40).
-
 const verificationName = checknames.DispatchVerificationCheck
 
 func verificationObservation(id uint64, status, conclusion, at, app string) contracts.CIObservation {
@@ -31,7 +28,7 @@ func TestADispatchVerificationRunOfItsAppIsMarked(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, conn, WithVerificationApps([]string{windowApp}))
-	if err := store.Record(t.Context(), verificationObservation(3, "completed", "failure", "2026-11-22T00:06:00Z", windowApp)); err != nil {
+	if _, err := store.Record(t.Context(), verificationObservation(3, "completed", "failure", "2026-11-22T00:06:00Z", windowApp)); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := recordRunsStored(t, store)
@@ -48,7 +45,7 @@ func TestADispatchVerificationRunOfAnotherAppIsDropped(t *testing.T) {
 	ciOK := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
 	foreign := verificationObservation(4, "completed", "failure", "2026-11-22T00:06:00Z", foreignApp)
 	for _, observation := range []contracts.CIObservation{ciOK, foreign} {
-		if err := store.Record(t.Context(), observation); err != nil {
+		if _, err := store.Record(t.Context(), observation); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -68,7 +65,7 @@ func TestALegionMergeOrderRunOfTheWindowsAppIsMarked(t *testing.T) {
 	store := openStore(t, conn, WithMergeWindowApp(windowApp))
 	order := windowRun(5, "failure", "2026-11-22T00:06:00Z", windowApp)
 	order.CheckName = checknames.MergeOrderCheck
-	if err := store.Record(t.Context(), order); err != nil {
+	if _, err := store.Record(t.Context(), order); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := recordRunsStored(t, store)
@@ -86,7 +83,7 @@ func TestAMarkedVerificationFailureIsInNoGroup(t *testing.T) {
 	ciOK := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
 	marked := verificationObservation(2, "completed", "failure", "2026-11-22T00:06:00Z", windowApp)
 	for _, observation := range []contracts.CIObservation{ciOK, marked} {
-		if err := store.Record(t.Context(), observation); err != nil {
+		if _, err := store.Record(t.Context(), observation); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -107,7 +104,7 @@ func TestAnUnmarkedVerificationRunCountsAsAnyRun(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, conn)
-	if err := store.Record(t.Context(), verificationObservation(2, "completed", "failure", "2026-11-22T00:06:00Z", windowApp)); err != nil {
+	if _, err := store.Record(t.Context(), verificationObservation(2, "completed", "failure", "2026-11-22T00:06:00Z", windowApp)); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := recordRunsStored(t, store)
@@ -130,7 +127,7 @@ func TestASummaryReadsAMarkOnlyWhenItsCallerNamesTheApp(t *testing.T) {
 	ciOK := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
 	marked := verificationObservation(2, "completed", "failure", "2026-11-22T00:06:00Z", windowApp)
 	for _, observation := range []contracts.CIObservation{ciOK, marked} {
-		if err := configured.Record(t.Context(), observation); err != nil {
+		if _, err := configured.Record(t.Context(), observation); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -193,7 +190,7 @@ func TestTheReconcileWriterKeepsTheMarkOnASameIDWrite(t *testing.T) {
 			store := openStore(t, conn, WithVerificationApps(row.listenerApps))
 			writer := dispatchWriter(t, conn, WithWriterVerificationApps(row.writerApps))
 			run := verificationObservation(3, "completed", "success", "2026-11-22T00:07:00Z", windowApp)
-			if err := store.Record(t.Context(), run); err != nil {
+			if _, err := store.Record(t.Context(), run); err != nil {
 				t.Fatal(err)
 			}
 			run.Conclusion = "failure"
@@ -225,8 +222,6 @@ func TestTheReconcileWriterFirstMarksNoOtherCheck(t *testing.T) {
 			t.Errorf("%s = %+v, want the ordinary run %d", run.CheckName, got, run.CheckRunID)
 		}
 	}
-	// The control of this test: a Dispatch verification run of the named App is marked, so the
-	// writer was configured and the absence of a mark above is the rule, not an unconfigured writer.
 	recordVerificationWriterRuns(t, writer, verificationObservation(4, "completed", "success", "2026-11-22T00:08:00Z", windowApp))
 	st, _ = recordRunsStored(t, store)
 	if got := st.Checks[verificationName]; !got.Verification {

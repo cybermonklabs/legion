@@ -271,14 +271,11 @@ type State struct {
 	VerifyStops      int                          `json:"verify_stops,omitempty"`
 	VerifyRetryAt    int64                        `json:"verify_retry_at,omitempty"`
 	SettledHash      string                       `json:"settled_hash,omitempty"`
-	// SettledReadMarks says whether the settlement MarkSettled marked read the Verification marks,
-	// that is whether the store that settled it named a verification App. Store.RearmMarkReads
-	// re-arms a settled record holding a marked run whose SettledReadMarks differs from its own.
-	SettledReadMarks bool      `json:"settled_read_marks,omitempty"`
-	ExpiresAt        time.Time `json:"-"`
-	LastExpiresAt    time.Time `json:"-"`
-	MultiKey         bool      `json:"-"`
-	HeadRecords      []State   `json:"-"`
+	SettledReadMarks bool                         `json:"settled_read_marks,omitempty"`
+	ExpiresAt        time.Time                    `json:"-"`
+	LastExpiresAt    time.Time                    `json:"-"`
+	MultiKey         bool                         `json:"-"`
+	HeadRecords      []State                      `json:"-"`
 }
 
 const recordSchema = 1
@@ -2138,8 +2135,6 @@ func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
 	return s.mergeBotApp != "" && observation.CheckName == checknames.MergeBotCheck && observation.AppID == s.mergeBotApp
 }
 
-// readsVerificationMarks says whether this store names a verification App, so whether its
-// settlements read the Verification marks (SummaryOf).
 func (s *Store) readsVerificationMarks() bool {
 	return len(s.verifyApps) > 0
 }

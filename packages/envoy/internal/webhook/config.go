@@ -38,12 +38,11 @@ type WebhookConfig struct {
 }
 
 type GitHubWebhook struct {
-	Secret           string
-	MentionTrigger   string
-	VerdictAppID     string
-	MergeWindowAppID string
-	MergeBotAppID    string
-	// VerificationAppIDs are the Apps VerificationAppEnvVar names, in its order; none when unset.
+	Secret             string
+	MentionTrigger     string
+	VerdictAppID       string
+	MergeWindowAppID   string
+	MergeBotAppID      string
 	VerificationAppIDs []string
 	RepositoryRenames  ghrename.Renames
 	CILane             bool
