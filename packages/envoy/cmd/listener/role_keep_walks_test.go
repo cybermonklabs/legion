@@ -374,10 +374,10 @@ func TestClaimsSearchForThemselvesWhereNoWalkCanBegin(t *testing.T) {
 
 	far.claimAll(t)
 	clk.AwaitArmedAt(t, "the pause after a pass that could not begin its walk", clk.Now().Add(keptWalkRestartPause))
-	select {
-	case forwarded := <-far.lane.forwards:
-		t.Errorf("%s got %s after one pass that could not begin its walk, want the claims to wait for a second pass", forwarded.holder, forwarded.key)
-	default:
+	for _, role := range far.roles {
+		if walking.roleKeepDrains.walks.view(keptLane{role: role}, 0).alone {
+			t.Errorf("after one pass that could not begin its walk, the claim of %s searches for itself, want it to wait for a second pass", role)
+		}
 	}
 	clk.Advance(keptWalkRestartPause)
 
@@ -398,7 +398,8 @@ func TestAClaimMadeBeforeTheListenerBindsHasTheSweepSearchForIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	cursor := keepEnded(t, client, role, 0)
+	ended := keepUnended(t, client, role)
+	writeCursor(t, client, role, bus.KeptRoleCursor{Kept: ended}, 0)
 	between := make([]natsgo.PubAckFuture, keptSearchReach)
 	for i := range between {
 		if between[i], err = js.PublishAsync(contracts.LegacyAgentSubject("ses_not_registered"), []byte("{}"), natsgo.StallWait(time.Minute)); err != nil {
@@ -415,8 +416,8 @@ func TestAClaimMadeBeforeTheListenerBindsHasTheSweepSearchForIt(t *testing.T) {
 
 	testwait.Until(t, "the listener's first search of the kept messages", func() ([]uint64, bool) {
 		starts := keptSearchStarts(wire.count(client).nexts)
-		if len(starts) != 0 && starts[0] > cursor {
-			t.Errorf("a claim made while the listener's bind waits had the kept messages searched from %d, past its cursor at %d; want a walk of the sweep, from the stream's start", starts[0], cursor)
+		if len(starts) != 0 && starts[0] > ended {
+			t.Errorf("a claim made while the listener's bind waits had the kept messages searched from %d, past the message %d that its cursor names; want a walk of the sweep, from the stream's start", starts[0], ended)
 		}
 		return starts, len(starts) != 0
 	})
