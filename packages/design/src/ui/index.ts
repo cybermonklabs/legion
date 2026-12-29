@@ -73,6 +73,7 @@ export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
 export { ICON_NAMES, type IconName } from "./icons";
 export { JumpToLatest, type JumpToLatestProps } from "./JumpToLatest";
 export { Kbd } from "./Kbd";
+export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
   Listbox,
   ListboxAction,
