@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
@@ -66,6 +68,86 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 		after = stored.Sequence
 	}
 	return true, false
+}
+
+func (o *Outbox) readMarkedExpiries(ctx context.Context, hold fence) (full, failed bool) {
+	deps := o.deps
+	if deps.ReadMarkedExpiries == nil || deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
+		return false, false
+	}
+	pull, cancel := context.WithTimeout(ctx, probeTimeout)
+	deliveries, err := deps.ReadMarkedExpiries(pull, batchSize)
+	cancel()
+	if err != nil {
+		if !lostToContextEnd(ctx, err) {
+			slog.Error("dispatch outbox: read marked expiry notices", "error", err)
+		}
+		return false, true
+	}
+	for _, delivery := range deliveries {
+		if o.pastDeadline(hold) {
+			return false, false
+		}
+		if err := recordMarkedExpiryNotice(ctx, deps, o.instance, delivery.Notice); err != nil {
+			if errors.Is(err, errNotTheHolder) {
+				return false, false
+			}
+			if !lostToContextEnd(ctx, err) {
+				slog.Error("dispatch outbox: commit marked expiry without acknowledging it", "sequence", delivery.Notice.Sequence, "error", err)
+			}
+			return false, true
+		}
+		ack, cancel := context.WithTimeout(ctx, probeTimeout)
+		err := delivery.Ack(ack)
+		cancel()
+		if err != nil {
+			if !lostToContextEnd(ctx, err) {
+				slog.Error("dispatch outbox: acknowledge committed marked expiry", "sequence", delivery.Notice.Sequence, "error", err)
+			}
+			return false, true
+		}
+	}
+	return len(deliveries) == batchSize, false
+}
+
+func recordMarkedExpiryNotice(ctx context.Context, deps Deps, instance uuid.UUID, stored bus.StoredMessage) error {
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	read, err := readExpiryNotice(ctx, deps.KeptLanes, stored)
+	if err != nil {
+		return err
+	}
+	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
+		refusal := read.refusal
+		if refusal == nil {
+			eventType, routed, err := routedEventToRole(ctx, tx, read.eventID, read.Role)
+			if err != nil {
+				return holderWrite{}, err
+			}
+			if routed && eventType != model.ControllerFeedEventType {
+				return holderWrite{}, storeMarkedExpiry(ctx, tx, read)
+			}
+			refusal = fmt.Errorf("event %d is no ordinary copy routed to role %s", read.eventID, read.Role)
+		}
+		slog.Error("dispatch outbox: refused a marked expiry notice", "sequence", stored.Sequence, "error", refusal)
+		return holderWrite{}, nil
+	})
+}
+
+func storeMarkedExpiry(ctx context.Context, tx pgx.Tx, read expiryNotice) error {
+	_, err := tx.Exec(ctx, `
+		insert into outbox_marked_role_copy_expiries
+			(source_stream_id, event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at)
+		select $1, $2, $3, $4, $5, $6, $7, $8
+		where not exists (
+			select from outbox_marked_role_copy_expiries legacy
+			where legacy.source_stream_id is null and legacy.event_id = $2 and legacy.role = $3
+			  and legacy.copy_sequence = $5 and legacy.dedupe_key = $6
+		)
+		on conflict (source_stream_id, event_id, role, keep_attempt, copy_sequence) do nothing
+	`, read.SourceStreamID, read.eventID, read.Role, read.Attempt, int64(read.Sequence), read.DedupeKey,
+		time.UnixMilli(read.KeptAt).UTC(), time.UnixMilli(read.DroppedAt).UTC())
+	return err
 }
 
 func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream *keptStreamRead) (after uint64, proceed, failed bool) {
@@ -167,6 +249,16 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 	case read.refusal != nil:
 	case !roles.Valid(notice.Role):
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
+	case stored.Subject == topology.MarkedExpirySubject:
+		reason, err := markedCopyRefusal(ctx, reader, notice, read.eventID)
+		if err != nil {
+			return expiryNotice{}, err
+		}
+		if reason != "" {
+			read.refusal = errors.New(reason)
+		}
+	case notice.DeferredForOrdinaryHolder:
+		read.refusal = errors.New("marked expiry is on the legacy notification stream")
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
 	default:
@@ -360,10 +452,31 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	return written, true, nil
 }
 
+func markedCopyRefusal(ctx context.Context, reader KeptLaneReader, notice bus.KeptCopyExpiry, eventID int64) (string, error) {
+	if !notice.DeferredForOrdinaryHolder || notice.SourceStreamID == "" || eventID <= 0 ||
+		notice.Sequence == 0 || notice.Sequence > math.MaxInt64 || notice.Attempt <= 0 || notice.Attempt > math.MaxInt32 ||
+		notice.SourceEventID != strconv.FormatInt(eventID, 10) || notice.EventID != "dispatch-"+notice.SourceEventID ||
+		notice.DedupeKey == "" || notice.KeptAt <= 0 || notice.DroppedAt < notice.KeptAt {
+		return "marked notice has no valid original outbox copy identity", nil
+	}
+	streamID, err := reader.StreamID(ctx)
+	if err != nil {
+		return "", err
+	}
+	if streamID != notice.SourceStreamID {
+		return "", nil
+	}
+	return checkNoticedCopy(ctx, reader, notice)
+}
+
 func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, notice bus.KeptCopyExpiry) (string, error) {
 	if notice.Sequence == 0 || notice.Sequence >= stored.Sequence {
 		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", notice.Sequence, stored.Sequence), nil
 	}
+	return checkNoticedCopy(ctx, reader, notice)
+}
+
+func checkNoticedCopy(ctx context.Context, reader KeptLaneReader, notice bus.KeptCopyExpiry) (string, error) {
 	held, err := laneCopyAt(ctx, reader, notice.Role, notice.Sequence, notice.CopyKind(), notice.SourceEventID, notice.DedupeKey)
 	if err != nil {
 		return "", err
@@ -373,6 +486,9 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 		if held.item.EventID != notice.EventID {
 			return fmt.Sprintf("role %s's kept lane holds at sequence %d event %s's copy under dedupe key %s as envelope %q, not the notice's envelope %q",
 				notice.Role, notice.Sequence, notice.SourceEventID, notice.DedupeKey, held.item.EventID, notice.EventID), nil
+		}
+		if notice.DeferredForOrdinaryHolder && held.attempt != notice.Attempt {
+			return fmt.Sprintf("the marked notice names keep attempt %d, but original sequence %d holds attempt %d", notice.Attempt, notice.Sequence, held.attempt), nil
 		}
 		return "", nil
 	case laneCopyUndecodable:
@@ -407,6 +523,7 @@ const (
 type laneCopy struct {
 	state     laneCopyState
 	item      contracts.Envelope
+	attempt   int
 	decodeErr error
 }
 
@@ -428,7 +545,7 @@ func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uin
 	if !copyOfEvent(item, want, sourceEventID, dedupeKey) {
 		return laneCopy{state: laneCopyOther, item: item}, nil
 	}
-	return laneCopy{state: laneCopyOfEvent, item: item}, nil
+	return laneCopy{state: laneCopyOfEvent, item: item, attempt: bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role)}, nil
 }
 
 func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, dedupeKey string) bool {

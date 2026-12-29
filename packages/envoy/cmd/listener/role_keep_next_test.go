@@ -259,7 +259,7 @@ func TestACopyTheSweepsLeaderCouldNotReadIsHandedOverUnderTheNext(t *testing.T) 
 		sweepAgain(t, *lane.deps.delivery, sweep)
 	}
 	walk := lane.deps.delivery.roleKeepDrains.walked.Load()
-	if walk == nil || len(walk.lanes[during][0]) != 2 || len(walk.lanes[beforePass][0]) != 1 || len(walk.lanes[afterPass][0]) != 1 || sweep.from != copies[during][0].Sequence {
+	if walk == nil || len(walk.lanes[during][keptLane{role: during}]) != 2 || len(walk.lanes[beforePass][keptLane{role: beforePass}]) != 1 || len(walk.lanes[afterPass][keptLane{role: afterPass}]) != 1 || sweep.from != copies[during][0].Sequence {
 		t.Fatalf("under the leader with the damaged copies two passes left the walk %+v and the start at %d, want one copy fewer on each lane and the start past two of them, at %d", walk, sweep.from, copies[during][0].Sequence)
 	}
 
@@ -589,7 +589,7 @@ func TestAClaimWhoseCursorTheStreamLostTakesEachCopyTheLaneHolds(t *testing.T) {
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, *lane.deps.delivery, sweep)
 	sweepAgain(t, *lane.deps.delivery, sweep)
-	if walked := lane.deps.delivery.roleKeepDrains.walked.Load().lanes[role][0]; len(walked) != 1 {
+	if walked := lane.deps.delivery.roleKeepDrains.walked.Load().lanes[role][keptLane{role: role}]; len(walked) != 1 {
 		t.Fatalf("the second sweep read %d copies of role %s, want the one its cursor has not ended", len(walked), role)
 	}
 

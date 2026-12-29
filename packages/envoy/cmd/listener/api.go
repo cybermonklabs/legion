@@ -839,7 +839,15 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			cancel()
 		}
+		searchIntake := item.Source == "dispatch" && request.SearchIntake
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if searchIntake {
+				msgID := bus.StoredMsgID(item)
+				if body.IdempotencyKey != "" {
+					msgID = bus.KeyedMsgID(item, item.Topic)
+				}
+				return d.client.PublishAutomaticEnvelope(ctx, recipientSession, item.Topic, item, msgID, keep)
+			}
 			if epoch != "" {
 				var err error
 				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)
@@ -851,6 +859,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		if searchIntake && errors.Is(err, bus.ErrAutomaticDeliveryIneligible) && !leavesStoreUnsettled(err) {
+			wake()
+			record.refuseWith(w, http.StatusConflict, outcomeCapabilityRefused, listenerwire.APIError{
+				Code: listenerwire.CodeSearchIntakeController, Error: bus.ErrAutomaticDeliveryIneligible.Error(),
+			})
+			return
+		}
 		if err == nil && !original.Duplicate && original.Sequence != 0 {
 			originCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
 			err := d.client.RecordDirectSendOrigin(originCtx,
@@ -3767,6 +3782,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.HandleFunc("/v1/roles/set-if-holder", roleSetHandler(d, machineID, logger))
 	v1.HandleFunc("/v1/roles/", roleGetHandler(d, logger))
 	v1.HandleFunc("/v1/registry/", sessionEntryHandler(d))
+	v1.HandleFunc("GET /v1/registry/{session}/controller-delivery", controllerDeliveryIntakeHandler(d, machineID, logger))
 	v1.HandleFunc(sessionSuccessorsPattern, sessionSuccessorsHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents", legionAgentsHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/sessions/", legionAgentSessionHandler(d, logger))

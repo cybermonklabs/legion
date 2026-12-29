@@ -109,7 +109,9 @@ type Deps struct {
 	// sweep (handOverKept) - which is what this package's tests that publish through a stand-in
 	// with no stream behind it leave it to. A nil reader reads no notice either. New bounds each
 	// of its calls at probeTimeout (boundedKeptLanes).
-	KeptLanes KeptLaneReader
+	KeptLanes              KeptLaneReader
+	ReadMarkedExpiries     func(context.Context, int) ([]bus.MarkedExpiryDelivery, error)
+	ControllerDeliveryGate bool
 	// RoleSender sends each event's copy for a role through Envoy's role service, a copy that is kept
 	// again among them. Nil leaves them to the forwards and keeps of this package. No copy goes from
 	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
@@ -444,6 +446,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	if err := resolveDestinations(ctx, deps, events); err != nil {
 		return batchResult{}, err
 	}
+	observeAcceptedControllerFeeds(ctx, deps, events)
 	resolveRoleHolders(ctx, deps, events)
 	chains := planChains(events)
 
@@ -489,6 +492,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				endRefusedSends(record, deps, holder, event)
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
+			event.outcome.feed = controllerFeedPlacementOf(event)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
@@ -759,6 +763,7 @@ type outcome struct {
 	// and refused every one NATS refused for good, with its error (sendState refused).
 	reached []string
 	refused []refusedDestination
+	feed    *controllerFeedPlacement
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -810,6 +815,9 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 	if event.incomplete {
 		owed = append(owed, model.OwedAnySession)
 	}
+	if event.awaitingArchitect != architectAvailable {
+		owed = append(owed, model.OwedIssueArchitect)
+	}
 	for _, dest := range event.destinationsOf {
 		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
@@ -834,6 +842,9 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if !slices.Contains(owed, key) {
 			owed = append(owed, key)
 		}
+	}
+	if event.architectOnly && len(owed) != 0 {
+		return []string{model.OwedIssueArchitect}
 	}
 	return owed
 }
@@ -892,6 +903,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		switch send.state {
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
+			if send.dest.coalescedSubject != "" {
+				result.reached = append(result.reached, send.dest.coalescedSubject)
+			}
 		case refused:
 			result.refused = append(result.refused, refusedDestination{subject: send.dest.subject, err: send.err.Error()})
 		case failed:
@@ -964,6 +978,12 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		}
 		if waits && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
 			result.delay = new(mentionPendingDelay)
+		}
+		return result
+	case event.awaitingArchitect != architectAvailable:
+		result.state = blocked
+		if event.awaitingArchitect == architectScopePending || event.awaitingArchitect == architectControllerPending {
+			result.delay = new(retry.BaseDelay)
 		}
 		return result
 	}
@@ -1116,15 +1136,6 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // owed_seq written alone, and only when either changed, so an owner whose events wait, and that no
 // event was written to since, rewrites no row a batch finds as it left it.
 //
-// Beside the events' own rows it writes what the batch delivered into the node and tuple store
-// (deliveredGraph), as further arms of this one statement (graphstore.WriteArms): the nodes of
-// the roles and sessions it reached, the pages under them, each role's held_by tuple and the
-// delivered_to tuple of every delivery. Those arms are written whoever holds the publisher
-// hold, as the reached destinations are: a delivery that happened is no schedule to make. They
-// take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
-// that is retried needs.
-//
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
@@ -1148,6 +1159,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var owed []string
 	var refusedIDs []int64
 	var refusedSubjects, refusedErrors []string
+	var feedIDs []int64
+	var feedHolders []string
+	var feedSentSince []time.Time
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		states = append(states, string(result.state))
@@ -1164,6 +1178,11 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		}
 		delays = append(delays, delay)
 		until = append(until, result.until)
+		if result.feed != nil {
+			feedIDs = append(feedIDs, result.id)
+			feedHolders = append(feedHolders, result.feed.holder)
+			feedSentSince = append(feedSentSince, result.feed.at)
+		}
 		for _, topic := range result.reached {
 			reachedIDs = append(reachedIDs, result.id)
 			reachedTopics = append(reachedTopics, topic)
@@ -1185,7 +1204,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// added to or dropped from the record statement would otherwise misnumber every $n the
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
-		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject}
+		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject,
+		feedIDs, feedHolders, feedSentSince}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1265,7 +1285,14 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
-			returning o.state = 'published' as closed, d.id as warning_id
+			returning e.id, e.project_key, o.state = 'published' as closed, d.id as warning_id
+		), controller_feeds as (
+			insert into outbox_controller_feeds (event_id, project_key, holder_session, sent_since)
+			select r.id, r.project_key, f.holder, f.sent_since
+			from recorded r
+			join unnest($19::bigint[], $20::text[], $21::timestamptz[]) as f(id, holder, sent_since) on f.id = r.id
+			where r.closed
+			on conflict (event_id) do nothing
 		)`+arms+`
 		select mine, (select count(*) from recorded where closed),
 			(select array_agg(warning_id) from recorded where warning_id is not null)
@@ -1352,6 +1379,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}); err != nil {
 		return err
 	}
+	found.checkChildArchitectScopes(ctx, deps.readArchitectScope, want.childArchitects)
+	resolved := prepareRecipientRoles(ctx, deps, want, found)
+	_, canReadControllerClaims := deps.RoleClaims.(controllerHolderReader)
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
 		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
@@ -1389,7 +1419,17 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 				}
 			}
 		}
+		if canReadControllerClaims {
+			to.addLateControllerReplies()
+		}
 		event.destinationsOf, event.resolveErr = to.list, err
+		for index := range event.destinationsOf {
+			dest := &event.destinationsOf[index]
+			if result, ok := resolved[dest.role]; ok && !event.delivered.has(dest.subject) {
+				dest.forward = eventRoleForward(deps, event.event, dest.role, event.item, result)
+			}
+		}
+		event.awaitingArchitect = to.awaitingArchitect
 		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
@@ -1590,6 +1630,20 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item}, nil
 }
 
+func (deps *Deps) readArchitectScope(ctx context.Context, holder string) architectSessionScope {
+	if deps.Sessions == nil {
+		return architectSessionScope{}
+	}
+	entry, err := deps.Sessions.Holder(ctx, holder)
+	if err != nil {
+		return architectSessionScope{}
+	}
+	return architectSessionScope{
+		projects:          entry.Projects,
+		registeredService: !entry.BrokerToken && len(entry.Projects) == 0 && entry.CredentialRecorded(),
+	}
+}
+
 // destinations is what one event is sent to, each subject once.
 type destinations struct {
 	list           []destination
@@ -1600,8 +1654,16 @@ type destinations struct {
 	// comment's other copies go on their chains behind those intents, where the attempts of these
 	// mentions, and of no other mention of the comment, decide each one's skip or dedupe key
 	// (decidePostIntentCopy).
-	intentTargets []string
-	commentID     string
+	intentTargets     []string
+	commentID         string
+	awaitingArchitect architectWait
+	controllerRecipients
+	want                  *wanted
+	copyErr               error
+	messageReplyID        string
+	messageReplyRecipient string
+	addressedReplies      [2]string
+	lateControllerReplies [2]lateControllerReply
 	// followers are the sessions the comment's thread reaches because they follow it, whose
 	// copies say so (destination.followsThread).
 	followers map[string]bool
@@ -1631,17 +1693,36 @@ func (d *destinations) addDestination(dest destination) {
 
 const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
-func (d *destinations) addDirectSession(sessionID, label, id string) {
+func (d *destinations) addDirectSession(sessionID, label, id string, routine bool) *destination {
 	if !native.ValidSubjectToken(sessionID) {
 		if d.directRefusals == nil {
 			d.directRefusals = make(map[string]struct{})
 		}
 		d.directRefusals[contracts.LegacyAgentSubject(sessionID)] = struct{}{}
-		return
+		return nil
 	}
 	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id}
+	if routine {
+		dest.routineSession = sessionID
+	}
 	d.markPostIntentCopy(&dest)
+	if sessionID == d.messageReplyRecipient {
+		dest.messageReplyID = d.messageReplyID
+	}
+	if _, exists := d.seen[dest.subject]; exists {
+		for index := range d.list {
+			existing := &d.list[index]
+			if existing.subject == dest.subject {
+				if !routine {
+					existing.routineSession = ""
+				}
+				return existing
+			}
+		}
+		return nil
+	}
 	d.addDestination(dest)
+	return &d.list[len(d.list)-1]
 }
 
 // mentionDecidesCopy reports whether a mention this event carries an intent of decides the copy
@@ -1659,7 +1740,7 @@ func (d *destinations) mentionDecidesCopy(sessionID string) bool {
 
 func (d *destinations) addSessions(sessionIDs []string, label string) {
 	for _, sessionID := range sessionIDs {
-		d.addDirectSession(sessionID, label, sessionID)
+		d.addDirectSession(sessionID, label, sessionID, true)
 	}
 }
 
@@ -1673,7 +1754,7 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 // does not parse, ends the list there: the destinations before it are returned with the error,
 // which backs the event off once they are sent. So a recipient read the batch has no answer for
 // (unansweredRecipients) still lets the owner topic, the route and the claimant go first.
-func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
+func eventDestinations(item *batchEvent, look lookup) (_ *destinations, routeErr error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}}
 	if event.Type == model.ControllerFeedEventType {
@@ -1683,6 +1764,23 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
+	switch l := look.(type) {
+	case *wanted:
+		d.want = l
+	case *lookups:
+		d.controllerRecipients = l.controllerRecipients
+	}
+	defer func() {
+		for index := range d.list {
+			dest := &d.list[index]
+			if dest.routineSession != "" && slices.Contains(d.addressedReplies[:], dest.routineSession) {
+				dest.routineSession = ""
+			}
+		}
+		if d.copyErr != nil {
+			routeErr = errors.Join(routeErr, d.copyErr)
+		}
+	}()
 	var eventIntents []eventIntent
 	if targeted || carriesMentionIntents(event) {
 		eventIntents = look.intentsOfEvent(event.ID)
@@ -1692,7 +1790,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		d.commentID = payloadString(event.Payload, "id")
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
-	if _, collecting := look.(*wanted); !collecting {
+	if _, collecting := look.(*wanted); !collecting && !item.architectOnly {
 		for _, subject := range ownerSubjects(event, item.item) {
 			d.add(subject, "publish owner topic", subject)
 		}
@@ -1713,7 +1811,15 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 			intent:  &intentCopy,
 		})
 	}
-	if event.Notify && !targeted {
+	if item.architectOnly {
+		return d, addIssueArchitect(item, look, d)
+	}
+	var carriedApproval bool
+	var followerErr error
+	if newAskAnswer(event) && payloadString(event.Payload, "kind") == "approval" && payloadString(event.Payload, "id") != "" {
+		carriedApproval, followerErr = look.carriedApprovalAnswer(event.ID)
+	}
+	if event.Notify && !targeted && followerErr == nil {
 		if err := addRoute(d, routing.route); err != nil {
 			return d, err
 		}
@@ -1733,14 +1839,23 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		}
 	}
 	if sessionID := payloadString(event.Payload, "session_id"); item.asksUnfollow && sessionID != "" {
-		d.addDirectSession(sessionID, "publish unsubscribe request to", sessionID)
+		d.addDirectSession(sessionID, "publish unsubscribe request to", sessionID, false)
 	}
-	if err := addFollowerRoutes(event, look, d); err != nil {
+	if err := addControllerReply(event, look, d); err != nil {
 		return d, err
 	}
+	if followerErr == nil {
+		followerErr = addFollowerRoutes(event, look, d, carriedApproval)
+	}
 	addAnswerParties(event, d)
+	if event.Type == "ask.answered" && len(d.holders) != 0 {
+		d.dedupeControllerAnswer(item)
+	}
+	if followerErr != nil {
+		return d, followerErr
+	}
 	addPreviousClaimant(event, d)
-	return d, nil
+	return d, addIssueArchitect(item, look, d)
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route
@@ -1755,9 +1870,11 @@ func addRoute(d *destinations, route *string) error {
 	}
 	switch parsed.Kind {
 	case "role":
-		d.addRole(parsed.ID, "publish route", *route)
+		d.addRoutineRole(parsed.ID, *route)
 	case "session":
-		d.addDirectSession(parsed.ID, "publish route", *route)
+		if d.allowsRoutineSession(parsed.ID) {
+			d.addDirectSession(parsed.ID, "publish route", *route, true)
+		}
 	default:
 		return fmt.Errorf("unsupported route %q", *route)
 	}
@@ -1787,10 +1904,10 @@ func (d *destinations) addRole(role, label, id string) {
 // Whether the route applies at all - a person's event, on an issue a session claims, of a type a
 // claimant is told about - is takesClaimantRoute, the one predicate addAuthorRoutes reads too.
 func addClaimantRoute(event model.Event, claimant string, d *destinations) {
-	if !takesClaimantRoute(event, claimant) {
+	if !takesClaimantRoute(event, claimant) || !d.allowsRoutineSession(claimant) {
 		return
 	}
-	d.addDirectSession(claimant, "publish claimant route to", claimant)
+	d.addDirectSession(claimant, "publish claimant route to", claimant, true)
 }
 
 // addPreviousClaimant tells a session that lost an issue's claim, on its own topic: a takeover
@@ -1803,10 +1920,10 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 		return
 	}
 	sessionID := payloadPreviousClaimSession(event.Payload)
-	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
+	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) || !d.allowsRoutineSession(sessionID) {
 		return
 	}
-	d.addSessions([]string{sessionID}, "publish claim change to")
+	d.addDirectSession(sessionID, "publish claim change to", sessionID, true)
 }
 
 // payloadPreviousClaimSession reads the session id out of an event payload's previous claim,
@@ -1850,7 +1967,7 @@ func payloadPreviousClaimSession(payload any) string {
 // (decidePostIntentCopy); a follower whose mention failed gets this copy instead. Only the reply's
 // creation is left to the mention; its edit, delete, resolution and reopening reach every follower.
 // A topic the route already reaches is not added twice.
-func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
+func addFollowerRoutes(event model.Event, look lookup, d *destinations, carriedApproval bool) error {
 	var askID string
 	switch event.Type {
 	case "ask.edited", "ask.resolved":
@@ -1865,19 +1982,47 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	if askID == "" {
 		return nil
 	}
+	if d.want != nil {
+		d.want.copyPolicy = true
+	}
 	followers, err := look.followers(askID)
 	if err != nil {
 		return err
 	}
-	var sessionIDs []string
+	var author, answered string
+	switch {
+	case event.Type == "comment.created":
+		author = look.askAuthor(askID)
+		answered, err = answeredCommentSession(event, look)
+		if err != nil {
+			return err
+		}
+	case newAskAnswer(event) && !carriedApproval:
+		author = look.askAuthor(askID)
+	}
 	for _, follower := range followers {
 		if event.Actor.SameAs(model.Actor{Kind: "session", ID: follower}) {
 			continue
 		}
-		sessionIDs = append(sessionIDs, follower)
+		addressed := follower == author || follower == answered
+		if addressed || d.allowsRoutineSession(follower) {
+			d.addDirectSession(follower, "publish follower route to", follower, !addressed)
+		}
 	}
-	d.addSessions(sessionIDs, "publish follower route to")
+	for index, recipient := range [2]string{author, answered} {
+		if recipient == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: recipient}) {
+			continue
+		}
+		d.addressedReplies[index] = recipient
+		if !slices.Contains(followers, recipient) && (recipient == answered || d.addressedController(recipient)) {
+			d.addDirectSession(recipient, "publish addressed ask reply to", recipient, false)
+		}
+	}
 	return nil
+}
+
+func newAskAnswer(event model.Event) bool {
+	return event.Type == "ask.answered" && !payloadBool(event.Payload, "restored")
 }
 
 // addAnswerParties delivers an answer to each agent and each role its text names, as the answer
@@ -1888,14 +2033,8 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 // asker, a follower or the route gets one copy: destinations adds a subject once per event. The
 // event's published_destinations record each copy, and a copy that is not sent is sent again
 // with the outbox's back-off, as every destination is.
-//
-// The text is not read again here, so an event that records no party - an answer written before
-// the field, an approve-only token's answer, the review route's answer of an approval request, a
-// settlement's restored answer and a carried approval - goes where it went before. A route that
-// does not parse names nobody, as it would have named nobody in the text: the answer route records
-// none such.
 func addAnswerParties(event model.Event, d *destinations) {
-	if event.Type != "ask.answered" {
+	if !newAskAnswer(event) {
 		return
 	}
 	for _, target := range payloadStrings(event.Payload, "named_targets") {
@@ -1905,8 +2044,9 @@ func addAnswerParties(event model.Event, d *destinations) {
 		}
 		switch route.Kind {
 		case "session":
-			d.addSessions([]string{route.ID}, "publish answer party route to")
+			d.addDirectSession(route.ID, "publish answer party route to", route.ID, false)
 		case "role":
+			d.noteCopyRole(route.ID)
 			d.addRole(route.ID, "publish answer party route to", target)
 		}
 	}
@@ -1940,7 +2080,7 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 	filter := newRecipientFilter(event)
 	var targets []string
 	for _, sessionID := range authors {
-		if leave.keeps(sessionID) && filter.keep(sessionID) {
+		if leave.keeps(sessionID) && filter.keep(sessionID) && d.allowsRoutineSession(sessionID) {
 			targets = append(targets, sessionID)
 		}
 	}
@@ -2087,7 +2227,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	var failedMentions []string
 	var targets []string
 	consider := func(sessionID string) {
-		if filter.keep(sessionID) {
+		if filter.keep(sessionID) && d.allowsRoutineSession(sessionID) {
 			targets = append(targets, sessionID)
 		}
 	}
@@ -2222,12 +2362,18 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			if err != nil {
 				return err
 			}
-			author, found, err := look.rootCommentAuthor(commentID)
+			root, err := look.rootComment(commentID)
 			if err != nil {
 				return err
 			}
-			if found && author.Kind == "session" && leave.keeps(author.ID) {
-				consider(author.ID)
+			if root.author != nil {
+				author, _, err := decodeAuthor(root.author, "comment", commentID)
+				if err != nil {
+					return err
+				}
+				if author.Kind == "session" && leave.keeps(author.ID) {
+					consider(author.ID)
+				}
 			}
 		}
 	case "message.created", "message.answered", "message.edited", "message.deleted":

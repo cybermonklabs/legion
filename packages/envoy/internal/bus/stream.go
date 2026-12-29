@@ -683,6 +683,19 @@ func KeptRoleCursorSubject(role string) string {
 	return KeptCursorPrefix + role
 }
 
+// KeptRoleOrdinaryPrefix holds routine Dispatch copies withheld from controller sessions.
+const KeptRoleOrdinaryPrefix = KeptRoleForPrefix + "ordinary."
+
+// KeptRoleOrdinarySubject names the kept lane for a role's next holder who is not a controller.
+func KeptRoleOrdinarySubject(role string) string {
+	return KeptRoleOrdinaryPrefix + "role." + role
+}
+
+// KeptRoleOrdinaryCursorSubject names the drain cursor for the role's ordinary copies.
+func KeptRoleOrdinaryCursorSubject(role string) string {
+	return KeptRoleOrdinaryPrefix + "cursor." + role
+}
+
 // KeptRoleForPrefix begins the keep-time lanes and their cursors. The notification stream already
 // carries them through notifications.envoy.kept.> (listenerOwnStreamLanes), which no consumer
 // filter takes. An earlier listener walks only the default role lanes and ends none of these
@@ -708,8 +721,8 @@ func keptRoleForSubject(keepFor time.Duration, kind, role string) string {
 	return KeptRoleForPrefix + string(minutes) + kind + role
 }
 
-// KeptRoleForSubjects matches every keep-time copy lane for role, or for every role when role is
-// ">". It does not match cursors or copies on the default lane.
+// KeptRoleForSubjects matches the keep-time and ordinary-only copy lanes for role, or for every
+// role when role is ">". It does not match cursors or copies on the default lane.
 func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
@@ -742,6 +755,9 @@ const KeptSessionPrefix = KeptTopicPrefix + "session."
 // false.
 func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, ok bool) {
 	role, ok = strings.CutPrefix(subject, KeptRoleSubjectPrefix)
+	if !ok {
+		role, ok = strings.CutPrefix(subject, KeptRoleOrdinaryPrefix+"role.")
+	}
 	if !ok {
 		lane, isKeepTime := strings.CutPrefix(subject, KeptRoleForPrefix)
 		if !isKeepTime {
@@ -1028,10 +1044,9 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From this
-// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 10
+// streamConfigGeneration is stamped on every update. Generation 11 preserves both
+// allow_batched and allow_atomic, so a writer that would drop either leaves the stream alone.
+const streamConfigGeneration = 11
 
 const streamGenerationKey = "dispatch.stream-generation"
 

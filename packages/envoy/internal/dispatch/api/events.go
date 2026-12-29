@@ -41,6 +41,10 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
+const publicEventCondition = ` and e.type <> '` + model.ControllerFeedEventType + `'`
+
+const controllerFeedLogDescription = " This log does not include automatic controller feed copies."
+
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
 
 func workflowRecordVisibilitySQL(parameter string) string {
@@ -453,7 +457,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 	if err != nil {
 		return nil, err
 	}
-	return s.readEventRows(ctx, who, eventsAfterIDSQL(prefix, visible), arguments...)
+	return s.readEventRows(ctx, who, eventsAfterIDSQL(prefix, visible+publicEventCondition), arguments...)
 }
 
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {

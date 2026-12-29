@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -226,12 +227,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
-	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
-	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
-	// takes none. The blockers and the parent may each be an issue of another project, whose
-	// dependency lock the write takes too.
-	if len(blockers) > 0 || parentKey != "" {
+	if len(blockers) > 0 || parentKey != "" || (s.deps.ControllerFeedWrites && len(advances) > 0) {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -506,6 +502,21 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var feed controllerFeed
+	if s.deps.ControllerFeedWrites {
+		feed.created = &issue
+		feed.add(issue.Project, model.ControllerFeedChange{Kind: "created", Issue: issue.Key, Title: issue.Title, After: &issue.Status})
+		if len(advances) > 0 || parentKey != "" {
+			serves, err := issueServes(r.Context(), tx, []string{issue.Key})
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			for _, id := range slices.Sorted(maps.Keys(serves[issue.Key])) {
+				feed.addMembership(issue.Project, issue.Key, issue.Title, id, true)
+			}
+		}
+	}
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
@@ -585,6 +596,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
+	if err := s.queueControllerFeedAfter(ledger, event, issue.Project, &feed); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -598,6 +613,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}
+	s.publishControllerFeed(feed.written)
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, legionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return

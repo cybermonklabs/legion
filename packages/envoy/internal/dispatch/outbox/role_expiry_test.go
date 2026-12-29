@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func keptLane(t *testing.T, client *envoybustest.Client, role string) []envoybustest.StoredMessage {
@@ -84,9 +85,19 @@ type expiryRow struct {
 
 func expiryRows(t *testing.T, database *store.Store, eventID int64, role string) []expiryRow {
 	t.Helper()
+	return expiryRowsIn(t, database, eventID, role, "outbox_role_copy_expiries")
+}
+
+func markedExpiryRows(t *testing.T, database *store.Store, eventID int64, role string) []expiryRow {
+	t.Helper()
+	return expiryRowsIn(t, database, eventID, role, "outbox_marked_role_copy_expiries")
+}
+
+func expiryRowsIn(t *testing.T, database *store.Store, eventID int64, role, table string) []expiryRow {
+	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select keep_attempt, copy_sequence, outcome, settled_at is not null, attempt_count, next_attempt_at
-		from outbox_role_copy_expiries where event_id = $1 and role = $2 order by keep_attempt
+		from `+table+` where event_id = $1 and role = $2 order by keep_attempt
 	`, eventID, role)
 	if err != nil {
 		t.Fatalf("read the expiries of event %d on role %s: %v", eventID, role, err)
@@ -162,6 +173,333 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 	if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
 		t.Fatalf("T-1 holds the undelivered comments %+v, want none: the holder took the copy", comments)
 	}
+}
+
+func TestAnExpiredRoutineCopyWaitsForANonControllerHolder(t *testing.T) {
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const role = "expiry-now-a-controller"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	lane := keptLane(t, rig.client, role)
+	if len(lane) != 1 || envelopeOf(t, lane[0]).EventID != envelopeKey(event.ID) {
+		t.Fatalf("role kept %v, want one copy for event %d", lane, event.ID)
+	}
+	expire(t, rig.client, role, lane[0])
+	recv := rig.receiver(t, feedHolder)
+	rig.claim(t, role, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the expiry pass failed")
+	}
+	if got := recv.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("the controller received %v from expiry for a routine copy, want no forward", got)
+	}
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 ||
+		rows[0].settled || rows[0].outcome != nil || rows[0].failures != 0 || rows[0].due == nil {
+		t.Fatalf("expiry recorded %+v, want one pending copy for the next eligible holder", rows)
+	}
+	const successor = "ses_expiry_ordinary_successor"
+	ordinary := rig.receiver(t, successor)
+	rig.claimRegisteredAt(t, role, feedHolder, roleresolution.GoneHorizon+time.Minute)
+	rig.claim(t, role, successor, roleresolution.SessionEntry{SelfSubscribed: true})
+	if _, err := rig.database.Pool.Exec(ctx, `update outbox_role_copy_expiries
+		set next_attempt_at = now() where event_id = $1 and settled_at is null`, event.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the successor's expiry pass failed")
+	}
+	if got := ordinary.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(event.ID) {
+		t.Fatalf("successor received %v, want the original event %d once", got, event.ID)
+	}
+	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 ||
+		!rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != expiryForwarded {
+		t.Fatalf("successor's expiry recorded %+v, want one forwarded copy", rows)
+	}
+}
+
+func withMarkedExpiryReader(t *testing.T, rig *roleRig, deps Deps) Deps {
+	t.Helper()
+	js := rig.client.JS()
+	if _, err := js.AddStream(&natsgo.StreamConfig{
+		Name: topology.MarkedExpiryStream, Subjects: []string{topology.MarkedExpirySubject},
+		Retention: natsgo.WorkQueuePolicy, Discard: natsgo.DiscardNew, MaxMsgs: 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddConsumer(topology.MarkedExpiryStream, &natsgo.ConsumerConfig{
+		Durable: topology.MarkedExpiryDurable, FilterSubject: topology.MarkedExpirySubject, AckPolicy: natsgo.AckExplicitPolicy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deps.ReadMarkedExpiries = rig.client.ReadMarkedExpiries
+	return deps
+}
+
+func TestTheFinalExpiryOfADeferredRoutineCopyStaysOwed(t *testing.T) {
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const role = "expiry-deferred-final-keep"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	deps := withMarkedExpiryReader(t, rig, rig.withIssueMessages(t, rig.deps()))
+	outbox := holding(t, deps)
+	outbox.scan(ctx, unfenced{})
+	expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps-1)
+
+	final := newestCopyOf(t, rig, role, event.ID)
+	notice := expiryNoticeOf(t, role, final)
+	if notice.Attempt != maxRoleKeeps {
+		t.Fatalf("newest copy is from keep %d, want the final keep %d", notice.Attempt, maxRoleKeeps)
+	}
+	recv := rig.receiver(t, feedHolder)
+	rig.claim(t, role, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	deferredID := fmt.Sprintf("envoy.kept-ordinary.%d.%d", notice.Sequence, notice.Attempt)
+	if err := rig.client.PublishStoredAs(ctx, "notifications.envoy.kept.for.ordinary.role."+role, envelopeOf(t, final), deferredID); err != nil {
+		t.Fatalf("store the copy for the next ordinary holder: %v", err)
+	}
+	notice.DeferredForOrdinaryHolder = true
+	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+		t.Fatalf("publish the deferred copy's expiry notice: %v", err)
+	}
+	stored, err := rig.client.JS().GetLastMsg(topology.MarkedExpiryStream, topology.MarkedExpirySubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := func(phase string) {
+		t.Helper()
+		if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+			t.Fatalf("%s: the expiry pass failed", phase)
+		}
+	}
+	assertPending := func(phase string) {
+		t.Helper()
+		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != maxRoleKeeps-1 {
+			t.Fatalf("%s: ordinary expiries = %+v, want the first %d keeps", phase, rows, maxRoleKeeps-1)
+		}
+		rows := markedExpiryRows(t, rig.database, event.ID, role)
+		if len(rows) != 1 {
+			t.Fatalf("%s: marked rows = %+v, want one for the validated final keep", phase, rows)
+		}
+		last := rows[0]
+		if last.sequence != final.Sequence || last.settled || last.outcome != nil || last.failures != 0 || last.due == nil {
+			t.Fatalf("%s: final expiry recorded %+v, want copy %d still owed to an eligible holder", phase, last, final.Sequence)
+		}
+		if lane := keptLane(t, rig.client, role); len(lane) != maxRoleKeeps {
+			t.Fatalf("%s: ordinary lane has %d copies, want the original %d keeps", phase, len(lane), maxRoleKeeps)
+		}
+		if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
+			t.Fatalf("%s: Dispatch wrote %+v, want no undelivered comment", phase, comments)
+		}
+		if got := recv.receivedNow(t, rig.client); len(got) != 0 {
+			t.Fatalf("%s: the controller received %v, want no routine copy", phase, got)
+		}
+	}
+	pass("dual holder")
+	assertPending("dual holder")
+
+	if _, err := rig.client.JS().Publish(topology.MarkedExpirySubject, stored.Data, natsgo.MsgId("another-listener's-deferred-expiry")); err != nil {
+		t.Fatalf("repeat the deferred notice for the same original copy: %v", err)
+	}
+	claims, err := rig.client.JS().KeyValue("envoy_roles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claims.Delete(role); err != nil {
+		t.Fatalf("vacate the ordinary role: %v", err)
+	}
+	outbox = holding(t, deps)
+	makeDue := func() {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(ctx, `update outbox_marked_role_copy_expiries
+			set next_attempt_at = now() where event_id = $1 and settled_at is null`, event.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeDue()
+	pass("vacancy after publisher takeover")
+	assertPending("vacancy after publisher takeover")
+
+	const successor = "ses_expiry_final_ordinary_successor"
+	ordinary := rig.receiver(t, successor)
+	rig.claim(t, role, successor, roleresolution.SessionEntry{SelfSubscribed: true})
+	makeDue()
+	pass("eligible successor")
+	pass("settled")
+	want := envelopeOf(t, final)
+	if got := ordinary.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != want.EventID ||
+		got[0].DedupeKey != contracts.RoleForwardDedupeKey(want, successor) {
+		t.Fatalf("successor received %v, want the original event %s once", got, want.EventID)
+	}
+	rows := markedExpiryRows(t, rig.database, event.ID, role)
+	if len(rows) != 1 || rows[0].attempt != maxRoleKeeps || rows[0].sequence != final.Sequence ||
+		!rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != expiryForwarded {
+		t.Fatalf("successor's marked expiries = %+v, want only original copy %d forwarded", rows, final.Sequence)
+	}
+}
+
+func TestADeferredExpiryReopensItsOriginalAfterAPlainExpiry(t *testing.T) {
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const role = "expiry-deferred-after-plain"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	outbox := holding(t, withMarkedExpiryReader(t, rig, rig.withIssueMessages(t, rig.deps())))
+	outbox.scan(ctx, unfenced{})
+	expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps-2)
+
+	original := newestCopyOf(t, rig, role, event.ID)
+	extra := envelopeOf(t, original)
+	extra.DedupeKey = "agent.takeover.0123456789abcdef0123456789abcdef"
+	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(role), extra, "expiry-extra-copy"); err != nil {
+		t.Fatal(err)
+	}
+	rig.claim(t, role, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	other := expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID))
+	outbox.passKeptExpiries(ctx, unfenced{})
+	notice := expire(t, rig.client, role, original)
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	rows := expiryRows(t, rig.database, event.ID, role)
+	if len(rows) != maxRoleKeeps || rows[1].sequence != other.Sequence || rows[2].sequence != original.Sequence {
+		t.Fatalf("before the late marker, rows = %+v, want both sequence %d and %d at the cap", rows, other.Sequence, original.Sequence)
+	}
+	for _, row := range rows[1:] {
+		if !row.settled || row.outcome == nil || *row.outcome != expiryUndelivered {
+			t.Fatalf("before the late marker, row %+v should be settled undelivered", row)
+		}
+	}
+
+	before := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(role))
+	notice.DeferredForOrdinaryHolder = true
+	for range 2 {
+		if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+			t.Fatalf("publish the late deferred notice for original sequence %d: %v", notice.Sequence, err)
+		}
+	}
+	if after := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(role)); after != before {
+		t.Fatalf("the ordinary stream stored %d more expiry notices, want none for the marked form", after-before)
+	}
+	if info, err := rig.client.JS().StreamInfo(topology.MarkedExpiryStream); err != nil || info.State.Msgs != 1 {
+		t.Fatalf("marked stream state = %+v (%v), want one notice despite replay", info, err)
+	}
+	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the marked expiry pass failed")
+	}
+	rows = expiryRows(t, rig.database, event.ID, role)
+	if len(rows) != maxRoleKeeps || rows[1].outcome == nil || *rows[1].outcome != expiryUndelivered ||
+		rows[2].sequence != original.Sequence || !rows[2].settled || rows[2].outcome == nil || *rows[2].outcome != expiryUndelivered {
+		t.Fatalf("after the late marker, plain history = %+v, want both undelivered rows preserved", rows)
+	}
+	marked := markedExpiryRows(t, rig.database, event.ID, role)
+	if len(marked) != 1 || marked[0].sequence != original.Sequence || marked[0].attempt != notice.Attempt ||
+		marked[0].settled || marked[0].outcome != nil || marked[0].due == nil {
+		t.Fatalf("after the late marker, marked rows = %+v, want only original copy %d pending", marked, original.Sequence)
+	}
+
+	const successor = "ses_expiry_reopened_ordinary_successor"
+	ordinary := rig.receiver(t, successor)
+	rig.claimRegisteredAt(t, role, feedHolder, roleresolution.GoneHorizon+time.Minute)
+	rig.claim(t, role, successor, roleresolution.SessionEntry{SelfSubscribed: true})
+	if _, err := rig.database.Pool.Exec(ctx, `update outbox_marked_role_copy_expiries
+		set next_attempt_at = now() where event_id = $1 and settled_at is null`, event.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the successor's expiry pass failed")
+	}
+	want := envelopeOf(t, original)
+	if got := ordinary.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != want.EventID ||
+		got[0].DedupeKey != contracts.RoleForwardDedupeKey(want, successor) {
+		t.Fatalf("successor received %v, want exactly the reopened copy %d", got, original.Sequence)
+	}
+}
+
+func TestAnExpiryStandInWaitsWhenItsHolderClaimsController(t *testing.T) {
+	for _, timing := range []string{"synchronous", "asynchronous"} {
+		t.Run(timing, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			rig := newRoleRig(t)
+			const role, holder = "expiry-stand-in", "ses_expiry_stand_in_holder"
+			rig.silent(t, contracts.RoleTopicPrefix+role)
+			count := 1
+			if timing == "asynchronous" {
+				count = 2
+			}
+			events := routedEvents(t, rig.database, rig.broker, "T-1", role, model.Actor{Kind: "user", ID: "alice"}, count)
+			holding(t, rig.deps()).scan(ctx, unfenced{})
+			for _, event := range events {
+				expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID))
+			}
+			recv := rig.receiver(t, holder)
+			rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+			refusal := make(chan error, 1)
+			eventKey := envelopeKey(events[0].ID)
+			var requested, switched bool
+			claimController := func() {
+				rig.claim(t, feedRole, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+				switched = true
+			}
+			publisher := expiryForwardPublisher{
+				Client: rig.client,
+				request: func(sender envoybustest.Sender, subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
+					switch {
+					case item.EventID != eventKey:
+						if timing != "asynchronous" || !requested || switched {
+							t.Fatalf("unexpected request for event %s before the held refusal", item.EventID)
+						}
+						claimController()
+						refusal <- envoybustest.ErrRefused
+						return answered(envoybustest.ErrWindowDeadline)
+					case requested:
+						return sender.Request(subject, item, opts)
+					default:
+						requested = true
+						if timing == "synchronous" {
+							claimController()
+							return answered(envoybustest.ErrRefused)
+						}
+						return refusal
+					}
+				},
+			}
+			outbox := holding(t, rig.publisherOn(publisher))
+			if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed || !requested || !switched || ctx.Err() != nil {
+				t.Fatalf("expiry refusal fixture: pass failed = %t, requested = %t, claimed controller = %t, context = %v",
+					failed, requested, switched, ctx.Err())
+			}
+			if got := recv.receivedNow(t, rig.client); len(got) != 0 {
+				t.Fatalf("the controller received %v after the expiry publish was refused, want no stand-in", got)
+			}
+			rows := expiryRows(t, rig.database, events[0].ID, role)
+			if len(rows) != 1 || rows[0].settled || rows[0].outcome != nil || rows[0].failures != 0 || rows[0].due == nil {
+				t.Fatalf("expiry refusal recorded %+v, want one pending copy for an eligible holder", rows)
+			}
+		})
+	}
+}
+
+type expiryForwardPublisher struct {
+	*envoybustest.Client
+	request func(envoybustest.Sender, string, contracts.Envelope, envoybustest.RequestOptions) <-chan error
+}
+
+func (p expiryForwardPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return expiryForwardWindow{Sender: p.Client.WindowUntil(deadline), publisher: p}
+}
+
+type expiryForwardWindow struct {
+	envoybustest.Sender
+	publisher expiryForwardPublisher
+}
+
+func (w expiryForwardWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
+	return w.publisher.request(w.Sender, subject, item, opts)
 }
 
 func msgIDOf(lane []envoybustest.StoredMessage) string {

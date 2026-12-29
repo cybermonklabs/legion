@@ -83,13 +83,17 @@ export async function fileNewIssue(
   if (route !== undefined || !firstMessage) {
     return filed(route);
   }
-  return filed(
-    await writeOnto(
-      writes,
-      "its first message",
-      `The first message on ${issue.key}`,
-      "POST",
-      (bounds) => api.createMessage(issue.key, { body: words, delivery: "aside", target }, bounds)
-    )
-  );
+  try {
+    const message = await press(writes, `The first message on ${issue.key}`, "POST", (bounds) =>
+      api.createSearchIntakeMessage(issue.key, { body: words, session: settings.session }, bounds)
+    );
+    return message?.deliveries?.at(-1)?.state === "failed"
+      ? { firstMessage, issue, session: "" }
+      : filed();
+  } catch (error) {
+    return filed({
+      ...unconfirmedWrite(error, "the write did not reach Dispatch."),
+      what: "its first message",
+    });
+  }
 }

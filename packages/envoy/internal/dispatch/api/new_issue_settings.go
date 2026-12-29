@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -33,16 +35,23 @@ func newIssueSettingsFrom(label, session string) (newIssueSettings, string) {
 	return set, ""
 }
 
-func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
+func lockNewIssueSettings(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, `lock table new_issue_settings in share mode`)
+}
+
+func (s *server) configuredNewIssue(ctx context.Context, db queryer) (newIssueSettings, error) {
 	if set := s.newIssueOverride.Load(); set != nil {
 		return *set, nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return newIssueSettings{}, err
+	if db == nil {
+		pool, err := s.readyPool()
+		if err != nil {
+			return newIssueSettings{}, err
+		}
+		db = pool
 	}
 	var set newIssueSettings
-	err = pool.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	err := db.QueryRow(ctx, `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return newIssueSettings{Label: s.deps.NewIssueLabel, Session: s.deps.NewIssueSession}, nil
 	}
@@ -50,10 +59,20 @@ func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 }
 
 func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	set, err := s.configuredNewIssue(r)
+	set, err := s.configuredNewIssue(r.Context(), nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if set.Session != "" && s.deps.ControllerHolders != nil {
+		holders, err := s.deps.ControllerHolders(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read controller claims: %w", err))
+			return
+		}
+		if _, controller := holders[set.Session]; controller {
+			set.Session = ""
+		}
 	}
 	WriteJSON(w, http.StatusOK, set)
 }

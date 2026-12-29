@@ -582,8 +582,16 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		case takenRoleCopy:
 			result.mayHaveCopied = result.mayHaveCopied || frame.Role == record.Role
 			item := frame.Envelope()
+			accepted, err := controllerFeedAccepted(ctx, cfg.client, item)
+			if err != nil {
+				return stop(err)
+			}
+			if accepted {
+				next = message.Sequence + 1
+				continue
+			}
 			keep := takenFrameKeep(message.Keep, item, message.Time)
-			_, err := keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.Role, item, message.Sequence, keep)
+			_, err = keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.Role, item, message.Sequence, keep)
 			if originCopyTooLarge(err) {
 				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role, origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
@@ -681,12 +689,13 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan 
 	case !record.FloorMissed:
 		return 0, true, nil
 	}
+	_, controller := bus.ControllerNoticeLane(record.Role)
 	from := since.UTC().Format(time.RFC3339)
-	if handover {
+	if handover || controller {
 		from = "its first message"
 	}
 	start, err := scan.start(ctx, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
-		if handover {
+		if handover || controller {
 			return cfg.client.NextStoredMessage(ctx, subject, next)
 		}
 		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
@@ -733,6 +742,13 @@ func takenFrame(subject string, data []byte, role, previous string, handover boo
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleframe.Frame, takenKind) {
 	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
+		if _, controller := bus.ControllerNoticeLane(frame.Role); controller {
+			item := frame.Envelope()
+			if _, feed, _ := contracts.DispatchControllerFeedManifest(item); feed &&
+				item.SourceEventID != "" && item.EventID == "dispatch-"+item.SourceEventID {
+				return frame, kind
+			}
+		}
 		return roleframe.Frame{}, takenNone
 	}
 	return frame, kind
@@ -751,12 +767,35 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	keep.Receipt = bus.KeptReceipt{}
 	keep.OriginDropped = originDropReport(cfg, path, keep.Origin)
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
+		return publishRoleCopyWithFeedManifest(kept, func(copy contracts.Envelope) (bus.StoredAck, error) {
+			return cfg.keepPublish(ctx, subject, copy, msgID, keep)
+		})
 	})
 	if err != nil {
 		return ack, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
 	}
 	return ack, nil
+}
+
+func publishRoleCopyWithFeedManifest(item contracts.Envelope, publish func(contracts.Envelope) (bus.StoredAck, error)) (bus.StoredAck, error) {
+	ack, err := publish(item)
+	var tooLarge *bus.MessageTooLargeError
+	if !errors.As(err, &tooLarge) {
+		return ack, err
+	}
+	manifest, feed, manifestErr := contracts.DispatchControllerFeedManifest(item)
+	if !feed {
+		return ack, err
+	}
+	if manifestErr != nil {
+		return ack, manifestErr
+	}
+	ack, err = publish(manifest)
+	var originTooLarge *bus.OriginTooLargeError
+	if errors.As(err, &originTooLarge) {
+		return ack, fmt.Errorf("publish the controller feed manifest with its origin %s: %w", originTooLarge.Origin, &originTooLarge.MessageTooLargeError)
+	}
+	return ack, err
 }
 
 func takenFrameKeep(keep bus.Keep, item contracts.Envelope, storedAt time.Time) bus.Keep {
@@ -879,6 +918,20 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
+func controllerFeedAccepted(ctx context.Context, client *bus.Client, item contracts.Envelope) (bool, error) {
+	ids := bus.ControllerFeedReceiptIDs(item)
+	if len(ids) == 0 {
+		return false, nil
+	}
+	query, cancel := context.WithTimeout(ctx, relayReceiptPublishBound)
+	defer cancel()
+	recorded, err := bus.AcceptedControllerFeed(query, client, ids)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return false, nil
+	}
+	return !recorded.IsZero(), err
+}
+
 func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
 	if m.cfg.edge != nil {
 		return roleFrameResult{}
@@ -901,6 +954,22 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID s
 			slog.String("error", errors.Join(err, nakErr).Error()))
 		return roleFrameResult{handled: true, nakUntil: until}
 	}
+	item := frame.Envelope()
+	accepted, err := controllerFeedAccepted(ctx, m.cfg.client, item)
+	if accepted || err != nil {
+		if reserve != nil && !reserve() {
+			return roleFrameResult{}
+		}
+		if err != nil {
+			return giveBack("its controller feed receipt could not be read", err)
+		}
+		err := msg.Ack()
+		if err != nil {
+			m.logger.Warn(relayUnacknowledgedLine, slog.String("session_id", sessionID),
+				slog.String("role", role), slog.String("event_id", eventID), slog.Any("error", err))
+		}
+		return roleFrameResult{handled: true, ended: err == nil}
+	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err == nil && holder == sessionID {
 		return roleFrameResult{}
@@ -911,7 +980,6 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID s
 	if err != nil {
 		return giveBack("its role's claim could not be read", err)
 	}
-	item := frame.Envelope()
 	uncopied, stored := endsUnlessConcrete(m.cfg, msg.Subject, item), false
 	if !uncopied {
 		keep := takenFrameKeep(bus.KeepOf(msg.Subject, msg.Header), item, msg.StoredAt)

@@ -129,7 +129,68 @@ func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project s
 	}
 }
 
+func (b *Buckets) ReadControllerHolders(ctx context.Context) (map[string]struct{}, error) {
+	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
+	defer cancel()
+	kv, err := b.bucket(ctx, bus.RoleClaimBucket)
+	if errors.Is(err, nats.ErrBucketNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	watcher, err := kv.WatchKeys(ctx, ">", jetstream.IgnoreDeletes())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = watcher.Stop() }()
+	var holders map[string]struct{}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case entry, open := <-watcher.Updates():
+			if !open {
+				return nil, errors.New("role claims closed before the initial snapshot")
+			}
+			if entry == nil {
+				return holders, nil
+			}
+			if _, controller := bus.ControllerNoticeLane(entry.Key()); !controller {
+				continue
+			}
+			claim, err := store.DecodeRoleClaim(entry.Value())
+			if err != nil {
+				return nil, fmt.Errorf("read claim of %s: %w", entry.Key(), err)
+			}
+			if claim.HolderSessionID != "" {
+				if holders == nil {
+					holders = make(map[string]struct{})
+				}
+				holders[claim.HolderSessionID] = struct{}{}
+			}
+		}
+	}
+}
+
 func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
+	return b.readRoleClaim(ctx, role, false)
+}
+
+type leaderBucketClaims struct{ *Buckets }
+
+func (b leaderBucketClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
+	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
+	defer cancel()
+	return b.readRoleClaim(ctx, role, true)
+}
+
+// ResolveHolderFromLeader reads the current claim from its leader and checks the holder's session.
+func (b *Buckets) ResolveHolderFromLeader(ctx context.Context, role string) (Resolution, error) {
+	return ResolveHolder(ctx, leaderBucketClaims{b}, b, role)
+}
+
+func (b *Buckets) readRoleClaim(ctx context.Context, role string, leader bool) (store.RoleClaim, error) {
 	return within(ctx, b, "read role "+role+"'s claim", func() (store.RoleClaim, error) {
 		kv, err := b.bucket(ctx, bus.RoleClaimBucket)
 		if errors.Is(err, nats.ErrBucketNotFound) {
@@ -138,8 +199,13 @@ func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, 
 		if err != nil {
 			return store.RoleClaim{}, err
 		}
-		entry, err := kv.Get(role)
-		eventline.APIError("Buckets.RoleClaim", "DIRECT.GET", err)
+		var entry nats.KeyValueEntry
+		if leader {
+			entry, err = kv.GetFromLeader(ctx, role)
+		} else {
+			entry, err = kv.Get(role)
+			eventline.APIError("Buckets.RoleClaim", "DIRECT.GET", err)
+		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return store.RoleClaim{}, nil
 		}

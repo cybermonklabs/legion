@@ -17,6 +17,8 @@ export const RelayHeader = {
   probe: "Envoy-Probe",
   firstHandling: "Envoy-First-Handling",
   firstHandlingReply: "Envoy-First-Handling-Reply",
+  controllerDeliveryEpoch: "Envoy-Controller-Delivery-Epoch",
+  controllerFeedReceipt: "Envoy-Controller-Feed-Receipt",
 } as const;
 
 export interface RelayHeaders {
@@ -42,6 +44,9 @@ export interface RelayFrame {
   readonly reply: string;
   readonly firstHandlingEpoch?: string | undefined;
   readonly firstHandlingReply?: string | undefined;
+  readonly controllerDeliveryEpoch?: string;
+  readonly controllerFeedReceipt?: true;
+  readonly controllerFeedReceiptMachine?: string | undefined;
 }
 
 type DecodedRelayFrame = { readonly frame: RelayFrame } | { readonly error: string };
@@ -72,7 +77,10 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
   const storedAtMs = rfc3339Millis(storedAt);
   if (storedAtMs === undefined) return { error: `bad ${RelayHeader.storedAt}` };
   const firstHandlingEpoch = headers.get(RelayHeader.firstHandling) || undefined;
+  const receipt = headers.get(RelayHeader.controllerFeedReceipt);
+  const receiptMachine = receipt?.startsWith("2:") ? receipt.slice(2) : undefined;
   const firstHandlingReply = headers.get(RelayHeader.firstHandlingReply) || undefined;
+  const controllerDeliveryEpoch = headers.get(RelayHeader.controllerDeliveryEpoch) || undefined;
   const gapStreamID = headers.get(RelayHeader.gapStreamID) || undefined;
   const gapStreamSeq = headers.get(RelayHeader.gapStreamSeq) || undefined;
   const told = headers.get(RelayHeader.gap) === "true";
@@ -96,6 +104,9 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
       reply,
       ...(firstHandlingEpoch === undefined ? {} : { firstHandlingEpoch }),
       ...(firstHandlingReply === undefined ? {} : { firstHandlingReply }),
+      ...(controllerDeliveryEpoch === undefined ? {} : { controllerDeliveryEpoch }),
+      ...(receipt === "1" ? { controllerFeedReceipt: true } : {}),
+      ...(receiptMachine ? { controllerFeedReceiptMachine: receiptMachine } : {}),
     },
   };
 }

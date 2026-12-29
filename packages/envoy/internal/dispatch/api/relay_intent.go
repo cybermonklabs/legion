@@ -143,6 +143,11 @@ func (s *server) tryIntent(
 	} else if err := stampFirstTry(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
+	if intent.Reason == model.IntentReasonSearchIntake {
+		send.beforeSend = func(ctx context.Context, target ResolvedMention) error {
+			return s.checkSearchIntakeRecipient(ctx, intent.Target, deref(target.SessionID))
+		}
+	}
 	send.deadline = fence.Deadline
 	outcome := s.sendResolvedDelivery(ctx, send)
 	if outcome.leftUnsent() {
@@ -151,14 +156,25 @@ func (s *server) tryIntent(
 		}
 		return model.IntentOutcome{}, model.ErrFencePassed
 	}
-	if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
+	switch err := outcome.beforeSendErr; {
+	case errors.Is(err, errSearchIntakeClaimsUnread):
+		return s.recordIntentRetry(ctx, intent, sendOutcome{failure: err.Error()}, fence)
+	case errors.Is(err, errSearchIntakeController):
+		stateAfterRefusal, failure := model.IntentRefused, err.Error()
+		if previous := s.unconfirmedSearchDelivery(intent); previous != "" {
+			stateAfterRefusal, failure = model.IntentFailed, previous
+		}
+		return settle(relaySettle{
+			claim: state.claim, intentState: stateAfterRefusal, attemptState: model.DeliveryStateFailed,
+			failure: &failure, updateAttempt: true,
+		})
+	case errors.Is(err, errStaleFixFinding):
 		return settle(relaySettle{
 			claim: message.pending.attemptClaim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: new(errStaleFixFinding.Error()), updateAttempt: true,
 		})
-	}
-	if outcome.beforeSendErr != nil {
-		return model.IntentOutcome{}, outcome.beforeSendErr
+	case err != nil:
+		return model.IntentOutcome{}, err
 	}
 	outcome.observeDelivered(fence)
 	fence.Answered()
@@ -177,6 +193,9 @@ func (s *server) tryIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
+	if answer.retry {
+		return s.recordIntentRetry(ctx, intent, answer.outcome, fence)
+	}
 	if answer.secondarySend {
 		answer.outcome.observeDelivered(fence)
 	}
@@ -190,7 +209,7 @@ func (s *server) tryIntent(
 	if answer.handOn {
 		turn.Release(true)
 	}
-	attemptState, failure := deliveryOutcome(intentFailure(intent, answer.outcome), answer.outcome.queued)
+	attemptState, failure := deliveryOutcome(s.failureAfterSearchRetry(intent, answer.outcome), answer.outcome.queued)
 	return settle(relaySettle{
 		claim:         answer.claim,
 		intentState:   intentStateForOutcome(answer.outcome),
@@ -202,6 +221,46 @@ func (s *server) tryIntent(
 		answered:      &answer.answered,
 		undelivered:   undeliveredOnAnswer(intent, answer.outcome),
 	})
+}
+
+var (
+	errSearchIntakeClaimsUnread = errors.New("Dispatch could not read controller claims for this search intake message")
+	errSearchIntakeController   = errors.New("Dispatch does not send automatic search intake messages to a controller")
+)
+
+func (s *server) unconfirmedSearchDelivery(intent model.DeliveryIntent) string {
+	if !s.deps.ControllerDeliveryGate || intent.Reason != model.IntentReasonSearchIntake {
+		return ""
+	}
+	switch failure := deref(intent.LastError); failure {
+	case storeUnconfirmedText, receiptTimeoutText:
+		return failure
+	default:
+		return ""
+	}
+}
+
+func (s *server) failureAfterSearchRetry(intent model.DeliveryIntent, outcome sendOutcome) string {
+	if previous := s.unconfirmedSearchDelivery(intent); previous != "" && outcome.failure != "" {
+		return previous
+	}
+	return intentFailure(intent, outcome)
+}
+
+func (s *server) checkSearchIntakeRecipient(ctx context.Context, requested, resolved string) error {
+	if s.deps.ControllerHolders == nil {
+		return errSearchIntakeClaimsUnread
+	}
+	holders, err := s.deps.ControllerHolders(ctx)
+	if err != nil {
+		return errSearchIntakeClaimsUnread
+	}
+	_, requestedIsController := holders[strings.TrimPrefix(requested, "session:")]
+	_, resolvedIsController := holders[resolved]
+	if requestedIsController || resolvedIsController {
+		return errSearchIntakeController
+	}
+	return nil
 }
 
 type relayedAttempt interface {
@@ -243,6 +302,7 @@ type relayAnswer struct {
 	handOn        bool
 	cutoff        error
 	secondarySend bool
+	retry         bool
 }
 
 type relaySettle struct {
@@ -572,7 +632,7 @@ func (s *server) recordIntentRetry(
 		    last_error = $2,
 		    next_attempt_at = now() + make_interval(secs => $3)
 		where id = $1 and state = 'pending'
-	`, intent.ID, intentFailure(intent, outcome), delay.Seconds()); err != nil {
+	`, intent.ID, s.failureAfterSearchRetry(intent, outcome), delay.Seconds()); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {

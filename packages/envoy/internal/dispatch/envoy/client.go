@@ -255,6 +255,7 @@ type SendInput struct {
 	ConnectedOnly  bool
 	DirectSend     *listenerwire.DirectSend
 	Role           string
+	SearchIntake   bool
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -1144,12 +1145,16 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
+	if input.SearchIntake {
+		body.Handoff = new(false)
+	}
 	response, err := c.post(ctx, sendRoute, listenerwire.SendRequest{
 		MessageBody:   body,
 		TargetSession: input.TargetSession,
 		ConnectedOnly: input.ConnectedOnly,
 		DirectSend:    input.DirectSend,
 		Role:          input.Role,
+		SearchIntake:  input.SearchIntake,
 	})
 	if err != nil {
 		return SendResult{}, err
@@ -1348,6 +1353,9 @@ func listenerResponseError(response *http.Response) error {
 	if response.StatusCode == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
 		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
 	}
+	if response.StatusCode == http.StatusConflict && body.Code == listenerwire.CodeSearchIntakeController {
+		return ErrSearchIntakeController
+	}
 	return listenerRefusal(response, body.Error)
 }
 
@@ -1357,6 +1365,9 @@ func listenerResponseError(response *http.Response) error {
 // it, as after ErrReceiptTimeout. It is a failure of its own rather than ErrReceiptTimeout because
 // the listener did answer; it is ErrUnavailable and ErrUnreachable too, as every 503 is.
 var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send was stored")
+
+// ErrSearchIntakeController means the broker guard refused a Search intake send before storage.
+var ErrSearchIntakeController = errors.New("the recipient holds or is taking a controller role")
 
 func listenerRefusal(response *http.Response, reason string) error {
 	code := response.StatusCode

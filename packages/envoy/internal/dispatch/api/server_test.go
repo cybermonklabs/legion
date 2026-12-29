@@ -195,6 +195,7 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 
 type testServerOptions struct {
 	testHooks              bool
+	controllerFeedWrites   bool
 	servedOrigins          []string
 	formerOrigins          []string
 	pushPublicKey          string
@@ -472,6 +473,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	deps.LiveSocketAge = options.liveSocketAge
+	deps.ControllerFeedWrites = options.controllerFeedWrites
 	searchTestDeps(options.searchTestOptions, &deps)
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock

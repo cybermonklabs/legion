@@ -350,7 +350,7 @@ func eventMoment(t *testing.T, database *store.Store, id int64) time.Time {
 
 func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	t.Parallel()
-	rig, readers := newEventLogRig(t, testServerOptions{})
+	rig, readers := newEventLogRig(t, testServerOptions{controllerFeedWrites: true})
 	private := rig.issue(t, privateTestProject, "A hidden issue", nil)
 	public := rig.issue(t, brokerTestProject, "A seen issue", nil)
 	createProjectDocument(t, rig.handler, brokerTestProject, "Seen notes", "# Seen notes\n")
@@ -368,6 +368,10 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	createProjectDocument(t, rig.handler, brokerTestProject, "Later notes", "# Later notes\n")
 	settleServed(t, rig.served)
 	head := eventHead(t, rig.database)
+	var feedCopies int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where id <= $1 and type = 'controller.feed'`, head).Scan(&feedCopies); err != nil || feedCopies == 0 {
+		t.Fatalf("want a controller feed copy in the compared pages, got %d: %v", feedCopies, err)
+	}
 	cut := databaseCut(t, rig.database)
 	awaitDatabasePast(t, rig.database, cut.Time())
 	rig.issue(t, brokerTestProject, "An issue after the cut", nil)
@@ -397,12 +401,17 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read what the reader may see: %v", err)
 		}
-		if visible != "" {
-			visible = ` and (e.type not in ` + workflowRecordTypesSQL + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
+		if prefix != "" {
+			beforeWorkflow, afterWorkflow, found := strings.Cut(visible, workflowRecordVisibleSQL)
+			if !found {
+				t.Fatal("the event-log predicate has no workflow-record visibility clause")
+			}
+			joinedWorkflow := `(e.type not in ` + workflowRecordTypesSQL + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
 				(select project_key from issues where key = e.payload->>'issue')
 				else i.project_key end)`, `(select arg from record_visibility)`) + `)`
+			visible = beforeWorkflow + joinedWorkflow + afterWorkflow
 		}
-		return joined(ctx, who, prefix, visible, arguments...)
+		return joined(ctx, who, prefix, visible+` and e.type <> 'controller.feed'`, arguments...)
 	}
 	pages := func(check func(after, through int64, limit int)) {
 		for _, after := range []int64{0, first - 1, first, first + 7, head - 1, head, head + 1} {

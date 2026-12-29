@@ -101,6 +101,7 @@ type resolvedDelivery struct {
 	wanted         contracts.ExpectsReply
 	frame          []byte
 	connectedOnly  bool
+	searchIntake   bool
 	directSend     *listenerwire.DirectSend
 	beforeSend     func(context.Context, ResolvedMention) error
 	project        string
@@ -127,10 +128,10 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if throughRoleService {
 		return s.sendToRole(ctx, d, role)
 	}
-	if d.beforeSend != nil && target.redirect != nil {
-		return sendOutcome{beforeSendErr: errStaleFixFinding}
-	}
 	if target.redirect != nil && target.redirect.keepForRole != "" {
+		if d.beforeSend != nil {
+			return sendOutcome{beforeSendErr: errStaleFixFinding}
+		}
 		return s.publishForRole(ctx, d)
 	}
 	if target.SessionID == nil {
@@ -143,12 +144,16 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		input.Role = role
 	}
 	input.DirectSend = d.directSend
+	input.SearchIntake = d.searchIntake
 	if d.beforeSend != nil {
 		if err := d.beforeSend(ctx, target); err != nil {
 			return sendOutcome{beforeSendErr: err}
 		}
 	}
 	send, err := s.deps.Envoy.Send(ctx, input)
+	if d.searchIntake && errors.Is(err, dispatchenvoy.ErrSearchIntakeController) {
+		return sendOutcome{beforeSendErr: errSearchIntakeController}
+	}
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
 	}

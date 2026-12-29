@@ -339,7 +339,7 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  test("a reply to a non-root message names that message in in_reply_to", async () => {
+  test("a nested message reply inherits its target and keeps the chosen delivery mode", async () => {
     const parent = FIRST_MESSAGE?.replies?.find(
       (reply) => reply.in_reply_to !== FIRST_MESSAGE.message.id
     );
@@ -362,11 +362,19 @@ describe("the boxes and the send (R9, R11)", () => {
         within(entry(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
       );
       await user.click(replyField(parent.id));
-      await user.paste(BODY);
+      await user.paste(`/btw ${BODY}`);
       await user.click(
         within(box(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
       );
-      expect(create.mock.calls.map(([, input]) => input.in_reply_to)).toEqual([parent.id]);
+      expect(create.mock.calls.map(([, input]) => input)).toEqual([
+        {
+          body: BODY,
+          delivery: "btw",
+          in_reply_to: parent.id,
+          target: "role:planner",
+          inherit_target: true,
+        },
+      ]);
     } finally {
       create.mockRestore();
       drawn.done();
@@ -611,6 +619,7 @@ describe("the boxes and the send (R9, R11)", () => {
             body: "Under the root.",
             delivery: root?.deliveries?.[0]?.delivery,
             in_reply_to: root?.id,
+            inherit_target: true,
             target: root?.target,
           },
         ],

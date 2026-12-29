@@ -11,6 +11,7 @@ import (
 // servedSettings are the settings of a stream that nats.go's legacy nats.StreamConfig drops.
 type servedSettings struct {
 	allowBatched bool
+	allowAtomic  bool
 }
 
 type servedStream struct {
@@ -20,7 +21,7 @@ type servedStream struct {
 
 // servedSettingsWriter reads a stream with the settings the legacy configuration drops, and sends
 // an update that carries them back. Each wrapper of the client's JetStream context must forward
-// it, or the stream loses allow_batched at its next update.
+// it to preserve the served settings on each update.
 type servedSettingsWriter interface {
 	streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error)
 	updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error)
@@ -55,7 +56,7 @@ func readStreamServed(ctx context.Context, conn *nats.Conn, stream string) (serv
 	})
 }
 
-func updateStreamAllowingBatches(ctx context.Context, conn *nats.Conn, cfg *nats.StreamConfig) (*nats.StreamInfo, error) {
+func updateStreamWithServedSettings(ctx context.Context, conn *nats.Conn, cfg *nats.StreamConfig, settings servedSettings) (*nats.StreamInfo, error) {
 	body, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
@@ -64,7 +65,8 @@ func updateStreamAllowingBatches(ctx context.Context, conn *nats.Conn, cfg *nats
 	if err := json.Unmarshal(body, &update); err != nil {
 		return nil, err
 	}
-	update.AllowBatchPublish = true
+	update.AllowBatchPublish = settings.allowBatched
+	update.AllowAtomicPublish = settings.allowAtomic
 	served, err := requestServed(ctx, conn, func(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
 		return js.UpdateStream(ctx, update)
 	})
@@ -91,5 +93,7 @@ func requestServed(ctx context.Context, conn *nats.Conn, send func(context.Conte
 	if err := json.Unmarshal(body, &legacy); err != nil {
 		return servedStream{}, err
 	}
-	return servedStream{info: &legacy, settings: servedSettings{allowBatched: info.Config.AllowBatchPublish}}, nil
+	return servedStream{info: &legacy, settings: servedSettings{
+		allowBatched: info.Config.AllowBatchPublish, allowAtomic: info.Config.AllowAtomicPublish,
+	}}, nil
 }

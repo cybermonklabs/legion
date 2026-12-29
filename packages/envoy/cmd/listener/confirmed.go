@@ -551,6 +551,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		return
 	}
 	send.hold(first)
+	guarded := d.delivery.controllerDeliveryGate && bus.IsRoutineDispatchRoleCopy(item, role)
 	if send.settledBeforeForward(ctx, first.Entry) {
 		return
 	}
@@ -604,7 +605,19 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			send.attempts++
-			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
+			var ack bus.StoredAck
+			var err error
+			if guarded {
+				bounded, cancel := clock.WithShownTimeout(d.clk(), ctx, window)
+				ack, err = d.delivery.client.PublishAutomaticEnvelope(bounded, send.holder, subject, attempt, msgID, keep)
+				cancel()
+				if err != nil && !errors.Is(err, bus.ErrUnacknowledged) {
+					send.refused(err)
+					return
+				}
+			} else {
+				ack, err = d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
+			}
 			if err == nil {
 				send.record.charge.stored()
 				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, past.keep, ack)

@@ -46,6 +46,15 @@ var (
 )
 
 var (
+	// SearchIntakeDestinationMoved is a Search capture's first message (POST
+	// /api/v2/issues/{key}/search-intake) whose session is not the configured one when the write commits.
+	SearchIntakeDestinationMoved = Condition{"the configured search intake session changed"}
+	// SearchIntakeReaderUnavailable is a Search capture's first message while the outbox holder is a
+	// relay that cannot read the search-intake reason.
+	SearchIntakeReaderUnavailable = Condition{"the outbox holder cannot relay search intake messages"}
+)
+
+var (
 	// ReaderUnnamed is a read of a reader's words that names no reader (GET /api/v2/words with
 	// no reader).
 	ReaderUnnamed = Condition{"reader unnamed"}

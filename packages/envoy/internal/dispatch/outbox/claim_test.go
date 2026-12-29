@@ -2,15 +2,18 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestReadingABatchWritesNoRow(t *testing.T) {
@@ -168,6 +171,111 @@ func TestADueEventPastItsOwnersWindowWaitsOnTheWindow(t *testing.T) {
 	}
 	if wait, ok := outbox.nextRetry(ctx, false); !ok || wait < 50*time.Minute {
 		t.Fatalf("the next retry is due in %v (%v), want the window's back-off, about an hour away", wait, ok)
+	}
+}
+
+func TestWorkUsesTheNextRankedArchitectWhenTheFirstIsAController(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const issue, other = "TT-1", "ses_still_eligible_architect"
+	seedIssue(t, rig.database, issue, nil)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven, works_step)
+		values ($1, 'architect', $2, 'primary-architect', true, true),
+		       ($1, 'architect', $3, 'second-architect', true, false)`, issue, feedHolder, other); err != nil {
+		t.Fatal(err)
+	}
+	first := rig.receiver(t, feedHolder)
+	second := rig.receiver(t, other)
+	outbox := holding(t, rig.deps())
+	send := func(body string) model.Event {
+		t.Helper()
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		comment := seedComment(t, rig.database, issue, actor, body, nil)
+		event := appendEvent(t, rig.database, rig.broker, model.Event{
+			IssueKey: new(issue), Type: "comment.created", Actor: actor, Notify: true,
+			Payload: map[string]any{"id": comment, "body": body},
+		})
+		outbox.scan(ctx, unfenced{})
+		return event
+	}
+	initial := send("Work for the first architect")
+	if got := first.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(initial.ID) {
+		t.Fatalf("first-ranked architect received %v, want the first fact %d", got, initial.ID)
+	}
+	if got := second.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("second-ranked architect received %v while the first was eligible, want zero", got)
+	}
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	later := send("Work for the first eligible architect")
+	if got := first.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(initial.ID) {
+		t.Fatalf("first-ranked architect's inbox holds %v after its controller claim, want only its earlier fact %d", got, initial.ID)
+	}
+	if got := second.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(later.ID) {
+		t.Fatalf("eligible second-ranked architect received %v, want fact %d once", got, later.ID)
+	}
+	if publishedAt(t, rig.database, later.ID) == nil {
+		t.Fatal("the fact remains unpublished with an eligible architect")
+	}
+}
+
+func TestAVacantArchitectDoesNotArmAnOverdueRetry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "TT-1", nil)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`update issues set labels = array['legion'] where key = 'TT-1'`)
+	exec(`insert into issues (key, project_key, number, title, created_by, rank, parent_key)
+	      values ('TT-2', 'TT', 2, 'Child', '{"kind":"user","id":"alice"}', 'V', 'TT-1')`)
+	fact := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("TT-1"), Type: "child.status", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"child_key": "TT-2", "from": "todo", "to": "in_progress"},
+	})
+	const session = "ses_retry_architect"
+	subject := contracts.LegacyAgentSubject(session)
+	publisher := &countingPublisher{failTopics: map[string]error{subject: errors.New("no responders")}}
+	outbox := holding(t, Deps{Store: database, Broker: broker, Publisher: publisher})
+	outbox.scan(ctx, unfenced{})
+	exec(`insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
+	      values ('TT-1', 'architect', $1, 'retry-architect-claim', true)`, session)
+	outbox.scan(ctx, unfenced{})
+	var failures int
+	for _, topic := range publisher.attempted() {
+		if topic == subject {
+			failures++
+		}
+	}
+	if failures != 1 {
+		t.Fatalf("expected one attempt to send the held fact to the architect, got %d", failures)
+	}
+	var dueID int64
+	if err := database.Pool.QueryRow(ctx, `
+		update events set next_attempt_at = now() - interval '1 second'
+		where id = $1 and published_at is null and next_attempt_at is not null returning id
+	`, fact.ID).Scan(&dueID); err != nil {
+		t.Fatalf("make the recorded architect retry due: %v", err)
+	}
+	if wait, ok := outbox.nextRetry(ctx, false); !ok || wait != 0 {
+		t.Fatalf("retry for the present architect: (%v, %v), want immediate", wait, ok)
+	}
+	exec(`delete from issue_role_session_holders where issue_key = 'TT-1' and session = $1`, session)
+	if wait, ok := outbox.nextRetry(ctx, false); ok {
+		t.Errorf("retry for the departed architect: (%v, %v), want no timer", wait, ok)
+	}
+	ordinary := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+	})
+	exec(`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, ordinary.ID)
+	if wait, ok := outbox.nextRetry(ctx, false); !ok || wait < 50*time.Minute {
+		t.Errorf("ordinary retry with a vacant architect: (%v, %v), want the retry about an hour away", wait, ok)
 	}
 }
 

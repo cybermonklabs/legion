@@ -430,7 +430,10 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
-	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak, bus.ControllerFeedAcceptedReply:
+		return true
+	}
+	if _, signed := parseControllerFeedProof(data); signed {
 		return true
 	}
 	if _, summary := parseRelayRefusalSummary(data); summary {

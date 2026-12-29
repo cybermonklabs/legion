@@ -116,6 +116,9 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 		}
 	}
 	for _, event := range events {
+		if event.event.Type == model.ControllerFeedEventType {
+			continue
+		}
 		cause := event.event.ID
 		for _, dest := range event.destinationsOf {
 			if dest.role == "" || dest.forward == nil {

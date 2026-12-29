@@ -39,6 +39,16 @@ A model or thinking switch is a person's one-line direct message `/model <value>
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
+**Deploy the controller feed readers with writes off.**
+`DISPATCH_CONTROLLER_FEED_WRITES` defaults to `off`.
+Before enabling it, check the deployment's process inventory and verify that every serving API process hides controller feed rows from both global logs and from live and replayed WebSocket traffic.
+Verify that each eligible outbox worker can deliver a stored copy to a controller without Dispatch read access.
+Retire older Search clients that can still submit an automatic offer as a direct message, including previously loaded tabs.
+Check that a deliberate message still reaches the same controller.
+Enable writes only after both checks pass.
+After the first feed row is stored, roll back to the verified reader build with `DISPATCH_CONTROLLER_FEED_WRITES=off` if writes need to stop.
+The reader must keep hiding and delivering the stored rows after the writer stops.
+
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.

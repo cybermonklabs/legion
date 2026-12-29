@@ -34,6 +34,9 @@ export function deliverSubject(sessionID: string): string {
 
 export type RelayReply = "received" | "progress" | "done" | "nak";
 
+const CONTROLLER_FEED_ACCEPTED = "controller-feed-accepted:v1";
+const SIGNED_CONTROLLER_FEED_ACCEPTED = "controller-feed-accepted:v2:";
+
 type FirstHandlingReply = `first:v1:${string}`;
 
 function matchingFirstHandlingReply(
@@ -71,6 +74,14 @@ export type RefusedReply = `refused:${RefusalClass}`;
 export type RefusalSummary =
   `refusal:${"taken" | "closed"}:${number}:${number}:${number}:${string}`;
 
+type ReplyBody =
+  | RelayReply
+  | RefusedReply
+  | RefusalSummary
+  | FirstHandlingReply
+  | typeof CONTROLLER_FEED_ACCEPTED
+  | `${typeof SIGNED_CONTROLLER_FEED_ACCEPTED}${string}`;
+
 export const RELAY_PROGRESS_INTERVAL_MS = 20_000;
 
 const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
@@ -98,7 +109,7 @@ const GAP_MESSAGES: Record<ConsumerGapNotice["kind"], string> = {
 export interface ConsumerFrame extends RelayFrame {
   readonly receivedAtMonotonicMs: number;
   readonly late: boolean;
-  done(): void;
+  done(controllerFeedAccepted?: true): void;
   nak(refusal?: RefusalClass): void;
   release(): void;
   claimFirstHandling?(): FirstHandling | undefined;
@@ -114,16 +125,19 @@ export interface ConsumerDeliveryHost {
 export interface ConsumerDeliveryOptions {
   readonly sessionID: string;
   readonly host: ConsumerDeliveryHost;
-  readonly publish: (
-    reply: string,
-    body: RelayReply | RefusedReply | RefusalSummary | FirstHandlingReply
-  ) => void;
+  readonly publish: (reply: string, body: ReplyBody) => void;
   readonly ledger: Pick<DeliveryLedger, "delivered" | "liveFailed">;
   readonly persist: (snapshot: ConsumerDeliverySnapshot) => boolean;
   readonly now?: () => number;
   readonly monotonic?: () => number;
   readonly every?: (ms: number, callback: () => void) => () => void;
   readonly render?: typeof renderInbound;
+  readonly controllerFeedReceipts?: true;
+  readonly controllerFeedWritten?: (frame: RelayFrame) => boolean;
+  readonly signControllerFeedReceipt?: (
+    machine: string,
+    frame: RelayFrame
+  ) => Promise<{ authorization: string; proof: string; digest: string } | undefined>;
 }
 
 export const ConsumerDeliverySnapshotSchema = z.object({
@@ -271,13 +285,19 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   };
   const log = (message: string, error?: unknown) =>
     safely("log", () => host.log(`consumer delivery: ${message}`, error));
-  const send = (
-    reply: string,
-    body: RelayReply | RefusedReply | RefusalSummary | FirstHandlingReply
-  ) =>
+  const send = (reply: string, body: ReplyBody) => {
+    if (body.startsWith(SIGNED_CONTROLLER_FEED_ACCEPTED)) {
+      try {
+        options.publish(reply, body);
+      } catch {
+        log("could not send the signed controller feed receipt");
+      }
+      return;
+    }
     safely(body.startsWith("first:v1:") ? "first handling reply" : `reply ${body}`, () =>
       options.publish(reply, body)
     );
+  };
   const tellGap = (kind: ConsumerGapNotice["kind"], key?: EnvoyGapKey) => {
     if (kind === "stream_recreated") replacedTold = true;
     let stored = false;
@@ -370,14 +390,44 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     return true;
   };
 
-  const settle = (entry: Entry, body: "done" | "nak", refusal?: RefusalClass) => {
+  const done = (reply: string, frame: RelayFrame, accepted: boolean) => {
+    if (!accepted || !options.controllerFeedReceipts) {
+      send(reply, "done");
+      return;
+    }
+    const machine = frame.controllerFeedReceiptMachine;
+    const sign = options.signControllerFeedReceipt;
+    if (machine !== undefined && sign !== undefined) {
+      void sign(machine, frame).then(
+        (proof) => {
+          if (proof === undefined) send(reply, "done");
+          else send(reply, `${SIGNED_CONTROLLER_FEED_ACCEPTED}${JSON.stringify(proof)}`);
+        },
+        () => {
+          log("could not sign the controller feed receipt");
+          send(reply, "nak");
+        }
+      );
+      return;
+    }
+    if (frame.controllerFeedReceipt) send(reply, CONTROLLER_FEED_ACCEPTED);
+    send(reply, "done");
+  };
+
+  const settle = (
+    entry: Entry,
+    body: "done" | "nak",
+    refusal?: RefusalClass,
+    controllerFeedAccepted?: true
+  ) => {
     if (entry.settled) return;
     entry.settled = true;
     entry.stopProgress();
     entries.delete(entry.key);
     for (const reply of entry.replies) {
       if (refusal !== undefined) send(reply, `refused:${refusal}`);
-      send(reply, body);
+      if (body === "done") done(reply, entry.frame, controllerFeedAccepted === true);
+      else send(reply, body);
     }
     if (body === "done") troubled.delete(entry.key);
     if (body === "done" && entry.frame.streamID === streamID) {
@@ -403,8 +453,14 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     pump();
   };
 
-  const alreadyWritten = (identity: DedupeIdentity | undefined): boolean =>
-    identity !== undefined && ledger.delivered(identity);
+  const exactFeedWritten = (frame: RelayFrame): boolean =>
+    options.controllerFeedWritten?.(frame) === true;
+
+  const alreadyWritten = (frame: RelayFrame, identity: DedupeIdentity | undefined): boolean =>
+    options.controllerFeedReceipts &&
+    (frame.controllerFeedReceipt || frame.controllerFeedReceiptMachine !== undefined)
+      ? exactFeedWritten(frame)
+      : identity !== undefined && ledger.delivered(identity);
 
   const failed = (entry: Entry, error: unknown) => {
     if (entry.settled) return;
@@ -468,9 +524,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       ...entry.frame,
       receivedAtMonotonicMs: entry.receivedAtMonotonicMs,
       late: entry.late,
-      done: () => {
+      done: (controllerFeedAccepted) => {
         placed(entry);
-        settle(entry, "done");
+        settle(entry, "done", undefined, controllerFeedAccepted);
       },
       nak: (refusal = "other") => {
         if (!entry.settled) addRefusal(entry, refusal);
@@ -526,8 +582,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         const entry = queue.shift();
         if (entry === undefined) return;
         if (entry.settled) continue;
-        if (alreadyWritten(entry.identity)) {
-          settle(entry, "done");
+        if (alreadyWritten(entry.frame, entry.identity)) {
+          settle(entry, "done", undefined, exactFeedWritten(entry.frame) ? true : undefined);
           continue;
         }
         handOff(entry);
@@ -619,8 +675,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       subscribedPatterns
     );
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
-    if (unfollowed || alreadyWritten(identity)) {
-      send(frame.reply, "done");
+    if (unfollowed || alreadyWritten(frame, identity)) {
+      done(frame.reply, frame, !unfollowed && exactFeedWritten(frame));
       held.delete(frame.streamSeq);
       written = Math.max(written ?? 0, frame.streamSeq);
       if (ended.size > 0) safely("follow drain save", () => persist());

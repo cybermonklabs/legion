@@ -21,6 +21,7 @@ interface UnwrittenCard extends Unwritten {
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
   readonly delivery: DispatchDelivery | undefined;
+  readonly canHand?: (() => Promise<boolean>) | undefined;
   readonly handedAt: number | undefined;
 }
 
@@ -96,7 +97,8 @@ export class UnwrittenFrames {
     deliverAs: CardDelivery,
     identity: DedupeIdentity | undefined,
     claim: DeliveryClaim | undefined,
-    delivery?: DispatchDelivery
+    delivery?: DispatchDelivery,
+    canHand?: () => Promise<boolean>
   ): "queued" | "shown" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
@@ -116,6 +118,7 @@ export class UnwrittenFrames {
             content,
             deliverAs,
             delivery,
+            canHand,
             handedAt: hand ? this.#moments : undefined,
           };
     if (card !== undefined) this.#awaitWrite(card);
@@ -267,6 +270,10 @@ export class UnwrittenFrames {
       if (card.handedAt !== undefined && card.handedAt >= since) continue;
       const again: UnwrittenCard = { ...card, handedAt: this.#moments };
       this.#awaitWrite(again);
+      if (card.canHand !== undefined) {
+        void this.#handGuardedAgain(card, again);
+        continue;
+      }
       try {
         this.#host.handCard(card.content, card.deliverAs, card.identity, cardTag(card.delivery));
       } catch (error) {
@@ -280,6 +287,24 @@ export class UnwrittenFrames {
         continue;
       }
       this.releaseTurn(messageID);
+    }
+  }
+
+  async #handGuardedAgain(card: UnwrittenCard, again: UnwrittenCard): Promise<void> {
+    try {
+      const eligible = await card.canHand?.();
+      if (!again.keys.some((key) => this.#cards.get(key) === again)) return;
+      if (!eligible || this.#host.sessionID() !== again.sessionID) {
+        this.#stopAwaitingWrite(again);
+        card.claim?.release();
+        return;
+      }
+      this.#host.handCard(card.content, card.deliverAs, card.identity, cardTag(card.delivery));
+    } catch (error) {
+      if (!again.keys.some((key) => this.#cards.get(key) === again)) return;
+      this.#stopAwaitingWrite(again);
+      this.#awaitWrite(card);
+      this.#host.handBackFailed(card.identity, error);
     }
   }
 

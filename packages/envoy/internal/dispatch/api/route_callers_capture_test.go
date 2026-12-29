@@ -612,11 +612,12 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 }
 
 var callerUnadmitted = map[string]string{
-	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
-	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
-	"POST /api/v2/session-moves":           callerNoBoxSession,
-	"POST /api/v2/session-moves/consume":   callerNoBoxSession,
-	"POST /api/v2/session-moves/assign":    "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
+	"GET /api/v2/controller-feeds/{id}/parts/{offset}": "this caller tour holds no feed or controller role claim; the part reader has a live-role test of its own",
+	"POST /api/v1/artifacts/{id}/restores":             callerNoRestore,
+	"POST /api/v2/artifacts/{id}/restores":             callerNoRestore,
+	"POST /api/v2/session-moves":                       callerNoBoxSession,
+	"POST /api/v2/session-moves/consume":               callerNoBoxSession,
+	"POST /api/v2/session-moves/assign":                "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
 }
 
 const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"

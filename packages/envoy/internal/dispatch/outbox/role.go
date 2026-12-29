@@ -118,6 +118,11 @@ func (r roleResolution) live() bool { return r.resolution.State == roles.Live }
 
 var errControllerVacant = errors.New("no live session holds the controller role")
 
+func isControllerRole(role string) bool {
+	_, ok := bus.ControllerNoticeLane(role)
+	return ok
+}
+
 func eventRoleForward(deps Deps, event model.Event, role string, item contracts.Envelope, result roleResolution) *roleForward {
 	forward := forwardOf(role, item, result.resolution, result.err, result.at)
 	if event.Type == model.ControllerFeedEventType && forward.keptFor != "" {
@@ -174,7 +179,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 	}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if event.delivered.has(dest.subject) {
+			if event.delivered.has(dest.subject) || dest.forward != nil {
 				continue
 			}
 			if dest.intent != nil {
@@ -197,7 +202,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 				}
 				continue
 			}
-			if result, ok := resolved[dest.role]; ok {
+			if result, ok := resolved[dest.role]; ok && dest.forward == nil {
 				dest.forward = eventRoleForward(deps, event.event, dest.role, event.item, result)
 			}
 		}
@@ -330,7 +335,7 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 	if f.keptFor != "" {
 		return f.keep(ctx, deps, sender, item, handed)
 	}
-	return f.forward(deps, sender, item)
+	return f.forwardWithin(ctx, deps, sender, item)
 }
 
 // forward is the one request a role destination makes of its holder's agent subject, which the
@@ -374,6 +379,10 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 // subject stays there, and the next holder is forwarded the event under the same key the stream
 // and its host drop a repeat of, so it takes it once.
 func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envelope) <-chan error {
+	return f.forwardWithin(context.Background(), deps, sender, item)
+}
+
+func (f *roleForward) forwardWithin(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope) <-chan error {
 	if now := deps.now(); roles.ResolutionTooOld(f.resolvedAt, now) {
 		age := now.Sub(f.resolvedAt)
 		stale := make(chan error, 1)
@@ -382,16 +391,23 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	subject := contracts.LegacyAgentSubject(f.holder)
-	refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
-		MsgID:   bus.ForwardMsgID(item.DedupeKey, subject),
-		Timeout: roleForwardAckTimeout,
-	}))
-	if refusal != nil {
-		return failedAnswer(refusal)
+	msgID := bus.ForwardMsgID(item.DedupeKey, subject)
+	var answerFromStore <-chan error
+	if deps.ControllerDeliveryGate && routineRoleDelivery(item) {
+		answerFromStore = publishAutomaticCopy(ctx, deps, f.holder, subject, item, msgID)
+	} else {
+		refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
+			MsgID:   msgID,
+			Timeout: roleForwardAckTimeout,
+		}))
+		if refusal != nil {
+			return failedAnswer(refusal)
+		}
+		answerFromStore = stored
 	}
 	answer := make(chan error, 1)
 	go func() {
-		err := <-stored
+		err := <-answerFromStore
 		now := deps.now()
 		if err == nil {
 			deps.observeSend(sendRoleForward, eventCreatedAt(item), now)
@@ -615,13 +631,26 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if err != nil || handover == nil {
 		return err
 	}
+	suppressed, err := routineRoleCopyToController(reads, deps, role, handover.holder, item)
+	if err != nil || suppressed {
+		return err
+	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
-	if err := <-handover.forward(deps, sender, item); err != nil {
+	if err := <-handover.forwardWithin(reads, deps, sender, item); err != nil {
 		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
 	}
 	handed.handed(role, handover.holder, seq)
 	return nil
+}
+
+func routineRoleCopyToController(ctx context.Context, deps Deps, role, holder string, item contracts.Envelope) (bool, error) {
+	if holder == "" || !bus.IsRoutineDispatchRoleCopy(item, role) {
+		return false, nil
+	}
+	controllers := readControllerRecipients(ctx, deps)
+	_, controller := controllers.holders[holder]
+	return controller, controllers.unread
 }
 
 func leadingKeptCopy(ctx context.Context, deps Deps, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, uint64, bus.KeptSearch, error) {

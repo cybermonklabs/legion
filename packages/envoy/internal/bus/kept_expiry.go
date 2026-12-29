@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -165,6 +166,37 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 	return KeptCopyUnanswered
 }
 
+// IsRoutineDispatchRoleCopy identifies the issue route's copies, including
+// copies kept before the outbox checked whether the holder is a controller.
+func IsRoutineDispatchRoleCopy(item contracts.Envelope, role string) bool {
+	if item.Source != "dispatch" || item.SourceEventID == "" {
+		return false
+	}
+	if _, explicit := ParseDispatchPostEventID(item.SourceEventID); explicit {
+		return false
+	}
+	_, numericErr := strconv.ParseUint(item.SourceEventID, 10, 64)
+	if numericErr == nil && item.EventID != "dispatch-"+item.SourceEventID {
+		return false
+	}
+	var event struct {
+		Type     string `json:"type"`
+		IssueKey string `json:"issue_key"`
+		Payload  struct {
+			NamedTargets []string `json:"named_targets"`
+			Restored     bool     `json:"restored"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+		return numericErr == nil
+	}
+	if numericErr != nil && (event.IssueKey == "" || event.Type == "") {
+		return false
+	}
+	return event.Type != "controller.feed" &&
+		(event.Type != "ask.answered" || event.Payload.Restored || !slices.Contains(event.Payload.NamedTargets, "role:"+role))
+}
+
 func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCopyKind {
 	kind := ClassifyKeptCopy(item)
 	if !kind.IsDispatch() && keepFor > 0 && item.Source == "dispatch" {
@@ -252,6 +284,9 @@ type KeptCopyExpiry struct {
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
+
+	DeferredForOrdinaryHolder bool   `json:"deferred_for_ordinary_holder,omitempty"`
+	SourceStreamID            string `json:"source_stream_id,omitempty"`
 }
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
@@ -263,6 +298,9 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 }
 
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
+	if notice.DeferredForOrdinaryHolder {
+		return c.publishMarkedExpiry(ctx, notice)
+	}
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)

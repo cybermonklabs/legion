@@ -173,6 +173,9 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 	var resolvedEpoch <-chan struct{}
 	var resolved bool
 	for _, event := range events {
+		if event.Event.Type == model.ControllerFeedEventType {
+			continue
+		}
 		if !d.refresh(ctx) {
 			return false
 		}
@@ -371,7 +374,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 		ids[i] = frame.position
 	}
 	rows, err := d.server.readEventRows(withHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+publicEventCondition+`
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		  and e.id = any($4)
 		order by e.id asc
@@ -495,7 +498,7 @@ func (s *server) resolveEventReplay(ctx context.Context, since *int64, subscript
 func (s *server) replayThrough(ctx context.Context, from, published int64, publishedAt time.Time, complete bool, behind int) (eventReplay, error) {
 	if behind < 0 {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `
-			select count(*) from (select 1 from events where id > $1 and id <= $2 order by id limit $3) as behind
+			select count(*) from (select 1 from events e where e.id > $1 and e.id <= $2`+publicEventCondition+` order by e.id limit $3) as behind
 		`, from, published, maxLiveReplay+1).Scan(&behind); err != nil {
 			return eventReplay{}, err
 		}
@@ -505,7 +508,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 	}
 	lag := replayLag{events: lagExactly(behind)}
 	missed, err := s.readEventRows(withHeldViewer(ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+publicEventCondition+`
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
 	`, from, published, publishedAt, maxLiveReplay)
@@ -575,7 +578,7 @@ func eventSubscriptionCheck(ctx context.Context, q queryer, cursor int64, since 
 	if err := q.QueryRow(ctx, `
 		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1),
 			case when $2::bigint is null or $2::bigint > $1 then -1
-			else (select count(*) from (select 1 from events where id > $2::bigint and id <= $1 order by id limit $3) as b)::int end,
+			else (select count(*) from (select 1 from events e where e.id > $2::bigint and e.id <= $1`+publicEventCondition+` order by e.id limit $3) as b)::int end,
 			coalesce($2::bigint, 0) = 0 or exists (select 1 from events where id = $2::bigint)
 	`, cursor, since, maxLiveReplay+1).Scan(&maxID, &cursorAt, &behind, &resumeHeld); err != nil {
 		return 0, nil, 0, false, err

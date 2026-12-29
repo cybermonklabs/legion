@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "store",
     srcs = [
+        "controller_delivery_claim.go",
         "diagnostic_names.go",
         "interest.go",
         "interest_cache.go",
@@ -35,6 +36,7 @@ go_library(
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",
+        "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

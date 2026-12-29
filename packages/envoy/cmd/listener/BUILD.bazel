@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
+# gazelle:build_tags dispatch_pre_marker
 # gazelle:build_tags envoy_observation_test
 # gazelle:build_tags natslive
 # gazelle:build_tags notice_delivery_replay
@@ -87,6 +88,9 @@ go_library(
         "connection_probe.go",
         "consumer_hold.go",
         "consumer_naming.go",
+        "controller_claim_authority.go",
+        "controller_delivery_intake.go",
+        "controller_feed_intake.go",
         "copy_scope.go",
         "delivery.go",
         "delivery_identity.go",
@@ -678,6 +682,10 @@ go_test(
         "consumer_hold_test.go",
         "consumer_naming_test.go",
         "consumer_repair_rewrite_test.go",
+        "controller_claim_authority_test.go",
+        "controller_delivery_keep_test.go",
+        "controller_feed_intake_test.go",
+        "controller_role_service_guard_test.go",
         "copy_on_dispatch_form_test.go",
         "copy_scope_test.go",
         "current_registration_test.go",
@@ -708,6 +716,7 @@ go_test(
         "dispatch_resolution_test.go",
         "dispatch_role_route_seams_test.go",
         "dispatch_role_route_test.go",
+        "dispatch_search_storage_test.go",
         "dotted_machine_id_test.go",
         "drain_watchers_test.go",
         "durable_private_row_test.go",
@@ -857,6 +866,8 @@ go_test(
         "lost_reply_relay_test.go",
         "lost_reply_settle_test.go",
         "main_test.go",
+        "marked_expiry_custody_test.go",
+        "marked_expiry_rollback_test.go",
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
@@ -1256,11 +1267,13 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -1320,6 +1333,7 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_pires_go_proxyproto//:go-proxyproto",
+        "@com_github_stretchr_testify//require",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )

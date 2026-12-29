@@ -150,8 +150,14 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
-		directSend: directSend, project: project,
+		searchIntake: m.guardedSearchIntake(),
+		directSend:   directSend,
+		project:      project,
 	}, nil, nil
+}
+
+func (m *messageRelay) guardedSearchIntake() bool {
+	return m.s.deps.ControllerDeliveryGate && m.intent.Reason == model.IntentReasonSearchIntake
 }
 
 var errStaleFixFinding = errors.New("the recorded session no longer holds the active CI fix for this finding")
@@ -215,15 +221,26 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 				beforePublish = func(ctx context.Context) error {
 					return m.validateFixFinding(ctx, ResolvedMention{SessionID: &renewed.resolved.attemptSessionID})
 				}
+			} else if m.intent.Reason == model.IntentReasonSearchIntake {
+				beforePublish = func(ctx context.Context) error {
+					return m.s.checkSearchIntakeRecipient(ctx, m.intent.Target, renewed.resolved.attemptSessionID)
+				}
 			}
 			outcome, answer.cutoff = m.s.queueForUnknownSession(
-				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure, beforePublish)
-			if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
-				outcome = sendOutcome{failure: errStaleFixFinding.Error()}
-			} else if outcome.beforeSendErr != nil {
-				return relayAnswer{}, outcome.beforeSendErr
+				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure, beforePublish, m.guardedSearchIntake())
+			switch err := outcome.beforeSendErr; {
+			case errors.Is(err, errSearchIntakeClaimsUnread), errors.Is(err, errSearchIntakeQueueRetry):
+				outcome = sendOutcome{failure: err.Error()}
+				answer.retry = true
+			case errors.Is(err, errSearchIntakeController), errors.Is(err, errStaleFixFinding):
+				outcome = sendOutcome{failure: err.Error()}
+			case err != nil:
+				return relayAnswer{}, err
+			case m.guardedSearchIntake() && outcome.failure == storeUnconfirmedText:
+				answer.retry = true
+			default:
+				answer.secondarySend = true
 			}
-			answer.secondarySend = true
 		}
 		answer.handOn = held
 	}

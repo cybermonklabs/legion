@@ -163,6 +163,15 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
 	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
+	switch flag := env.get("DISPATCH_CONTROLLER_FEED_WRITES"); flag {
+	case "", "off":
+	case "on":
+		boot.ControllerFeedWrites = true
+	default:
+		problems.invalid("DISPATCH_CONTROLLER_FEED_WRITES", fmt.Errorf("DISPATCH_CONTROLLER_FEED_WRITES=%q (expected on or off)", flag))
+	}
+	boot.ControllerDeliveryGate, err = strictOnOffSetting(env, bus.ControllerDeliveryGateEnvVar)
+	problems.invalid(bus.ControllerDeliveryGateEnvVar, err)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	checkSignInSettings(boot, identityMode, problems)
 	var devSignIn bool
