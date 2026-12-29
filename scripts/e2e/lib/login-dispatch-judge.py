@@ -38,6 +38,7 @@ def judge(rows):
     expected = {(side, phase, index) for side in ("baseline", "candidate", control)
                 for phase in ("first", "stored") for index in range(rounds)}
     indexed = {}
+    not_measured = set()
     for row in rows:
         kind = row.get("kind")
         if kind in ("round", "no_update", "changed_guard"):
@@ -58,6 +59,11 @@ def judge(rows):
         if key in indexed:
             failures.append("duplicate round " + str(key))
         indexed[key] = row
+        if any(type(row.get(name)) is not int or row[name] < 0 for name in ("ListenOverflows", "ListenDrops", "RetransSegs")):
+            failures.append("missing TCP counts in " + str(key))
+        elif row["ListenOverflows"] > 0 or row["ListenDrops"] > 0:
+            not_measured.add(key)
+            continue
         if row.get("sessions") != count or row.get("admitted") != count:
             failures.append("unadmitted sessions in " + str(key))
         if not positive(row.get("last_ns")):
@@ -100,6 +106,8 @@ def judge(rows):
             if any(row is None for row in values):
                 failures.append("missing round for " + side + " " + phase)
                 continue
+            if any((side, phase, index) in not_measured for index in range(rounds)):
+                continue
             if all(positive(row.get("last_ns")) for row in values):
                 arms[side] = values
         if len(arms) != 3:
@@ -109,18 +117,21 @@ def judge(rows):
         ratios[phase] = candidate / baseline
         if candidate > baseline * 1.2:
             failures.append("candidate last-in ratio exceeds 1.2 for " + phase)
-        if not any(row.get("path_no_answer", 0) > 0 for row in arms[control]):
-            failures.append(control + " did not fail for path capacity")
+        waited, allowed = (sum(row["causes"].get("waiting_bound", 0) for row in arms[side]) for side in (control, "candidate"))
+        if not any(row.get("path_no_answer", 0) > 0 for row in arms[control]) and waited <= allowed:
+            failures.append(control + " did not fail for path capacity in " + phase)
         if statistics.median(row["last_ns"] for row in arms[control]) <= baseline * 1.2:
-            failures.append(control + " did not fail the last-in ratio")
+            failures.append(control + " did not fail the last-in ratio in " + phase)
         if mode == "distance":
             far = statistics.median(row.get("far_admitted", 0) for row in arms["candidate"])
             base_far = statistics.median(row.get("far_admitted", 0) for row in arms["baseline"])
             if base_far <= 0 or far < base_far / 2:
                 failures.append("distant process admitted fewer than half the baseline count")
-    return dict(passed=not failures, qualifying=not failures and binding == "production" and count == 21700 and rounds == 5,
+    passed = not failures and not not_measured
+    return dict(passed=passed, qualifying=passed and binding == "production" and count == 21700 and rounds == 5,
                 binding=binding, case=mode, sessions=count, rounds=rounds, ratios=ratios,
-                round_results=len(indexed), expected_round_results=len(expected), failures=failures)
+                round_results=len(indexed), expected_round_results=len(expected), failures=failures,
+                not_measured=[" ".join(map(str, key)) for key in sorted(not_measured)])
 
 
 def main():

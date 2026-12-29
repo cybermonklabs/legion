@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -101,6 +102,7 @@ type followerWave struct {
 	sent     int64
 	refused  int64
 	clients  map[string]int64
+	examples map[string]string
 	causes   map[string]int64
 	changed  int64
 	apply    time.Duration
@@ -173,7 +175,7 @@ func (s *followerSide) wave(t *testing.T, applyDuring bool) followerWave {
 	before := s.counts(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	wave := followerWave{clients: map[string]int64{}, causes: map[string]int64{}}
+	wave := followerWave{clients: map[string]int64{}, examples: map[string]string{}, causes: map[string]int64{}}
 	var mu sync.Mutex
 	var signing sync.WaitGroup
 	var admitted atomic.Int64
@@ -233,6 +235,9 @@ func (s *followerSide) wave(t *testing.T, applyDuring bool) followerWave {
 					cause = "before_connect_" + cause
 				}
 				wave.clients[cause]++
+				if _, seen := wave.examples[cause]; !seen {
+					wave.examples[cause] = err.Error()
+				}
 				wave.refused++
 				mu.Unlock()
 				timer := time.NewTimer(2*time.Second + randv2.N(time.Second))
@@ -300,7 +305,9 @@ func (s *followerSide) round(t *testing.T, phase string, index int, first bool, 
 	if mode == "distance" {
 		endWay = followerWay(t, s)
 	}
+	tcpBefore := followerTCPCounters(t)
 	wave := s.wave(t, s.source != nil)
+	tcpAfter := followerTCPCounters(t)
 	if endWay != nil {
 		wave.way = endWay()
 	}
@@ -308,9 +315,16 @@ func (s *followerSide) round(t *testing.T, phase string, index int, first bool, 
 		"kind": "round", "side": s.name, "phase": phase, "index": index, "sessions": len(s.sessions),
 		"admitted": len(wave.admitted), "attempts": wave.sent, "last_ns": followerPercentile(wave.admitted, 100),
 		"median_ns": followerPercentile(wave.admitted, 50), "p99_ns": followerPercentile(wave.admitted, 99),
-		"refused": wave.refused, "client_causes": wave.clients, "causes": wave.causes, "list_changed": wave.changed,
+		"refused": wave.refused, "client_causes": wave.clients, "causes": wave.causes, "list_changed": wave.changed, "client_errors": wave.examples,
 		"apply_ns": wave.apply.Nanoseconds(), "path_no_answer": wave.path, "far_admitted": wave.far,
 		"way_median_ns": followerPercentile(wave.way, 50), "way_p99_ns": followerPercentile(wave.way, 99),
+	}
+	for name, before := range tcpBefore {
+		after := tcpAfter[name]
+		if after < before {
+			t.Fatalf("TCP counter %s moved backwards: %d to %d", name, before, after)
+		}
+		row[name] = after - before
 	}
 	if s.source != nil {
 		var lists, native int
@@ -438,13 +452,21 @@ func followerDatabase(t *testing.T) {
 			t.Fatalf("%s = %s, want on before measuring", setting, value)
 		}
 	}
+	body, err := os.ReadFile("/proc/sys/net/core/somaxconn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	somaxconn, err := strconv.ParseUint(strings.TrimSpace(string(body)), 10, 64)
+	if err != nil {
+		t.Fatalf("read the listen queue limit: %v", err)
+	}
 	followerEmit(t, map[string]any{
 		"kind": "resources", "class": os.Getenv("LEGION_FOLLOWER_RUN_CLASS"),
 		"cpus": os.Getenv("LEGION_FOLLOWER_RUN_CPUS"), "memory": os.Getenv("LEGION_FOLLOWER_RUN_MEMORY"),
 		"postgres_cpus":   os.Getenv("LEGION_FOLLOWER_RUN_POSTGRES_CPUS"),
 		"postgres_memory": os.Getenv("LEGION_FOLLOWER_RUN_POSTGRES_MEMORY"),
 		"postgres_disk":   os.Getenv("LEGION_FOLLOWER_RUN_POSTGRES_DISK"),
-		"fsync":           "on", "full_page_writes": "on", "synchronous_commit": "on",
+		"fsync":           "on", "full_page_writes": "on", "synchronous_commit": "on", "somaxconn": somaxconn,
 	})
 	var fsync, pages, commit, method, version string
 	if err := conn.QueryRow(t.Context(), `select current_setting('fsync'), current_setting('full_page_writes'), current_setting('synchronous_commit'), current_setting('wal_sync_method'), version()`).Scan(&fsync, &pages, &commit, &method, &version); err != nil {
@@ -573,5 +595,74 @@ func followerApart(t *testing.T, s *followerSide, expectedFailure bool) {
 	want := min(12, len(s.sessions))
 	if expectedFailure && successes == want || !expectedFailure && successes != want {
 		t.Fatalf("%s: %d of %d new distant sessions admitted within two tries", s.name, successes, want)
+	}
+}
+
+func followerTCPStat(body, family, name string) (uint64, error) {
+	lines := strings.Split(body, "\n")
+	for i := 0; i+1 < len(lines); i++ {
+		names := strings.Fields(lines[i])
+		if len(names) == 0 || names[0] != family+":" {
+			continue
+		}
+		values := strings.Fields(lines[i+1])
+		if len(values) != len(names) || values[0] != names[0] {
+			return 0, fmt.Errorf("%s counters have no matching values", family)
+		}
+		for j, field := range names[1:] {
+			if field == name {
+				return strconv.ParseUint(values[j+1], 10, 64)
+			}
+		}
+		break
+	}
+	return 0, fmt.Errorf("%s.%s is missing", family, name)
+}
+
+func followerTCPCounters(t *testing.T) map[string]uint64 {
+	t.Helper()
+	counters := make(map[string]uint64, 3)
+	for _, source := range []struct {
+		path, family string
+		names        []string
+	}{
+		{"/proc/net/netstat", "TcpExt", []string{"ListenOverflows", "ListenDrops"}},
+		{"/proc/net/snmp", "Tcp", []string{"RetransSegs"}},
+	} {
+		body, err := os.ReadFile(source.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range source.names {
+			value, err := followerTCPStat(string(body), source.family, name)
+			if err != nil {
+				t.Fatalf("read %s: %v", source.path, err)
+			}
+			counters[name] = value
+		}
+	}
+	return counters
+}
+
+func TestFollowerTCPStat(t *testing.T) {
+	for _, row := range []struct {
+		name, body, family, counter string
+		want                        uint64
+		bad                         bool
+	}{
+		{"overflows", "TcpExt: Other ListenOverflows ListenDrops\nTcpExt: 91 12 13\n", "TcpExt", "ListenOverflows", 12, false},
+		{"drops", "TcpExt: Other ListenOverflows ListenDrops\nTcpExt: 91 12 13\n", "TcpExt", "ListenDrops", 13, false},
+		{"reordered", "Ip: InReceives\nIp: 50\nTcp: RetransSegs ActiveOpens\nTcp: 17 20\n", "Tcp", "RetransSegs", 17, false},
+		{"zero", "Tcp: RetransSegs\nTcp: 0\n", "Tcp", "RetransSegs", 0, false},
+		{"absent", "Tcp: ActiveOpens\nTcp: 20\n", "Tcp", "RetransSegs", 0, true},
+		{"short", "Tcp: ActiveOpens RetransSegs\nTcp: 20\n", "Tcp", "RetransSegs", 0, true},
+		{"not-a-count", "Tcp: RetransSegs\nTcp: unknown\n", "Tcp", "RetransSegs", 0, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := followerTCPStat(row.body, row.family, row.counter)
+			if got != row.want || (err != nil) != row.bad {
+				t.Fatalf("%s.%s = %d, %v; want %d, error %t", row.family, row.counter, got, err, row.want, row.bad)
+			}
+		})
 	}
 }

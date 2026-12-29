@@ -13,7 +13,8 @@ class FollowerEvidenceTests(unittest.TestCase):
     def round(self, side, phase="stored", index=0, last=100, **changes):
         row = dict(kind="round", side=side, phase=phase, index=index, sessions=100,
                    admitted=100, last_ns=last, refused=2, causes={"waiting_bound": 2},
-                   list_changed=0, apply_ns=0, far_admitted=40, lists=100, native=100)
+                   list_changed=0, apply_ns=0, far_admitted=40, lists=100, native=100,
+                   ListenOverflows=0, ListenDrops=0, RetransSegs=0)
         row.update(changes)
         return row
 
@@ -68,10 +69,59 @@ class FollowerEvidenceTests(unittest.TestCase):
         rows[6]["path_no_answer"] = 0
         self.assertFalse(self.judge.judge(rows)["passed"])
 
+    def test_a_control_that_fills_the_waiting_places_failed_for_path_capacity(self):
+        rows = self.evidence()
+        for row in (rows[6], rows[9]):
+            row.update(path_no_answer=0, refused=3, causes={"waiting_bound": 3})
+        self.assertTrue(self.judge.judge(rows)["passed"])
+
+    def test_a_control_that_waits_no_more_than_the_candidate_is_rejected(self):
+        rows = self.evidence()
+        rows[6].update(path_no_answer=0, refused=2, causes={"waiting_bound": 2})
+        rows[9].update(path_no_answer=0, refused=50, causes={"waiting_bound": 50})
+        self.assertEqual(self.judge.judge(rows)["failures"], ["pool1 did not fail for path capacity in first"])
+
+    def test_other_refusals_of_the_control_show_no_path_capacity(self):
+        for cause in ("before_connect_connection_error", "authorization"):
+            with self.subTest(cause):
+                rows = self.evidence()
+                rows[6].update(path_no_answer=0, refused=9, causes={cause: 9})
+                self.assertEqual(self.judge.judge(rows)["failures"], ["pool1 did not fail for path capacity in first"])
+
+    def test_a_control_within_the_ratio_is_rejected_whatever_it_refused(self):
+        rows = self.evidence()
+        rows[6].update(last_ns=120, refused=9, causes={"waiting_bound": 9})
+        self.assertEqual(self.judge.judge(rows)["failures"], ["pool1 did not fail the last-in ratio in first"])
+
     def test_slow_candidate_fails_the_unchanged_ratio(self):
         rows = self.evidence()
         rows[5]["last_ns"] = 121
         self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_a_round_with_lost_connections_is_not_measured(self):
+        rows = self.evidence()
+        rows[8].update(last_ns=1000, ListenOverflows=5, ListenDrops=5, RetransSegs=9)
+        result = self.judge.judge(rows)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(result["not_measured"], ["candidate stored 0"])
+        self.assertEqual(list(result["ratios"]), ["first"])
+
+    def test_lost_connections_excuse_no_other_wave(self):
+        rows = self.evidence()
+        rows[5].update(ListenOverflows=5, ListenDrops=5)
+        rows[8]["last_ns"] = 121
+        self.assertEqual(self.judge.judge(rows)["failures"], ["candidate last-in ratio exceeds 1.2 for stored"])
+
+    def test_retransmits_alone_leave_a_round_measured(self):
+        rows = self.evidence()
+        rows[8]["RetransSegs"] = 7
+        self.assertTrue(self.judge.judge(rows)["passed"])
+
+    def test_a_round_without_its_listen_queue_counts_fails(self):
+        rows = self.evidence()
+        del rows[8]["ListenDrops"]
+        self.assertIn("missing TCP counts", " ".join(self.judge.judge(rows)["failures"]))
 
     def test_duplicate_round_cannot_replace_a_missing_round(self):
         rows = self.evidence()
