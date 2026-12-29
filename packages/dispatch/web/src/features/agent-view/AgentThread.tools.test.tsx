@@ -242,6 +242,36 @@ test("an edit's row opens to each file's changed lines, their counts and numbers
   expect(row.textContent).not.toContain(RAW_ONLY);
 });
 
+test("an edit that failed on one file keeps the tool's own words beside the lines it changed", async () => {
+  const user = userEvent.setup();
+  draw([
+    callFrame(1, [EDIT]),
+    resultFrame(2, {
+      isError: true,
+      output: "a.txt changed; b.txt failed: permission denied",
+      status: "failed",
+      toolCallId: "edit-1",
+      view: {
+        diff: {
+          files: [
+            {
+              hunks: [{ lines: [{ kind: "added", text: "one" }], newStart: 1, oldStart: 1 }],
+              path: "a.txt",
+            },
+          ],
+        },
+        kind: "edit",
+      },
+    }),
+  ]);
+  const row = screen.getByTestId("agent-tool-call");
+  await user.click(within(row).getByTestId("agent-tool-header"));
+  expect(within(row).getAllByTestId("agent-diff-file")).toHaveLength(1);
+  expect(within(row).getByTestId("agent-tool-result").textContent).toBe(
+    "a.txt changed; b.txt failed: permission denied"
+  );
+});
+
 test("an edit with no changed lines opens to the tool's own words", async () => {
   const user = userEvent.setup();
   draw([
