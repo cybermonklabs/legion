@@ -92,9 +92,10 @@ type AgentPublisher interface {
 	PublishSessionCopy(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (duplicate bool, err error)
 }
 
-// WriteDestinationResolver reads destinations for stored events without publishing them.
+// WriteDestinationResolver reads destinations for stored events without publishing them. It asks
+// Envoy within the context that envoy returns, and the database within ctx.
 // It can return partial destinations with an error.
-type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+type WriteDestinationResolver func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
