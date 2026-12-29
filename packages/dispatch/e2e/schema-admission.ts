@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import type { ValidateFunction } from "ajv/dist/2020.js";
 
 import type { BlockElementVersions, BlockSchema } from "../web/src/api/types";
-import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import type { DispatchProcess } from "./harness-processes";
 
 export const liveWindowSeconds = 15;
@@ -150,7 +149,21 @@ export function assetsContain(dist: string, text: string): boolean {
 }
 
 export function manifestNumbers(manifest: BlockSchema): PageNumbers {
-  return { version: manifest.version, creatable: schemaCreatable(manifest) };
+  const { version } = manifest;
+  const typedEntries = manifest.types.flatMap((block) => [
+    block,
+    ...Object.values(block.attributes).flatMap((attribute) => [
+      attribute,
+      ...(attribute.choices ?? []).map((choice) => attribute.choice_versions?.[choice]),
+    ]),
+  ]);
+  const entries = [...(manifest.nodes ?? []), ...(manifest.marks ?? []), ...typedEntries];
+  const creatable = entries.reduce(
+    (maximum, entry) =>
+      (entry?.creatable_since ?? 1) <= version ? Math.max(maximum, entry?.since ?? 1) : maximum,
+    0
+  );
+  return { version, creatable };
 }
 
 export function releaseCommitAt(build: string): string {

@@ -15,6 +15,7 @@ import type { BlockSchema } from "../web/src/api/types";
 import type { DispatchProcess } from "./harness-processes";
 import {
   admits,
+  manifestNumbers,
   pageWritable,
   releasePageFrom,
   requireStageTyping,
@@ -122,6 +123,70 @@ const tagManifest = {
 beforeAll(() => {
   mkdirSync(join(envoyDir, "internal", "dispatch", "pmdoc", "schema"), { recursive: true });
   writeFileSync(tagManifestPath, JSON.stringify(tagManifest));
+});
+
+test("derives the creatable bound from the literal versions of enabled manifest entries", () => {
+  const typedBlock = {
+    name: "fixture",
+    content: "block+",
+    render: "host",
+    attributes: {},
+  } as const;
+  expect(manifestNumbers({ version: 23, nodes: [{ name: "doc" }], types: [] })).toEqual({
+    version: 23,
+    creatable: 1,
+  });
+  expect(
+    manifestNumbers({
+      version: 23,
+      nodes: [{ name: "node", since: 18, creatable_since: 23 }],
+      types: [],
+    })
+  ).toEqual({ version: 23, creatable: 18 });
+  expect(
+    manifestNumbers({
+      version: 23,
+      marks: [{ name: "mark", since: 19, creatable_since: 23 }],
+      types: [],
+    })
+  ).toEqual({ version: 23, creatable: 19 });
+  expect(
+    manifestNumbers({
+      version: 23,
+      types: [{ ...typedBlock, since: 20, creatable_since: 23 }],
+    })
+  ).toEqual({ version: 23, creatable: 20 });
+  expect(
+    manifestNumbers({
+      version: 23,
+      types: [
+        {
+          ...typedBlock,
+          attributes: { note: { kind: "string", since: 21, creatable_since: 23 } },
+        },
+      ],
+    })
+  ).toEqual({ version: 23, creatable: 21 });
+  expect(
+    manifestNumbers({
+      version: 23,
+      types: [
+        {
+          ...typedBlock,
+          attributes: {
+            state: {
+              kind: "enum",
+              choices: ["default", "enabled", "future"],
+              choice_versions: {
+                enabled: { since: 22, creatable_since: 23 },
+                future: { since: 23, creatable_since: 24 },
+              },
+            },
+          },
+        },
+      ],
+    })
+  ).toEqual({ version: 23, creatable: 22 });
 });
 
 test("an independent page supplies its own pair even when Dispatch B has a newer manifest", async () => {
