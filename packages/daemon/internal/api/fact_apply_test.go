@@ -114,7 +114,6 @@ type agentRoute struct {
 	none  string
 }
 
-// If this test fails because it is brittle, delete it.
 func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *testing.T) {
 	t.Parallel()
 	noFact := "it applies no fact"
@@ -166,11 +165,14 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/intake/discard": {none: controller + "; " + noFact},
 		"POST /legion/v1/handoff/complete": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			seedIssueAt(t, r.h, "LEGION-208", phase.Testing)
-			tester := newLiveClaim(t, r.h, "LEGION-208", claim.RoleTester)
+			seedCheck(t, r.h, "LEGION-208", claim.RoleTester, false, false)
+			tester := newCheckLookClaim(t, r.h, "LEGION-208", claim.RoleTester, 2)
 			r.runs(t, "LEGION-208", testingPlace, tester.token)
-			written := tester.report("test", 1)
 			return []agentRequest{{tester.token, func() *httptest.ResponseRecorder {
-				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written})
+				return r.h.complete(HandoffCompleteRequest{
+					GrantID: tester.grant(t), Summary: "production passes", Verdict: "pass",
+					CheckOpenedAt: &checkOpenedAt, LookID: checkLookID,
+				})
 			}}}
 		}},
 		"POST /legion/v1/phase/backward": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
