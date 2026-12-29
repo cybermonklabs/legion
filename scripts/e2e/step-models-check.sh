@@ -3,7 +3,7 @@
 
 set -euo pipefail
 
-usage="usage: scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--observations <file> --receipts <file> --workflow <KEY> <file> …] [--lower-one]"
+usage="usage: scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--observations <file> --receipts <file> --workflow <KEY> <file> … --verdicts <file>] [--lower-one]"
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-read.sh
 . "$here/lib/dispatch-read.sh"
@@ -39,7 +39,7 @@ while [ "$#" -gt 0 ]; do
       if [ "$1" = --daemon-log ]; then daemon_log=$2; else agents=$2; fi
       shift 2
       ;;
-    --observations | --receipts)
+    --observations | --receipts | --verdicts)
       [ "$#" -ge 2 ] && [ -n "$2" ] || refuse_usage "$1 takes the path of a file"
       native+=("$1" "$2")
       shift 2

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 
 export type Harness = "omp" | "claude";
@@ -28,8 +28,19 @@ function holdsCompletion(content: unknown, type: string, tool: string, field: st
 
 const READ_LINE = "workflow: a step used a read of its agent's calls";
 
+interface Refusal {
+  code: string;
+  claim?: string;
+  issue?: string;
+  file?: string;
+  record?: string;
+}
+
 class Unknown extends Error {
-  constructor(readonly reasons: string[]) {
+  constructor(
+    readonly reasons: string[],
+    readonly refusal: Refusal = { code: "input" }
+  ) {
     super(reasons.join("\n"));
   }
 }
@@ -199,23 +210,23 @@ function transcriptSessions(path: string, harness: Harness): Set<string> {
   return named;
 }
 
-function transcriptSession(path: string, harness: Harness): string {
+function transcriptSession(path: string, harness: Harness, claim: string): string {
   const named = transcriptSessions(path, harness);
+  if (named.size === 0) {
+    throw new Unknown([`the transcript ${path} names no session on any of its lines`], {
+      code: "transcript-no-session",
+      claim,
+      file: path,
+    });
+  }
   if (named.size !== 1 || named.has("")) {
-    throw new Unknown([
-      named.size === 0
-        ? `the transcript ${path} names no session on any of its lines`
-        : `the transcript ${path} names the sessions ${[...named].join(", ")}, want one`,
-    ]);
+    throw new Unknown([`the transcript ${path} names the sessions ${[...named].join(", ")}, want one`], {
+      code: "transcript-sessions",
+      claim,
+      file: path,
+    });
   }
   return [...named][0];
-}
-
-function sessionTranscript(agent: Agent, session: string): Transcript | undefined {
-  const files = agent.transcripts ?? [agent.transcript];
-  if (session === "") return undefined;
-  const of = files.filter((file) => transcriptSession(file, agent.harness) === session);
-  return of.length === 1 ? transcriptOf(of[0], agent.harness) : undefined;
 }
 
 export function transcriptResponses(path: string, harness: Harness): Response[] {
@@ -439,9 +450,12 @@ function observationsOf(path: string): Observation[] {
         typeof held.ordinal !== "number" ||
         held.ordinal < 1)
     ) {
-      throw new Unknown([
-        `the observations file ${path} holds a launch observation without an attempt, a launch number and an ordinal`,
-      ]);
+      throw new Unknown(
+        [
+          `the observations file ${path} holds a launch observation without an attempt, a launch number and an ordinal`,
+        ],
+        { code: "observation-identity", claim: held.claim, file: path }
+      );
     }
     seen.push({
       kind: held.kind,
@@ -468,56 +482,128 @@ interface RecordedAttempt {
   id: string;
   session: string;
   launch: number;
+  agent: string;
+  model: string | null;
+  setModel: string | null;
+  startedAt: bigint | null;
+  endedAt: bigint | null;
+  result: string;
 }
 
-function recordedKey(step: { issue: string; task: string; kind: string; attempt: string }): string {
-  return `${step.issue}|${step.task}|${step.kind}|${step.attempt}`;
+function recordedKey(step: { issue: string; task: string; place: number; kind: string; attempt: string }): string {
+  return `${step.issue} ${step.task} ${step.place} ${step.kind} attempt ${step.attempt}`;
+}
+
+function nullable(value: unknown): string | null {
+  return typeof value === "string" && value !== "" && value !== "-" ? value : null;
 }
 
 function recordedAttempts(issue: string, path: string): Map<string, RecordedAttempt> {
-  const text = readText(path, "the workflow file");
-  const file = jsonObject(text);
-  if (file === null) throw new Unknown([`the workflow file ${path} is no JSON object`]);
-  if (file.issue !== issue) {
-    throw new Unknown([`the workflow file ${path} is of ${String(file.issue)}, not of ${issue}`]);
-  }
-  const attempts = Array.isArray(file.attempts) ? file.attempts : null;
-  if (attempts === null) throw new Unknown([`the workflow file ${path} lists no attempts`]);
+  const refuse = (reason: string, record?: string): never => {
+    throw new Unknown([`the workflow file ${path} ${reason}`], {
+      code: "workflow-inconsistent",
+      issue,
+      file: path,
+      record,
+    });
+  };
+  const file = jsonObject(readText(path, "the workflow file"));
+  if (file === null) return refuse("is no JSON object");
+  if (file.issue !== issue) return refuse(`is of ${String(file.issue)}, not of ${issue}`);
+  if (!Array.isArray(file.attempts)) return refuse("lists no attempts");
   const recorded = new Map<string, RecordedAttempt>();
-  for (const value of attempts) {
+  for (const value of file.attempts) {
     const attempt = object(value);
-    const held = attempt === null ? null : object(attempt.step);
-    if (attempt === null || held === null) continue;
-    const launches = Array.isArray(attempt.launches) ? attempt.launches : [];
-    const last = object(launches[launches.length - 1]);
+    if (attempt === null) return refuse("holds an attempt that is no object");
+    if (attempt.step === undefined || attempt.step === null) continue;
+    const held = object(attempt.step);
     if (
+      held === null ||
       typeof held.id !== "string" ||
-      typeof held.issue !== "string" ||
       typeof held.task !== "string" ||
+      typeof held.step !== "number" ||
       typeof held.kind !== "string" ||
       typeof held.attempt !== "number" ||
-      typeof held.session !== "string" ||
-      held.session === "" ||
-      last === null ||
-      typeof last.number !== "number"
+      typeof held.agent !== "string"
     ) {
-      throw new Unknown([
-        `the workflow file ${path} holds an attempt whose record has no id, issue, task, kind, attempt, session and launch`,
-      ]);
+      return refuse(`holds attempt ${String(attempt.id)} whose record has no id, task, place, kind, attempt and agent`);
     }
     const key = recordedKey({
-      issue: held.issue,
+      issue,
       task: held.task,
+      place: held.step,
       kind: held.kind,
       attempt: String(held.attempt),
     });
-    if (recorded.has(key)) {
-      throw new Unknown([`the workflow file ${path} holds two records of ${key}`]);
+    if (recorded.has(key)) return refuse(`holds two records of ${key}`, key);
+    if (held.issue !== issue) return refuse(`gives the record ${key} the issue ${String(held.issue)}`, key);
+    if (attempt.id !== held.id || attempt.task !== held.task) {
+      return refuse(
+        `gives the attempt ${String(attempt.id)} of task ${String(attempt.task)} the record ${held.id} of task ${held.task}`,
+        key
+      );
     }
-    recorded.set(key, { id: held.id, session: held.session, launch: last.number });
+    if (typeof held.session !== "string" || held.session === "") {
+      return refuse(`gives the record ${key} no session`, key);
+    }
+    const launches = Array.isArray(attempt.launches) ? attempt.launches : [];
+    const last = object(launches[launches.length - 1]);
+    if (last === null || typeof last.number !== "number" || !Number.isInteger(last.number) || last.number < 1) {
+      return refuse(`gives the record ${key} no launch with a number`, key);
+    }
+    if (last.session !== held.session) {
+      return refuse(
+        `gives the record ${key} the session ${held.session}, and its launch ${last.number} the session ${String(last.session)}`,
+        key
+      );
+    }
+    const startedAt = held.started_at === null ? null : instant(held.started_at);
+    const endedAt = held.ended_at === null ? null : instant(held.ended_at);
+    if ((held.started_at !== null && startedAt === null) || (held.ended_at !== null && endedAt === null)) {
+      return refuse(`gives the record ${key} a start or an end that is no time`, key);
+    }
+    recorded.set(key, {
+      id: held.id,
+      session: held.session,
+      launch: last.number,
+      agent: held.agent,
+      model: nullable(held.model),
+      setModel: nullable(held.set_model),
+      startedAt,
+      endedAt,
+      result: nullable(held.result) ?? "-",
+    });
   }
-  if (recorded.size === 0) throw new Unknown([`the workflow file ${path} holds no task record`]);
   return recorded;
+}
+
+function recordsAgree(issue: string, path: string, steps: StepLine[], recorded: Map<string, RecordedAttempt>): void {
+  const refuse = (reason: string, record: string): never => {
+    throw new Unknown([`the workflow file ${path} and the steps answer of ${issue} disagree: ${reason}`], {
+      code: "workflow-records",
+      issue,
+      file: path,
+      record,
+    });
+  };
+  const listed = new Set<string>();
+  for (const step of steps) {
+    const key = recordedKey(step);
+    listed.add(key);
+    const held = recorded.get(key);
+    if (held === undefined) return refuse(`the steps answer holds ${key}, and the workflow holds no record of it`, key);
+    const differs: string[] = [];
+    if (held.agent !== step.agent) differs.push(`agent ${step.agent} against ${held.agent}`);
+    if (held.model !== step.lastModel) differs.push(`model ${step.lastModel ?? "-"} against ${held.model ?? "-"}`);
+    if (held.setModel !== step.setModel) differs.push(`set model ${step.setModel ?? "-"} against ${held.setModel ?? "-"}`);
+    if (held.startedAt !== step.startedAt) differs.push("its start");
+    if (held.endedAt !== step.endedAt) differs.push("its end");
+    if (held.result !== step.result) differs.push(`result ${step.result} against ${held.result}`);
+    if (differs.length > 0) return refuse(`${key} differs in ${differs.join(", ")}`, key);
+  }
+  for (const key of recorded.keys()) {
+    if (!listed.has(key)) refuse(`the workflow holds ${key}, and the steps answer holds no record of it`, key);
+  }
 }
 
 function agentsOf(path: string): Map<string, Agent> {
@@ -571,28 +657,42 @@ function agentsOf(path: string): Map<string, Agent> {
       }
       transcripts = (agent.transcripts as string[]).map(located);
     }
-    const sessions =
-      Array.isArray(agent.sessions) && agent.sessions.every((value) => typeof value === "string")
-        ? (agent.sessions as string[])
-        : undefined;
+    if (
+      agent.sessions !== undefined &&
+      (!Array.isArray(agent.sessions) ||
+        agent.sessions.some((value) => typeof value !== "string" || value === ""))
+    ) {
+      throw new Unknown([`the agents file ${path} gives ${claim} sessions that are no list of session ids`], {
+        code: "session-labels",
+        claim,
+        file: path,
+      });
+    }
+    const sessions = agent.sessions as string[] | undefined;
     const files = transcripts ?? [located(agent.transcript)];
     if (sessions !== undefined) {
       if (sessions.length !== files.length) {
-        throw new Unknown([
-          `the agents file ${path} gives ${claim} ${sessions.length} sessions and ${files.length} transcripts`,
-        ]);
+        throw new Unknown(
+          [`the agents file ${path} gives ${claim} ${sessions.length} sessions and ${files.length} transcripts`],
+          { code: "session-label-count", claim, file: path }
+        );
       }
       for (const session of sessions) {
         if (sessions.indexOf(session) !== sessions.lastIndexOf(session)) {
-          throw new Unknown([`the agents file ${path} names the session ${session} of ${claim} twice`]);
+          throw new Unknown([`the agents file ${path} names the session ${session} of ${claim} twice`], {
+            code: "session-label-twice",
+            claim,
+            file: path,
+          });
         }
       }
       for (const [at, file] of files.entries()) {
-        const named = transcriptSession(file, agent.harness);
+        const named = transcriptSession(file, agent.harness, claim);
         if (named !== sessions[at]) {
-          throw new Unknown([
-            `the agents file ${path} gives ${claim} the session ${sessions[at]} for ${file}, whose own lines name ${named}`,
-          ]);
+          throw new Unknown(
+            [`the agents file ${path} gives ${claim} the session ${sessions[at]} for ${file}, whose own lines name ${named}`],
+            { code: "session-label-mismatch", claim, file }
+          );
         }
       }
     }
@@ -942,9 +1042,9 @@ function unheldModels(judged: Judged[]): string[] {
 interface Native {
   step: StepLine;
   agent: Agent;
+  held: RecordedAttempt;
   transcript: Transcript;
   endedAt: bigint | null;
-  why: string;
 }
 
 function countsIn(models: string[]): Answer[] {
@@ -969,19 +1069,39 @@ function nativeWindow(step: StepLine, endedAt: bigint | null): { from: bigint; t
   return step.startedAt === null || endedAt === null ? null : { from: step.startedAt, to: endedAt };
 }
 
+interface Judgement {
+  lines: string[];
+  verdict: Verdict;
+  codes: string[];
+}
+
+function judgement(lines: string[], verdict: Verdict, codes: string[]): Judgement {
+  return { lines, verdict, codes };
+}
+
 function judgeNative(
   comparison: string,
   taken: Native,
   receipts: Receipt[],
   lowerOne: boolean
-): string[] {
+): Judgement {
   const { step, agent } = taken;
   const head = `${comparison}: harness ${agent.harness}: ${stepName(step)}`;
   const window = nativeWindow(step, taken.endedAt);
-  if (window === null) return [`${comparison}: UNKNOWN: ${stepName(step)} names no start or end`];
+  if (window === null) {
+    return judgement([`${comparison}: UNKNOWN: ${stepName(step)} names no start or end`], "UNKNOWN", [
+      "no-window",
+    ]);
+  }
   const faults: string[] = [];
+  const codes: string[] = [];
+  const fault = (code: string, text: string) => {
+    codes.push(code);
+    faults.push(text);
+  };
   if (step.setModel !== agent.setModel) {
-    faults.push(
+    fault(
+      "set-model-mismatch",
       `its set model is ${step.setModel ?? "-"}, and the settings give its role ${agent.setModel}`
     );
   }
@@ -993,33 +1113,45 @@ function judgeNative(
       receipt.claim === step.agent && receipt.at > window.from && receipt.at <= window.to
   );
   if (answered.length === 0 || observed.length === 0) {
-    return [
-      `${comparison}: UNKNOWN: ${stepName(step)} holds ${answered.length} transcript responses and ${observed.length} independent receipts between its start and its end`,
-    ];
+    return judgement(
+      [
+        `${comparison}: UNKNOWN: ${stepName(step)} holds ${answered.length} transcript responses and ${observed.length} independent receipts between its start and its end`,
+      ],
+      "UNKNOWN",
+      ["zero-responses"]
+    );
   }
   const counted = countsIn(answered.map((response) => modelID(response.model)));
   let independent = countsIn(observed.map((receipt) => modelID(receipt.model)));
   if (lowerOne) {
     const lowered = lowerOneOf(independent);
     if (lowered === null) {
-      return [
-        `${comparison}: UNKNOWN: ${stepName(step)} holds no model that answered twice, so the control cannot lower one of them`,
-      ];
+      return judgement(
+        [
+          `${comparison}: UNKNOWN: ${stepName(step)} holds no model that answered twice, so the control cannot lower one of them`,
+        ],
+        "UNKNOWN",
+        ["no-repeat-model"]
+      );
     }
     independent = lowered;
   }
   if (!sameCounts(counted, independent)) {
-    faults.push(
+    fault(
+      "count-mismatch",
       `its transcript holds ${countsText(counted)} between its start and its end, and the independent receipts of its session hold ${countsText(independent)}`
     );
   }
   if (step.lastModel === null || !counted.some((answer) => answer.model === modelID(step.lastModel ?? ""))) {
-    faults.push(
+    fault(
+      "model-not-counted",
       `its model is ${step.lastModel ?? "-"}, and its transcript holds ${countsText(counted)} between its start and its end`
     );
   }
-  if (faults.length > 0) return faults.map((fault) => `FAIL: ${head}: ${fault}`);
-  return [`PASS: ${head}: ${countsText(counted)}`];
+  if (faults.length > 0) {
+    return judgement(faults.map((fault) => `FAIL: ${head}: ${fault}`), "FAIL", codes);
+  }
+  return judgement([`PASS: ${head}: ${countsText(counted)}`], "PASS", []);
 }
 
 function stopOf(step: StepLine, observations: Observation[], after?: bigint): Observation | undefined {
@@ -1038,127 +1170,120 @@ function judgeNativeStop(
   taken: Native,
   receipts: Receipt[],
   observations: Observation[],
-  lowerOne: boolean,
-  recorded: Map<string, RecordedAttempt>
-): string[] {
-  const { step, agent } = taken;
+  lowerOne: boolean
+): Judgement {
+  const { step, agent, held } = taken;
   const head = `live-at-both-reads: harness ${agent.harness}: ${stepName(step)}`;
-  const held = recorded.get(recordedKey(step));
-  if (held === undefined) {
-    return [
-      `live-at-both-reads: UNKNOWN: ${stepName(step)} stands in no workflow this check was given, so its attempt is not known`,
-    ];
-  }
-  const ofLaunch = (seen: Observation) =>
+  const unknown = (code: string, text: string) =>
+    judgement([`live-at-both-reads: UNKNOWN: ${stepName(step)} ${text}`], "UNKNOWN", [code]);
+  const failed = (code: string, text: string) => judgement([`FAIL: ${head}: ${text}`], "FAIL", [code]);
+  const ofOrdinal = (seen: Observation) =>
     seen.kind === "launch" &&
     seen.claim === step.agent &&
     seen.issue === step.issue &&
     seen.task === step.task &&
-    String(seen.ordinal) === step.attempt &&
-    seen.attempt === held.id &&
-    seen.session === held.session &&
-    seen.launch === held.launch;
+    String(seen.ordinal) === step.attempt;
   const strayed = observations.filter(
     (seen) =>
-      seen.kind === "launch" &&
-      seen.claim === step.agent &&
-      seen.issue === step.issue &&
-      seen.task === step.task &&
-      String(seen.ordinal) === step.attempt &&
+      ofOrdinal(seen) &&
       (seen.attempt !== held.id || seen.session !== held.session || seen.launch !== held.launch)
   );
   if (strayed.length > 0) {
+    const codes = new Set<string>();
+    for (const seen of strayed) {
+      if (seen.attempt !== held.id) codes.add("attempt-mismatch");
+      if (seen.session !== held.session) codes.add("session-mismatch");
+      if (seen.launch !== held.launch) codes.add("launch-mismatch");
+    }
     const seen = strayed[0];
-    return [
-      `FAIL: ${head}: an observation of its ordinal names attempt ${seen.attempt}, session ${seen.session} and launch ${seen.launch}, and the workflow gives it attempt ${held.id}, session ${held.session} and launch ${held.launch}`,
-    ];
+    return judgement(
+      [
+        `FAIL: ${head}: an observation of its ordinal names attempt ${seen.attempt}, session ${seen.session} and launch ${seen.launch}, and the workflow gives it attempt ${held.id}, session ${held.session} and launch ${held.launch}`,
+      ],
+      "FAIL",
+      [...codes].sort()
+    );
   }
-  const live = observations.filter(
-    (seen) => ofLaunch(seen) && !seen.ended && !seen.retired && seen.session !== ""
-  );
+  const live = observations.filter((seen) => ofOrdinal(seen) && !seen.ended && !seen.retired);
   if (live.length < 2) {
-    return [
-      `live-at-both-reads: UNKNOWN: ${stepName(step)} holds ${live.length} live observations of its launch, want two`,
-    ];
+    return unknown("too-few-live-reads", `holds ${live.length} live observations of its launch, want two`);
   }
   const first = live[0];
   const last = live[live.length - 1];
-  if (first.session !== last.session || first.launch !== last.launch || first.attempt !== last.attempt) {
-    return [
-      `FAIL: ${head}: its two live observations name session ${first.session} of launch ${first.launch} and session ${last.session} of launch ${last.launch}`,
-    ];
-  }
-  const ofSession = sessionTranscript(agent, first.session);
-  if (ofSession === undefined) {
-    return [
-      `live-at-both-reads: UNKNOWN: ${stepName(step)} ran in session ${first.session}, and no transcript of ${step.agent} is of it`,
-    ];
-  }
   if (step.startedAt === null || step.endedAt === null || first.at < step.startedAt || last.at > step.endedAt) {
-    return [
-      `FAIL: ${head}: its two live observations stand at ${first.at} and ${last.at}, outside the run its record gives, ${step.startedAt ?? "-"} to ${step.endedAt ?? "-"}`,
-    ];
+    return failed(
+      "out-of-window",
+      `its two live observations stand at ${first.at} and ${last.at}, outside the run its record gives, ${step.startedAt ?? "-"} to ${step.endedAt ?? "-"}`
+    );
   }
-  const between = ofSession.responses.filter(
+  const between = taken.transcript.responses.filter(
     (response) => response.counts && response.at > first.at && response.at < last.at
   );
   const observed = receipts.filter(
     (receipt) => receipt.claim === step.agent && receipt.at > first.at && receipt.at < last.at
   );
   if (between.length === 0 || observed.length === 0) {
-    return [
-      `FAIL: ${head}: its two live observations hold ${between.length} transcript responses and ${observed.length} independent receipts between them`,
-    ];
+    return failed(
+      "zero-responses",
+      `its two live observations hold ${between.length} transcript responses and ${observed.length} independent receipts between them`
+    );
   }
   const counted = countsIn(between.map((response) => modelID(response.model)));
   let independent = countsIn(observed.map((receipt) => modelID(receipt.model)));
   if (lowerOne) {
     const lowered = lowerOneOf(independent);
     if (lowered === null) {
-      return [
-        `live-at-both-reads: UNKNOWN: ${stepName(step)} holds no model that answered twice between its live observations, so the control cannot lower one of them`,
-      ];
+      return unknown(
+        "no-repeat-model",
+        "holds no model that answered twice between its live observations, so the control cannot lower one of them"
+      );
     }
     independent = lowered;
   }
   const faults: string[] = [];
+  const codes: string[] = [];
+  const fault = (code: string, text: string) => {
+    codes.push(code);
+    faults.push(text);
+  };
   if (!sameCounts(counted, independent)) {
-    faults.push(
+    fault(
+      "count-mismatch",
       `its transcript holds ${countsText(counted)} between its two live observations, and the independent receipts of its session hold ${countsText(independent)}`
     );
   }
   if (step.setModel !== agent.setModel) {
-    faults.push(
+    fault(
+      "set-model-mismatch",
       `its set model is ${step.setModel ?? "-"}, and the settings give its role ${agent.setModel}`
     );
   }
   const stop = stopOf(step, observations, last.at);
   if (stop === undefined) {
-    faults.push("no stop of its task was answered after its second live observation");
+    fault("no-stop", "no stop of its task was answered after its second live observation");
   } else {
-    const retired = observations.find(
-      (seen) =>
-        ofLaunch(seen) &&
-        seen.retired &&
-        seen.attempt === last.attempt &&
-        seen.launch === last.launch &&
-        seen.session === last.session &&
-        seen.at > stop.at
-    );
-    if (retired === undefined) faults.push("its launch was not observed retired after the stop");
-    if (step.endedAt === null || step.endedAt < stop.asked) {
-      faults.push(`its record ends at ${step.endedAt ?? "-"}, before the stop was asked`);
+    const retired = observations.find((seen) => ofOrdinal(seen) && seen.retired && seen.at > stop.at);
+    if (retired === undefined) fault("not-retired", "its launch was not observed retired after the stop");
+    if (step.endedAt < stop.asked) {
+      fault("ended-before-stop", `its record ends at ${step.endedAt}, before the stop was asked`);
     }
   }
-  if (faults.length > 0) return faults.map((fault) => `FAIL: ${head}: ${fault}`);
-  return [
-    `PASS: ${head}: ${countsText(counted)} between its two live observations of session ${first.session}, then the stop and the stopped record`,
-  ];
+  if (faults.length > 0) {
+    return judgement(faults.map((fault) => `FAIL: ${head}: ${fault}`), "FAIL", codes);
+  }
+  return judgement(
+    [
+      `PASS: ${head}: ${countsText(counted)} between its two live observations of session ${held.session}, then the stop and the stopped record`,
+    ],
+    "PASS",
+    []
+  );
 }
 
 interface Inputs {
   steps: Array<[string, string]>;
   workflows: Array<[string, string]>;
+  verdicts: string;
   daemonLog: string;
   agents: string;
   observations: string;
@@ -1170,6 +1295,7 @@ function inputsOf(argv: string[]): Inputs {
   const inputs: Inputs = {
     steps: [],
     workflows: [],
+    verdicts: "",
     daemonLog: "",
     agents: "",
     observations: "",
@@ -1184,6 +1310,8 @@ function inputsOf(argv: string[]): Inputs {
     } else if (flag === "--workflow" && index + 2 < argv.length) {
       inputs.workflows.push([argv[index + 1], argv[index + 2]]);
       index += 2;
+    } else if (flag === "--verdicts" && index + 1 < argv.length) {
+      inputs.verdicts = argv[++index];
     } else if (flag === "--daemon-log" && index + 1 < argv.length) {
       inputs.daemonLog = argv[++index];
     } else if (flag === "--agents" && index + 1 < argv.length) {
@@ -1214,31 +1342,182 @@ function heldNative(transcript: Transcript, model: string): boolean {
   return !model.includes("/") && [...transcript.held].some((held) => modelID(held) === model);
 }
 
+interface RecordVerdict {
+  comparison: string;
+  harness: Harness;
+  claim: string;
+  issue: string;
+  task: string;
+  place: number;
+  kind: string;
+  ordinal: string;
+  attempt: string;
+  verdict: Verdict;
+  codes: string[];
+}
+
+interface HarnessVerdict {
+  comparison: string;
+  harness: Harness;
+  verdict: Verdict;
+  code: string;
+}
+
+interface Checked {
+  lines: string[];
+  code: number;
+  verdicts: Record<string, Verdict>;
+  records: RecordVerdict[];
+  harnesses: HarnessVerdict[];
+}
+
+function nativeWorkflows(steps: StepLine[], inputs: Inputs): Map<string, RecordedAttempt> {
+  const issues: string[] = [];
+  for (const [issue] of inputs.steps) {
+    if (issues.includes(issue)) {
+      throw new Unknown([`--steps names ${issue} twice`], { code: "steps-twice", issue });
+    }
+    issues.push(issue);
+  }
+  const given = new Map<string, string>();
+  for (const [issue, path] of inputs.workflows) {
+    if (!issues.includes(issue)) {
+      throw new Unknown([`--workflow names ${issue}, which no --steps names`], {
+        code: "workflow-unknown-issue",
+        issue,
+        file: path,
+      });
+    }
+    if (given.has(issue)) {
+      throw new Unknown([`--workflow names ${issue} twice, with ${given.get(issue)} and ${path}`], {
+        code: "workflow-twice",
+        issue,
+        file: path,
+      });
+    }
+    given.set(issue, path);
+  }
+  const recorded = new Map<string, RecordedAttempt>();
+  for (const issue of issues) {
+    const path = given.get(issue);
+    if (path === undefined) {
+      throw new Unknown([`no --workflow names ${issue}, and a task run needs one for each issue`], {
+        code: "workflow-missing",
+        issue,
+      });
+    }
+    const held = recordedAttempts(issue, path);
+    recordsAgree(
+      issue,
+      path,
+      steps.filter((step) => step.issue === issue),
+      held
+    );
+    for (const [key, attempt] of held) recorded.set(key, attempt);
+  }
+  return recorded;
+}
+
+function labelsAgree(steps: StepLine[], agents: Map<string, Agent>, recorded: Map<string, RecordedAttempt>): void {
+  const used = new Map<string, Map<string, string>>();
+  for (const step of steps) {
+    const held = recorded.get(recordedKey(step));
+    if (held === undefined) continue;
+    const sessions = used.get(step.agent) ?? new Map<string, string>();
+    if (!sessions.has(held.session)) sessions.set(held.session, recordedKey(step));
+    used.set(step.agent, sessions);
+  }
+  const owner = new Map<string, string>();
+  for (const [claim, agent] of agents) {
+    if (agent.sessions === undefined) {
+      throw new Unknown(
+        [`the agents file gives ${claim} no sessions, and a task run needs the session of each transcript`],
+        { code: "session-labels-missing", claim }
+      );
+    }
+    for (const session of agent.sessions) {
+      const other = owner.get(session);
+      if (other !== undefined) {
+        throw new Unknown([`the agents file gives the session ${session} to both ${other} and ${claim}`], {
+          code: "session-label-shared",
+          claim,
+        });
+      }
+      owner.set(session, claim);
+    }
+    const sessions = used.get(claim) ?? new Map<string, string>();
+    for (const [session, record] of sessions) {
+      if (!agent.sessions.includes(session)) {
+        throw new Unknown(
+          [`the workflow gives ${record} the session ${session}, and no transcript of ${claim} is of that session`],
+          { code: "session-unlabelled", claim, record }
+        );
+      }
+    }
+    for (const session of agent.sessions) {
+      if (!sessions.has(session)) {
+        throw new Unknown(
+          [`the agents file gives a transcript of ${claim} the session ${session}, and no record of ${claim} ran in it`],
+          { code: "session-label-unused", claim }
+        );
+      }
+    }
+  }
+}
+
+function sessionTranscript(agent: Agent, session: string): Transcript {
+  const files = agent.transcripts ?? [agent.transcript];
+  return transcriptOf(files[(agent.sessions ?? []).indexOf(session)], agent.harness);
+}
+
 function nativeCheck(
   steps: StepLine[],
   agents: Map<string, Agent>,
-  inputs: Inputs
-): { lines: string[]; code: number } {
+  inputs: Inputs,
+  recorded: Map<string, RecordedAttempt>
+): Checked {
   const receipts = receiptsOf(inputs.receipts);
   const observations = observationsOf(inputs.observations);
-  const recorded = new Map<string, RecordedAttempt>();
-  for (const [issue, path] of inputs.workflows) {
-    for (const [key, attempt] of recordedAttempts(issue, path)) recorded.set(key, attempt);
-  }
   const transcripts = new Map<string, Transcript>();
   const taken: Native[] = [];
   for (const step of steps) {
     const agent = agents.get(step.agent);
-    if (agent === undefined) continue;
-    let transcript = transcripts.get(step.agent);
+    const held = recorded.get(recordedKey(step));
+    if (agent === undefined || held === undefined) continue;
+    const cached = `${step.agent} ${held.session}`;
+    let transcript = transcripts.get(cached);
     if (transcript === undefined) {
-      transcript = agentTranscript(agent);
-      transcripts.set(step.agent, transcript);
+      transcript = sessionTranscript(agent, held.session);
+      transcripts.set(cached, transcript);
     }
-    taken.push({ step, agent, transcript, endedAt: step.endedAt, why: "" });
+    taken.push({ step, agent, held, transcript, endedAt: step.endedAt });
   }
+  const records = new Map<string, RecordVerdict>();
+  const harnessVerdicts: HarnessVerdict[] = [];
+  const keep = (comparison: string, entry: Native, judged: { verdict: Verdict; codes: string[] }) => {
+    const key = `${comparison} ${recordedKey(entry.step)}`;
+    const seen = records.get(key);
+    if (seen === undefined) {
+      records.set(key, {
+        comparison,
+        harness: entry.agent.harness,
+        claim: entry.step.agent,
+        issue: entry.step.issue,
+        task: entry.step.task,
+        place: entry.step.place,
+        kind: entry.step.kind,
+        ordinal: entry.step.attempt,
+        attempt: entry.held.id,
+        verdict: judged.verdict,
+        codes: [...new Set(judged.codes)].sort(),
+      });
+      return;
+    }
+    const rank = (verdict: Verdict) => (verdict === "FAIL" ? 2 : verdict === "UNKNOWN" ? 1 : 0);
+    if (rank(judged.verdict) > rank(seen.verdict)) seen.verdict = judged.verdict;
+    seen.codes = [...new Set([...seen.codes, ...judged.codes])].sort();
+  };
   const harnesses = [...new Set([...agents.values()].map((agent) => agent.harness))];
-  const lines: string[] = [];
   const real: string[] = [];
   const live: string[] = [];
   let realUnknown = false;
@@ -1250,49 +1529,66 @@ function nativeCheck(
     );
     if (ended.length === 0) {
       real.push(`c-real: UNKNOWN: took no task record of harness ${harness} that its agent ended`);
+      harnessVerdicts.push({ comparison: "c-real", harness, verdict: "UNKNOWN", code: "no-ended-record" });
       realUnknown = true;
     }
     for (const entry of ended) {
       const judged = judgeNative("c-real", entry, receipts, inputs.lowerOne);
-      if (judged.some((line) => line.startsWith("c-real: UNKNOWN"))) realUnknown = true;
-      real.push(...judged);
+      if (judged.verdict === "UNKNOWN") realUnknown = true;
+      real.push(...judged.lines);
+      keep("c-real", entry, judged);
     }
     const stopped = taken.filter(
       (entry) => entry.agent.harness === harness && entry.step.result === "stopped"
     );
     if (stopped.length === 0) {
       live.push(`live-at-both-reads: UNKNOWN: took no stopped task record of harness ${harness}`);
+      harnessVerdicts.push({
+        comparison: "live-at-both-reads",
+        harness,
+        verdict: "UNKNOWN",
+        code: "no-stopped-record",
+      });
       liveUnknown = true;
     }
     for (const entry of stopped) {
-      const judged = judgeNativeStop(entry, receipts, observations, inputs.lowerOne, recorded);
-      if (judged.some((line) => line.startsWith("live-at-both-reads: UNKNOWN"))) liveUnknown = true;
-      live.push(...judged);
+      const judged = judgeNativeStop(entry, receipts, observations, inputs.lowerOne);
+      if (judged.verdict === "UNKNOWN") liveUnknown = true;
+      live.push(...judged.lines);
+      keep("live-at-both-reads", entry, judged);
     }
   }
   const unheld: string[] = [];
-  for (const { step, transcript } of taken) {
-    for (const [which, model] of namedModels(step)) {
-      if (heldNative(transcript, model)) continue;
+  for (const entry of taken) {
+    const whole = agentTranscript(entry.agent);
+    for (const [which, model] of namedModels(entry.step)) {
+      if (heldNative(whole, model)) continue;
       unheld.push(
-        `FAIL: c-real: ${stepName(step)}: its ${which} model ${model} is held by no entry of the transcripts of ${step.agent}`
+        `FAIL: c-real: ${stepName(entry.step)}: its ${which} model ${model} is held by no entry of the transcripts of ${entry.step.agent}`
       );
+      keep("c-real", entry, { verdict: "FAIL", codes: ["model-unheld"] });
     }
   }
   const verdict = (judged: string[], unknown: boolean): Verdict =>
     judged.some((line) => line.startsWith("FAIL: ")) ? "FAIL" : unknown ? "UNKNOWN" : "PASS";
   const realVerdict = unheld.length > 0 ? "FAIL" : verdict(real, realUnknown);
   const liveVerdict = verdict(live, liveUnknown);
-  lines.push(...real, ...unheld, ...live);
-  lines.push(`c-real: ${realVerdict}`, `live-at-both-reads: ${liveVerdict}`);
-  return { lines, code: realVerdict === "PASS" ? 0 : realVerdict === "FAIL" ? 1 : 2 };
+  const lines = [...real, ...unheld, ...live, `c-real: ${realVerdict}`, `live-at-both-reads: ${liveVerdict}`];
+  return {
+    lines,
+    code: realVerdict === "PASS" ? 0 : realVerdict === "FAIL" ? 1 : 2,
+    verdicts: { "c-real": realVerdict, "live-at-both-reads": liveVerdict },
+    records: [...records.values()],
+    harnesses: harnessVerdicts,
+  };
 }
 
-function stepModelsCheck(argv: string[]): { lines: string[]; code: number } {
+function stepModelsCheck(argv: string[]): Checked {
   const inputs = inputsOf(argv);
   const steps = inputs.steps.flatMap(([issue, path]) => stepLines(issue, path));
   const agents = agentsOf(inputs.agents);
   if (inputs.receipts !== "") {
+    const recorded = nativeWorkflows(steps, inputs);
     const named = new Map<string, string>();
     for (const [claim, agent] of agents) {
       if (agent.issue !== undefined && agent.agentKey !== undefined) named.set(`${agent.issue} ${agent.agentKey}`, claim);
@@ -1310,7 +1606,8 @@ function stepModelsCheck(argv: string[]): { lines: string[]; code: number } {
         counted.map((step) => `${stepName(step)} carries counts, and a task run judges records without them`)
       );
     }
-    return nativeCheck(resolved, agents, inputs);
+    labelsAgree(resolved, agents, recorded);
+    return nativeCheck(resolved, agents, inputs, recorded);
   }
   const reads = readLines(inputs.daemonLog);
   const missing = [
@@ -1380,16 +1677,27 @@ function stepModelsCheck(argv: string[]): { lines: string[]; code: number } {
   const realVerdict: Verdict = unheld.length > 0 ? "FAIL" : real.verdict;
   lines.push(...real.lines, ...unheld, ...live.lines);
   lines.push(`c-real: ${realVerdict}`, `live-at-both-reads: ${live.verdict}`);
-  return { lines, code: realVerdict === "PASS" ? 0 : realVerdict === "FAIL" ? 1 : 2 };
+  return {
+    lines,
+    code: realVerdict === "PASS" ? 0 : realVerdict === "FAIL" ? 1 : 2,
+    verdicts: { "c-real": realVerdict, "live-at-both-reads": live.verdict },
+    records: [],
+    harnesses: [],
+  };
 }
 
 if (import.meta.main) {
-  let result: { lines: string[]; code: number };
+  const argv = process.argv.slice(2);
+  const at = argv.indexOf("--verdicts");
+  const verdictsFile = at === -1 ? "" : (argv[at + 1] ?? "");
+  let result: Checked;
+  let refused: (Refusal & { reasons: string[] }) | null = null;
   try {
-    result = stepModelsCheck(process.argv.slice(2));
+    result = stepModelsCheck(argv);
   } catch (error) {
     const reasons =
       error instanceof Unknown ? error.reasons : [`the comparison stopped: ${String(error)}`];
+    refused = { ...(error instanceof Unknown ? error.refusal : { code: "stopped" }), reasons };
     result = {
       lines: [
         ...reasons.map((reason) => `UNKNOWN: ${reason}`),
@@ -1397,7 +1705,14 @@ if (import.meta.main) {
         "live-at-both-reads: UNKNOWN",
       ],
       code: 2,
+      verdicts: { "c-real": "UNKNOWN", "live-at-both-reads": "UNKNOWN" },
+      records: [],
+      harnesses: [],
     };
+  }
+  if (verdictsFile !== "") {
+    const { verdicts, records, harnesses } = result;
+    writeFileSync(verdictsFile, `${JSON.stringify({ refused, verdicts, records, harnesses }, null, 2)}\n`);
   }
   process.stdout.write(`${result.lines.join("\n")}\n`);
   process.exitCode = result.code;
