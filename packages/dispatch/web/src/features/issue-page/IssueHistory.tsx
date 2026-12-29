@@ -52,6 +52,7 @@ import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
+import { failedLines, SOURCE_LINES } from "./tree-read-state";
 
 const PAGE = 200;
 
@@ -438,6 +439,11 @@ export function IssueHistory({
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
   const logFailed = standsFailed(log);
+  const partsFailed = failedLines([
+    [comments, SOURCE_LINES.comments],
+    [messages, SOURCE_LINES.messages],
+    [asks, SOURCE_LINES.asks],
+  ]);
   const saysFailure = logFailed || nextPageFailed;
   const failed = saysFailure ? (
     <div ref={failure}>
@@ -488,6 +494,15 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
+      {partsFailed.map((part) => (
+        <DetailsErrorLine
+          failure={part.failure}
+          key={part.key}
+          message={part.message}
+          onRetry={part.retry}
+          retrying={part.retrying}
+        />
+      ))}
       <HistoryTasks
         handoffId={addressedHandoff?.id}
         handoffs={handoffs}

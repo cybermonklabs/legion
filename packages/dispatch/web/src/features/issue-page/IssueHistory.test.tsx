@@ -73,7 +73,7 @@ import { presetPath } from "./issue-address";
 import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
@@ -4221,4 +4221,29 @@ describe("an address lands as its table says", () => {
       page.restore();
     }
   });
+});
+
+test("a history whose comments did not read says so with a Retry, and says nothing once the Retry reads them", async () => {
+  const user = userEvent.setup();
+  const { restore } = stubHistoryReads([claim(2), claim(1)]);
+  const comments = api.listComments as unknown as Mock<typeof api.listComments>;
+  comments.mockRejectedValue(new Error("the comments are down"));
+  let drawn: { queryClient: QueryClient; unmount: () => void } | undefined;
+
+  try {
+    drawn = drawHistory(undefined);
+    const history = await screen.findByTestId("issue-history");
+    await waitFor(() => expect(drawnEntries()).toHaveLength(2));
+    const failed = await within(history).findByText(STATE_LINES.comments_unreadable);
+    expect(failed.getAttribute("role")).toBe("alert");
+
+    comments.mockResolvedValue([]);
+    await user.click(within(history).getByRole("button", { name: CONTROL_LABELS.retry }));
+    await waitFor(() =>
+      expect(within(history).queryByText(STATE_LINES.comments_unreadable)).toBeNull()
+    );
+  } finally {
+    drawn?.unmount();
+    restore();
+  }
 });
