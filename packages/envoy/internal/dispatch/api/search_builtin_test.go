@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -188,11 +189,15 @@ func TestTheBuiltinReadOrdersByWordsHeldThenRank(t *testing.T) {
 	})
 }
 
-func TestEqualBuiltinHitsOfTwoKindsStandInIdOrder(t *testing.T) {
+// TestEqualBuiltinHitsStandByKindThenId: hits of one score and one time stand by kind, then id, as
+// the BM25 read places them, whatever their ids. So an issue and its spec, which one request writes
+// at one time, stand the spec first and the issue just above it (searchIssueAboveItsDocument),
+// whatever the spec's random id.
+func TestEqualBuiltinHitsStandByKindThenId(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	requireBuiltinRanker(t, database)
-	key := createInteractionIssue(t, handler, "RANK", "Filler", "Nothing here.").Key
+	filler := createInteractionIssue(t, handler, "RANK", "Filler", "Nothing here.")
 	const id = "00000000-0000-4000-8000-00000000000"
 	for _, row := range []struct{ word, comment, ask string }{
 		{"zanzibar", id + "1", id + "2"},
@@ -202,15 +207,29 @@ func TestEqualBuiltinHitsOfTwoKindsStandInIdOrder(t *testing.T) {
 			insert into comments (id, issue_key, author, body, created_at)
 			values ($1::uuid, $3, '{"kind":"user","id":"alice"}', $4, '2026-01-01T00:00:00Z'))
 			insert into asks (id, issue_key, author, question, created_at)
-			values ($2::uuid, $3, '{"kind":"user","id":"alice"}', $4, '2026-01-01T00:00:00Z')`, row.comment, row.ask, key, row.word)
+			values ($2::uuid, $3, '{"kind":"user","id":"alice"}', $4, '2026-01-01T00:00:00Z')`, row.comment, row.ask, filler.Key, row.word)
 		drainSearchItems(t, t.Context(), database)
 		var got []string
 		for _, hit := range searchResponse(t, handler, url.Values{"q": {row.word}, "keywords_only": {"true"}}.Encode()).Results {
 			got = append(got, hit.ID)
 		}
-		if want := []string{min(row.comment, row.ask), max(row.comment, row.ask)}; !slices.Equal(got, want) {
-			t.Errorf("%s: a comment and an ask of one rank and one time stand %v, want the ids' order %v", row.word, got, want)
+		if want := []string{row.ask, row.comment}; !slices.Equal(got, want) {
+			t.Errorf("%s: a comment and an ask of one rank and one time stand %v, want the ask first, by kind: %v", row.word, got, want)
 		}
+	}
+	issue, spec := "issue "+filler.Key, "document "+filler.PrimaryArtifactID
+	var got []string
+	ranks := map[string]float64{}
+	for _, hit := range searchResponse(t, handler, url.Values{"q": {"the -ferryboat"}, "keywords_only": {"true"}}.Encode()).Results {
+		got = append(got, hit.Kind+" "+hit.ID)
+		ranks[hit.Kind+" "+hit.ID] = hit.Rank
+	}
+	if want := []string{issue, spec, "ask " + id + "2", "ask " + id + "3", "comment " + id + "1", "comment " + id + "4"}; !slices.Equal(got, want) {
+		t.Errorf("the newest items stand %v, want %v", got, want)
+	}
+	if above := ranks[issue] - ranks[spec]; math.Abs(above-searchIssueAboveItsDocument) > 1e-12 {
+		t.Errorf("%s ranks %g above its spec %s, want %g: the spec stands first in the read, and the issue just above it",
+			filler.Key, above, filler.PrimaryArtifactID, searchIssueAboveItsDocument)
 	}
 }
 

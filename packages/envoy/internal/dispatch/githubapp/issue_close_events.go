@@ -23,7 +23,7 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 	if c == nil {
 		return IssueEvent{}, false, ErrNoAppKey
 	}
-	target, q, err := c.pageTarget(RepoPath(owner, repo)+"/issues/"+strconv.Itoa(number)+"/events", numberedPerPage)
+	target, q, err := c.pageTarget(RepoPath(owner, repo)+"/issues/"+strconv.Itoa(number)+"/events", objectsPerPage)
 	if err != nil {
 		return IssueEvent{}, false, err
 	}
@@ -79,7 +79,7 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 		}
 		read[last] = page
 		if later <= last {
-			if len(page.events) < numberedPerPage || !page.replayed {
+			if len(page.events) < objectsPerPage || !page.replayed {
 				break
 			}
 			later = last + 1
