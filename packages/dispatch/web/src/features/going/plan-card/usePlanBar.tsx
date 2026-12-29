@@ -130,19 +130,24 @@ const ACTION_LABELS: Readonly<Record<NonNullable<EndAction>, string>> = {
 
 const NO_RUNS: readonly StoredRun[] = [];
 
+const PLAN_MOVED = "The plan changed before your approval, and nothing was approved";
+
 function statusOf(
   phase: RunPhase,
   plan: ChangePlan | undefined,
   local: RunLocal,
   failure: string | undefined,
-  notKept?: string
+  notKept?: string,
+  moved = false
 ): string {
   if (local.note !== undefined) return local.note;
   switch (phase) {
     case "working":
       return "Working";
     case "review":
-      return [`Plan: ${planCount(plan?.rows ?? [])}`, notKept].filter(Boolean).join(". ");
+      return [moved ? PLAN_MOVED : "", `Plan: ${planCount(plan?.rows ?? [])}`, notKept]
+        .filter(Boolean)
+        .join(". ");
     case "landing":
       return "Making the changes";
     case "result":
@@ -602,7 +607,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     readable: live.readable,
     reject,
     reply: local.reply,
-    status: statusOf(shownPhase, plan, local, shownFailure?.text, notKept),
+    status: statusOf(shownPhase, plan, local, shownFailure?.text, notKept, live.changed.size > 0),
     steps: local.steps,
     ticks: live.ticks,
     toBox,
