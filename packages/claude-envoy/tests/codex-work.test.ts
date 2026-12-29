@@ -17,6 +17,7 @@ const codeMode = lines("work-0.174.0-code-mode.jsonl")
 const failedChild = lines("work-0.174.0-failed-child.jsonl")
 const followup = lines("work-0.174.0-followup.jsonl")
 const followupCodeMode = lines("work-0.174.0-followup-code-mode.jsonl")
+const multiAgentResume = lines("work-0.174.0-multi-agent-v1-resume.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_LINES = at("21:00:00.000")
@@ -26,6 +27,7 @@ const CHILD = "01a2be8c-3403-70a3-985b-6200990553ea"
 const RUSSELL = "01a2be8d-dfab-7392-9596-572e0c72c03b"
 const CHECKER = "01a2befc-4974-7a41-bbf3-7a2b0c74e4f5"
 const FAILING = "01a2befc-5624-7361-8b04-fcd052a1b7b6"
+const PEIRCE = "01a2bf21-d1b6-7a42-9ab2-8f0567157811"
 
 interface Shown {
   readonly plan: readonly AgentStreamPlanEntry[]
@@ -386,33 +388,32 @@ test("a failed spawn starts no subagent, and an undated start is incomplete with
   ])
 })
 
-function resumeLine(time: string): string {
-  return edited(only(multiAgent, '"id":"wait_1"'), time, (entry) => {
-    const item = collabItem(entry)
-    item["id"] = "resume_1"
-    item["tool"] = "resume_agent"
-    item["agents_states"] = { [RUSSELL]: "pending_init" }
-    entry.payload["started_at_ms"] = at(time) - 50
-    entry.payload["completed_at_ms"] = at(time)
-  })
-}
+test("resume_agent alone changes nothing, and send_input runs the child again and brings its row back", () => {
+  const upTo = (word: string): number => {
+    const found = multiAgentResume.findIndex((line) => line.includes(word))
+    if (found === -1) throw new Error(`no line holds ${word}`)
+    return found + 1
+  }
+  const view = watching(BEFORE_LINES)
+  view.feed(multiAgentResume.slice(0, upTo('"id":"close_1"')))
+  const ended = view.last().subagents
+  expect(ended).toMatchObject([{ id: PEIRCE, state: "completed", title: "Peirce" }])
+  const resumed = multiAgentResume.slice(upTo('"id":"close_1"'), upTo('"id":"resume_1"'))
 
-test("resume_agent runs a multi-agent subagent again, and brings it back once its row has left", () => {
   const same = watching(BEFORE_LINES)
-  same.feed(through(multiAgent, '"id":"wait_1"'))
-  expect(same.last().subagents[0]?.state).toBe("completed")
-  same.line(resumeLine("21:28:18.930"))
-  expect(same.last().subagents).toEqual([
-    { id: RUSSELL, startedAt: 1_798_493_298_602, state: "running", title: "Russell" },
-  ])
+  same.feed(multiAgentResume.slice(0, upTo('"id":"close_1"')))
+  same.feed(resumed.filter((line) => !line.includes('"task_started"')))
+  expect(same.last().subagents).toEqual(ended)
 
-  const later = watching(BEFORE_LINES)
-  later.feed(multiAgent)
-  later.line(edited(only(multiAgent, '"task_started"'), "21:30:00.000", () => {}))
-  expect(later.last().subagents).toEqual([])
-  later.line(resumeLine("21:30:00.200"))
-  expect(later.last().subagents).toEqual([
-    { id: RUSSELL, startedAt: at("21:30:00.150"), state: "running", title: "Russell" },
+  view.feed(resumed)
+  expect(view.last().subagents).toEqual([])
+  view.feed(multiAgentResume.slice(upTo('"id":"resume_1"'), upTo('"id":"send_1"')))
+  expect(view.last().subagents).toEqual([
+    { id: PEIRCE, startedAt: 1_798_502_997_382, state: "running", title: "Peirce" },
+  ])
+  view.feed(multiAgentResume.slice(upTo('"id":"send_1"')))
+  expect(view.last().subagents).toMatchObject([
+    { id: PEIRCE, startedAt: 1_798_502_997_382, state: "completed", title: "Peirce" },
   ])
 })
 

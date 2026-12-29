@@ -36,10 +36,12 @@ const REPORTED: Readonly<
   errored: "failed",
   interrupted: "incomplete",
   not_found: undefined,
-  pending_init: "running",
+  pending_init: undefined,
   running: "running",
   shutdown: "shutdown",
 }
+
+const GIVE_WORK = new Set<string | undefined>(["spawn_agent", "send_input"])
 
 const NOTIFICATION = /<subagent_notification>([\s\S]*?)<\/subagent_notification>/g
 
@@ -183,10 +185,11 @@ export class CodexWork {
       }
     }
     for (const { id, status } of item.states) {
+      const reported = status === "pending_init" && GIVE_WORK.has(item.tool) ? "running" : status
       const launch = this.#subagents.has(id) ? undefined : this.#spawned.get(id)
-      if (launch !== undefined && REPORTED[status] === "running") {
+      if (launch !== undefined && REPORTED[reported] === "running") {
         this.#mark(this.#subagents.start(id, { ...launch, at: started }))
-      } else this.#report(id, status, ended)
+      } else this.#report(id, reported, ended)
     }
   }
 
