@@ -816,7 +816,10 @@ async function walk(
   assetProcess: DispatchProcess
 ): Promise<void> {
   const dist = given.dists[pageProcess];
+  const seedStart = performance.now();
   const planned = walkOf(await seedEveryRoute(), dist);
+  console.log(`MEASURE seed ${Math.round(performance.now() - seedStart)}`);
+  let visitFiles = new Set<string>();
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -886,6 +889,7 @@ async function walk(
     }
     if (!isAsset(url)) return;
     answers.set(url.pathname, [...(answers.get(url.pathname) ?? []), response.status()]);
+    if (response.status() === 200) visitFiles.add(url.pathname);
     const proxy = response.headers()[responseAttributionHeader.toLowerCase()];
     trace(url.pathname, `answered ${response.status()}, proxy ${proxy ?? "attribution absent"}`);
     if (response.status() >= 400) {
@@ -899,6 +903,8 @@ async function walk(
     for (const [index, visit] of planned.entries()) {
       visitAt = `visit ${index + 1}/${planned.length} ${visit.url}`;
       problems = [];
+      visitFiles = new Set<string>();
+      const visitStart = performance.now();
       const shows = visit.shows(page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
@@ -936,7 +942,19 @@ async function walk(
         problems.push(String(error));
       }
       if (problems.length > 0) failures.push({ problems, url: visit.url });
+      console.log(
+        `MEASURE visit ${JSON.stringify({
+          files: [...visitFiles].filter((file) => /\.(js|css)$/.test(file)).sort(),
+          index,
+          ms: Math.round(performance.now() - visitStart),
+          press: visit.press !== undefined,
+          url: visit.url,
+        })}`
+      );
     }
+    console.log(
+      `MEASURE dist ${JSON.stringify([...dist.files.keys()].filter((file) => /\.(js|css)$/.test(file)).sort())}`
+    );
   } finally {
     await context.close();
   }
