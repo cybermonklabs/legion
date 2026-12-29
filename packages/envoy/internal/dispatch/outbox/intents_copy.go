@@ -227,8 +227,17 @@ func decideMessageReplyCopy(ctx context.Context, deps Deps, eventID int64, messa
 			), exists (
 				select from delivery_intents
 				where event_id = $1 and post_kind = 'message' and state = 'pending'
+			) or exists (
+				select from message_deliveries d
+				where d.message_id = $2::uuid and d.state = 'pending'
+				  and (not `+model.DeliveryClaimFreeRowSQL("d")+` or d.created_at > now() - make_interval(secs => $4))
+				  and d.attempt = (select max(latest.attempt) from message_deliveries latest where latest.message_id = d.message_id)
+				  and not exists (
+					select from delivery_intents i where i.post_id = d.message_id and i.attempt = d.attempt
+					  and i.post_kind in ('message', 'broadcast')
+				  )
 			)
-		`, eventID, messageID, sessionID).Scan(&received, &pending)
+		`, eventID, messageID, sessionID, contracts.DeliveryDuplicateWindow.Seconds()).Scan(&received, &pending)
 	})
 	switch {
 	case err != nil:

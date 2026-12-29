@@ -1767,12 +1767,13 @@ func eventDestinations(item *batchEvent, look lookup) (_ *destinations, routeErr
 	if err := addControllerReply(event, look, d); err != nil {
 		return d, err
 	}
-	if err := addFollowerRoutes(event, look, d); err != nil {
-		return d, err
-	}
+	followerErr := addFollowerRoutes(event, look, d)
 	addAnswerParties(event, d)
 	if event.Type == "ask.answered" && len(d.holders) != 0 {
 		d.dedupeControllerAnswer(item)
+	}
+	if followerErr != nil {
+		return d, followerErr
 	}
 	addPreviousClaimant(event, d)
 	return d, addIssueArchitect(item, look, d)

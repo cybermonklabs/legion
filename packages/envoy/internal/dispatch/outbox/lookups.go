@@ -35,7 +35,7 @@ type lookup interface {
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
-	issueArchitect(issueKey, childProject string) (architectRoute, error)
+	issueArchitect(issueKey, childProject, routeSession string) (architectRoute, error)
 	// failedMentionSessions answers the sessions a mention of the comment did not reach
 	// (loadFailedMentionSessions), which is all a comment's edit asks of its mentions: whether a
 	// session a rule would leave out was named by the comment and never reached by that mention
@@ -58,7 +58,7 @@ type wanted struct {
 	events                                                                 map[int64]struct{}
 	approvalAnswers                                                        []int64
 	architects                                                             map[string]struct{}
-	childArchitects                                                        map[childArchitectScope]struct{}
+	childArchitects                                                        map[childArchitectScope]string
 	answeredComments, messageRoots, copyRoles                              map[string]struct{}
 	copyPolicy                                                             bool
 }
@@ -126,16 +126,19 @@ func (w *wanted) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	return nil, nil
 }
 
-func (w *wanted) issueArchitect(issueKey, childProject string) (architectRoute, error) {
+func (w *wanted) issueArchitect(issueKey, childProject, routeSession string) (architectRoute, error) {
 	if w.architects == nil {
 		w.architects = make(map[string]struct{})
 	}
 	w.architects[issueKey] = struct{}{}
 	if childProject != "" {
 		if w.childArchitects == nil {
-			w.childArchitects = make(map[childArchitectScope]struct{})
+			w.childArchitects = make(map[childArchitectScope]string)
 		}
-		w.childArchitects[childArchitectScope{issueKey, childProject}] = struct{}{}
+		scope := childArchitectScope{issueKey, childProject}
+		if _, seen := w.childArchitects[scope]; !seen || routeSession != "" {
+			w.childArchitects[scope] = routeSession
+		}
 	}
 	return architectRoute{}, nil
 }
@@ -197,7 +200,7 @@ type lookups struct {
 
 	privateArchitectProjects map[string]bool
 	privateArchitectErr      error
-	unreadableChildFacts     map[childArchitectScope]bool
+	childFactReaders         map[childArchitectScope]childFactReaders
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {
@@ -270,12 +273,14 @@ func (l *lookups) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	return l.primaries[issueKey], nil
 }
 
-func (l *lookups) issueArchitect(issueKey, childProject string) (architectRoute, error) {
+func (l *lookups) issueArchitect(issueKey, childProject, _ string) (architectRoute, error) {
 	if childProject != "" && l.privateArchitectErr != nil {
 		return architectRoute{}, l.privateArchitectErr
 	}
 	route := l.architects[issueKey]
-	route.scopePending = l.unreadableChildFacts[childArchitectScope{issueKey, childProject}]
+	readers := l.childFactReaders[childArchitectScope{issueKey, childProject}]
+	route.scopePending = readers.architectOutsideScope
+	route.routeOutsideScope = readers.routeOutsideScope
 	return route, l.failed["architect:"+issueKey]
 }
 

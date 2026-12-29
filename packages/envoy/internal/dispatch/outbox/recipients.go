@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -23,10 +24,11 @@ type threadRecipient struct {
 }
 
 type architectRoute struct {
-	session      string
-	managed      bool
-	primary      bool
-	scopePending bool
+	session           string
+	managed           bool
+	primary           bool
+	scopePending      bool
+	routeOutsideScope bool
 }
 
 type architectWait uint8
@@ -39,6 +41,11 @@ const (
 
 type childArchitectScope struct {
 	issue, childProject string
+}
+
+type childFactReaders struct {
+	architectOutsideScope bool
+	routeOutsideScope     bool
 }
 
 type architectSessionScope struct {
@@ -92,7 +99,7 @@ func loadIssueArchitects(ctx context.Context, db store.Queryer, issueKeys []stri
 
 const privateArchitectProjectsQuery = `select key from projects where key = any($1::text[]) and visibility = 'private'`
 
-func loadPrivateArchitectProjects(ctx context.Context, db store.Queryer, scopes map[childArchitectScope]struct{}) (map[string]bool, error) {
+func loadPrivateArchitectProjects(ctx context.Context, db store.Queryer, scopes map[childArchitectScope]string) (map[string]bool, error) {
 	keys := make(map[string]struct{}, len(scopes))
 	for scope := range scopes {
 		parent, _ := contracts.IssueProject(scope.issue)
@@ -113,31 +120,34 @@ func loadPrivateArchitectProjects(ctx context.Context, db store.Queryer, scopes 
 	return private, nil
 }
 
-func (l *lookups) checkChildArchitectScopes(ctx context.Context, readScope func(context.Context, string) architectSessionScope, scopes map[childArchitectScope]struct{}) {
+func (l *lookups) checkChildArchitectScopes(ctx context.Context, readScope func(context.Context, string) architectSessionScope, scopes map[childArchitectScope]string) {
 	if len(l.privateArchitectProjects) == 0 {
 		return
 	}
 	registered := make(map[string]architectSessionScope)
-	l.unreadableChildFacts = make(map[childArchitectScope]bool)
-	for scope := range scopes {
+	l.childFactReaders = make(map[childArchitectScope]childFactReaders)
+	for scope, routeSession := range scopes {
 		parent, _ := contracts.IssueProject(scope.issue)
-		if !l.privateArchitectProjects[parent] && !l.privateArchitectProjects[scope.childProject] {
+		privateParent, privateChild := l.privateArchitectProjects[parent], l.privateArchitectProjects[scope.childProject]
+		if !privateParent && !privateChild {
 			continue
 		}
-		holder := l.architects[scope.issue].session
-		if holder == "" {
-			continue
+		outsideScope := func(holder string) bool {
+			if holder == "" {
+				return false
+			}
+			entry, read := registered[holder]
+			if !read {
+				entry = readScope(ctx, holder)
+				registered[holder] = entry
+			}
+			return !entry.registeredService && ((privateParent && !slices.Contains(entry.projects, parent)) ||
+				(privateChild && !slices.Contains(entry.projects, scope.childProject)))
 		}
-		entry, read := registered[holder]
-		if !read {
-			entry = readScope(ctx, holder)
-			registered[holder] = entry
+		l.childFactReaders[scope] = childFactReaders{
+			architectOutsideScope: outsideScope(l.architects[scope.issue].session),
+			routeOutsideScope:     outsideScope(routeSession),
 		}
-		if entry.registeredService {
-			continue
-		}
-		l.unreadableChildFacts[scope] = (l.privateArchitectProjects[parent] && !slices.Contains(entry.projects, parent)) ||
-			(l.privateArchitectProjects[scope.childProject] && !slices.Contains(entry.projects, scope.childProject))
 	}
 }
 
@@ -160,12 +170,18 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	default:
 		return nil
 	}
-	route, err := look.issueArchitect(*event.IssueKey, childProject)
-	if err != nil {
-		if childProject != "" && item.routing.route != nil {
-			route := *item.routing.route
-			d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.id == route })
+	var routeSession string
+	if childProject != "" && !item.architectOnly && item.routing.route != nil {
+		if session, named := strings.CutPrefix(*item.routing.route, "session:"); named {
+			routeSession = session
 		}
+	}
+	route, err := look.issueArchitect(*event.IssueKey, childProject, routeSession)
+	if item.routing.route != nil && ((childProject != "" && err != nil) || route.routeOutsideScope) {
+		address := *item.routing.route
+		d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.id == address })
+	}
+	if err != nil {
 		return err
 	}
 	if !item.architectOnly && comment && !route.primary && commentedDocument(event) == "" {
@@ -190,8 +206,6 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 		return nil
 	case route.scopePending:
 		d.awaitingArchitect = architectScopePending
-		// A direct issue route to the same session would otherwise settle the
-		// subject before the architect can read the child.
 		subject := contracts.LegacyAgentSubject(route.session)
 		d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.subject == subject })
 	default:

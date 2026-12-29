@@ -609,14 +609,9 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if err != nil || handover == nil {
 		return err
 	}
-	if bus.IsRoutineDispatchRoleCopy(item, role) {
-		controllers := readControllerRecipients(reads, deps)
-		if controllers.unread != nil {
-			return controllers.unread
-		}
-		if _, controller := controllers.holders[handover.holder]; controller {
-			return nil
-		}
+	suppressed, err := routineRoleCopyToController(reads, deps, role, handover.holder, item)
+	if err != nil || suppressed {
+		return err
 	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
@@ -625,6 +620,15 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	}
 	handed.handed(role, handover.holder, seq)
 	return nil
+}
+
+func routineRoleCopyToController(ctx context.Context, deps Deps, role, holder string, item contracts.Envelope) (bool, error) {
+	if holder == "" || !bus.IsRoutineDispatchRoleCopy(item, role) {
+		return false, nil
+	}
+	controllers := readControllerRecipients(ctx, deps)
+	_, controller := controllers.holders[holder]
+	return controller, controllers.unread
 }
 
 func leadingKeptCopy(ctx context.Context, deps Deps, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, uint64, bus.KeptSearch, error) {

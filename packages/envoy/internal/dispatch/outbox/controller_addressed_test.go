@@ -410,6 +410,53 @@ func TestControllerReceivesLegacyReplyWithTheThreadTarget(t *testing.T) {
 	}
 }
 
+func TestAControllerReplyWaitsForTheLegacyWritersPendingAttempt(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const issue, target = "T-1", "session:" + feedHolder
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	recv := rig.receiver(t, feedHolder)
+	seedIssue(t, rig.database, issue, nil)
+	controller := model.Actor{Kind: "session", ID: feedHolder}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	parent := seedMessage(t, rig.database, issue, controller, "Can you reply?", nil)
+	reply := seedMessage(t, rig.database, issue, alice, "Yes", &parent)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`update messages set target = $2 where id = $1`, reply, target)
+	exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, claimed_at)
+		values ($1, 1, 'aside', $2, 'pending', '{"kind":"user","id":"alice"}', now())`, reply, feedHolder)
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "message.answered", Actor: alice,
+		Payload: map[string]any{"id": reply, "in_reply_to": parent, "target": target, "thread_target": target},
+	})
+	deps := rig.deps()
+	outbox := holding(t, deps)
+	outbox.scan(ctx, unfenced{})
+
+	if got := recv.receivedNow(t, rig.client); len(got) != 0 || publishedAt(t, rig.database, event.ID) != nil {
+		t.Fatalf("outbox forwarded %v while the legacy attempt was pending, want no extra copy and the event still owed", got)
+	}
+	selected, err := SelectWriteDestinations(ctx, deps, []int64{event.ID})
+	if err != nil || len(selected) != 1 || !slices.ContainsFunc(selected[0].Items, func(item model.WriteRecipient) bool {
+		return item.ID == feedHolder && item.State == "pending"
+	}) {
+		t.Fatalf("write selection = %+v, %v; want one pending controller destination", selected, err)
+	}
+
+	exec(`update message_deliveries set state = 'sent', envelope_id = 'legacy-sent' where message_id = $1`, reply)
+	exec(`update events set next_attempt_at = now() - interval '1 second' where id = $1`, event.ID)
+	outbox.scan(ctx, unfenced{})
+	if got := recv.receivedNow(t, rig.client); len(got) != 0 || publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatalf("outbox forwarded %v after the legacy receipt, want no extra copy and the event settled", got)
+	}
+}
+
 func TestControllerReceivesAnExactDeliveredCommentReplyAfterUnfollow(t *testing.T) {
 	t.Parallel()
 	rig, deps := controllerReplyRig(t)
