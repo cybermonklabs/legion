@@ -284,18 +284,50 @@ func (f *composedOutside) waitRecordedClose(row composedRecordsIssue) {
 	t := f.t
 	t.Helper()
 	var closed composedCloseState
-	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to request verified close for "+row.key, func() bool {
+	reached := testwait.Holds(30*time.Second, testwait.Poll, func() bool {
 		closed = f.readClose("verified-"+row.key, row.key)
 		return closed.State == "closed"
 	})
-	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
-	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil ||
-		closed.Request.Outcome != "closed" || closed.Request.Actor != actor || !slices.ContainsFunc(f.proxy.landedSince(0), func(call proxyRecord) bool {
-			return call.Method == http.MethodPost && call.Route == "/api/v2/issues/"+row.key+"/close" && call.Status == http.StatusOK && call.Scheme == "DPoP"
-		}) {
-		t.Fatalf("%s has no verified close from the running daemon: %+v", row.key, closed)
+	state, err := json.Marshal(closed)
+	if err != nil {
+		t.Fatal(err)
 	}
-	f.verifiedCloseEvent(row.key, closed.Request.RequestID, actor)
+	if !reached || closed.Disposition == nil || *closed.Disposition != "verified" ||
+		closed.CloseRequestID == nil || *closed.CloseRequestID == "" || closed.Request == nil {
+		t.Fatalf("%s: expected verified close state with a committed request ID and a recorded request, got %s", row.key, state)
+	}
+
+	requestID := *closed.CloseRequestID
+	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
+	path := "/api/v2/issues/" + row.key + "/close"
+	calls := slices.DeleteFunc(f.proxy.since(t, 0), func(call proxyRecord) bool {
+		return !strings.Contains(call.Route, "/"+row.key+"/close")
+	})
+	for i := range calls {
+		calls[i].Token = ""
+	}
+	composedCapture(t, f.name+"-close-proxy-"+row.key+".json", calls)
+	index := slices.IndexFunc(calls, func(call proxyRecord) bool {
+		return call.Method == http.MethodPost && call.Route == path && call.Status == http.StatusOK &&
+			call.Scheme == "DPoP" && call.CloseReceipt != nil && call.CloseReceipt.RequestID == requestID
+	})
+	if index < 0 {
+		observed, err := json.Marshal(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("%s: expected DPoP POST %s with HTTP 200 for committed request %s, got %s. Close state: %s", row.key, path, requestID, observed, state)
+	}
+	receipt := calls[index].CloseReceipt
+	if receipt.Issue != row.key || receipt.Actor != actor || receipt.Outcome != "closed" || receipt.Code != nil ||
+		receipt.ExpectedRevision == nil || receipt.Revision == nil || *receipt.Revision > *closed.Revision || receipt.AnsweredAt.IsZero() {
+		observed, err := json.Marshal(receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("%s: expected the original successful close receipt for request %s by %+v, got %s. Close state: %s", row.key, requestID, actor, observed, state)
+	}
+	f.verifiedCloseEvent(row.key, requestID, actor)
 }
 
 func composedRecordRead[T any](f *composedOutside, label, path string) T {
