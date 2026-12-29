@@ -1212,8 +1212,8 @@ A message the stream removed before any relay framed it counts no expiry here, s
 
 A message that ends unread leaves nothing on the stream to say so, and a consumer's floor moves past it as if it had been read.
 So each presence cycle, once its read of the stream's state has ended, walks the messages that have lived two thirds of the stream's `max_age` (48 of 72 hours), and records each one a session has not settled on that session's known-session record (`sessionRelays.walkExpiry`, `cmd/listener/expiry_walk.go`).
-Every listener shares one place, the key `expiry.walk` of `envoy_known_sessions`, moved by compare-and-swap; no session id holds a dot, so the key names no session.
 The walk also runs where that read failed.
+Every listener shares one place, the key `expiry.walk` of `envoy_known_sessions`, moved by compare-and-swap; no session id holds a dot, so the key names no session.
 A cycle records every recipient of a message before the place passes it, so a listener that ends between the two reads the same message again and records the same evidence.
 A known-session store that is closed, incomplete or unreadable holds the place, and so does a copy that has not caught up with its bucket when the walk begins: a store that names no session is no proof that nobody was owed the message.
 
