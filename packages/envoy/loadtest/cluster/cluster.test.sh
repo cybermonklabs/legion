@@ -5228,6 +5228,7 @@ for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smok
   "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
   [[ $start == *"$want"* ]] || fail "replay-mix's run is missing '$want': $start"
 done
+[[ $start != *" -dispatch-pods "* ]] || fail "a run of one Dispatch Deployment names a Service of several pods: $start"
 [[ $start == *" -build-commit $commit_ok "* && $start == *" -harness-commit cccccccccccccccccccccccccccccccccccccccc "* ]] ||
   fail "replay-mix did not keep the harness image's revision separate from the measured server: $start"
 grep -q 'mix-credentials.*-target cloudsql.*-pg-file.*-copy /work/copy/copy.json' "$fake/mix-credentials-runs" ||
@@ -7186,6 +7187,8 @@ jq -e '. == {layout: "split",
   pods: [{pod: "dispatch-a1", deployment: "dispatch", roles: ["api", "rooms"]}, {pod: "dispatch-a2", deployment: "dispatch", roles: ["api", "rooms"]},
     {pod: "dispatch-worker-w1", deployment: "dispatch-worker", roles: ["worker"]}]}' "$run_dir/steps/lj/layout.json" >/dev/null ||
   fail "layout.json does not give the layout, each Deployment and each pod's Deployment and roles: $(cat "$run_dir/steps/lj/layout.json" 2>/dev/null)"
+grep -qF -- " -dispatch-pods http://dispatch-pods.$ns.svc:8766 " <(grep '^replay-mix-lj ' "$fake/runner-starts") ||
+  fail "a split run's replay does not read each Dispatch pod by name: $(grep '^replay-mix-lj ' "$fake/runner-starts")"
 cmp -s "$run_dir/steps/lj/layout.json" "$fake/runner/work/steps/lj/layout.json" || fail "layout.json did not reach the runner's step directory"
 grep -qF '"pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,' "$fake/runner/work/steps/lj/cgroup.jsonl" 2>/dev/null ||
   fail "the run's cgroup samples did not reach the runner's step directory"

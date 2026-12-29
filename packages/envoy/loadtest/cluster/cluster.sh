@@ -8601,6 +8601,7 @@ replay_mix_run() {
   local pg_log_since
   pg_log_since=$(utc_now)
   pg_log_follow_start "$dir/postgres.log" "$pg_log_since"
+  [ "$(state '.layout // "all"')" != split ] || probe_args+=(-dispatch-pods "http://dispatch-pods.$NS.svc:$REPLAY_METRICS_PORT")
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
   runner_start -C "$JOB_SECRETS" "replay-mix-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
