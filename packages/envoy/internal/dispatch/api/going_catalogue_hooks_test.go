@@ -118,3 +118,20 @@ func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 		t.Fatalf("the issue links %v after the refusals, want %v", after, before)
 	}
 }
+
+func jsonMembersOf(body requestBody) map[string]bool {
+	members := map[string]bool{}
+	types := []any{body.Type}
+	for _, arm := range body.Arms {
+		types = append(types, arm)
+	}
+	for _, value := range types {
+		if value == nil {
+			continue
+		}
+		for name := range membersDeclaredBy(reflect.TypeOf(value)) {
+			members[name] = true
+		}
+	}
+	return members
+}

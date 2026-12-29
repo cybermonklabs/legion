@@ -627,6 +627,103 @@ test("a part above the line that changes height, then the part under the line re
   }
 });
 
+test("a held line stays when the rows above it shrink so far that the scroll range ends above the reader", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    expect(live.atEnd()).toBe(false);
+    live.holdLine();
+    live.layout({ grown: { a: -60, b: -60 } });
+    expect(live.position()).toBe(180);
+    live.resize();
+    expect(live.position()).toBe(130);
+    expect(offsetOf(live, "e")).toBe(150);
+    live.scroll();
+    expect(live.position()).toBe(130);
+    expect(live.atEnd()).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a held line stays when the browser's cut of the scroll range arrives as a scroll event, before any size is reported", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    live.holdLine();
+    live.scroll({ grown: { a: -60, b: -60 } });
+    expect(live.position()).toBe(130);
+    expect(live.atEnd()).toBe(false);
+    live.resize();
+    expect(live.position()).toBe(130);
+    expect(offsetOf(live, "e")).toBe(150);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a held line that the shorter thread cannot show at its place leaves the reader at the live end", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 290 });
+    live.holdLine();
+    live.layout({ grown: { f: -60 } });
+    live.resize();
+    expect(live.position()).toBe(240);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reader who scrolls up while a line is held is not taken back to it", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    live.holdLine();
+    live.layout({ scrollTop: 120 });
+    live.resize();
+    expect(live.position()).toBe(120);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reader whose own wheel is moving the page reaches the live end, though a held line is above it and the thread became shorter", () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    live.holdLine();
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ grown: { a: -60, b: -60 }, scrollTop: 180 });
+    expect(live.position()).toBe(180);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
+test("a reader who moves down to the live end while a line is held stays there", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    live.holdLine();
+    live.scroll({ scrollTop: 300 });
+    expect(live.position()).toBe(300);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
 test("a hold the top of the scroll range cuts short leaves the reader's line where they had it", async () => {
   const live = startHarness([...SIX]);
 

@@ -7,7 +7,7 @@ import {
   SESSION_CONTEXTS_MAX_IDS,
   STREAM_ID_MAX_BYTES,
 } from "./envoy-native-frames";
-import { bodyText, RecordReader } from "./envoy-native-record-reader";
+import { bodyText, oneForm, RecordReader } from "./envoy-native-record-reader";
 import {
   ENVOY_MARK_OWNER_PREFIX,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
@@ -649,14 +649,6 @@ function parse(what: string, body: string | Uint8Array, maxBytes: number): Recor
     throw new Error(`${what}: not one JSON value`);
   }
   return RecordReader.parse(what, text, maxBytes);
-}
-
-function oneForm<T extends string>(r: RecordReader, forms: readonly T[], what: string): T {
-  const present = forms.filter((form) => r.has(form));
-  if (present.length !== 1) {
-    r.fail(`${what} of ${present.length === 0 ? "no form" : "more than one form"}`);
-  }
-  return present[0] as T;
 }
 
 function owner(r: RecordReader): string {

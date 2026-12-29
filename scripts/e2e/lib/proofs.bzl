@@ -82,7 +82,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         _DRIVER,
         _LOOPBACKHOST,
         _NATS_SERVER,
-        "//:go.work",
+        "//:go_work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
     name = script[:-len(".sh")] + ("_" + part if part else "")
@@ -201,7 +201,10 @@ def live_proofs():
         deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
         tools = ["gh", "git", "jq", "tmux"],
-        data = [":composed_previous"],
+        data = [
+            ":composed_previous",
+            "//scripts/e2e/lib:target_go",
+        ],
         env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
         cli = True,
     )

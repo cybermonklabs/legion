@@ -70,7 +70,7 @@ func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index in
 	leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
 	leaveOut(ctx, place+"/repo")
 	if ci {
-		leaveOut(ctx, place+"/ci")
+		leaveOut(ctx, place+"/ci", place+"/ci_unread")
 	}
 	resultAt := elementsOf(place + "/results")
 	for number := range check.Results {

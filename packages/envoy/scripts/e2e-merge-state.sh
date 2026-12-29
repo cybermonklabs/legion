@@ -5,24 +5,25 @@
 set -euo pipefail
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
+mapfile -t steps < <(sed -nE '/^begin first-read$/,$s/^[[:space:]]*begin //p' "${BASH_SOURCE[0]}")
+
 usage() {
-  cat <<'EOF'
+  cat <<EOF
 Usage: e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin <path>]
                           [--until <step>]
 
 Run the listener and envoy-dispatch with its merge-state reader against a NATS server, a database
 and a GitHub stand-in of the run's own, and prove that a session subscribed to a pull request's
 topics gets one conflict event per conflicting head, none for a mergeable head and none twice, and
-that one query reads the pull requests of two repositories, at the reader's pace, and that
-envoy-dispatch gives the reader's hold up when it stops.
+that one query reads the pull requests of two repositories, that no two queries come together, and
+that envoy-dispatch gives the reader's hold up when it stops.
 
   --out <dir>             evidence directory, which must not exist or must be empty
                           (default: a new directory under TMPDIR)
   --listener-bin <path>   run this listener instead of building ./cmd/listener
   --dispatch-bin <path>   run this envoy-dispatch instead of building ./cmd/dispatch
   --until <step>          end the run with success after this step, shutdown and query-pace. One of:
-                          first-read, two-repositories, mergeable-true, base-conflict, same-head,
-                          new-head, durable-consumer, stand-in-auth
+                          ${steps[*]}
 
 Needs LEGION_TEST_PG_DSN (a loopback PostgreSQL with pgvector), go, bun, curl, jq, openssl, psql
 and python3, and the checkout's Bun dependencies installed.
@@ -32,7 +33,8 @@ EOF
 out_dir=""
 listener_bin=""
 dispatch_bin=""
-last_step=stand-in-auth
+last_step=${steps[-1]}
+ran=()
 while (($#)); do
   case "$1" in
     --help | -h)
@@ -61,14 +63,16 @@ while (($#)); do
   esac
 done
 
-case "$last_step" in
-  first-read | two-repositories | mergeable-true | base-conflict | same-head | new-head | durable-consumer | stand-in-auth) ;;
-  *)
-    printf 'ERR: --until names no step: %s\n' "$last_step" >&2
-    usage >&2
-    exit 2
-    ;;
-esac
+due=()
+for step in "${steps[@]}"; do
+  due+=("$step")
+  [ "$step" != "$last_step" ] || break
+done
+if [ "${due[-1]}" != "$last_step" ]; then
+  printf 'ERR: --until names no step: %s\n' "$last_step" >&2
+  usage >&2
+  exit 2
+fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$script_dir/../../.." && pwd)
@@ -79,6 +83,7 @@ check=setup
 
 begin() {
   check=$1
+  ran+=("$check")
   printf '== %s\n' "$check"
 }
 note() { printf '   %s\n' "$*"; }
@@ -439,6 +444,10 @@ stop_dispatch() {
 }
 
 finish() {
+  local step
+  for step in "${due[@]}"; do
+    [[ " ${ran[*]} " == *" $step "* ]] || fail "the step $step did not run"
+  done
   stop_dispatch
   begin query-pace
   local nearest
@@ -446,7 +455,7 @@ finish() {
   [ "$nearest" != null ] || fail "fewer than two merge-state queries reached the stand-in"
   ((nearest >= least_query_gap_ms)) ||
     fail "two merge-state queries arrived $nearest ms apart, less than $least_query_gap_ms"
-  note "$(queries_after 0 | jq -s length) merge-state queries, the nearest two $nearest ms apart"
+  note "$(queries_after 0 | jq -s length) merge-state queries, the nearest two $nearest ms apart: no two came together"
   pass
   run_end
   exit 0

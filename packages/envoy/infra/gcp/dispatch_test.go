@@ -867,6 +867,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 				{Kind: "census", Count: 1, Connections: 2}, {Kind: "backfill-" + seed, Count: 1, Connections: 1},
 			}}
 		}},
+		{"a lowercase seed as a connection budget previousReplicas key", "connectionBudget.previousReplicas", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}, PreviousReplicas: map[string]int{lower: 1}}
+		}},
 		{"a lowercase seed inside the existing network's self link", "existingNetwork", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = exampleExistingCluster()
 			a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)

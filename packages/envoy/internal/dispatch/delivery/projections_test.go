@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type projectionSample struct{ event, projection string }
@@ -148,8 +149,8 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 
 type noHeadRecord struct{ err error }
 
-func (r noHeadRecord) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
-	return cistore.State{}, false, r.err
+func (r noHeadRecord) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
+	return cirecord.State{}, false, r.err
 }
 
 func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
@@ -175,8 +176,8 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	natsURL := testnats.URL(t)
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := startIntakes(runCtx, tuningFor(t), IntakeDeps{
-		Connect: func(name string) (*bus.Client, error) {
-			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 		},
 		Pool:        pool,
 		Leases:      deliveryTestIntakeLeases(t, pool),
@@ -202,7 +203,7 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	awaitAcknowledged(t, natsClient)
 	after := time.Now()
 	before := testwait.Receive(t, "the commit-message read before the head commit", beforeCommit)
-	stored, err := natsClient.JS().GetMsg(bus.Stream, sequence)
+	stored, err := natsClient.JS().GetMsg(testnatsstream.NotificationsStream, sequence)
 	if err != nil {
 		t.Fatalf("read the stream's record of the webhook at sequence %d: %v", sequence, err)
 	}

@@ -624,10 +624,8 @@ for (const pageProcess of ["b", "a"] as const) {
       let reloading = false;
       let down = true;
       let failed = 0;
-      page.on("request", (request) => {
-        if (reloading && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-          down = false;
-        }
+      page.on("framenavigated", (frame) => {
+        if (reloading && frame === page.mainFrame()) down = false;
       });
       await page.route(`**${path}`, (route) => {
         if (!down || route.request().method() !== "POST") return route.fallback();

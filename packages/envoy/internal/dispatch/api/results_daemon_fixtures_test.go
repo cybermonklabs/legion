@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -10,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -285,11 +286,6 @@ func wantResultsAnswer(t *testing.T, handler http.Handler, issue, query, check, 
 	return response.Body.Bytes()
 }
 
-var (
-	fixtureUUID      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	fixtureTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)
-)
-
 func holdResultsFixture(t *testing.T, name string, answer []byte) {
 	t.Helper()
 	var decoded any
@@ -324,14 +320,6 @@ func holdResultsFixture(t *testing.T, name string, answer []byte) {
 	if !bytes.Equal(held, written.Bytes()) {
 		t.Fatalf("%s is not this Dispatch's answer; run with -update-results-fixtures.\nheld:\n%s\nanswered:\n%s", path, held, written.Bytes())
 	}
-}
-
-func resultsFixtureTime(value string) (time.Time, bool) {
-	if !fixtureTimestamp.MatchString(value) {
-		return time.Time{}, false
-	}
-	at, err := time.Parse(time.RFC3339Nano, value)
-	return at, err == nil
 }
 
 func collectFixtureTimes(value any, times *[]time.Time) {
