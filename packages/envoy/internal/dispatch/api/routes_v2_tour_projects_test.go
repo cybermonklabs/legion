@@ -122,6 +122,10 @@ func projectsTourSteps() []tourStep {
 			Setup: onProject(nil, nil), Missing: projectMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
 			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
 		},
@@ -314,32 +318,6 @@ func projectsTourSteps() []tourStep {
 			},
 		},
 	}
-}
-
-const tourInstallation = 77
-
-func (tour *routeTour) architectureRepo(t *testing.T) string {
-	t.Helper()
-	repo := "tour/arch-" + uuid.NewString()[:8]
-	answerJSON := func(status int, body any) http.HandlerFunc {
-		return func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			if err := json.NewEncoder(w).Encode(body); err != nil {
-				t.Errorf("encode GitHub's answer: %v", err)
-			}
-		}
-	}
-	tour.github.answer(http.MethodGet, "/repos/"+repo+"/installation", answerJSON(http.StatusOK, map[string]any{
-		"id": tourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"contents": "read"},
-	}))
-	tour.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation),
-		answerJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	tour.github.answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{}))
-	tour.github.answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", answerJSON(http.StatusOK, map[string]any{
-		"ref": "refs/heads/main", "object": map[string]string{"sha": shaOne, "type": "commit"},
-	}))
-	return repo
 }
 
 func (tour *routeTour) architectureSource(t *testing.T) (project, repo string) {
