@@ -118,12 +118,24 @@ func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
 }
 
 func markedKeptMsgID(msgID, role, mark string) (key string, seq uint64, ok bool) {
-	marked := bus.KeptMsgID("", role) + mark
-	at := strings.LastIndex(msgID, marked)
+	subject := bus.KeptMsgID("", role)
+	at := strings.LastIndex(msgID, subject)
 	if at < 0 {
 		return "", 0, false
 	}
-	seq, err := strconv.ParseUint(msgID[at+len(marked):], 10, 64)
+	tail := msgID[at+len(subject):]
+	number, found := strings.CutPrefix(tail, mark)
+	if attempt, hasAttempt := strings.CutPrefix(tail, ":attempt:"); hasAttempt {
+		var serial string
+		serial, number, found = strings.Cut(attempt, mark)
+		if _, err := strconv.ParseUint(serial, 10, 64); !found || err != nil {
+			return "", 0, false
+		}
+	}
+	if !found {
+		return "", 0, false
+	}
+	seq, err := strconv.ParseUint(number, 10, 64)
 	if err != nil {
 		return "", 0, false
 	}

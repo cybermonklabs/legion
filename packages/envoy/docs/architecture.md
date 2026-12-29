@@ -132,9 +132,28 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A repeat that is too large for a live holder gets no such sentence: the lane forwards it without a question to the stream, so the listener does not know of an earlier send.
   For a direct message it names the session that the sender addressed, read from the subject the message was first published on, and says that a session that replaced it may have the message too: a hand-over knows only the session it replaces, and not each session that a copy went to before.
   The relay's letter says so at a first delivery too: the delivery count starts at 1 again with each new consumer of the session, and at a restart that keeps the consumer and finds messages waiting for an acknowledgement, so it cannot show that the session received nothing.
-  Its id is made of the message's event id and where the message was sent, so two listeners that end one message send one letter, and it quotes nothing of the message, since `source_session` is the publisher's own claim.
+  On the notice lane each listener that ends an unkept message draws a fresh nonce, event id and minted dedupe key for its letter.
+  On the agent subject it keeps the event id, key and message id made from the message's event id and its destination, so listeners of different builds store the letter once.
+  The letter quotes none of the message because `source_session` is the publisher's own claim.
   The end is then a WARN line that names the letter, and an ERROR line where there is none, a letter that the bus refuses among them, such as one for a `source_session` too long for a subject.
   A copy that is too large without the header too keeps the behavior of its own path: a route answers `413`, the kept walk and the passes stop at it and try it again, and the relay gives it back.
+
+- Listener notices: a session's dead letter and pending hand-over notice use `notifications.envoy.notice._.<session id>`, never the role's project, so a sender's edge token need not name that project.
+  Before every publish the listener reads the stream's current subjects (`bus.Client.CapturesNow`), including after a lane is added or removed while it runs.
+  Where no stream stores the lane, it stores the notice on the session's agent subject and logs `listener stored a notice on an agent subject` with `event_id` and `session_id`.
+  A session id the notice lane cannot name uses the agent subject too, with that line at WARN and a reason.
+  The notice envelope keeps its agent topic and source `envoy`.
+  A kept letter, a pending notice, or an unkept letter stored on the notice lane uses the `Nats-Msg-Id` `notice.kept.<nonce>`, a fresh 32-character lowercase hexadecimal nonce.
+  A kept cursor's `notice` field records that nonce, a separately minted event id and a minted `publish.<random id>` dedupe key before the first publish.
+  Every retry and listener that resumes the claim reuses all three, including after an unacknowledged publish.
+  The recorded identity is also used on an agent subject, so a retry after the lane starts storing remains one stored notice across the two subjects.
+  For an unsent publish, with or without an earlier unacknowledged attempt, the copy stays owed.
+  After an unacknowledged attempt the claim runs out its window and the next publish reuses the identity; with no earlier attempt the release may clear it.
+  A publish refused for certain settles the copy and gives up the letter with its log line, also after an unacknowledged first attempt.
+  A cursor without that field is still finished, and a reader that knows only the older fields ignores it.
+  Kept copies from daemon senders still report on `notifications.legion.<project>.reports` with their deterministic identity.
+  Each copied value fits within 1024 escaped bytes, with smaller bounds where applicable; a longer key keeps exactly the first 1024 escaped bytes without splitting a rune.
+  The whole notice stays under 16 KiB.
 
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
@@ -170,6 +189,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   It applies where the message would cause anything: the relay loop re-reads a lane copy of its own session by its sequence before the takeover copy, the private rule and the frame's publish, the pause probe passes on the loop's verdict for a frame the loop already sent, the durable path re-reads before it holds, wakes or hands off, the takeover pass judges each message it takes before it copies it to a successor, and an edge socket's notice check judges the message it reads.
   A refused message reaches no host, successor or daemon; it is acknowledged, counted by `envoy_lane_messages_refused_total{reason,path}` (`path` one of `relay`, `durable`, `handover`, `socket_notice`) and logged at INFO with the session and the subject.
   A failed re-read holds the message for redelivery and counts no lane refusal; the durable path counts its NAK as a delivery retry.
+  At its twentieth delivery the durable path gives up without waking the session and logs that outcome at WARN.
+  A stopped session misses that wake, but its own consumer can still deliver the stored copy when another cause starts it.
   The stream keeps each `Nats-Msg-Id` for its whole retention, so a pull aimed at a lane that replays a stored message stores nothing, and a successor's copy, stored on the successor's agent subject under the listener's own id, is never judged by a writer's form.
 
 - Session replies: each relay frame's reply subject is the listener's reply inbox, then the session's id, then a random token (`bus.SessionReplySubject`, `crypto/rand.Text`), so no session can work out the token of a frame sent to another from its own. The relay moves a frame only on a reply whose subject names the session the frame was sent to: a reply that names another session, on the frame's token, moves nothing (`sessionRelays.onReply`). The first such reply is logged at WARN, then at most one each `relayRefusedReplyLogEvery`, each line counting in `held` the replies held back before it. The send route's connection probe and Dispatch's agent stream replay (`agentstream.NATS.Replay`), the other two requests a session answers, ask on such a subject too, each on a reply inbox of its own, so neither reaches the relay's reply handler.
@@ -1984,10 +2005,10 @@ message (`rolenotice.Notice.Key`). Either letter is from source `envoy` and name
 role, when Envoy kept and dropped the message, and why (`rolenotice.Drop`). Its trace id is
 `id.Keyed` of its event id, so one notice builds the same bytes every time.
 
-The listener's letter has the message id
-`envoy.dead-letter.<role>.<sequence>` of the whole role, an event id of the first 32 hexadecimal
-characters of that key's SHA-256 (`id.Keyed`), and the same key as its dedupe key,
-with the role rendered at its cap, so listeners of two versions store one letter for one copy.
+The renderer builds the deterministic message id `envoy.dead-letter.<role>.<sequence>`, its keyed event id and the same dedupe key for daemon reports.
+A session's kept letter replaces all three with the identity recorded in its cursor before publishing, on either the notice lane or the agent subject.
+An unkept letter keeps its deterministic identity on the agent subject, so another build ending the same message stores it once.
+On the notice lane each sender of an unkept letter draws its own identity.
 
 No dead letter, of `internal/rolenotice` or of `endedOriginCopy`, gives the id of a session other
 than its reader and the session that its reader addressed: the session that holds or held the role
@@ -2018,19 +2039,16 @@ expiry says that no read was recorded in that time and never speaks of the liste
 of its letters says, as the listener's do, that Envoy can answer a second send with the same key as
 it answered the first.
 
-The builder refuses no field for its length, because a letter the bus refuses would end a message in
-silence. Every body it builds is at most 4,096 bytes as `json.Marshal` writes it, plus the sender's
-escaped bytes past 128. Each field it copies renders unchanged within its cap, measured on its
-escaped JSON bytes: 128 bytes for the role and the source event id, 256 for the key in
-the text and 128 for it in `source_dedupe_key`, 64 for the delivery mode, and 192 for each id a role
-service chose. Past its cap a field renders as its longest rune-whole prefix that leaves room, then
-`…~sha256:` and the first 32 hexadecimal digits of the SHA-256 of the whole value. The line that
-names the message keeps the first line's cut at 160 runes, and names a Dispatch post only while its
-post id, counted at each place the line copies it, and the reference's owner come to at most 160
-runes and 960 escaped bytes; past that it names the message by its event id alone, since a cut
-reference would point nowhere. The sender is never cut: a letter whose `topic` is not the subject it
-is stored on is a stored forward to the listener (`storedForwardDelivery`), and the edge,
-`envoy-client` and the handover read the session from `topic` too.
+The builder refuses no field for its length, because a letter the bus refuses would end a message in silence.
+The role service's body is at most 4,096 bytes as `json.Marshal` writes it, plus the sender's escaped bytes past 128.
+The listener's body stays strictly under 16 KiB.
+Each field renders unchanged within its cap, measured on its escaped JSON bytes: 128 bytes for the role and source event id, 128 for `source_dedupe_key`, 64 for the delivery mode, and 192 for each id a role service chose.
+The role service's key in the text has a cap of 256 escaped bytes.
+Past its cap a field renders as its longest rune-whole prefix that leaves room, then `…~sha256:` and the first 32 hexadecimal digits of the SHA-256 of the whole value.
+The listener's key instead keeps its first 1,024 escaped bytes without splitting a rune or adding a suffix.
+The line that names the message keeps the first line's cut at 160 runes, and names a Dispatch post only while its post id, counted at each place the line copies it, and the reference's owner come to at most 160 runes and 960 escaped bytes.
+Past that it names the message by its event id alone, since a cut reference would point nowhere.
+The sender is never cut: a letter whose `topic` is not the subject it is stored on is a stored forward to the listener (`storedForwardDelivery`), and the edge, `envoy-client` and the handover read the session from `topic` too.
 
 Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and a Legion daemon's own broker token
 (`daemonCaller`) may ask for a keep time of their own: `keep_for`, a Go duration of a whole number
@@ -2530,12 +2548,14 @@ with no record. Its claimant then needs the message that a pending pass sends, w
 without a record: the claim sends it, after the record where it writes one (`tellHandoverPending`), under
 the same dedupe key, so the stream drops the pass's own as a repeat for as long as the record lives, but
 where the replaced session runs on and moves the record's end. A message that did not store answers
-the claim the `503` of a record that did not, in one text for both, and the log holds the cause. A pending pass sends the claimant one
-message from Envoy on its own agent subject under one dedupe key for each role and pair of sessions, so the
-stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying the handover is
-pending, that the messages wait until both records name one principal, and when the handover
-record ends as that pass reads it, and naming no count, sender,
-topic or summary of them. Each pending pass that finds a message a pass would copy on one of the
+the claim the `503` of a record that did not, in one text for both, and the log holds the cause.
+A pending pass sends the claimant one Envoy message for each pair of replaced session and successor, whichever role or listener sends it.
+The shared sibling record `notifications.envoy.takeover.notice.<previous>.<successor>` is created by compare-and-swap before the first publish and holds its nonce, event id and minted dedupe key (`bus.Client.HandoverNoticeIdentity`).
+Every sender reuses that identity, so the stream keeps one copy within its duplicate window.
+The notice uses the no-project notice lane where the stream stores it, or the claimant's agent subject otherwise (`handoverPendingNotice`, `publishSessionNotice`).
+It says the handover is pending, that the messages wait until both records name one principal, and when the handover record ends as that pass reads it.
+It names no role, project, message count, sender, topic or summary.
+Each pending pass that finds a message a pass would copy on one of the
 replaced session's subjects that a pass reads, or whose check times out or returns
 `bus.ErrUnreadableSubject` while the parent context remains active, logs `listener held a
 handover: the replaced session has no known-session record` at ERROR and counts

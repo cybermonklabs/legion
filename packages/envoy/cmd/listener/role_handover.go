@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -82,7 +83,16 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		return nil
 	}
 	notice, msgID := handoverPendingNotice(role, previous, successor, at, endsAt)
-	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
+	identity, err := cfg.client.HandoverNoticeIdentity(ctx, previous, successor, newNoticeIdentity())
+	if err != nil {
+		return err
+	}
+	notice, msgID, err = identifyNotice(notice, identity)
+	if err != nil {
+		return err
+	}
+	notice.SourceEventID = notice.EventID
+	if err := publishSessionNotice(ctx, cfg, successor, notice, msgID); err != nil {
 		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil
@@ -391,6 +401,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 
 func handoverPendingNotice(role, previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
 	key := "envoy.handover-pending." + role + "." + previous + "." + successor
+	previous = rolenotice.ShownValue(previous)
 	text := strings.Join([]string{
 		"The handover to you of the messages of session " + previous + " is pending.",
 		"Envoy has no record of the principal that " + previous + " registered as, so Envoy cannot confirm that you and " + previous + " are the same principal.",

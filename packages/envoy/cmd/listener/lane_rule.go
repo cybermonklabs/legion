@@ -73,7 +73,11 @@ func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	defer cancel()
 	stored, err := storedMessageOn(ctx, cfg.laneReader(), message.subject, message.storedSeq())
 	if err != nil {
-		cfg.logger.Warn("listener could not read a lane message again by its sequence; the stream delivers it again",
+		line := "listener could not read a lane message again by its sequence; the stream delivers it again"
+		if message.metadata != nil && message.metadata.NumDelivered >= consumerMaxDeliver {
+			line = "listener could not read a lane message again by its sequence; the durable path gives it up without waking the session; its own consumer can deliver it when the session runs"
+		}
+		cfg.logger.Warn(line,
 			slog.String("session_id", session), slog.String("subject", message.subject), slog.String("error", err.Error()))
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)

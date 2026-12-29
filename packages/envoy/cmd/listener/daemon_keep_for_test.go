@@ -322,8 +322,8 @@ func TestAnUnclaimedDirectControllerCopyTellsItsSenderWhenThreeHoursEnd(t *testi
 	if len(letters) != 1 {
 		t.Fatalf("the vacant controller's copy %s left %d dead letters after its deadline, want one", receipt.EventID, len(letters))
 	}
-	const wantSummary = "Envoy dropped your message to role legion-rr-controller: Envoy found no live session that holds the role after its three hours ended."
-	const wantExplanation = "Envoy found no live session that holds the role after the three hours ended."
+	const wantSummary = "Envoy dropped your message to role legion-rr-controller: its three hours ended, and Envoy found no live session that holds the role."
+	const wantExplanation = "The three hours ended, and Envoy found no live session that holds the role."
 	if letters[0].PayloadSummary != wantSummary || !strings.Contains(letters[0].Payload, wantExplanation) {
 		t.Fatalf("the controller's expiry reports the wrong retention period: %s\n%s", letters[0].PayloadSummary, letters[0].Payload)
 	}

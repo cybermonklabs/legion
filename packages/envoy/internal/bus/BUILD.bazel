@@ -31,6 +31,7 @@ go_library(
         "dispatch_requests.go",
         "filter_subject.go",
         "github_rate_publish.go",
+        "handover_notice.go",
         "hub_build.go",
         "intake.go",
         "keeper.go",

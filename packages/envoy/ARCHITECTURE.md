@@ -513,6 +513,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.
   `ENVOY_NOTIFICATIONS` keeps each `Nats-Msg-Id` for its whole retention, so the stream applies each key once and a replay aimed at a lane stores nothing.
   The id form checks shape, not the writer, since a listener's or a host's NATS user may still publish on the lanes until their grants close them.
+  A lane re-read that fails is retried within the durable's 20 deliveries.
+  At the limit the durable path gives up without waking the session, and its WARN says so.
+  The session's own consumer still holds the copy for delivery when the session next runs.
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
@@ -629,6 +632,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the role lane, the relay, a takeover or a hand-over ends a message because its next copy does not fit with its origin header, the listener writes the letter itself (`cmd/listener/origin_copy.go`).
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
   No dead letter gives the id of a session other than its reader and the session that its reader addressed, because the session that holds or held a role can be in a private project that the reader may not see.
+  Session dead letters and pending hand-over notices are stored on `notifications.envoy.notice._.<session id>` when a fresh read of the stream's subjects captures that lane.
+  Otherwise they are stored on the session's agent subject, with one `listener stored a notice on an agent subject` log line naming the event and session.
+  A kept copy's cursor stores its notice nonce, event id and minted dedupe key before the first publish, and every retry reuses them.
+  A pending hand-over's sibling record at `notifications.envoy.takeover.notice.<previous>.<successor>` shares one such identity across roles and listeners.
+  Both use `notice.kept.<nonce>`, where the nonce is 32 lowercase hexadecimal digits.
+  An unkept message's letter draws its own identity on the notice lane and keeps its deterministic identity on the agent subject.
+  A session id the lane cannot name uses the agent subject, with a WARN naming the reason.
+  A kept daemon copy's letter stays on its report subject.
+  Copied values are bounded to at most 1024 escaped bytes; a long sender key retains exactly that prefix, and the whole notice stays under 16 KiB.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.

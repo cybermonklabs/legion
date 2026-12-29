@@ -11,6 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// CapturesNow reads the stream's current subjects before a writer chooses an optional stored lane.
+// It does not use the transport cache: a removed lane must never turn a stored notice into core NATS.
+func (c *Client) CapturesNow(ctx context.Context, subject string) (bool, error) {
+	info, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.StreamInfo, error) {
+		return c.JS().StreamInfo(Stream, nats.Context(bound))
+	})
+	if err != nil {
+		return false, err
+	}
+	return subjectsCapture(info.Config.Subjects, subject), nil
+}
+
 func (c *Client) PublishTakesJetStream(ctx context.Context, topic string) bool {
 	jetStream := c.publishTakesJetStream(ctx, topic)
 	if c != nil && c.afterPublishTransport != nil {
@@ -85,8 +97,6 @@ func (c *Client) PublishHeldWithin(ctx context.Context, item contracts.Envelope,
 	return c.storedEnvelopeAt(ctx, item, ack.Sequence)
 }
 
-// storedEnvelopeAt is the envelope the stream holds at seq on item's subject, which must carry item's
-// dedupe key.
 func (c *Client) storedEnvelopeAt(ctx context.Context, item contracts.Envelope, seq uint64) (contracts.Envelope, error) {
 	if seq == 0 {
 		return contracts.Envelope{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", item.Topic)

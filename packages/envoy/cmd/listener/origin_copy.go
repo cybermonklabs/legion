@@ -117,9 +117,19 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 	level := slog.LevelError
 	if _, publishers := contracts.PublisherOf(e.item.Source); e.item.SourceSession != "" && !publishers {
 		letter, key := e.deadLetter(cfg.now())
+		path, err := chooseSessionNoticePath(ctx, cfg, e.item.SourceSession)
+		if err != nil {
+			return err
+		}
+		if path.onLane {
+			letter, key, err = identifyNotice(letter, newNoticeIdentity())
+			if err != nil {
+				return err
+			}
+		}
 		refusal := deadLetterRefusal(e.item.SourceSession, letter)
 		if refusal == nil {
-			refusal = cfg.publishDeadLetter(ctx, letter.Topic, letter, key)
+			refusal = path.publish(ctx, cfg, letter, key)
 			if refusal != nil && !forwardRefused(refusal) {
 				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo(), refusal)
 			}
@@ -138,6 +148,7 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo()+"\x00"+e.item.EventID)
 	addressed, received := e.told()
+	addressed = rolenotice.ShownValue(addressed)
 	eventID := rolenotice.ShownEventID(e.item.EventID)
 	ended, remedy := "dropped", rolenotice.SendAgain(true, received != "")
 	if e.role != "" {
