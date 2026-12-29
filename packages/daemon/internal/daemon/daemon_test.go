@@ -1555,33 +1555,56 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 
 func TestTheStateReaderReadsAgainOnlyOnAChangedReadWithinItsBound(t *testing.T) {
 	t.Parallel()
-	const bound = 200 * time.Millisecond
+	const bound = 400 * time.Millisecond
+	changed := "GET the state = 503; body " + stateChangedWhileReading
+	refusedAs := func(text string) func(error) bool {
+		return func(err error) bool { return err != nil && err.Error() == text }
+	}
 	for _, tc := range []struct {
-		name    string
-		answer  func(read int32) (int, string)
-		reads   func(n int32) bool
-		atLeast time.Duration
-		want    string
+		name            string
+		answer          func(read int32, since time.Duration) (int, string, time.Duration)
+		reads           func(n int32) bool
+		atLeast, atMost time.Duration
+		want            func(error) bool
+		wants           string
 	}{
-		{name: "a changed read that clears", answer: func(read int32) (int, string) {
+		{name: "a changed read that clears", answer: func(read int32, _ time.Duration) (int, string, time.Duration) {
 			if read < 3 {
-				return http.StatusServiceUnavailable, stateChangedWhileReading
+				return http.StatusServiceUnavailable, stateChangedWhileReading, 0
 			}
-			return http.StatusOK, `{}`
-		}, reads: func(n int32) bool { return n == 3 }},
-		{name: "a changed read past the bound", answer: func(int32) (int, string) {
-			return http.StatusServiceUnavailable, stateChangedWhileReading
-		}, reads: func(n int32) bool { return n > 1 }, atLeast: bound, want: "GET the state = 503; body " + stateChangedWhileReading},
-		{name: "another refusal", answer: func(int32) (int, string) {
-			return http.StatusInternalServerError, `{"error":"state unavailable"}`
-		}, reads: func(n int32) bool { return n == 1 }, want: `GET the state = 500; body {"error":"state unavailable"}`},
+			return http.StatusOK, `{}`, 0
+		}, reads: func(n int32) bool { return n == 3 }, want: func(err error) bool { return err == nil }, wants: "no error"},
+		{name: "a changed read past the bound", answer: func(int32, time.Duration) (int, string, time.Duration) {
+			return http.StatusServiceUnavailable, stateChangedWhileReading, 0
+		}, reads: func(n int32) bool { return n > 1 }, atLeast: bound, want: refusedAs(changed), wants: changed},
+		{name: "another refusal", answer: func(int32, time.Duration) (int, string, time.Duration) {
+			return http.StatusInternalServerError, `{"error":"state unavailable"}`, 0
+		}, reads: func(n int32) bool { return n == 1 },
+			want: refusedAs(`GET the state = 500; body {"error":"state unavailable"}`), wants: `GET the state = 500; body {"error":"state unavailable"}`},
+		{name: "a 503 with another body", answer: func(int32, time.Duration) (int, string, time.Duration) {
+			return http.StatusServiceUnavailable, `{"error":"store unavailable"}`, 0
+		}, reads: func(n int32) bool { return n == 1 },
+			want: refusedAs(`GET the state = 503; body {"error":"store unavailable"}`), wants: `GET the state = 503; body {"error":"store unavailable"}`},
+		{name: "a success read after the bound", answer: func(read int32, since time.Duration) (int, string, time.Duration) {
+			if read == 1 {
+				return http.StatusServiceUnavailable, stateChangedWhileReading, bound - bound/8 - since
+			}
+			return http.StatusOK, `{}`, 0
+		}, reads: func(n int32) bool { return n == 1 }, want: refusedAs(changed), wants: changed},
+		{name: "a success answered after the bound", answer: func(_ int32, since time.Duration) (int, string, time.Duration) {
+			return http.StatusOK, `{}`, 2*bound - since
+		}, reads: func(n int32) bool { return n == 1 }, atMost: bound + bound/2,
+			want: func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }, wants: "context deadline exceeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var reads atomic.Int32
 			began := time.Now()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				status, body := tc.answer(reads.Add(1))
+				status, body, delay := tc.answer(reads.Add(1), time.Since(began))
+				if delay > 0 {
+					time.Sleep(delay)
+				}
 				if time.Since(began) > 20*bound {
 					status, body = http.StatusTeapot, `{"error":"the reader did not stop at its bound"}`
 				}
@@ -1592,12 +1615,9 @@ func TestTheStateReaderReadsAgainOnlyOnAChangedReadWithinItsBound(t *testing.T) 
 			d := &daemon{t: t, client: server.Client(), base: server.URL}
 			_, err := d.readSettledState(bound)
 			took := time.Since(began)
-			got := ""
-			if err != nil {
-				got = err.Error()
-			}
-			if got != tc.want || !tc.reads(reads.Load()) || took < tc.atLeast {
-				t.Fatalf("the state read = error %q after %d reads in %v, want error %q in at least %v", got, reads.Load(), took, tc.want, tc.atLeast)
+			if !tc.want(err) || !tc.reads(reads.Load()) || took < tc.atLeast || tc.atMost > 0 && took > tc.atMost {
+				t.Fatalf("the state read = error %v after %d reads in %v, want %s in at least %v and at most %v (0: no limit)",
+					err, reads.Load(), took, tc.wants, tc.atLeast, tc.atMost)
 			}
 		})
 	}
@@ -1614,24 +1634,58 @@ func (d *daemon) state() api.State {
 
 func (d *daemon) readSettledState(bound time.Duration) (api.State, error) {
 	d.t.Helper()
+	replies, cancel := replyContext(d.t)
+	defer cancel()
+	deadline := time.Now().Add(bound)
+	if replied, bounded := replies.Deadline(); bounded && replied.Before(deadline) {
+		deadline = replied
+	}
 	var body []byte
-	for deadline := time.Now().Add(bound); ; {
-		var status int
-		status, body = d.request(http.MethodGet, "/legion/v1/state", nil, true)
+	for {
+		ctx, done := context.WithDeadline(replies, deadline)
+		status, answered, err := d.readStateOnce(ctx)
+		done()
+		if err != nil {
+			return api.State{}, err
+		}
+		body = answered
 		if status == http.StatusOK {
 			break
 		}
-		if status != http.StatusServiceUnavailable || strings.TrimSpace(string(body)) != stateChangedWhileReading ||
-			time.Now().After(deadline) {
+		if status != http.StatusServiceUnavailable || strings.TrimSpace(string(body)) != stateChangedWhileReading {
 			return api.State{}, fmt.Errorf("GET the state = %d; body %s", status, body)
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(settledStateReadInterval)
+		if !time.Now().Before(deadline) {
+			return api.State{}, fmt.Errorf("GET the state = %d; body %s", status, body)
+		}
 	}
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
 		return api.State{}, fmt.Errorf("decode the state %s: %v", body, err)
 	}
 	return state, nil
+}
+
+const settledStateReadInterval = 50 * time.Millisecond
+
+func (d *daemon) readStateOnce(ctx context.Context) (int, []byte, error) {
+	d.t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/legion/v1/state", nil)
+	if err != nil {
+		return 0, nil, fmt.Errorf("build the state read: %w", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	response, err := d.client.Do(request)
+	if err != nil {
+		return 0, nil, fmt.Errorf("GET the state: %w", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("read the answer to GET the state: %w", err)
+	}
+	return response.StatusCode, body, nil
 }
 
 func (d *daemon) claims() []api.OperatorClaim {

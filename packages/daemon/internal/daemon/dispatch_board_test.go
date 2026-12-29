@@ -140,6 +140,14 @@ func (b *liveDispatch) rootWorkflow(key string) dispatch.WorkflowSnapshot {
 }
 
 func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.ResponseWriter) {
+	b.mu.Lock()
+	_, held := b.issues[key]
+	_, shown := b.workflows[key]
+	b.mu.Unlock()
+	if !held && !shown {
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
+		return
+	}
 	var write dispatch.TaskPlanWrite
 	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
 		b.t.Errorf("decode the task plan write %s of %s: %v", id, key, err)
@@ -168,6 +176,13 @@ func (b *liveDispatch) taskPlansOf(key string) []dispatch.TaskPlanWrite {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.taskPlans[key])
+}
+
+func (b *liveDispatch) selectedPlanOf(key string) (dispatch.WorkflowPlan, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	plan, kept := b.selectedPlans[key]
+	return plan, kept
 }
 
 type liveVerification struct {
@@ -1245,6 +1260,14 @@ func (b *liveDispatch) statusOf(key string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.issues[key].status
+}
+
+func (b *liveDispatch) issueFacts(key string) (liveDispatchIssue, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	issue.blockedBy = slices.Clone(issue.blockedBy)
+	return issue, held
 }
 
 func issueOfDispatchPath(path string) string {

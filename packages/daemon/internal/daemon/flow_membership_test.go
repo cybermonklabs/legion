@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -52,6 +53,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	r11, r12, r13, r14 := p.runID("FP-11"), p.runID("FP-12"), p.runID("FP-13"), p.runID("FP-14")
 	p.wantInFlight("admission", r11, r12, r13, r14)
 	p.wantDelivered("admission", initial...)
+	p.wantSelectedPlan("admission", "FP-11", "FP-12", "FP-13", "FP-14")
 
 	q := newFlowLive(t, url, "FQ", p.cfg.PostgresDSN, clock)
 	q.move(1, "todo")
@@ -226,13 +228,27 @@ func (r *flowLive) boot() {
 func (r *flowLive) move(n int, status string, blockers ...string) {
 	r.t.Helper()
 	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
-	moved := r.board.statusOf(key) != status
+	before, held := r.board.issueFacts(key)
+	if blockers == nil {
+		blockers = []string{}
+	}
+	moved := !held || before.status != status
+	changed := []string{}
+	if moved {
+		changed = append(changed, "status")
+	}
+	if (held && before.status == record.DoneStatus) != (status == record.DoneStatus) {
+		changed = append(changed, "closed_at")
+	}
+	if !held || !before.handed {
+		changed = append(changed, "labels")
+	}
+	if !slices.Equal(before.blockedBy, blockers) {
+		changed = append(changed, "blocked_by")
+	}
 	r.board.place(key, status, "", true)
 	if !r.board.feeds(key) {
 		r.board.feed(key, 0)
-	}
-	if blockers == nil {
-		blockers = []string{}
 	}
 	r.board.block(key, blockers)
 	at := r.clock.Now().UTC().Format(time.RFC3339Nano)
@@ -244,7 +260,7 @@ func (r *flowLive) move(n int, status string, blockers ...string) {
 	_, stored, eventID := r.board.storeIssueUpdateNext(key, 0, nil, func(seq int64, _ map[string]any) map[string]any {
 		payload := map[string]any{
 			"key": key, "title": key, "number": n, "project": r.cfg.Project, "ancestors": []string{},
-			"status": status, "changed": []string{"status", "labels", "blocked_by"}, "rank": "U", "labels": liveDispatchLabels(true),
+			"status": status, "changed": changed, "rank": "U", "labels": liveDispatchLabels(true),
 			"claim": nil, "blocked_by": blockers, "last_seq": seq, "resolved_repo": liveRepo,
 			"created_at": at, "updated_at": at, "resolved_priority": nil, "priority_from": nil,
 		}
@@ -303,6 +319,16 @@ func (r *flowLive) waitSlot(key string) {
 	testwait.Eventually(r.t, key+" holds an admission slot", func() bool {
 		return holdsSlot(r.state(), key)
 	})
+}
+
+func (r *flowLive) wantSelectedPlan(step string, keys ...string) {
+	r.t.Helper()
+	for _, key := range keys {
+		testwait.Eventually(r.t, step+": the board holds the task plan the daemon wrote for "+key+", each task with a role", func() bool {
+			plan, kept := r.board.selectedPlanOf(key)
+			return kept && len(plan.Tasks) > 0 && !slices.ContainsFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.Role == "" })
+		})
+	}
 }
 
 func (r *flowLive) runID(key string) int64 {
