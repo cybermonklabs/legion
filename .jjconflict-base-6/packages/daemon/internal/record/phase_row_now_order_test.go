@@ -1,0 +1,70 @@
+package record
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
+func TestTheRowNowOrderPicksRoleRowNowRunsRowInTheDatabase(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-1"
+	rows := []PhaseRow{{Issue: issue, Role: claim.RoleImplementer, StepTask: "zz", StepPlace: 9, Entry: 4}}
+	for place, task := range []string{"ab", "a-c", "a-b", "A", "a_b", "B"} {
+		rows = append(rows, PhaseRow{Issue: issue, Role: claim.RoleImplementer, StepTask: task, StepPlace: place + 1, Entry: 5})
+	}
+	rows = append(rows, PhaseRow{Issue: issue, Role: claim.RoleImplementer, StepTask: "ab", StepPlace: 7, Entry: 5})
+	type step struct {
+		task  string
+		place int
+	}
+	now := rowNow(rows, nil, issue, claim.RoleImplementer)
+	want := step{now.StepTask, now.StepPlace}
+	values := make([]string, len(rows))
+	args := make([]any, 0, 5*len(rows))
+	for i, row := range rows {
+		values[i] = fmt.Sprintf("($%d::text, $%d::text, $%d::bigint, $%d::text, $%d::integer)", 5*i+1, 5*i+2, 5*i+3, 5*i+4, 5*i+5)
+		args = append(args, row.Issue, string(row.Role), row.Entry, row.StepTask, row.StepPlace)
+	}
+	first := func(t *testing.T, tx pgx.Tx, order string) step {
+		t.Helper()
+		var got step
+		must(t, tx.QueryRow(t.Context(), `select r.step_task, r.step_place from (values `+strings.Join(values, ", ")+
+			`) as r(issue, role, entry, step_task, step_place) order by `+order+` limit 1`, args...).Scan(&got.task, &got.place))
+		return got
+	}
+	order := rowNowOrder("r")
+	inTx(t, migratedStore(t), func(tx pgx.Tx) {
+		var collation string
+		must(t, tx.QueryRow(t.Context(), `select concat_ws(' ', to_jsonb(d)->>'datlocprovider',
+			coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale'), d.datcollate)
+			from pg_database d where d.datname = current_database()`).Scan(&collation))
+		if got := first(t, tx, order); got != want {
+			t.Fatalf("the statements' order puts first %+v in a database of collation %s, want %+v, the row RoleRowNowRun picks", got, collation, want)
+		}
+		var language string
+		err := tx.QueryRow(t.Context(), `select collname::text from pg_collation
+			where collname::text = any($1::text[]) and collencoding in (-1, (select encoding from pg_database where datname = current_database()))
+			order by array_position($1::text[], collname::text) limit 1`,
+			[]string{"en_US.utf8", "en_US.UTF-8", "en_US", "en-US-x-icu", "und-x-icu"}).Scan(&language)
+		if errors.Is(err, pgx.ErrNoRows) {
+			t.Skip("the server holds none of the collations en_US.utf8, en_US.UTF-8, en_US, en-US-x-icu and und-x-icu, " +
+				"so the order's collation is held only where the database's default is not byte order")
+		}
+		must(t, err)
+		faulty := strings.Replace(order, `step_task collate "C"`, fmt.Sprintf(`step_task collate %q`, language), 1)
+		if faulty == order {
+			t.Fatalf("the order %q names no step_task collate \"C\" to replace", order)
+		}
+		if got := first(t, tx, faulty); got == want {
+			t.Fatalf("the order with the task in collation %s puts first %+v, the row RoleRowNowRun picks: these rows would not catch an order that drops its collation",
+				language, got)
+		}
+		t.Logf("the database's collation is %s; in %s the order would put first another row than RoleRowNowRun's %+v", collation, language, want)
+	})
+}

@@ -1,0 +1,48 @@
+[
+  {
+    "insertId": "insert-1",
+    "jsonPayload": {
+      "actor": "session:00000000-0000-4000-8000-000000000001",
+      "approver": "ada@example.com",
+      "claimed_service": "legion-daemon",
+      "enrollment_id": "00000000-0000-4000-8000-000000000001",
+      "kind": "request.created",
+      "lifetime_seconds": 900,
+      "message": "broker: grant log",
+      "raw": "{\"github_narrowing\":null,\"pending_expires_at\":\"2026-12-07T06:27:55.383851Z\",\"secrets\":[\"DEMO_API_KEY\"],\"service\":\"legion-daemon\",\"state\":\"pending\",\"target\":\"\"}",
+      "reason": "Capture approval-count fixtures",
+      "request_id": "00000000-0000-4000-8000-000000000002",
+      "secrets": [
+        {
+          "decision": "approval",
+          "name": "DEMO_API_KEY"
+        }
+      ],
+      "service": "legion-daemon",
+      "session": {
+        "kind": "pod",
+        "runtime_id": "00000000-0000-4000-8000-000000000003"
+      },
+      "severity": "INFO",
+      "state": "pending",
+      "time": "2026-12-06T18:27:55.38760543Z"
+    },
+    "timestamp": "2026-12-06T18:27:55.38760543Z"
+  },
+  {
+    "insertId": "insert-1",
+    "jsonPayload": {
+      "actor": "broker",
+      "detail": "no answer before the request expired",
+      "enrollment_id": "00000000-0000-4000-8000-000000000001",
+      "kind": "request.expired",
+      "message": "broker: grant log",
+      "raw": "{}",
+      "request_id": "00000000-0000-4000-8000-000000000002",
+      "severity": "INFO",
+      "state": "expired",
+      "time": "2026-12-06T18:28:08.402062143Z"
+    },
+    "timestamp": "2026-12-06T18:28:08.402062143Z"
+  }
+]
