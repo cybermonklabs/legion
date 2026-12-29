@@ -48,7 +48,7 @@ An authorization is refused, with an error naming the field and, for a user's fi
 `users[<index>] "<name>"`, when it has:
 
 - a name, an `allow` or `deny` entry (a queue group included) or a `noAuthUser` that holds an nkey
-  seed. This is checked first, and
+  seed, in any spelling listed under [What `check` and `verify` print](nats-seeds.md#what-check-and-verify-print). This is checked first, and
   the error names the field by its path and never the value, as `users[0] "example-listener":
   publish.allow[1] holds an nkey seed (not echoed)`, or `users[0]: name holds …` for a name: every
   other refusal quotes a name or an entry, and the block writes them;

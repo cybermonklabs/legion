@@ -55,7 +55,7 @@ no `fsGroup` of its own to a read-only CSI volume (Kubernetes v1.36.5,
 `pkg/volume/csi/csi_mounter.go`, `supportsFSGroup`), so the file's owner, group and mode are
 whatever the managed driver gives, which nothing here measures. With the seed each pod runs
 `seed-stat` first, the app's before the proxy, which prints those attributes before
-`envoy-dispatch` or `envoy-listener` starts.
+`envoy-dispatch` or `envoy-listener` starts ([What a mounted seed shows](nats-seeds.md#what-a-mounted-seed-shows)).
 With `natsAudience` each mounts in its place the projected token of its own
 pod's ServiceAccount for that audience, `expirationSeconds: 3600`, rewritten by the kubelet before
 it lapses, read-only at `/var/run/secrets/envoy/nats-token`, which `NATS_SERVICE_TOKEN_FILE` names,

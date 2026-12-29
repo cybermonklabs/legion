@@ -88,7 +88,7 @@ a duplicate of the peer's rule.
 
 The reader reaches NATS at `natsUrls`, as the hub's `clickHouse` user, whose grant reads
 ClickHouse's two durables alone ([NATS authorization](nats-authorization.md)): make its seed with
-`envoy-infra seed generate --store aws-secrets-manager`, give its public
+[`envoy-infra seed generate --store aws-secrets-manager`](nats-seeds.md#making-a-seed), give its public
 key to the NATS service as a user with `clickHouse: true`, and give the secret's full ARN as
 `natsSeedSecretArn`. A NATS service in the same network made by `aws:NatsService` admits its VPC;
 in a named network, give `natsSecurityGroupId`, rather than naming the store in the NATS service's

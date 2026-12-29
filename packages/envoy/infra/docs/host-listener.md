@@ -75,7 +75,7 @@ listener's NATS client then refuses to connect rather than connect without the s
 
 The listener refuses these before it registers anything, with an error naming what is wrong:
 
-- an nkey seed of any type,
+- an nkey seed of any type, in any spelling listed under [What `check` and `verify` print](nats-seeds.md#what-check-and-verify-print),
   anywhere in its name or in any input but `seed`: `machineId`, `image`, `containerName`,
   `watchdog.host`, `adopt.container`, `adopt.image` or `adopt.watchdog`. The error
   names the input and never the value, as `envoy-infra:host:Listener example-host-a: image holds an
@@ -140,7 +140,7 @@ and `pulumi up` fails if it does not. The check passes once `/healthz` answers `
 from `starting` on, before the listener has connected to NATS, with one exception: while the start
 waits for a key-value bucket it copies that the server does not hold, `/healthz` answers 503
 `"waiting"` and every route 503, so the wait fails and `pulumi up` with it. Make the bucket with
-`envoy-infra buckets create`, and the start goes on; apply again once it
+[`envoy-infra buckets create`](buckets.md), and the start goes on; apply again once it
 serves. A listener is connected when `/healthz` answers `"status":"healthy"` or
 `"status":"degraded"`. A degraded answer is either a dependency that repairs itself, such as a role
 claim view whose first scan has not delivered every claim, or, under `"missing_buckets"`, a copied

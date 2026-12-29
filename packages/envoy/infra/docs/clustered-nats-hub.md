@@ -362,7 +362,7 @@ the file is root's with mode `0440`, the listener reads it through its group, ot
 nobody can write it. That is the mount a seed reader that checks the file's mode accepts for a
 non-root reader of a root-owned file: readable by its group, closed to group write and to others.
 The pod then also runs `seed-stat`, an init container that prints the file's type, owner, group
-and mode before the listener starts.
+and mode before the listener starts ([What a mounted seed shows](nats-seeds.md#what-a-mounted-seed-shows)).
 With `<l>.natsAudience` the pod mounts no Secret and runs no `seed-stat`: its one volume,
 `nats-token`, projects one token of `<n>-listener` for `<l>.natsAudience`, with
 `expirationSeconds: 3600`, read-only at `/var/run/secrets/envoy/nats-token`, and the kubelet
