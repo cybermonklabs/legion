@@ -14,7 +14,8 @@
 #                 routes-INFRA-7548.txt, one at a time, as loadgen issue-list-forms renders it over the
 #                 seeded corpus (the load client's own code: its path, identity, encoding and trees
 #                 header), and reads the statements each sent from the stack Postgres's own log: for
-#                 that phase alone log_min_duration_statement = 0 and log_destination adds jsonlog.
+#                 that phase alone log_min_duration_statement = 0, log_parameter_max_length = -1 and
+#                 log_destination adds jsonlog.
 #                 A form's statements are the "execute" lines of database dispatch the log gained
 #                 from the request's start to 2 s after its answer (the bytes between the files'
 #                 sizes then) that are reads (after leading whitespace and comments the text starts
@@ -1720,7 +1721,7 @@ explain_forms() {
       printf '# The forms'"'"' statements before the load, run %s\n\n' "$run"
     fi
     printf 'Dispatch %s (the %s), on a clone of the seeded template; %s.\n\n' "$dispatch_commit" "$side" "$version"
-    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read'"'"'s transaction set where the window holds its set_config of work_mem (a plain /api/v2 read'"'"'s), in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$mixes" "$how_pages"
+    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 and log_parameter_max_length = -1 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read'"'"'s transaction set where the window holds its set_config of work_mem (a plain /api/v2 read'"'"'s), in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$mixes" "$how_pages"
     cat -- "$dir/table.md"
     printf '\n%s statement plans did not EXPLAIN.\n' "$explain_errors"
   } >"$out/explain.md"
@@ -1741,7 +1742,7 @@ explain_pass() {
   shift 2
   mkdir -p -- "$dir"
   stack_psql postgres -c "alter system set log_destination = 'stderr,jsonlog'" -c 'alter system set log_min_duration_statement = 0' \
-    -c 'select pg_reload_conf()' >/dev/null || fail "could not turn on the stack Postgres's statement log"
+    -c 'alter system set log_parameter_max_length = -1' -c 'select pg_reload_conf()' >/dev/null || fail "could not turn on the stack Postgres's statement log"
   for _ in $(seq 1 40); do
     stack_psql postgres -c 'select 1' >/dev/null
     [ -z "$(jsonlog_files)" ] || break
@@ -1770,7 +1771,7 @@ explain_pass() {
     fi
   done < <(jq -r '[.form, (.rate | tostring), .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$@")
   stack_psql postgres -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_destination' \
-    -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
+    -c 'alter system reset log_parameter_max_length' -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
 
 
 
