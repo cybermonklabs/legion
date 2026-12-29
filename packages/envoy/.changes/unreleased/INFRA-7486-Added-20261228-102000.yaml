@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Envoy's public packages forward what Dispatch's tests and load test use of Envoy's internal code,
+  each to the one definition inside `internal/`: `roleresolution`, `cirecord` (the record of CI
+  runs), `relaywire` and `topicmatch`, and three test kits that only a test can link:
+  `envoybus/envoybustest` (the bus), `roleresolution/roleresolutiontest` and
+  `cirecord/cirecordtest`.
+time: 2026-12-28T10:20:00Z
+custom:
+  Issue: INFRA-7486
