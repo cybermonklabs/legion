@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -302,7 +303,7 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 }
 
 // TestTheAnswersReadListsACopyOnDispatchsFormForTheSessionTheSQLReadersName holds the forms the
-// answers read reads (dispatchForms) to the session model.DispatchFormSessionSQL names on each,
+// answers read reads (readOtherForms) to the session subjectnames.AgentSessionSQL names on each,
 // which every other reader of a recorded subject reads: a person's comment recorded on Dispatch's
 // form of a session's copy under a registered project's key of five characters, one of ten and one
 // with a digit after its first letter, and for a session id with an equals sign, is listed for the
@@ -340,11 +341,11 @@ func TestTheAnswersReadListsACopyOnDispatchsFormForTheSessionTheSQLReadersName(t
 	f.send()
 	for i, c := range copies {
 		var named *string
-		if err := f.database.Pool.QueryRow(t.Context(), `select `+model.DispatchFormSessionSQL("$1::text"), subjects[i]).Scan(&named); err != nil {
+		if err := f.database.Pool.QueryRow(t.Context(), `select `+subjectnames.AgentSessionSQL("$1::text"), subjects[i]).Scan(&named); err != nil {
 			t.Fatalf("read the session %s names: %v", subjects[i], err)
 		}
 		if named == nil || *named != c.session {
-			t.Errorf("model.DispatchFormSessionSQL reads %s as session %v, want %q", subjects[i], named, c.session)
+			t.Errorf("subjectnames.AgentSessionSQL reads %s as session %v, want %q", subjects[i], named, c.session)
 		}
 		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, c.session, at.Add(-time.Minute), false)
 		if err != nil {
@@ -677,7 +678,7 @@ func TestTheReadsOfDispatchsFormsReadEventsThroughTheDestinationsIndex(t *testin
 	if _, err := f.database.Pool.Exec(ctx, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	forms, err := readDispatchForms(ctx, f.database.Pool, answersReader)
+	forms, err := readOtherForms(ctx, f.database.Pool, answersReader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -695,9 +696,9 @@ func TestTheReadsOfDispatchsFormsReadEventsThroughTheDestinationsIndex(t *testin
 		name, statement string
 		args            []any
 	}{
-		{"the probe of Dispatch's forms", formsProbeQuery, []any{forms, since}},
-		{"the read of Dispatch's forms", formsQuery, []any{answersReader, since, forms, serverVisibility}},
-		{"an after read's probe of Dispatch's forms", formsTouchedQuery, []any{forms, since, last}},
+		{"the probe of the other forms", formsProbeQuery, []any{forms, since}},
+		{"the read of the other forms", formsQuery, []any{answersReader, since, forms, serverVisibility}},
+		{"an after read's probe of the other forms", formsTouchedQuery, []any{forms, since, last}},
 	} {
 		parameters, literals := benchtime.PreparedArguments(t, text.name, text.args...)
 		for _, plan := range []struct {
