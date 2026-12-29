@@ -147,16 +147,12 @@ func (f *shortReadFixture) addBigRoom(t *testing.T, database *store.Store, index
 	t.Helper()
 	const paragraphs, paragraphBytes = 4, 256 << 10
 	artifactID := createDocument(t, database, fmt.Sprintf("big %d", index))
-	doc := crdt.New(crdt.WithClientID(crdt.ClientID(200 + index)))
-	doc.Transact(typeParagraph(doc, "A small text."))
-	appendUpdates(t, f.writer, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil))
+	history := newProofHistory(t, crdt.ClientID(200+index))
+	appendUpdates(t, f.writer, artifactID, history.write("A small text.\n"))
 	f.openRoom(t, artifactID)
-	before := doc.StateVector()
 	last := fmt.Sprintf("The end of big document %d.", index)
-	for range paragraphs {
-		doc.Transact(typeParagraph(doc, strings.Repeat("words ", paragraphBytes/len("words "))+last))
-	}
-	appendUpdates(t, f.writer, artifactID, crdt.EncodeStateAsUpdateV1(doc, before))
+	paragraph := strings.Repeat("words ", paragraphBytes/len("words ")) + last + "\n\n"
+	appendUpdates(t, f.writer, artifactID, history.write(strings.Repeat(paragraph, paragraphs)))
 	if !roomBehind(t, f.reader, artifactID) {
 		t.Fatal("a big room stands at the head, so nothing here is tested")
 	}
@@ -375,14 +371,18 @@ func TestAJoinedReadNeverShowsARowThatRolledBack(t *testing.T) {
 		t.Fatalf("begin the transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	joined, ledger := pair.reader.Join(ctx, tx)
-	defer ledger.Discard()
-	version, err := pair.reader.persistence.AppendUpdateTx(joined, tx, pair.artifactID, update, true)
-	if err != nil {
+	// Before the join, since a joined append stays queued until its ledger runs.
+	if _, err := pair.reader.persistence.AppendUpdateTx(ctx, tx, pair.artifactID, update, true); err != nil {
 		t.Fatalf("append in the transaction: %v", err)
 	}
-	if head := storedHead(t, pair.database, pair.artifactID); int64(version) <= head {
-		t.Fatalf("the transaction's row has version %d and the committed head is %d, so the transaction leaves no room behind", version, head)
+	joined, ledger := pair.reader.Join(ctx, tx)
+	defer ledger.Discard()
+	seen, _, err := currentHeadAndDeletes(ctx, tx, pair.artifactID)
+	if err != nil {
+		t.Fatalf("read the head in the transaction: %v", err)
+	}
+	if committed := storedHead(t, pair.database, pair.artifactID); seen <= committed {
+		t.Fatalf("the transaction sees head %d and the committed head is %d, so the transaction leaves no room behind", seen, committed)
 	}
 	text, _, err := pair.reader.TextWithBlocks(joined, pair.artifactID)
 	if err != nil || strings.Contains(text, rolledBack) || !strings.Contains(text, "brown fox") {

@@ -74,22 +74,30 @@ func TestAReadBehindTheHeadLoadsNothingWhole(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a history folded up to the room's own version", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		artifactID := createDocument(t, database, "folded")
-		writer, history := NewPgVersioned(database), newProofHistory(t, 501)
-		appendUpdates(t, writer, artifactID, history.write("One.\n"), history.write("One.\n\nTwo.\n"))
-		reader := newBehindReader(t, database)
-		reader.open(t, artifactID)
-		appendUpdates(t, writer, artifactID, history.write("One.\n\nTwo.\n\nThree.\n"))
-		if folded, err := writer.Compact(context.Background(), artifactID, 1); err != nil || folded == 0 {
-			t.Fatalf("fold the stored history = %d, %v; want its first two rows folded", folded, err)
-		}
-		if text := reader.requireReadsTheStore(t, database, artifactID, 0); !strings.Contains(text, "Three.") {
-			t.Fatalf("the read = %q, want the newest row", text)
-		}
-	})
+	for name, folded := range map[string]struct {
+		keep       int
+		wholeLoads int64
+	}{
+		"a history folded up to the room's own version":      {keep: 2},
+		"a history folded past it, which takes a whole load": {keep: 1, wholeLoads: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "folded")
+			writer, history := NewPgVersioned(database), newProofHistory(t, 501)
+			appendUpdates(t, writer, artifactID, history.write("One.\n"), history.write("One.\n\nTwo.\n"))
+			reader := newBehindReader(t, database)
+			reader.open(t, artifactID)
+			appendUpdates(t, writer, artifactID, history.write("One.\n\nTwo.\n\nThree.\n"))
+			if deleted, err := writer.Compact(context.Background(), artifactID, folded.keep); err != nil || deleted == 0 {
+				t.Fatalf("fold the stored history to %d rows = %d, %v; want rows folded", folded.keep, deleted, err)
+			}
+			if text := reader.requireReadsTheStore(t, database, artifactID, folded.wholeLoads); !strings.Contains(text, "Three.") {
+				t.Fatalf("the read = %q, want the newest row", text)
+			}
+		})
+	}
 }
 
 func TestNewerRowsOnACopyEqualTheWholeHistory(t *testing.T) {

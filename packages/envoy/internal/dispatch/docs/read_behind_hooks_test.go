@@ -147,8 +147,8 @@ func TestReadsBehindTheHeadDecodeAFewAtATimeAndHoldNoConnection(t *testing.T) {
 		return len(frames) == 3 && strings.Contains(frames[1], ").treeOfRoomAndRows(")
 	})
 	for artifactID, want := range map[string]string{current: "A room at the head.", cached: "A cached document."} {
-		if text := readText(t, reader.Service, artifactID); !strings.Contains(text, want) {
-			t.Errorf("a read beside the held decodes = %q, want %q", text, want)
+		if text, err := reader.Text(testwait.Context(t), artifactID); err != nil || !strings.Contains(text, want) {
+			t.Errorf("a read beside the held decodes = %q, %v; want %q", text, err, want)
 		}
 	}
 	stop()
