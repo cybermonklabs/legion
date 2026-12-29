@@ -152,7 +152,7 @@ type createAskInput struct {
 	Urgency  string             `json:"urgency"`
 	Anchor   *model.AnchorInput `json:"anchor"`
 	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
-	Under    *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment or a message of the issue."`
+	Under    *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included."`
 	Actor    *model.Actor       `json:"actor"`
 }
 

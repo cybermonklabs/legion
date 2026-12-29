@@ -12,10 +12,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -277,8 +279,9 @@ func TestACommentUnderACommentOrAnAskIsTheReplyItWouldBeToday(t *testing.T) {
 	refused := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments", map[string]any{
 		"body": "A reply.", "under": f.messageRef,
 	}, "alice")
-	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "/api/v2/messages/"+f.message+"/replies") {
-		t.Errorf("a comment under a message: status=%d body=%s, want 400 naming the message's reply route", refused.Code, refused.Body.String())
+	if want := "POST /api/v2/issues/" + f.issue + "/messages and in_reply_to " + f.message; refused.Code != http.StatusBadRequest ||
+		!strings.Contains(refused.Body.String(), want) {
+		t.Errorf("a comment under a message: status=%d body=%s, want 400 naming the message's reply route, %q", refused.Code, refused.Body.String(), want)
 	}
 }
 
@@ -289,6 +292,7 @@ func samePointer(a, b *string) bool {
 func TestUnderThatNamesNoNodeTheWriterMayStandUnderIsRefusedAlike(t *testing.T) {
 	t.Parallel()
 	f := newUnderFixture(t)
+	hidden := seedAuthorOnlyComment(t, f.database, f.issue, model.Actor{Kind: "user", ID: "carol"}, "A remark carol keeps.")
 	for _, route := range []struct {
 		name, path string
 		body       map[string]any
@@ -298,13 +302,16 @@ func TestUnderThatNamesNoNodeTheWriterMayStandUnderIsRefusedAlike(t *testing.T) 
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			var first string
+			partOf := `select count(*) from graph_tuples where kind = 'part_of' and from_kind in ('ask', 'comment')`
+			before := countRows(t, f.database, partOf)
 			for _, target := range []struct{ name, under string }{
 				{"missing", f.missingCommentRef},
 				{"deleted comment", f.deletedCommentRef},
 				{"deleted message", f.deletedMessageRef},
 				{"of another issue", f.otherCommentRef},
 				{"another issue itself", "dispatch://" + f.other},
-				{"not visible", f.privateCommentRef},
+				{"of another project", f.privateCommentRef},
+				{"kept for its author alone", "dispatch://" + f.issue + "/comment/" + hidden},
 				{"no address", "a thought"},
 			} {
 				body := map[string]any{"under": target.under}
@@ -326,8 +333,15 @@ func TestUnderThatNamesNoNodeTheWriterMayStandUnderIsRefusedAlike(t *testing.T) 
 					t.Errorf("%s answers %s, unlike %s: a refusal says which case it was", target.name, response.Body.String(), first)
 				}
 			}
-			if rows := countRows(t, f.database, `select count(*) from graph_tuples where kind = 'part_of' and from_kind in ('ask', 'comment')`); rows != 0 {
-				t.Errorf("the refusals left %d part_of rows from asks and comments", rows)
+			if rows := countRows(t, f.database, partOf); rows != before {
+				t.Errorf("the refusals left %d part_of rows from asks and comments, and %d were there before", rows, before)
+			}
+			body := map[string]any{"under": "dispatch://" + f.issue}
+			for key, value := range route.body {
+				body[key] = value
+			}
+			if response := dispatchRequest(t, f.handler, http.MethodPost, route.path, body, "bob"); response.Code != http.StatusCreated {
+				t.Errorf("the same writer under the issue itself: status=%d body=%s, want 201", response.Code, response.Body.String())
 			}
 		})
 	}
@@ -542,5 +556,189 @@ func TestAWriteWithoutUnderAnswersAndStoresWhatItDidBefore(t *testing.T) {
 	}
 	if !bytes.Equal(bytes.TrimSpace(want), bytes.TrimSpace(encoded)) {
 		t.Errorf("a write without under answers or stores otherwise than before under existed; this run's fingerprint is:\n%s", encoded)
+	}
+}
+
+func TestTheCensusAgreesOverAsksAndCommentsWrittenUnderTheirIssue(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	for _, under := range []string{"dispatch://" + f.issue, f.askRef, f.commentRef, f.messageRef} {
+		response := sessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/asks", map[string]any{
+			"question": "What stands under " + under + "?", "under": under, "actor": sessionActor(),
+		})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("open the ask under %s: status=%d body=%s", under, response.Code, response.Body.String())
+		}
+	}
+	postUnderComment(t, f.handler, f.issue, "alice", map[string]any{"body": "At the top of the tree.", "under": "dispatch://" + f.issue})
+	if rows := countRows(t, f.database, `select count(*) from graph_tuples where kind = 'part_of' and from_kind in ('ask', 'comment')`); rows != 5 {
+		t.Fatalf("the writes left %d part_of rows from asks and comments, want the 5 the census reads", rows)
+	}
+	requireTheCensusAgreesOver(t, f.database, "over asks and a comment written under nodes of their issue")
+}
+
+func TestARepeatOfAWriteUnderItsIssueAnswersUnderAgain(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	under := "dispatch://" + f.issue
+	for _, write := range []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"an ask", "/api/v2/issues/" + f.issue + "/asks", map[string]any{"question": "Asked once?", "under": under}},
+		{"a comment", "/api/v2/issues/" + f.issue + "/comments", map[string]any{"body": "Said once.", "under": under}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			key := "under-repeat-" + uuid.NewString()
+			first := keyedRequest(t, f.handler, http.MethodPost, write.path, write.body, "alice", key)
+			again := keyedRequest(t, f.handler, http.MethodPost, write.path, write.body, "alice", key)
+			if first.Code != http.StatusCreated || again.Code != http.StatusCreated {
+				t.Fatalf("write and repeat: %d %s; %d %s", first.Code, first.Body.String(), again.Code, again.Body.String())
+			}
+			was, is := decodeBody[writtenUnder](t, first), decodeBody[writtenUnder](t, again)
+			if is.ID != was.ID {
+				t.Fatalf("the repeat answers %s, not the %s it wrote", is.ID, was.ID)
+			}
+			if is.Under == nil || *is.Under != under {
+				t.Errorf("the repeat answers under %v, want %q as the write did: %s", is.Under, under, again.Body.String())
+			}
+		})
+	}
+}
+
+func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	ctx := context.Background()
+	const kind = "testnode"
+	kinds := append(slices.Clone(underNodeKinds), kind)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	seed := func(project, visibility, state string, parties []string, ofIssue ...bool) string {
+		t.Helper()
+		return seedUnderNode(t, f.database, f.issue, kind, project, visibility, state, parties, ofIssue...)
+	}
+	held := seed("CORE", "project", "live", nil, true)
+	for _, refused := range []struct{ name, id string }{
+		{"named by no node", uuid.NewString()},
+		{"naming no issue", seed("CORE", "project", "live", nil)},
+		{"moved off the issue", seed("CORE", "project", "live", nil, true, false)},
+		{"gone", seed("CORE", "project", "gone", nil, true)},
+		{"kept for its author alone", seed("CORE", "author", "live", nil, true)},
+		{"kept for its parties", seed("CORE", "project", "live", []string{"person:alice"}, true)},
+		{"of another project", seed("VAULT", "project", "live", nil, true)},
+	} {
+		if place, err := resolveUnder(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+refused.id, kinds); err != nil || place != nil {
+			t.Errorf("a %s node %s resolves to %+v (%v), want nothing", kind, refused.name, place, err)
+		}
+	}
+	place, err := resolveUnder(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, kinds)
+	if err != nil || place == nil || *place != (underPlace{kind: kind, id: held, ref: "dispatch://" + kind + "/" + held}) {
+		t.Fatalf("a live %s node of the issue resolves to %+v (%v), want it", kind, place, err)
+	}
+	if tuples := place.tuples(graphstore.KindComment, f.comment, alice, time.Now()); len(tuples) != 1 ||
+		tuples[0].Kind != graphstore.TuplePartOf || tuples[0].ToKind != kind || tuples[0].ToID != held || !tuples[0].Asserted {
+		t.Errorf("the place states %+v, want one asserted part_of to the %s node", tuples, kind)
+	}
+	if place, err := resolveUnder(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, underNodeKinds); err != nil || place != nil {
+		t.Errorf("the kinds the routes pass take a %s node, which they do not list: %+v (%v)", kind, place, err)
+	}
+}
+
+func seedUnderNode(t *testing.T, database *store.Store, issue, kind, project, visibility, state string, parties []string, ofIssue ...bool) string {
+	t.Helper()
+	ctx := context.Background()
+	id := uuid.NewString()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key, parties)
+		values ($1, $2, $1, $3, $4, now(), '{"kind":"user","id":"alice"}', 0, $5, $6)
+	`, kind, id, visibility, state, project, parties); err != nil {
+		t.Fatalf("seed the %s node: %v", kind, err)
+	}
+	for _, asserted := range ofIssue {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, 'of_issue', 'issue', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
+		`, kind, id, issue, asserted); err != nil {
+			t.Fatalf("seed the of_issue of the %s node: %v", kind, err)
+		}
+	}
+	return id
+}
+
+func TestAnAskAndACommentUnderARejectedRequirementOrCheckKeepTheirPlaceThroughItsRestore(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	requirement := rig.requirement("bob", rig.source())
+	check := rig.check("bob", requirement.Address)
+	goneCheck := rig.write("bob rejects the check", "bob", nodeOp("delete", check))[0]
+	goneRequirement := rig.write("bob rejects the requirement", "bob", nodeOp("delete", requirement))[0]
+	if goneCheck.State != graphstore.StateGone || goneRequirement.State != graphstore.StateGone {
+		t.Fatalf("the rejected check and requirement are %s and %s, want gone", goneCheck.State, goneRequirement.State)
+	}
+	type reason struct{ name, kind, id, under string }
+	var reasons []reason
+	for _, node := range []nodeOperationAnswer{goneRequirement, goneCheck} {
+		for _, write := range []struct {
+			kind, path string
+			body       map[string]any
+		}{
+			{graphstore.KindComment, "/api/v2/issues/" + rig.issue + "/comments", map[string]any{"body": "Why was it rejected?", "under": node.Address}},
+			{graphstore.KindAsk, "/api/v2/issues/" + rig.issue + "/asks", map[string]any{"question": "Why was it rejected?", "under": node.Address, "actor": sessionActor()}},
+		} {
+			name := "a " + write.kind + " under the rejected " + node.Address
+			var response *httptest.ResponseRecorder
+			if write.kind == graphstore.KindAsk {
+				response = sessionRequest(t, rig.handler, http.MethodPost, write.path, write.body)
+			} else {
+				response = dispatchRequest(t, rig.handler, http.MethodPost, write.path, write.body, "alice")
+			}
+			if response.Code != http.StatusCreated {
+				t.Fatalf("%s: status=%d body=%s, want 201", name, response.Code, response.Body.String())
+			}
+			written := decodeBody[writtenUnder](t, response)
+			if written.Under == nil || *written.Under != node.Address {
+				t.Errorf("%s answers under %v, want %s", name, deref(written.Under), node.Address)
+			}
+			reasons = append(reasons, reason{name: name, kind: write.kind, id: written.ID, under: node.Address})
+		}
+	}
+	rig.write("bob restores the requirement", "bob", nodeOp("restore", goneRequirement))
+	rig.write("bob restores the check", "bob", nodeOp("restore", goneCheck))
+	for _, held := range reasons {
+		kind, id, _ := strings.Cut(strings.TrimPrefix(held.under, "dispatch://"), "/")
+		if placed := currentPartOf(t, rig.database, held.kind, held.id); !slices.Equal(placed, []placedUnder{{Kind: kind, ID: id}}) {
+			t.Errorf("after the restore, %s stands by part_of under %v, want %s", held.name, placed, held.under)
+		}
+	}
+}
+
+func TestUnderARemovedLensRiskOrConstraintIsRefusedWhereARejectedRequirementOrCheckTakesIt(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	for _, target := range []struct {
+		kind   string
+		status int
+	}{
+		{graphstore.KindLens, http.StatusBadRequest},
+		{graphstore.KindRisk, http.StatusBadRequest},
+		{graphstore.KindConstraint, http.StatusBadRequest},
+		{graphstore.KindRequirement, http.StatusCreated},
+		{graphstore.KindCheck, http.StatusCreated},
+	} {
+		under := "dispatch://" + target.kind + "/" + seedUnderNode(t, f.database, f.issue, target.kind, "CORE", "project", graphstore.StateGone, nil, true)
+		comment := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments", map[string]any{
+			"body": "Why is it gone?", "under": under,
+		}, "alice")
+		ask := sessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/asks", map[string]any{
+			"question": "Why is it gone?", "under": under, "actor": sessionActor(),
+		})
+		for name, response := range map[string]*httptest.ResponseRecorder{"comment": comment, "ask": ask} {
+			if response.Code != target.status {
+				t.Errorf("a %s under a gone %s: status=%d body=%s, want %d", name, target.kind, response.Code, response.Body.String(), target.status)
+			}
+			if target.status == http.StatusBadRequest && !strings.Contains(response.Body.String(), `"UNDER_INPUT"`) {
+				t.Errorf("a %s under a gone %s is refused %s, want UNDER_INPUT", name, target.kind, response.Body.String())
+			}
+		}
 	}
 }
