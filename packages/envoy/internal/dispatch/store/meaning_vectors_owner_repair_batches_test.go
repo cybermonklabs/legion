@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ const (
 func seedOwnerToRepair(t *testing.T, ctx context.Context, db *Store, document string, windows int) {
 	t.Helper()
 	execFixture(t, ctx, db, "seed a document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
-		values ($1::uuid, 'LABL', 'doc-' || left($1, 1), 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
+		values ($1::text::uuid, 'LABL', 'doc-' || left($1::text, 1), 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
 	execFixture(t, ctx, db, "seed its windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		select 'document_block', $1 || '#b' || lpad(n::text, 2, '0'), 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from generate_series(1, $2::int) n`, document, windows)
 	withoutTriggers(t, ctx, db, `update embeddings set model = 'second' where split_part(id, '#', 1) = '`+document+`'`)
@@ -85,6 +86,41 @@ func TestARepairThatTakesLongHoldsUpNoOtherOwner(t *testing.T) {
 	}
 }
 
+func TestAnErrorOfOneOwnerIsToldAndHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	for _, refusal := range []struct{ name, seconds, before string }{
+		{"a statement at its limit", "6", ""},
+		{"a vector that cannot be copied", "0", "raise exception 'this vector cannot be copied';"},
+	} {
+		t.Run(refusal.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+			seedOwnerToRepair(t, ctx, db, documentBehind, 1)
+			slowCopies(t, ctx, db, refusal.seconds, refusal.before)
+			var began time.Time
+			if err := db.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&began); err != nil {
+				t.Fatal(err)
+			}
+			repaired, err := RepairMeaningVectorOwners(ctx, db.Pool, 10)
+			if err == nil || strings.Count(err.Error(), repairedDocument) != 1 {
+				t.Errorf("the pass answers %v, want one error that names the owner", err)
+			}
+			if copies := copiesOf(t, db, documentBehind, "second"); repaired != 1 || copies != 1 {
+				t.Errorf("the pass repaired %d owners and %d copies of the one behind, want 1 and 1", repaired, copies)
+			}
+			if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{repairedDocument}) {
+				t.Errorf("after the pass the queue is %q, want the owner that is not repaired", queued)
+			}
+			var renewed bool
+			if err := db.Pool.QueryRow(ctx, `select queued_at > $1 and seen_at > $1 from meaning_vectors_owner_repairs`, began).Scan(&renewed); err != nil || !renewed {
+				t.Errorf("the entry stands at the end of the queue = %t (%v), want true", renewed, err)
+			}
+		})
+	}
+}
+
 func TestAWriteWaitsForOneBatchOfItsOwnersRepair(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -92,8 +128,10 @@ func TestAWriteWaitsForOneBatchOfItsOwnersRepair(t *testing.T) {
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 12)
 	slowCopies(t, ctx, db, "0.3", "")
 	ended := make(chan error, 1)
+	repaired := 0
 	go func() {
-		_, err := RepairMeaningVectorOwners(ctx, db.Pool, 10)
+		var err error
+		repaired, err = RepairMeaningVectorOwners(ctx, db.Pool, 10)
 		ended <- err
 	}()
 	testwait.Until(t, "the repair to write a copy", func() (int, bool) {
@@ -106,6 +144,9 @@ func TestAWriteWaitsForOneBatchOfItsOwnersRepair(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "the pass beside the write", ended); err != nil {
 		t.Fatal(err)
+	}
+	if repaired != 1 {
+		t.Errorf("the pass repaired %d owners, want it to go on after the write", repaired)
 	}
 	finishRepairs(t, ctx, db)
 	if second, third := copiesOf(t, db, repairedDocument, "second"), copiesOf(t, db, repairedDocument, "third"); second != 11 || third != 1 {
