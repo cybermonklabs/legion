@@ -5,6 +5,7 @@ import type {
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
+  NodeChangedEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
@@ -85,6 +86,22 @@ const CHECK_CI_CASE_WORDS: Readonly<
   ambiguous:
     "the CI runs of its name ended and give no one outcome: runs of two or more workflow files, runs one suite's recorded attempts cannot tell apart, or two suites of one workflow file that give two outcomes",
 };
+
+const NODE_ACT_VERBS: Readonly<Record<NodeChangedEventPayload["nodes"][number]["act"], string>> = {
+  proposed: "proposed",
+  accepted: "accepted",
+  edited: "edited",
+  rejected: "rejected",
+  withdrawn: "withdrew",
+  restored: "restored",
+  moved: "moved",
+};
+
+export function nodeChangeSentence(payload: NodeChangedEventPayload): string {
+  return payload.nodes
+    .map((node) => `${NODE_ACT_VERBS[node.act]} ${node.kind} ${node.address}`)
+    .join("; ");
+}
 
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
   const head =
@@ -367,6 +384,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
+      return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+    }
+    case "node.changed": {
+      const sentence = nodeChangeSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
     }
     case "issue.pull_request_attribution_changed": {

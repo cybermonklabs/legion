@@ -955,6 +955,7 @@ export const QUESTION_MAP_RULES: Record<
   "block.invalid": "none",
   "block.repaired": "none",
   "check.state_changed": "none",
+  "node.changed": "none",
   "child.added": "none",
   "child.removed": "none",
   "child.status": "none",
@@ -1197,6 +1198,10 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     targets.push({ queryKey: ["subscribers", id] });
   }
   return targets;
+}
+
+function conversationTree(key: string): RefreshTarget {
+  return { queryKey: ["conversation-tree", key] };
 }
 
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
@@ -1508,6 +1513,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     targets.push({ queryKey: ["asks", key] }, { queryKey: ["conversation-tree", key] });
     targets.push({ queryKey: ["decisions", key] });
+    targets.push(conversationTree(key));
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
     }
@@ -1530,7 +1536,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isCommentLikeEvent(event)) {
-    targets.push({ queryKey: ["comments", key] }, { queryKey: ["conversation-tree", key] });
+    targets.push({ queryKey: ["comments", key] }, conversationTree(key));
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
       targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);
@@ -1559,7 +1565,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["issue-messages", key] },
       { queryKey: ["issue-message", key] },
-      { queryKey: ["conversation-tree", key] }
+      conversationTree(key)
     );
     if (event.type === "message.edited" || event.type === "message.deleted") {
       const id = payloadString(event, "id");
@@ -1586,6 +1592,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (event.type === "child.status" || event.type === "workflow.report.accepted") {
+    return targets;
+  }
+  if (event.type === "node.changed") {
+    targets.push(conversationTree(key));
     return targets;
   }
   targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);

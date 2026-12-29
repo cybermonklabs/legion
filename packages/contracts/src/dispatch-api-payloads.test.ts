@@ -12,8 +12,10 @@ import {
   CheckStateChangedEventPayloadSchema,
   CommentEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
+  InboundNodeChangedEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  NodeChangedEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
@@ -22,6 +24,19 @@ import {
 } from "./dispatch-api";
 
 const SOURCE = import.meta.dir;
+
+describe("node.changed as Go writes it", () => {
+  test("the schema reads the payload as Go wrote it, and the inbound one reads it too", () => {
+    const fixture: unknown = JSON.parse(
+      readFileSync(
+        path.join(SOURCE, "..", "fixtures", "dispatch-events", "node-changed.json"),
+        "utf8"
+      )
+    );
+    expect(NodeChangedEventPayloadSchema.parse(fixture)).toEqual(fixture);
+    expect(InboundNodeChangedEventPayloadSchema.parse(fixture)).toEqual(fixture);
+  });
+});
 
 describe("check.state_changed as Go writes it", () => {
   const fixture = JSON.parse(

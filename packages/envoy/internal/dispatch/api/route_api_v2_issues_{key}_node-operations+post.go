@@ -34,7 +34,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"current_revision. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
-			"in order, as the store holds the node after the last op. No event is appended and no delivery is sent.",
+			"in order, as the store holds the node after the last op. A write that changes a node appends one node.changed " +
+			"event of the issue naming each node it changed, its words, the node it stands under, its state before and after " +
+			"and the act; a write that changes none appends none. A person's write notifies the sessions a person's comment " +
+			"on the issue reaches and the author session of each node it changed; an agent's notifies nobody.",
 		Handler:  s.writeNodeOperations,
 		Resource: "node-operations", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: nodeOperationsInput{}},
@@ -133,7 +136,7 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	written, err := conversationnodes.Apply(ctx, tx, writer, key, input.Ops)
+	written, changed, err := s.applyNodeOperations(ctx, tx, writer, key, input.Ops)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -142,6 +145,7 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.publish(ctx, changed...)
 	answer := nodeOperationsWritten{Nodes: make([]nodeOperationWritten, len(written))}
 	for index, node := range written {
 		answer.Nodes[index] = nodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}

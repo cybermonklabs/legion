@@ -1638,7 +1638,14 @@ type ChangedReference struct {
 // is a surrogate pair is carried whole or not at all, and a byte that is not valid UTF-8 reads as
 // U+FFFD and counts as the one unit the JSON encoder writes for it.
 func EventBody(body string) (string, bool) {
-	head, cut := text.HeadUnits16(body, contracts.DispatchEventBodyMax)
+	return EventBodyWithin(body, contracts.DispatchEventBodyMax)
+}
+
+// EventBodyWithin is EventBody under a bound of its caller's, in UTF-16 units: the cut of an event
+// that carries several texts under one share of contracts.DispatchEventBodyMax each
+// (NodeChangedEventPayload).
+func EventBodyWithin(body string, bound int) (string, bool) {
+	head, cut := text.HeadUnits16(body, bound)
 	if !cut {
 		return body, false
 	}

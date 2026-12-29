@@ -30,6 +30,7 @@ import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import type { DispatchClient } from "../dispatch-http";
 import { humanEditHead } from "../human-edit";
+import { nodeChangeHead } from "../node-change";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
 import { linkFor } from "./links";
@@ -529,6 +530,8 @@ function eventHead(event: DispatchEvent): string | undefined {
     }
     case "artifact.human_edited":
       return textHead(humanEditHead(event.payload));
+    case "node.changed":
+      return textHead(event.payload.nodes.map(nodeChangeHead).join("; "));
     case "artifact.removed":
     case "artifact.restored":
       return textHead(event.payload.artifact.name);
@@ -553,6 +556,10 @@ function eventHead(event: DispatchEvent): string | undefined {
 }
 
 function eventRef(event: DispatchEvent): string | undefined {
+  if (event.type === "node.changed") {
+    const [only, ...others] = event.payload.nodes;
+    return only === undefined || others.length > 0 ? undefined : only.address;
+  }
   const payload: unknown = event.payload;
   const id =
     typeof payload === "object" && payload !== null && "id" in payload ? payload.id : undefined;

@@ -98,6 +98,7 @@ const READS = {
   comments: { key: ["comments", "CORE-1"] },
   components: { key: ["components", "CORE"] },
   conversationMessages: { key: ["issue-messages", "CORE-1"] },
+  conversationTree: { key: ["conversation-tree", "CORE-1"] },
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
   docAskPanel: {
@@ -2279,6 +2280,25 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { check: "k1", checks: ["k1", "k2"], issue: "CORE-1", state: "no" },
     { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
   ),
+  "node.changed": event(
+    "node.changed",
+    {
+      nodes: [
+        {
+          act: "accepted",
+          address: "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10",
+          author: { id: "s1", kind: "session" },
+          kind: "requirement",
+          state_after: "settled",
+          state_before: "proposed",
+          text: "Writes keep their order.",
+          text_cut: false,
+          under: "dispatch://CORE-1/message/m-1",
+        },
+      ],
+    },
+    { actor: { id: "alice", kind: "user" } }
+  ),
   "child.added": event("child.added", { child_key: "CORE-2" }),
   "child.removed": event("child.removed", { child_key: "CORE-2" }),
   "child.status": event("child.status", { child_key: "CORE-2", from: "todo", to: "done" }),
@@ -2500,7 +2520,31 @@ const eventsByType: Record<EventType, DispatchEvent> = {
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "node.changed": ["conversationTree", "detail", "labelledProjectList", "log", "projectList"],
 };
+
+test.each([
+  "node.changed",
+  "ask.opened",
+  "ask.answered",
+  "ask.resolved",
+  "comment.created",
+  "comment.edited",
+  "comment.deleted",
+  "message.created",
+  "message.edited",
+] as const)("%s refreshes the issue's conversation tree", (type) => {
+  expect(refreshedReads(eventsByType[type])).toContain("conversationTree");
+});
+
+test.each([
+  "issue.updated",
+  "check.state_changed",
+  "ask.follower_added",
+  "artifact.version",
+] as const)("%s leaves the issue's conversation tree alone", (type) => {
+  expect(refreshedReads(eventsByType[type])).not.toContain("conversationTree");
+});
 
 test.each(
   Object.entries(eventsByType).filter(
