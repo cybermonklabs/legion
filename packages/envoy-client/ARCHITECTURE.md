@@ -79,7 +79,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A new value in a kind that an older build knows stops that build, also with `required: false`, so a session would take no mail after a rollback.
   So a build that adds an outcome, a mode or a follow operation gives that record the next `format`, and `required: false` where an older build may go on without it.
   The older build then keeps the record's bytes and knows nothing of it: it can show that message again.
+  The kinds `native-session`, `notice-shown` and `operator-replay` always say `required: false`, and the projection refuses them otherwise: an older build then keeps their bytes and goes on.
+  What the native path saves in one step is one record, since a file adapter cuts a torn tail at the last newline: a crash can keep the first records of a batch and lose the later ones.
+  So a step that changes what the session follows is inside its `follow-change` record, and an answer that Dispatch has not confirmed is inside the completion of its message.
+  The projection refuses a record that names another session, whatever its kind. A fork starts with a copy of the first session's entries, so a store that keeps its records there leaves those out before it projects: the fork takes over no follow, list, change or notice.
   `computeLegacyTakeover` makes the records of completed legacy effects and replaces the follows at each detected older-writer takeover, and its records have new ids each time.
+  On the native path the first list that Envoy gives replaces the follows too, since it is the whole list.
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
